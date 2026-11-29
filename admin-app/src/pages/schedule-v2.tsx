@@ -161,7 +161,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     // the last period's. The result goes first, so the notice that ends a stale re-check stays.
     if (detailId !== null) return;
     calendarChange.dismiss();
-    calendarChange.cancel();
+    calendarChange.cancel({ periodChanged: true });
   });
   useLayoutEffect(() => {
     clearDrop();

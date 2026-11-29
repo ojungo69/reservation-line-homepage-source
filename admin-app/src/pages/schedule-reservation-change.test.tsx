@@ -1667,6 +1667,25 @@ it("最初の commit が preview_stale で、preview し直すと version_confli
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
 });
 
+it("最初の commit が preview_stale で、preview し直すと切り替えがオフで断られたら、保存されていないと示す", async () => {
+  let previews = 0;
+  previewResponse = () => (++previews === 1
+    ? Response.json(previewMove)
+    : Response.json({ ok: false, reason: "feature_disabled" }, { status: 404 }));
+  commitResponse = () => Response.json({ ok: false, reason: "preview_stale" }, { status: 409 });
+  renderSchedule();
+  await changeStartTime();
+
+  const text = "保存の前に予約の条件が変わったため、この変更は保存されていません。";
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText(text)).toBeTruthy();
+  expect(announcedAlert()).toBe(text);
+  expect(within(detail).getByText("現在、予約の日時を変更できません。")).toBeTruthy();
+  expect(screen.queryByRole("dialog", { name: "開始時刻を変更" })).toBeNull();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
+});
+
 it.each([
   { when: "最初の commit の応答を待つ間", heldPost: 2, posted: [PREVIEW, COMMIT] },
   { when: "preview_stale の後に preview し直す間", heldPost: 3, posted: [PREVIEW, COMMIT, PREVIEW] },
@@ -1725,6 +1744,28 @@ it("ドラッグの最初の commit が preview_stale で、確かめ直す間�
   await act(async () => release?.());
   expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(screen.getByText(text)).toBeTruthy();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
+});
+
+it("ドラッグの最初の commit が preview_stale で、確かめ直した確認を開いている間に表示する日が変わったら、保存されていないと示す", async () => {
+  const startAt = "2026-11-23T02:30:00.000Z";
+  const after = { startAt, endAt: "2026-11-23T03:30:00.000Z", treatmentEndAt: "2026-11-23T03:25:00.000Z", occupancyMinutes: 60, treatmentMinutes: 55 };
+  previewResponse = () => Response.json({ ...previewMove, version: 4, intent: { kind: "move", startAt }, after });
+  commitResponse = () => Response.json({ ok: false, reason: "preview_stale" }, { status: 409 });
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  pointer("pointerDown", booking, 250);
+  pointer("pointerMove", booking, 274);
+  pointer("pointerUp", booking, 274);
+  fireEvent.click(within(await screen.findByRole("alertdialog", { name: "予約の変更を確認" })).getByRole("button", { name: "変更を保存" }));
+  expect(await screen.findByText("保存の前に予約の条件が変わりました。新しい内容を確かめてから、もう一度保存してください。")).toBeTruthy();
+
+  // Left on today past JST midnight: the shown day changes with nothing pressed, and closes the drop's confirmation.
+  wake("2026-11-23T15:00:10.000Z");
+  const text = "保存の前に予約の条件が変わったため、この変更は保存されていません。";
+  expect(await screen.findByText(text)).toBeTruthy();
+  expect(announcedAlert()).toBe(text);
+  expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
 });
 

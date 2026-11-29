@@ -487,7 +487,11 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
       transition({ kind: "confirming", confirmation: confirmationOf(prepared, reservation, context) });
       confirming = true;
     } catch (error) {
-      if (current()) chooseAgain = handlePreviewFailure(error);
+      if (current()) {
+        chooseAgain = handlePreviewFailure(error);
+        // A re-check refused because changes went off saved nothing either (INT-09-11).
+        if (stale && stateRef.current === IDLE) endStale();
+      }
     } finally {
       // A form stays open behind its confirmation (the commit's result closes it), and to choose
       // again after a turn-down it can fix.
@@ -522,10 +526,14 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
       const current = stateRef.current;
       if (current.kind === "confirming") void startCommit(current.confirmation);
     },
-    cancel: () => {
+    // periodChanged: the shown period moved on its own (midnight, a narrower screen), not by the user's キャンセル.
+    cancel: ({ periodChanged = false }: { periodChanged?: boolean } = {}) => {
       const current = stateRef.current;
       // A drop's re-check follows a save turned down as stale: cut short, it still says nothing was saved (INT-09-11).
-      if (current.kind === "previewing" && current.direct && current.stale) endStale();
+      const staleDrop = current.kind === "previewing"
+        ? current.direct && current.stale
+        : current.kind === "confirming" && periodChanged && current.confirmation.fromGrid && current.confirmation.stale;
+      if (staleDrop) endStale();
       else if (current.kind === "confirming" || (current.kind === "previewing" && current.direct)) transition(IDLE);
     },
     // Drops an idle notice: what it reported has left the screen, or a new change starts.
