@@ -1798,6 +1798,8 @@ let glides: Glide[] = [];
 const flights = () => glides.filter((glide) => glide.options.fill === "forwards" && !glide.cancelled);
 const xOf = (keyframe: Keyframe | undefined) => Number(/translateX\((-?[\d.e-]+)px\)/.exec(String(keyframe?.transform))?.[1]);
 const paneTransforms = () => [...document.querySelectorAll<HTMLElement>("[data-swipe-pane]")].map((pane) => pane.style.transform);
+// jsdom 31 rounds CSS numbers when it serializes a style, so compare fractional offsets as numbers.
+const paneOffsets = () => paneTransforms().map((transform) => xOf({ transform }));
 const wide = () => Object.defineProperty(scroller(), "clientWidth", { configurable: true, get: () => 375 });
 /** One finger moved by dx over ms in two steps, then lifted where it stopped. */
 const flick = (dx: number, ms: number) => {
@@ -2058,7 +2060,7 @@ describe("ScheduleV2Page のすべるフリック（T006 の 3 つ目）", () =>
     const held = frameAt(glide.keyframes.map(xOf), FRAME_MS * 3) + 375;
     point("pointerDown", scroller(), 200, 400);
     expect(heading()).toBe("11月21日（土）");
-    expect(paneTransforms()).toEqual([`translateX(${held}px)`, `translateX(${held}px)`]);
+    expect(paneOffsets()).toEqual([expect.closeTo(held, 2), expect.closeTo(held, 2)]);
     point("pointerUp", scroller(), 200, 400);
     // Let go without moving: the strip goes back to the day now shown.
     expect(xOf(flights()[0].keyframes[0])).toBeLessThan(held);
@@ -2337,7 +2339,7 @@ describe("ScheduleV2Page のすべるフリック（T006 の 3 つ目）", () =>
     expect(held).toBeGreaterThan(0);
     point("pointerDown", scroller(), 300, 400);
     expect(heading()).toBe("11月21日（土）");
-    expect(paneTransforms()).toEqual([`translateX(${held}px)`, `translateX(${held}px)`]);
+    expect(paneOffsets()).toEqual([expect.closeTo(held, 2), expect.closeTo(held, 2)]);
   });
 
   it("スクロールした一覧で離したときに初めて横と決まり、戻るときも、隣の日は上から見せる", async () => {
