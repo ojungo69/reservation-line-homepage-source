@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ComponentProps, KeyboardEventHandler, ReactNode } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -19,6 +19,8 @@ type PendingConfirmDialogProps = {
   pendingLabel?: string;
   cancelLabel?: string;
   destructive?: boolean;
+  material?: ComponentProps<typeof AlertDialogContent>["material"];
+  onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
   onOpenChange: (open: boolean) => void;
   onConfirm: () => void;
 };
@@ -32,6 +34,8 @@ export function PendingConfirmDialog({
   pendingLabel = "処理中...",
   cancelLabel = "キャンセル",
   destructive = false,
+  material,
+  onKeyDown,
   onOpenChange,
   onConfirm,
 }: Readonly<PendingConfirmDialogProps>) {
@@ -43,7 +47,7 @@ export function PendingConfirmDialog({
         onOpenChange(nextOpen);
       }}
     >
-      <AlertDialogContent>
+      <AlertDialogContent material={material} onKeyDown={onKeyDown}>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>{description}</AlertDialogDescription>

@@ -3,6 +3,7 @@
 import { createHash, webcrypto } from "node:crypto";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { AuthProvider } from "@/providers/auth-provider";
@@ -56,7 +57,10 @@ const commitMove = {
     id: "res-1", version: 8, status: "confirmed", storeId: "s1", resourceId: "r1",
     startAt: MOVED_START, endAt: MOVED_END, occupancyMinutes: 60,
   },
-  effects: { notification: { kind: "none", reason: "no_line_identity" }, calendar: { jobId: "calendar-job" } },
+  effects: {
+    notification: { kind: "none", reason: "no_line_identity" },
+    calendar: { kind: "enqueue_upsert", jobId: "calendar-job", status: "queued" },
+  },
 };
 
 const settings = {
@@ -71,7 +75,9 @@ let reservation: ReservationDetail;
 let listVersion: number | undefined;
 let calendarV2: boolean;
 let adminEmail: string;
-let previewResponse: () => Response;
+let googleCalendarId: string | null;
+let detailResponse: () => Response | Promise<Response>;
+let previewResponse: () => Response | Promise<Response>;
 let commitResponse: (check: boolean, init?: RequestInit) => Response | Promise<Response>;
 const fetchMock = vi.fn(async (url: string, init?: RequestInit): Promise<Response> => {
   const path = new URL(url, "http://admin.test");
@@ -83,12 +89,12 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit): Promise<Respons
     case "/api/admin/reservations/pending":
       return Response.json({ ok: true, reservations: [] });
     case DETAIL:
-      return Response.json({ ok: true, reservation });
+      return detailResponse();
     case "/api/admin/settings":
-      return Response.json({ ok: true, settings });
+      return Response.json({ ok: true, settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) } });
     case "/api/admin/external-blocks":
       return Response.json({ ok: true, externalBlocks: [], truncated: false });
-    case "/api/admin/available-slots":
+    case "/api/admin/reservations/available-slots":
       return Response.json({ ok: true, slots: [] });
     case PREVIEW:
       return previewResponse();
@@ -122,9 +128,48 @@ function saveStartTime() {
   fireEvent.click(screen.getByRole("button", { name: "この開始時刻に変更" }));
 }
 
+async function confirmChange() {
+  const confirm = await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+  fireEvent.click(within(confirm).getByRole("button", { name: "変更を保存" }));
+}
+
 async function changeStartTime() {
   await openStartTimeForm();
   saveStartTime();
+  // The new calendar confirms the preview before it saves (INT-09-03); the current one saves at once.
+  if (calendarV2) await confirmChange();
+}
+
+const FORM_SUBMIT = { 開始時刻を変更: "この開始時刻に変更", 長さを変更: "この長さに変更" } as const;
+
+// A preview that answers the length form's change to 70 minutes.
+function previewResize() {
+  const after = { ...before, endAt: "2026-11-23T03:15:00.000Z", treatmentEndAt: "2026-11-23T03:10:00.000Z", occupancyMinutes: 75, treatmentMinutes: 70 };
+  previewResponse = () => Response.json({
+    ...previewMove, intent: { kind: "resize", treatmentMinutes: 70 }, after, notificationPlan: { kind: "none", reason: "start_unchanged" },
+  });
+}
+
+/** Opens a form of the detail with a changed value, and returns its submit. */
+async function openForm(name: keyof typeof FORM_SUBMIT) {
+  if (name === "開始時刻を変更") {
+    await openStartTimeForm();
+  } else {
+    fireEvent.click(await screen.findByRole("button", { name: "詳細" }));
+    fireEvent.click(await screen.findByRole("button", { name: "長さを変更" }));
+    fireEvent.change(screen.getByRole("spinbutton", { name: "新しい施術時間（分）" }), { target: { value: "70" } });
+  }
+  return within(screen.getByRole("dialog", { name })).getByRole("button", { name: FORM_SUBMIT[name] });
+}
+
+function detailReads() {
+  return fetchMock.mock.calls.filter(([url, init]) => new URL(url, "http://admin.test").pathname === DETAIL && init?.method !== "POST").length;
+}
+
+/** Why a change was turned down, as the page reads it out; the detail and the forms only show it. */
+function announcedAlert() {
+  const feedback = document.querySelector<HTMLElement>("[data-calendar-feedback]");
+  return feedback ? within(feedback).queryByRole("alert")?.textContent : undefined;
 }
 
 function posts() {
@@ -163,6 +208,8 @@ beforeEach(() => {
   listVersion = 4;
   calendarV2 = true;
   adminEmail = "owner@example.invalid";
+  googleCalendarId = null;
+  detailResponse = () => Response.json({ ok: true, reservation });
   previewResponse = () => Response.json(previewMove);
   commitResponse = () => {
     reservation = movedReservation;
@@ -205,7 +252,7 @@ it("長さを保ってマウスで30分下へ動かし、確認後に一度だ�
   expect(JSON.parse(String(posts()[0][1]?.body))).toEqual(request);
   fireEvent.click(within(confirm).getByRole("button", { name: "変更を保存" }));
 
-  expect(await screen.findByText("保存済みです")).toBeTruthy();
+  expect(await screen.findByText("予約を変更しました")).toBeTruthy();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
   expect(JSON.parse(String(posts()[1][1]?.body))).toEqual({
     ...request, previewFingerprint: FINGERPRINT,
@@ -231,10 +278,10 @@ it("マウスで下端を動かすと、開始を保ったまま施術時間を5
 
   const confirm = await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
   expect(within(confirm).getByText(/変更後 .*11:00から12:10.*枠の解放 12:15/)).toBeTruthy();
-  expect(within(confirm).getByText("お客様へのLINE通知はありません。")).toBeTruthy();
+  expect(within(confirm).getByText("開始日時は変わらないため、お客様へのLINE通知はありません。")).toBeTruthy();
   fireEvent.click(within(confirm).getByRole("button", { name: "変更を保存" }));
 
-  expect(await screen.findByText("保存済みです")).toBeTruthy();
+  expect(await screen.findByText("予約を変更しました")).toBeTruthy();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
   expect(JSON.parse(String(posts()[0][1]?.body))).toEqual({
     contractVersion: "calendar-interactions-v1", expectedVersion: 4, intent,
@@ -482,11 +529,18 @@ it("直接操作で保存の応答を失っても、送信済みのキーと本�
   pointer("pointerUp", booking, 274);
   fireEvent.click(await screen.findByRole("button", { name: "変更を保存" }));
 
-  expect(await screen.findByText("保存できたか確認できていません")).toBeTruthy();
+  // The result opens the booking's detail, which shows it (the page's live region reads it out).
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("保存できたか確認できていません")).toBeTruthy();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
-  fireEvent.click(screen.getByRole("button", { name: "確認する" }));
+  fireEvent.click(within(detail).getByRole("button", { name: "確認する" }));
 
+  // Settled, the result no longer holds the detail open: it is told over the grid.
   expect(await screen.findByText("保存済みです")).toBeTruthy();
+  expect(screen.queryByRole("dialog", { name: "予約詳細" })).toBeNull();
+  expect(screen.queryByText("予約を変更しました")).toBeNull();
+  // The replay's applied version is the booking's current one.
+  expect(screen.queryByText(/別の操作で変更されています/)).toBeNull();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, `${COMMIT}?mode=check`]);
   expect(posts()[2][1]?.body).toBe(posts()[1][1]?.body);
 });
@@ -545,7 +599,8 @@ it.each(["checked_in", "completed"])("%s の予約は詳細から閉じても掴
 
 it.each([
   { label: "過去への移動", from: 250, to: 154, resize: false, reason: "invalid_time", message: /日時が正しくありません/, intent: { kind: "move", startAt: "2026-11-23T00:00:00.000Z" } },
-  { label: "235分を超える長さ", from: 286, to: 434, resize: true, reason: "invalid_time", message: /日時が正しくありません/, intent: { kind: "resize", treatmentMinutes: 240 } },
+  // The server checks the length before the time (isValidRescheduleTreatmentMinutes).
+  { label: "235分を超える長さ", from: 286, to: 434, resize: true, reason: "invalid_request", message: /^入力内容に誤りがあります。施術時間を変えた場合は5〜235分の5分刻みで/, intent: { kind: "resize", treatmentMinutes: 240 } },
   { label: "営業時間外", from: 250, to: 682, resize: false, reason: "outside_business_hours", message: /営業時間外の時間帯です/, intent: { kind: "move", startAt: "2026-11-23T11:00:00.000Z" } },
 ])("$label はpreviewの検証結果を表示する", async ({ from, to, resize, reason, message, intent }) => {
   previewResponse = () => Response.json({ ok: false, reason }, { status: 400 });
@@ -601,7 +656,7 @@ it("commit の冪等キーに照合値の UTF-8 文字列の SHA-256 を使う",
   await changeStartTime();
 
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
-  expect(await within(detail).findByText("保存済みです")).toBeTruthy();
+  expect(await within(detail).findByText("予約を変更しました")).toBeTruthy();
   const [, commit] = posts();
   expect(commit[0]).toBe(COMMIT);
   expect(JSON.parse(String(commit[1]?.body))).toMatchObject({
@@ -639,6 +694,11 @@ it("新しい予定表では、占有5分の旧予約も開始を動かさず施
   fireEvent.click(await screen.findByRole("button", { name: "長さを変更" }));
   fireEvent.change(screen.getByRole("spinbutton", { name: "新しい施術時間（分）" }), { target: { value: "5" } });
   fireEvent.click(screen.getByRole("button", { name: "この長さに変更" }));
+  // The old booking holds only its cleaning: no treatment, and still the 5 minutes before its slot ends.
+  const confirm = await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+  expect(within(confirm).getByText("変更前 11月23日（月）、11:00から11:00（施術 0分・清掃 5分、枠の解放 11:05）")).toBeTruthy();
+  expect(within(confirm).getByText("変更後 11月23日（月）、11:00から11:05（施術 5分・清掃 5分、枠の解放 11:10）")).toBeTruthy();
+  await confirmChange();
 
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
   expect(await within(detail).findByText(/11:00–11:10/)).toBeTruthy();
@@ -665,14 +725,16 @@ it("commit の応答を失ったら手動照合を待ち、同じ本体で保存
   renderSchedule();
   await changeStartTime();
 
-  expect(await screen.findByText("保存できたか確認できていません")).toBeTruthy();
-  const detail = screen.getByRole("dialog", { name: "予約詳細" });
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("保存できたか確認できていません")).toBeTruthy();
   expect(within(detail).getByText(/11:00–12:00/)).toBeTruthy();
   expect(within(detail).getByRole<HTMLButtonElement>("button", { name: "長さを変更" }).disabled).toBe(true);
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
 
   fireEvent.click(within(detail).getByRole("button", { name: "確認する" }));
   expect(await within(detail).findByText("保存済みです")).toBeTruthy();
+  // The replay applied version 8 and the booking is at 9 now.
+  expect(within(detail).getByText("保存した後に、この予約は別の操作で変更されています。表示しているのは最新の予約です。")).toBeTruthy();
   expect(within(detail).getByText(/12:00–13:00/)).toBeTruthy();
   expect(within(detail).queryByText(/11:35–12:35/)).toBeNull();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, `${COMMIT}?mode=check`]);
@@ -689,8 +751,8 @@ it("照合で未適用が確定したら、未保存の案内を出して最新�
   await changeStartTime();
   fireEvent.click(await screen.findByRole("button", { name: "確認する" }));
 
-  expect(await screen.findByText("保存されていません。この変更はこの後も保存されません。")).toBeTruthy();
   const detail = screen.getByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("保存されていません。この変更はこの後も保存されません。")).toBeTruthy();
   expect(await within(detail).findByText(/11:00–12:15/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "確認する" })).toBeNull();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, `${COMMIT}?mode=check`]);
@@ -702,9 +764,11 @@ it("成功の形を満たさない応答では保存済みと表示しない", a
   renderSchedule();
   await changeStartTime();
 
-  expect(await screen.findByText("保存できたか確認できていません")).toBeTruthy();
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("保存できたか確認できていません")).toBeTruthy();
   expect(screen.getByRole("button", { name: "確認する" })).toBeTruthy();
   expect(screen.queryByText("保存済みです")).toBeNull();
+  expect(screen.queryByText("予約を変更しました")).toBeNull();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
 });
 
@@ -719,19 +783,21 @@ it("commit が時間切れになっても、自動で再送・照合をせず手
   });
   renderSchedule();
   await openStartTimeForm();
+  saveStartTime();
+  const confirm = await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
 
   const now = new Date();
   vi.useRealTimers();
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   vi.setSystemTime(now);
   await act(async () => {
-    saveStartTime();
+    fireEvent.click(within(confirm).getByRole("button", { name: "変更を保存" }));
     await vi.waitFor(() => expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]));
     await vi.advanceTimersByTimeAsync(60_000);
   });
 
   expect(timeoutReason).toMatchObject({ name: "TimeoutError" });
-  expect(screen.getByText("保存できたか確認できていません")).toBeTruthy();
+  expect(within(screen.getByRole("dialog", { name: "予約詳細" })).getByText("保存できたか確認できていません")).toBeTruthy();
   expect(screen.getByRole("button", { name: "確認する" })).toBeTruthy();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
 });
@@ -762,6 +828,7 @@ it("最初の commit 送信から24時間に達したら、照合を終えて最
   const detail = screen.getByRole("dialog", { name: "予約詳細" });
   expect(await within(detail).findByText(/11:35–12:35/)).toBeTruthy();
   expect(screen.queryByText("保存済みです")).toBeNull();
+  expect(screen.queryByText("予約を変更しました")).toBeNull();
   expect(posts()).toHaveLength(3);
 });
 
@@ -806,6 +873,7 @@ it("認証主体が変わると照合を破棄し、前の主体宛ての応答�
   await act(async () => { respondToCheck?.(Response.json({ ...commitMove, replayed: true })); });
   expect(within(detail).queryByRole("button", { name: "確認する" })).toBeNull();
   expect(within(detail).queryByText("保存済みです")).toBeNull();
+  expect(within(detail).queryByText("予約を変更しました")).toBeNull();
   expect(within(detail).getByText(/11:00–12:30/)).toBeTruthy();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, `${COMMIT}?mode=check`]);
 });
@@ -834,8 +902,9 @@ it("commit が version_conflict を返したら、競合を知らせて最新の
   renderSchedule();
   await changeStartTime();
 
-  expect(await screen.findByText(/他の操作で予約が更新されました/)).toBeTruthy();
-  const detail = screen.getByRole("dialog", { name: "予約詳細" });
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText(/他の操作で予約が更新されました/)).toBeTruthy();
+  expect(announcedAlert()).toMatch(/他の操作で予約が更新されました/);
   expect(await within(detail).findByText(/11:00–12:20/)).toBeTruthy();
   expect(within(detail).queryByRole("button", { name: "確認する" })).toBeNull();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
@@ -893,7 +962,9 @@ it("送信後に切り替えがオフになっても、同じ詳細と手動照�
 it("新しい preview の経路がない場合は、日時変更を止めて予約の閲覧を続ける", async () => {
   previewResponse = () => new Response("Not Found", { status: 404 });
   renderSchedule();
-  await changeStartTime();
+  // The preview fails, so there is no confirmation to answer.
+  await openStartTimeForm();
+  saveStartTime();
 
   expect(await screen.findByText("現在、予約の日時を変更できません。")).toBeTruthy();
   const detail = screen.getByRole("dialog", { name: "予約詳細" });
@@ -928,6 +999,7 @@ it("続けて別の変更を保存すると、取得した版と新しい冪等�
   fireEvent.click(lengthButton);
   fireEvent.change(screen.getByRole("spinbutton", { name: "新しい施術時間（分）" }), { target: { value: "65" } });
   fireEvent.click(screen.getByRole("button", { name: "この長さに変更" }));
+  await confirmChange();
 
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
   expect(await within(detail).findByText(/11:35–12:45/)).toBeTruthy();
@@ -939,4 +1011,684 @@ it("続けて別の変更を保存すると、取得した版と新しい冪等�
     previewFingerprint: nextFingerprint, idempotencyKey: expect.stringMatching(calendarKeyPattern(nextFingerprint)),
   });
   expect(second.idempotencyKey.split(":")[1]).not.toBe(first.idempotencyKey.split(":")[1]);
+});
+
+it("フォームの開始時刻変更は、preview の変更前後と通知予定を確認するまで保存しない", async () => {
+  previewResponse = () => Response.json({ ...previewMove, notificationPlan: { kind: "time_changed", reason: "start_changed" } });
+  let finishCommit: (() => void) | undefined;
+  commitResponse = () => new Promise<Response>((resolve) => {
+    finishCommit = () => {
+      reservation = movedReservation;
+      resolve(Response.json(commitMove));
+    };
+  });
+  renderSchedule();
+  await openStartTimeForm();
+  saveStartTime();
+
+  const confirm = await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+  // Opaque: the detail and the form under it already take the blur DESIGN.md §3 allows.
+  expect(confirm.classList.contains("surface")).toBe(true);
+  expect(confirm.classList.contains("glass-modal")).toBe(false);
+  expect(within(confirm).getByText("本店・席")).toBeTruthy();
+  // The form only knows the start; the treatment end, its minutes and the cleaning are the preview's.
+  expect(within(confirm).getByText("変更前 11月23日（月）、11:00から11:55（施術 55分・清掃 5分、枠の解放 12:00）")).toBeTruthy();
+  expect(within(confirm).getByText("変更後 11月23日（月）、11:35から12:30（施術 55分・清掃 5分、枠の解放 12:35）")).toBeTruthy();
+  expect(within(confirm).getByText("開始日時の変更をお客様へLINEでお知らせします。")).toBeTruthy();
+  expect(within(confirm).queryByText(/承認待ちのまま/)).toBeNull();
+  // The form waits behind it as entered, not pending while the change is only being confirmed.
+  const time = screen.getByLabelText<HTMLInputElement>("時間");
+  expect(time.value).toBe("11:35");
+  expect(time.disabled).toBe(false);
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW]);
+
+  fireEvent.click(within(confirm).getByRole("button", { name: "変更を保存" }));
+  await waitFor(() => expect(finishCommit).toBeTypeOf("function"));
+  expect(within(confirm).getByRole<HTMLButtonElement>("button", { name: "保存中…" }).disabled).toBe(true);
+  expect(time.disabled).toBe(true);
+  await act(async () => finishCommit?.());
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("予約を変更しました")).toBeTruthy();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "開始時刻を変更" })).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
+});
+
+it.each(["キャンセル", "Esc"])("確認を%sで閉じると、入力したままのフォームに戻り、何も保存しない", async (how) => {
+  const user = userEvent.setup();
+  renderSchedule();
+  await openStartTimeForm();
+  saveStartTime();
+  const confirm = await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+  const cancel = within(confirm).getByRole("button", { name: "キャンセル" });
+  await waitFor(() => expect(document.activeElement).toBe(cancel));
+  await (how === "Esc" ? user.keyboard("{Escape}") : user.click(cancel));
+
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  const form = screen.getByRole("dialog", { name: "開始時刻を変更" });
+  // The confirmation said this booking gets no LINE message, so the form does not promise one.
+  expect(within(form).getByText("施術時間はそのままに、開始時刻を移動します。お客様へのLINE通知の有無は、保存の前の確認でお知らせします。")).toBeTruthy();
+  expect(within(form).queryByText(/お客様に変更が通知されます/)).toBeNull();
+  expect(within(form).getByLabelText<HTMLInputElement>("日付").value).toBe("2026-11-23");
+  expect(within(form).getByLabelText<HTMLInputElement>("時間").value).toBe("11:35");
+  const submit = within(form).getByRole("button", { name: "この開始時刻に変更" });
+  expect(document.activeElement).toBe(submit);
+  // Only the top layer closed: the detail is still open, out of the accessibility tree under the form.
+  expect(screen.getByText("予約詳細", { selector: "h2" })).toBeTruthy();
+  expect(screen.queryByRole("dialog", { name: "予約詳細" })).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW]);
+
+  // Saving again checks the change again before anything is sent.
+  fireEvent.click(submit);
+  await confirmChange();
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("予約を変更しました")).toBeTruthy();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, PREVIEW, COMMIT]);
+});
+
+it("フォームから開いた確認は、開いた直後の Enter では保存しない", async () => {
+  const user = userEvent.setup();
+  renderSchedule();
+  await openStartTimeForm();
+  screen.getByRole("button", { name: "この開始時刻に変更" }).focus();
+  await user.keyboard("{Enter}");
+
+  const confirm = await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+  expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "キャンセル" }));
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(screen.getByRole("dialog", { name: "開始時刻を変更" })).toBeTruthy();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW]);
+});
+
+it.each(["キャンセル", "Esc"])("長さの確認を%sで閉じると、入力したままの長さのフォームの保存ボタンへ戻る", async (how) => {
+  previewResize();
+  const user = userEvent.setup();
+  renderSchedule();
+  const submit = await openForm("長さを変更");
+  fireEvent.click(submit);
+  const confirm = await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+  const cancel = within(confirm).getByRole("button", { name: "キャンセル" });
+  await waitFor(() => expect(document.activeElement).toBe(cancel));
+  await (how === "Esc" ? user.keyboard("{Escape}") : user.click(cancel));
+
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  const form = screen.getByRole("dialog", { name: "長さを変更" });
+  expect(within(form).getByRole<HTMLInputElement>("spinbutton", { name: "新しい施術時間（分）" }).value).toBe("70");
+  expect(document.activeElement).toBe(submit);
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW]);
+});
+
+it.each([
+  { name: "開始時刻を変更", held: "保存ボタン" },
+  { name: "開始時刻を変更", held: "キャンセル" },
+  { name: "長さを変更", held: "保存ボタン" },
+  { name: "長さを変更", held: "キャンセル" },
+] as const)("$name の確認の「$held」で Enter を押し続けても、開いた確認を閉じず、閉じた確認を開き直さない", async ({ name, held }) => {
+  if (name === "長さを変更") previewResize();
+  const user = userEvent.setup();
+  renderSchedule();
+  const submit = await openForm(name);
+  if (held === "キャンセル") {
+    fireEvent.click(submit);
+    const confirm = await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+    await waitFor(() => expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "キャンセル" })));
+  } else {
+    submit.focus();
+  }
+  await user.keyboard("{Enter>12/}");
+
+  await waitFor(() => expect(screen.queryByText("変更中...")).toBeNull());
+  if (held === "キャンセル") {
+    // That press cancelled and gave focus back to the submit, where its repeats do nothing.
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(document.activeElement).toBe(submit);
+  } else {
+    // That press opened the confirmation; its repeats then land on its キャンセル, which stays as it is.
+    const confirm = await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+    expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "キャンセル" }));
+  }
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW]);
+});
+
+it.each(["開始時刻を変更", "長さを変更"] as const)("%s のフォームのキャンセルで Enter を押し続けても、閉じたフォームを開き直さない", async (name) => {
+  const user = userEvent.setup();
+  renderSchedule();
+  await openForm(name);
+  within(screen.getByRole("dialog", { name })).getByRole("button", { name: "キャンセル" }).focus();
+  // The closed form gives focus back to the detail's button that opened it, where the key repeats.
+  await user.keyboard("{Enter>8/}");
+
+  await waitFor(() => expect(screen.queryByRole("dialog", { name })).toBeNull());
+  const detail = screen.getByRole("dialog", { name: "予約詳細" });
+  expect(document.activeElement).toBe(within(detail).getByRole("button", { name }));
+  expect(posts()).toHaveLength(0);
+});
+
+it.each([
+  { path: "drag", status: "pending_approval", plan: { kind: "none", reason: "pending_approval" }, line: "承認待ちの予約のため、お客様へのLINE通知はありません。" },
+  { path: "drag", status: "confirmed", plan: { kind: "none", reason: "no_line_identity" }, line: "この予約はLINEと紐付いていないため、お客様へのLINE通知はありません。必要に応じて、変更をお客様へお伝えください。" },
+  { path: "form", status: "pending_approval", plan: { kind: "none", reason: "pending_approval" }, line: "承認待ちの予約のため、お客様へのLINE通知はありません。" },
+  { path: "form", status: "confirmed", plan: { kind: "none", reason: "no_line_identity" }, line: "この予約はLINEと紐付いていないため、お客様へのLINE通知はありません。必要に応じて、変更をお客様へお伝えください。" },
+])("$path の確認は、preview の通知予定の理由 $plan.reason を示す", async ({ path, status, plan, line }) => {
+  reservation = { ...initialReservation, status };
+  const drag = path === "drag";
+  const startAt = drag ? "2026-11-23T02:30:00.000Z" : MOVED_START;
+  previewResponse = () => Response.json({
+    ...previewMove, version: drag ? 4 : 7, intent: { kind: "move", startAt }, status, notificationPlan: plan,
+  });
+  renderSchedule();
+  if (drag) {
+    const { booking } = await openTimeGrid();
+    pointer("pointerDown", booking, 250);
+    pointer("pointerMove", booking, 274);
+    pointer("pointerUp", booking, 274);
+  } else {
+    await openStartTimeForm();
+    saveStartTime();
+  }
+
+  const confirm = await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+  expect(within(confirm).getByText(line)).toBeTruthy();
+  const staysPending = within(confirm).queryByText("この変更では承認されず、承認待ちのままです。");
+  expect(staysPending !== null).toBe(status === "pending_approval");
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW]);
+});
+
+it.each([
+  { label: "通知予定の理由が文字列でない", extra: { notificationPlan: { kind: "none", reason: 5 } } },
+  { label: "承認状態がない", extra: { status: undefined } },
+])("preview の$labelときは確認を開かず、保存もしない", async ({ extra }) => {
+  previewResponse = () => Response.json({ ...previewMove, ...extra });
+  renderSchedule();
+  await openStartTimeForm();
+  saveStartTime();
+
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("日時を変更できませんでした。時間をおいて再度お試しください。")).toBeTruthy();
+  expect(announcedAlert()).toBe("日時を変更できませんでした。時間をおいて再度お試しください。");
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW]);
+});
+
+it("フォームを閉じると、そのフォームを開いた詳細のボタンへフォーカスを戻す", async () => {
+  renderSchedule();
+  await changeStartTime();
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("予約を変更しました")).toBeTruthy();
+  // The saved detail is refetched first, which disables the button until it is done.
+  await waitFor(() => expect(document.activeElement).toBe(within(detail).getByRole("button", { name: "開始時刻を変更" })));
+
+  const lengthButton = within(detail).getByRole("button", { name: "長さを変更" });
+  fireEvent.click(lengthButton);
+  fireEvent.click(within(screen.getByRole("dialog", { name: "長さを変更" })).getByRole("button", { name: "キャンセル" }));
+  await waitFor(() => expect(document.activeElement).toBe(lengthButton));
+});
+
+it("保存後の取り直しの間に詳細の別の場所へ移ったら、フォームを開いたボタンへフォーカスを奪わない", async () => {
+  let releaseDetail: (() => void) | undefined;
+  renderSchedule();
+  await openStartTimeForm();
+  saveStartTime();
+  const confirm = await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+  // Hold the one refetch of the detail that follows the save.
+  detailResponse = () => {
+    detailResponse = () => Response.json({ ok: true, reservation });
+    return new Promise<Response>((resolve) => {
+      releaseDetail = () => resolve(Response.json({ ok: true, reservation }));
+    });
+  };
+  fireEvent.click(within(confirm).getByRole("button", { name: "変更を保存" }));
+
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("予約を変更しました")).toBeTruthy();
+  await waitFor(() => expect(releaseDetail).toBeTypeOf("function"));
+  const chart = within(detail).getByRole("button", { name: "カルテを開く" });
+  chart.focus();
+  await act(async () => releaseDetail?.());
+
+  const opener = within(detail).getByRole<HTMLButtonElement>("button", { name: "開始時刻を変更" });
+  await waitFor(() => expect(opener.disabled).toBe(false));
+  expect(document.activeElement).toBe(chart);
+});
+
+it("確認中に切り替えがオフになったら、確認とフォームを閉じて保存しない", async () => {
+  const afterResize = { ...afterMove, endAt: "2026-11-23T03:45:00.000Z", treatmentEndAt: "2026-11-23T03:40:00.000Z", occupancyMinutes: 70, treatmentMinutes: 65 };
+  previewResponse = () => Response.json(reservation.version === 7 ? previewMove : {
+    ...previewMove, version: 8, intent: { kind: "resize", treatmentMinutes: 65 }, before: afterMove, after: afterResize,
+    notificationPlan: { kind: "none", reason: "start_unchanged" },
+  });
+  const { client } = renderSchedule();
+  // A form's saved change keeps the new calendar until its detail closes, so the switch reaches it.
+  await changeStartTime();
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("予約を変更しました")).toBeTruthy();
+  const lengthButton = within(detail).getByRole<HTMLButtonElement>("button", { name: "長さを変更" });
+  await waitFor(() => expect(lengthButton.disabled).toBe(false));
+  fireEvent.click(lengthButton);
+  fireEvent.change(screen.getByRole("spinbutton", { name: "新しい施術時間（分）" }), { target: { value: "65" } });
+  fireEvent.click(screen.getByRole("button", { name: "この長さに変更" }));
+  expect(await screen.findByRole("alertdialog", { name: "予約の変更を確認" })).toBeTruthy();
+
+  calendarV2 = false;
+  await act(async () => { await client.invalidateQueries({ queryKey: ["auth", "me"] }); });
+
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(screen.queryByRole("dialog", { name: "長さを変更" })).toBeNull();
+  const current = screen.getByRole("dialog", { name: "予約詳細" });
+  expect(within(current).getByText("現在、予約の日時を変更できません。")).toBeTruthy();
+  expect(within(current).getByRole<HTMLButtonElement>("button", { name: "長さを変更" }).disabled).toBe(true);
+  // Its opener is disabled now, so focus stays in the detail.
+  await waitFor(() => expect(document.activeElement).toBe(current));
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
+});
+
+it("フォームから保存すると、詳細に「予約を変更しました」と LINE・Google の状況を分けて示し、ページの通知欄で読み上げる", async () => {
+  googleCalendarId = "store-calendar@example.invalid";
+  previewResponse = () => Response.json({ ...previewMove, notificationPlan: { kind: "time_changed", reason: "start_changed" } });
+  commitResponse = () => {
+    reservation = movedReservation;
+    return Response.json({
+      ...commitMove,
+      effects: {
+        notification: { kind: "time_changed", reason: "start_changed", jobId: "notice-job", status: "queued" },
+        calendar: { kind: "enqueue_upsert", jobId: "calendar-job", status: "queued" },
+      },
+    });
+  };
+  const lines = ["予約を変更しました", "お客様へのLINE通知は送信待ちです。", "Googleカレンダーへの反映待ちです。"];
+  renderSchedule();
+  const opensDetail = await screen.findByRole("button", { name: "詳細" });
+  // INT-12-05: the page's region is there before the detail, its form and the confirmation open over it.
+  const region = document.querySelector<HTMLElement>('[data-calendar-feedback] [aria-live="polite"]');
+  expect(region?.getAttribute("role")).toBe("status");
+  expect(region?.textContent).toBe("");
+  fireEvent.click(opensDetail);
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  // The page's region is the only one: one in the detail would keep it exposed under the layers.
+  expect(detail.querySelector("[aria-live]")).toBeNull();
+  fireEvent.click(await within(detail).findByRole("button", { name: "開始時刻を変更" }));
+  expect(screen.queryByRole("dialog", { name: "予約詳細" })).toBeNull();
+  fireEvent.change(screen.getByLabelText("時間"), { target: { value: "11:35" } });
+  saveStartTime();
+  const confirm = await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+  // The layers hide the whole detail but leave the page's region exposed.
+  expect(detail.closest('[aria-hidden="true"]')).toBeTruthy();
+  expect(region?.closest('[aria-hidden="true"]')).toBeNull();
+  fireEvent.click(within(confirm).getByRole("button", { name: "変更を保存" }));
+
+  await waitFor(() => expect(Array.from(region?.children ?? [], (line) => line.textContent)).toEqual(lines));
+  expect(document.querySelector('[data-calendar-feedback] [aria-live="polite"]')).toBe(region);
+  for (const line of lines) expect(within(detail).getByText(line)).toBeTruthy();
+  // A notice or sync still to run is not a failed change (contract §7).
+  expect(screen.queryByRole("alert", { hidden: true })).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
+});
+
+it("ドラッグの保存は予定表の上の通知欄で伝え、LINE 通知がない理由を示し、Google 連携のない店舗では Google に触れない", async () => {
+  const startAt = "2026-11-23T02:30:00.000Z";
+  const endAt = "2026-11-23T03:30:00.000Z";
+  const after = { startAt, endAt, treatmentEndAt: "2026-11-23T03:25:00.000Z", occupancyMinutes: 60, treatmentMinutes: 55 };
+  previewResponse = () => Response.json({ ...previewMove, version: 4, intent: { kind: "move", startAt }, after });
+  commitResponse = () => Response.json({
+    ...commitMove, change: { beforeVersion: 4, appliedVersion: 5, before, after },
+    reservation: { ...commitMove.reservation, version: 5, startAt, endAt },
+  });
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  const region = document.querySelector<HTMLElement>('[data-calendar-feedback] [aria-live="polite"]');
+  expect(region?.textContent).toBe("");
+  pointer("pointerDown", booking, 250);
+  pointer("pointerMove", booking, 274);
+  pointer("pointerUp", booking, 274);
+  const confirm = await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+  expect(screen.queryByRole("button", { name: new RegExp(`^${CUSTOMER}、`) })).toBeNull();
+  expect(region?.closest('[aria-hidden="true"]')).toBeNull();
+  fireEvent.click(within(confirm).getByRole("button", { name: "変更を保存" }));
+
+  await waitFor(() => expect(Array.from(region?.children ?? [], (line) => line.textContent)).toEqual([
+    "予約を変更しました", "この予約はLINEと紐付いていないため、お客様へのLINE通知はありません。必要に応じて、変更をお客様へお伝えください。",
+  ]));
+  expect(document.querySelector('[data-calendar-feedback] [aria-live="polite"]')).toBe(region);
+  // The store has no Google calendar: its sync job is never picked up, so it is not called pending.
+  expect(screen.queryByText(/^Googleカレンダー/)).toBeNull();
+
+  // The result was the shown day's: another day takes it off the grid.
+  const feedback = region?.closest<HTMLElement>("[data-calendar-feedback]");
+  expect(feedback?.classList.contains("sr-only")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "次の日" }));
+  await waitFor(() => expect(region?.textContent).toBe(""));
+  expect(feedback?.classList.contains("sr-only")).toBe(true);
+});
+
+it("確認するで保存を確かめたときは「保存済みです」とし、送れなかった通知と反映できなかった同期を示す", async () => {
+  googleCalendarId = "store-calendar@example.invalid";
+  previewResponse = () => Response.json({ ...previewMove, notificationPlan: { kind: "time_changed", reason: "start_changed" } });
+  commitResponse = (check) => {
+    if (!check) throw new TypeError("connection lost");
+    reservation = movedReservation;
+    return Response.json({
+      ...commitMove, replayed: true,
+      effects: {
+        notification: { kind: "time_changed", reason: "start_changed", jobId: "notice-job", status: "dead" },
+        calendar: { kind: "enqueue_upsert", jobId: "calendar-job", status: "failed" },
+      },
+    });
+  };
+  renderSchedule();
+  await changeStartTime();
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  fireEvent.click(await within(detail).findByRole("button", { name: "確認する" }));
+
+  expect(await within(detail).findByText("保存済みです")).toBeTruthy();
+  expect(within(detail).getByText("お客様へのLINE通知を送れませんでした。変更をお客様へお伝えください。")).toBeTruthy();
+  expect(within(detail).getByText("Googleカレンダーへ反映できませんでした。")).toBeTruthy();
+  expect(within(detail).queryByText("予約を変更しました")).toBeNull();
+  // The booking is saved; the notice and the sync failed on their own (contract §7).
+  expect(screen.queryByRole("alert", { hidden: true })).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, `${COMMIT}?mode=check`]);
+});
+
+it.each([
+  { label: "効果がない", effects: undefined },
+  { label: "効果が文字列", effects: "queued" },
+  { label: "通知と同期の種類が違う", effects: { notification: { kind: "sent", status: "queued" }, calendar: { kind: "upsert", status: "queued" } } },
+  { label: "ジョブの状態が読めない", effects: { notification: { kind: "time_changed", status: 1 }, calendar: { kind: "enqueue_upsert", status: "lost" } } },
+])("$label成功も保存の成功として示し、通知と同期の行だけを省く", async ({ effects }) => {
+  googleCalendarId = "store-calendar@example.invalid";
+  commitResponse = () => {
+    reservation = movedReservation;
+    return Response.json({ ...commitMove, effects });
+  };
+  renderSchedule();
+  await changeStartTime();
+
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("予約を変更しました")).toBeTruthy();
+  expect(within(detail).queryByText(/^お客様へのLINE通知/)).toBeNull();
+  expect(within(detail).queryByText(/^Googleカレンダー/)).toBeNull();
+  expect(within(detail).queryByRole("button", { name: "確認する" })).toBeNull();
+  expect(screen.queryByRole("alert", { hidden: true })).toBeNull();
+  expect(await within(detail).findByText(/11:35–12:35/)).toBeTruthy();
+});
+
+it.each([
+  { reason: "slot_unavailable", status: 409, text: "選択した時間帯は既に埋まっています。別の時間を選んでください。" },
+  { reason: "customer_time_conflict", status: 409, text: "同じ時間帯に既に予約があります。このお客様の別の予約と重ならない時間を選んでください。" },
+  { reason: "outside_business_hours", status: 400, text: "営業時間外の時間帯です。清掃を含めて営業時間内に収まる時間を選んでください。" },
+  { reason: "store_closed", status: 400, text: "休業日のため処理できません。営業している日時を選んでください。" },
+  { reason: "invalid_time", status: 400, text: "日時が正しくありません。これから先の時刻を5分単位で選んでください。" },
+  { reason: "invalid_request", status: 400, text: "入力内容に誤りがあります。施術時間を変えた場合は5〜235分の5分刻みで選び、もう一度操作してください。" },
+])("commit が $reason で拒否したら、理由と次の操作を入力したままのフォームに示し、照合へ進まない", async ({ reason, status, text }) => {
+  commitResponse = () => Response.json({ ok: false, reason }, { status });
+  renderSchedule();
+  await changeStartTime();
+
+  // Contract §5: back where another time can be chosen, with what was entered.
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  const form = screen.getByRole("dialog", { name: "開始時刻を変更" });
+  expect(await within(form).findByText(text)).toBeTruthy();
+  expect(announcedAlert()).toBe(text);
+  expect(within(form).getByLabelText<HTMLInputElement>("時間").value).toBe("11:35");
+  const submit = within(form).getByRole("button", { name: "この開始時刻に変更" });
+  await waitFor(() => expect(document.activeElement).toBe(submit));
+  expect(screen.queryByRole("button", { name: "確認する", hidden: true })).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
+
+  // Saving again checks the choice again before anything is sent.
+  fireEvent.click(submit);
+  expect(await screen.findByRole("alertdialog", { name: "予約の変更を確認" })).toBeTruthy();
+  expect(screen.queryByText(text)).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
+});
+
+it.each([
+  { reason: "invalid_transition", status: 409, text: "この操作は現在の状態では実行できません。予約の状態が変わった可能性があります。最新の予約をご確認ください。" },
+  { reason: "forbidden", status: 403, text: "権限がありません。この予約の変更が必要な場合は、管理者にご相談ください。" },
+  { reason: "not_found", status: 404, text: "対象が見つかりません。予約が削除された可能性があります。最新の予約をご確認ください。" },
+])("commit が $reason で拒否したら、理由と次の操作を詳細に示し、フォームを閉じて照合へ進まない", async ({ reason, status, text }) => {
+  commitResponse = () => Response.json({ ok: false, reason }, { status });
+  renderSchedule();
+  await changeStartTime();
+
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText(text)).toBeTruthy();
+  expect(announcedAlert()).toBe(text);
+  expect(within(detail).queryByRole("button", { name: "確認する" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "開始時刻を変更" })).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
+});
+
+it.each([
+  { name: "開始時刻を変更", reason: "slot_unavailable", status: 409, text: "選択した時間帯は既に埋まっています。別の時間を選んでください。" },
+  { name: "長さを変更", reason: "invalid_request", status: 400, text: "入力内容に誤りがあります。施術時間を変えた場合は5〜235分の5分刻みで選び、もう一度操作してください。" },
+] as const)("$name の preview が $reason で拒否したら、フォームを開いたまま理由を示し、次に開くフォームには持ち越さない", async ({ name, reason, status, text }) => {
+  let reply: (() => void) | undefined;
+  previewResponse = () => new Promise<Response>((resolve) => { reply = () => resolve(Response.json({ ok: false, reason }, { status })); });
+  const user = userEvent.setup();
+  renderSchedule();
+  const submit = await openForm(name);
+  const form = screen.getByRole("dialog", { name });
+  await user.click(submit);
+  await waitFor(() => expect(reply).toBeTypeOf("function"));
+  // A browser takes focus off the submit that the check disables; jsdom keeps it there, so it
+  // is moved to the form here.
+  form.focus();
+  await act(async () => reply?.());
+
+  expect(await within(form).findByText(text)).toBeTruthy();
+  expect(announcedAlert()).toBe(text);
+  await waitFor(() => expect(document.activeElement).toBe(submit));
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW]);
+
+  // The other form, and this one opened again, start without it.
+  await user.click(within(form).getByRole("button", { name: "キャンセル" }));
+  for (const next of [name === "開始時刻を変更" ? "長さを変更" : "開始時刻を変更", name]) {
+    const opener = within(await screen.findByRole("dialog", { name: "予約詳細" })).getByRole<HTMLButtonElement>("button", { name: next });
+    await waitFor(() => expect(opener.disabled).toBe(false));
+    fireEvent.click(opener);
+    const opened = screen.getByRole("dialog", { name: next });
+    expect(within(opened).queryByText(text)).toBeNull();
+    expect(announcedAlert()).toBeUndefined();
+    fireEvent.click(within(opened).getByRole("button", { name: "キャンセル" }));
+  }
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW]);
+});
+
+it("最初の commit が preview_stale なら、同じ変更を同じ版で preview し直し、新しい確認で押すまで保存しない", async () => {
+  const freshFingerprint = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+  let previews = 0;
+  previewResponse = () => Response.json(++previews === 1 ? previewMove : {
+    ...previewMove, notificationPlan: { kind: "time_changed", reason: "start_changed" }, previewFingerprint: freshFingerprint,
+  });
+  let commits = 0;
+  commitResponse = () => {
+    if (++commits === 1) return Response.json({ ok: false, reason: "preview_stale" }, { status: 409 });
+    reservation = movedReservation;
+    return Response.json(commitMove);
+  };
+  renderSchedule();
+  await openStartTimeForm();
+  saveStartTime();
+  await confirmChange();
+
+  expect(await screen.findByText("保存の前に予約の条件が変わりました。新しい内容を確かめてから、もう一度保存してください。")).toBeTruthy();
+  const confirm = screen.getByRole("alertdialog", { name: "予約の変更を確認" });
+  expect(within(confirm).getByText("開始日時の変更をお客様へLINEでお知らせします。")).toBeTruthy();
+  // A new confirmation: it opens on キャンセル, and only a new press saves (INT-09-10).
+  await waitFor(() => expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "キャンセル" })));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
+  expect(JSON.parse(String(posts()[2][1]?.body))).toEqual({
+    contractVersion: "calendar-interactions-v1", expectedVersion: 7, intent: { kind: "move", startAt: MOVED_START },
+  });
+  // The form waits behind it as entered.
+  expect(screen.getByLabelText<HTMLInputElement>("時間").value).toBe("11:35");
+
+  fireEvent.click(within(confirm).getByRole("button", { name: "変更を保存" }));
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("予約を変更しました")).toBeTruthy();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW, COMMIT]);
+  const first = JSON.parse(String(posts()[1][1]?.body));
+  const second = JSON.parse(String(posts()[3][1]?.body));
+  expect(second).toEqual({
+    contractVersion: "calendar-interactions-v1", expectedVersion: 7, intent: { kind: "move", startAt: MOVED_START },
+    previewFingerprint: freshFingerprint, idempotencyKey: expect.stringMatching(calendarKeyPattern(freshFingerprint)),
+  });
+  expect(second.idempotencyKey.split(":")[1]).not.toBe(first.idempotencyKey.split(":")[1]);
+});
+
+it("ドラッグの最初の commit が preview_stale なら、同じ変更を同じ版で preview し直し、新しい確認で新しいキーを使う", async () => {
+  const startAt = "2026-11-23T02:30:00.000Z";
+  const endAt = "2026-11-23T03:30:00.000Z";
+  const after = { startAt, endAt, treatmentEndAt: "2026-11-23T03:25:00.000Z", occupancyMinutes: 60, treatmentMinutes: 55 };
+  const freshFingerprint = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+  let previews = 0;
+  previewResponse = () => Response.json({
+    ...previewMove, version: 4, intent: { kind: "move", startAt }, after,
+    previewFingerprint: ++previews === 1 ? FINGERPRINT : freshFingerprint,
+  });
+  let commits = 0;
+  commitResponse = () => {
+    if (++commits === 1) return Response.json({ ok: false, reason: "preview_stale" }, { status: 409 });
+    return Response.json({
+      ...commitMove, change: { beforeVersion: 4, appliedVersion: 5, before, after },
+      reservation: { ...commitMove.reservation, version: 5, startAt, endAt },
+    });
+  };
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  pointer("pointerDown", booking, 250);
+  pointer("pointerMove", booking, 274);
+  pointer("pointerUp", booking, 274);
+  fireEvent.click(within(await screen.findByRole("alertdialog", { name: "予約の変更を確認" })).getByRole("button", { name: "変更を保存" }));
+
+  expect(await screen.findByText("保存の前に予約の条件が変わりました。新しい内容を確かめてから、もう一度保存してください。")).toBeTruthy();
+  const confirm = screen.getByRole("alertdialog", { name: "予約の変更を確認" });
+  // A new confirmation: it opens on キャンセル, and only a new press saves (INT-09-10).
+  await waitFor(() => expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "キャンセル" })));
+  const request = { contractVersion: "calendar-interactions-v1", expectedVersion: 4, intent: { kind: "move", startAt } };
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
+  expect(JSON.parse(String(posts()[2][1]?.body))).toEqual(request);
+
+  fireEvent.click(within(confirm).getByRole("button", { name: "変更を保存" }));
+  expect(await screen.findByText("予約を変更しました")).toBeTruthy();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW, COMMIT]);
+  const first = JSON.parse(String(posts()[1][1]?.body));
+  const second = JSON.parse(String(posts()[3][1]?.body));
+  expect(second).toEqual({
+    ...request, previewFingerprint: freshFingerprint, idempotencyKey: expect.stringMatching(calendarKeyPattern(freshFingerprint)),
+  });
+  expect(second.idempotencyKey.split(":")[1]).not.toBe(first.idempotencyKey.split(":")[1]);
+});
+
+it("最初の commit が preview_stale で、preview し直すと version_conflict なら、競合を知らせてフォームを閉じる", async () => {
+  let previews = 0;
+  previewResponse = () => (++previews === 1
+    ? Response.json(previewMove)
+    : Response.json({ ok: false, reason: "version_conflict", version: 8, status: "confirmed" }, { status: 409 }));
+  commitResponse = () => Response.json({ ok: false, reason: "preview_stale" }, { status: 409 });
+  renderSchedule();
+  await changeStartTime();
+
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("他の操作で予約が更新されました。最新の予約をご確認ください。")).toBeTruthy();
+  expect(announcedAlert()).toBe("他の操作で予約が更新されました。最新の予約をご確認ください。");
+  expect(screen.queryByRole("dialog", { name: "開始時刻を変更" })).toBeNull();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
+});
+
+it.each([
+  { when: "最初の commit の応答を待つ間", heldPost: 2, posted: [PREVIEW, COMMIT] },
+  { when: "preview_stale の後に preview し直す間", heldPost: 3, posted: [PREVIEW, COMMIT, PREVIEW] },
+])("$when に切り替えがオフになり、preview_stale の変更を確かめ直せないときは、保存されていないと示す", async ({ heldPost, posted }) => {
+  let release: (() => void) | undefined;
+  const held = (response: Response) => (posts().length === heldPost
+    ? new Promise<Response>((resolve) => { release = () => resolve(response); })
+    : response);
+  previewResponse = () => held(Response.json(previewMove));
+  commitResponse = () => held(Response.json({ ok: false, reason: "preview_stale" }, { status: 409 }));
+  const { client } = renderSchedule();
+  await changeStartTime();
+  await waitFor(() => expect(release).toBeTypeOf("function"));
+  // The form's commit keeps the new calendar until its detail closes, so the switch reaches it.
+  calendarV2 = false;
+  await act(async () => { await client.invalidateQueries({ queryKey: ["auth", "me"] }); });
+  expect(await screen.findByText("現在、予約の日時を変更できません。")).toBeTruthy();
+  const reads = detailReads();
+  await act(async () => release?.());
+
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("保存の前に予約の条件が変わったため、この変更は保存されていません。")).toBeTruthy();
+  expect(announcedAlert()).toBe("保存の前に予約の条件が変わったため、この変更は保存されていません。");
+  expect(within(detail).getByText("現在、予約の日時を変更できません。")).toBeTruthy();
+  expect(screen.queryByRole("dialog", { name: "開始時刻を変更" })).toBeNull();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  // The booking changed before the save: the detail is read again.
+  await waitFor(() => expect(detailReads()).toBeGreaterThan(reads));
+  expect(posts().map(([url]) => url)).toEqual(posted);
+});
+
+it("ドラッグの保存の結果が分からないときも、前からあるページの通知欄で読み上げ、確認するは詳細の1つだけにする", async () => {
+  const startAt = "2026-11-23T02:30:00.000Z";
+  const after = { startAt, endAt: "2026-11-23T03:30:00.000Z", treatmentEndAt: "2026-11-23T03:25:00.000Z", occupancyMinutes: 60, treatmentMinutes: 55 };
+  previewResponse = () => Response.json({ ...previewMove, version: 4, intent: { kind: "move", startAt }, after });
+  commitResponse = () => { throw new TypeError("connection lost"); };
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  const region = document.querySelector<HTMLElement>('[data-calendar-feedback] [aria-live="polite"]');
+  expect(region?.textContent).toBe("");
+  pointer("pointerDown", booking, 250);
+  pointer("pointerMove", booking, 274);
+  pointer("pointerUp", booking, 274);
+  fireEvent.click(within(await screen.findByRole("alertdialog", { name: "予約の変更を確認" })).getByRole("button", { name: "変更を保存" }));
+
+  // INT-12-05: the result changes a region that was there before, not one that arrives with it.
+  await waitFor(() => expect(region?.textContent).toBe("保存できたか確認できていません"));
+  expect(document.querySelector('[data-calendar-feedback] [aria-live="polite"]')).toBe(region);
+  // The detail that the result opens shows it and holds the only 確認する.
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(region?.closest('[aria-hidden="true"]')).toBeNull();
+  expect(detail.querySelector("[aria-live]")).toBeNull();
+  expect(within(detail).getByText("保存できたか確認できていません")).toBeTruthy();
+  const checks = screen.getAllByRole("button", { name: "確認する", hidden: true });
+  expect(checks).toHaveLength(1);
+  expect(detail.contains(checks[0])).toBe(true);
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
+});
+
+it.each([
+  { reason: "version_conflict", status: 409, text: "他の操作で予約が更新されました。最新の予約をご確認ください。" },
+  { reason: "slot_unavailable", status: 409, text: "選択した時間帯は既に埋まっています。別の時間を選んでください。" },
+])("フォームの保存が $reason で拒否されたら、閉じていく確認の下ではなく、ページの通知欄から理由を読み上げる", async ({ reason, status, text }) => {
+  commitResponse = () => Response.json(
+    { ok: false, reason, ...(reason === "version_conflict" ? { version: 8, status: "confirmed" } : {}) }, { status },
+  );
+  renderSchedule();
+  await openStartTimeForm();
+  saveStartTime();
+  const confirm = await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+  // An alert is read out as it arrives, so record where each copy of the reason arrives.
+  const arrivals: Array<{ alert: boolean; page: boolean; hidden: boolean }> = [];
+  const observer = new MutationObserver((records) => {
+    for (const node of records.flatMap((record) => Array.from(record.addedNodes))) {
+      if (!(node instanceof HTMLElement) || node.textContent !== text) continue;
+      arrivals.push({
+        alert: node.getAttribute("role") === "alert",
+        page: node.closest("[data-calendar-feedback]") !== null,
+        hidden: node.closest('[aria-hidden="true"]') !== null,
+      });
+    }
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  fireEvent.click(within(confirm).getByRole("button", { name: "変更を保存" }));
+  await waitFor(() => expect(announcedAlert()).toBe(text));
+  observer.disconnect();
+
+  // The one alert is the page's, added where the closing confirmation hides nothing. The detail
+  // and the form show the reason only: a modal hides them until its closing animation ends.
+  expect(arrivals.filter((arrival) => arrival.alert)).toEqual([{ alert: true, page: true, hidden: false }]);
+  expect(arrivals.some((arrival) => !arrival.page)).toBe(true);
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
 });

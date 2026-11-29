@@ -1,5 +1,6 @@
 import { ChartConflictNotice } from "@/components/customers/chart-conflict-notice";
-import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
+import { effectLines } from "@/components/calendar-v2/change-summary";
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { Popover, PopoverAnchor, PopoverClose, PopoverContent } from "@/components/ui/popover";
@@ -22,16 +23,17 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useReservationDetail, useReservationAction, useUpdateTreatmentNotes, useReservationCancellationFee } from "@/hooks/use-reservations";
 import { canChangeReservationTime, type CalendarReschedule } from "@/hooks/use-calendar-reschedule";
-import { ReservationRescheduleDialog, type RescheduleTarget } from "./reservation-reschedule-dialog";
-import { ReservationDurationDialog, type DurationTarget } from "./reservation-duration-dialog";
+import { ignoreHeldEnter } from "@/hooks/use-confirmed-submit";
+import { ReservationRescheduleDialog } from "./reservation-reschedule-dialog";
+import { ReservationDurationDialog } from "./reservation-duration-dialog";
 import { statusLabel, statusColor, formatTime, formatDateDisplay, formatFullJstDate, isRebookableStatus } from "@/lib/timeline";
 import { lineFriendStatusLabel } from "@/lib/line-friend-label";
 import { useAuth } from "@/hooks/use-auth";
-import { useSettings } from "@/hooks/use-settings";
+import { useSettings, useSettingsSelect } from "@/hooks/use-settings";
 import { resolveStoreResources } from "@/lib/store-resources";
 import { displayServiceName } from "@/lib/service-pricing";
 import { reservationOriginLabel, reservationSourceLabel } from "@/lib/reservation-origin";
-import type { ReservationAction } from "@/types/api";
+import type { ReservationAction, ReservationDetail } from "@/types/api";
 import { DetailRow as Row } from "@/components/ui/detail-row";
 import { PendingConfirmDialog } from "@/components/ui/pending-confirm-dialog";
 import { ApiError } from "@/lib/api-client";
@@ -58,16 +60,51 @@ type ReservationDetailPanelProps = {
   calendarReschedule?: { scope: string; disabled: boolean; change: CalendarReschedule };
 };
 
-export function CalendarRescheduleFeedback({ change, disabled }: Readonly<{ change: CalendarReschedule; disabled: boolean }>) {
+/**
+ * The new calendar's result of a change, in the detail or over the grid. live: the page's copy,
+ * outside every modal (ScheduleV2Page), the only one read out; quiet: the detail shows the
+ * result and holds 確認する, so this one keeps the result only to read it out.
+ */
+export function CalendarRescheduleFeedback({
+  change,
+  disabled,
+  live = false,
+  quiet = false,
+}: Readonly<{ change: CalendarReschedule; disabled: boolean; live?: boolean; quiet?: boolean }>) {
+  const { notice, unknown } = change;
+  const saved = notice?.saved;
+  const { data: googleCalendar = false } = useSettingsSelect((data) =>
+    data.ok && data.settings.stores.some((store) => store.id === saved?.storeId && !!store.googleCalendarId));
+  const result = (notice && !notice.error) || unknown ? (
+    <>
+      {notice && !notice.error && (
+        <>
+          <p className="font-medium">{notice.text}</p>
+          {saved?.changedSince && <p>保存した後に、この予約は別の操作で変更されています。表示しているのは最新の予約です。</p>}
+          {saved && effectLines(saved, googleCalendar).map((line) => <p key={line}>{line}</p>)}
+        </>
+      )}
+      {unknown && <p>保存できたか確認できていません</p>}
+    </>
+  ) : null;
   return (
     <>
       {disabled && <output className="block text-sm">現在、予約の日時を変更できません。</output>}
-      {change.notice && <p role={change.notice.error ? "alert" : "status"} className="text-sm">{change.notice.text}</p>}
-      {change.unknown && (
-        <div className="space-y-2">
-          <output className="block text-sm">保存できたか確認できていません</output>
-          <Button size="sm" variant="outline" onClick={change.check} disabled={change.unknown.checking}>
-            {change.unknown.checking ? "確認中…" : "確認する"}
+      {/* Radix modals aria-hide all but the [aria-live] regions already there and their
+          ancestors (aria-hidden's hideOthers), and a live region announces what changes in it,
+          not its own arrival (INT-12-05). So the one region is the page's, there before any
+          modal: one inside the detail would keep the detail exposed under its form and
+          confirmation. A modal stays mounted, hiding the rest, through its closing animation, so
+          an alert that arrives in the detail or a form as its confirmation closes is not read
+          out (and may be once it shows): only the page's copy, added beside the region, is one. */}
+      {live
+        ? <div role="status" aria-live="polite" className="text-sm empty:sr-only">{result}</div>
+        : result && <div className="text-sm">{result}</div>}
+      {notice?.error && <p role={live ? "alert" : undefined} className="text-sm">{notice.text}</p>}
+      {!quiet && unknown && (
+        <div className="mt-2">
+          <Button size="sm" variant="outline" onClick={change.check} disabled={unknown.checking}>
+            {unknown.checking ? "確認中…" : "確認する"}
           </Button>
         </div>
       )}
@@ -276,8 +313,11 @@ export function ReservationDetailPanel({
   const { mutate: updateCancellationFee, isPending: isUpdatingFee } = useReservationCancellationFee();
   const [confirm, setConfirm] = useState<ConfirmState>(null);
   const [approvalFailure, setApprovalFailure] = useState("");
-  const [rescheduleTarget, setRescheduleTarget] = useState<(RescheduleTarget & { version: number }) | null>(null);
-  const [durationTarget, setDurationTarget] = useState<(DurationTarget & { version: number }) | null>(null);
+  // The detail a form opened on: the new calendar checks the change against its version.
+  const [rescheduleTarget, setRescheduleTarget] = useState<ReservationDetail | null>(null);
+  const [durationTarget, setDurationTarget] = useState<ReservationDetail | null>(null);
+  const formOpener = useRef<HTMLButtonElement | null>(null);
+  const returnFocus = useRef(false);
   const calendarChange = calendarReschedule?.change;
   // 却下のみ任意の理由を添えられる (監査ログに記録し、入力時はお客様への却下通知にも本文として届く)。
   const [rejectReason, setRejectReason] = useState("");
@@ -310,7 +350,35 @@ export function ReservationDetailPanel({
     setNotesBaseline(null);
     setClearNotesVisitId(null);
     setDiscardDraftNext(null);
+    returnFocus.current = false;
   }, [reservationId]);
+
+  // INT-12-03 on the new calendar: a closed form gives focus back to the button that opened it.
+  // The refetch after a save disables that button for a moment, so this waits for the refetch;
+  // when changes stay unavailable (a result unknown, the switch off), the detail takes focus.
+  const formOpen = rescheduleTarget !== null || durationTarget !== null;
+  const onNewCalendar = calendarReschedule !== undefined;
+  useEffect(() => {
+    if (formOpen) {
+      returnFocus.current = onNewCalendar;
+      return;
+    }
+    if (!returnFocus.current || isFetching) return;
+    returnFocus.current = false;
+    const opener = formOpener.current;
+    const detail = opener?.closest<HTMLElement>("[role=dialog]");
+    const focused = document.activeElement;
+    // Someone who moved on inside the detail during a slow refetch keeps their place.
+    if (focused && focused !== detail && detail?.contains(focused)) return;
+    (opener?.disabled ? detail : opener)?.focus();
+  }, [formOpen, isFetching, onNewCalendar]);
+  // A new form starts a new choice: the last result's notice goes, so an error that kept one
+  // form open is never shown in another. Any error notice while a form is open is that form's.
+  const openForm = (opener: HTMLButtonElement) => {
+    formOpener.current = opener;
+    calendarChange?.dismiss();
+  };
+  const formError = calendarChange?.notice?.error ? calendarChange.notice.text : undefined;
 
   const reservation = data?.ok ? data.reservation : null;
   const calendarChangePending = calendarChange?.busy ?? false;
@@ -692,21 +760,18 @@ export function ReservationDetailPanel({
                   {cfg.label}
                 </Button>
               ))}
+              {/* On the new calendar a closed form gives focus back to these, where a held
+                  Enter must not open it again (INT-12-14). */}
               {canChangeReservationTime(reservation.status) && (
                 <Button
                   size="sm"
                   variant="outline"
                   disabled={isActioning || calendarChangeUnavailable}
-                  onClick={() =>
-                    setRescheduleTarget({
-                      id: reservation.id,
-                      version: reservation.version,
-                      storeId: reservation.storeId,
-                      resourceId: reservation.resourceId,
-                      startAt: reservation.startAt,
-                      endAt: reservation.endAt,
-                    })
-                  }
+                  onKeyDown={calendarReschedule && ignoreHeldEnter}
+                  onClick={(event) => {
+                    openForm(event.currentTarget);
+                    setRescheduleTarget(reservation);
+                  }}
                 >
                   開始時刻を変更
                 </Button>
@@ -716,14 +781,11 @@ export function ReservationDetailPanel({
                   size="sm"
                   variant="outline"
                   disabled={isActioning || calendarChangeUnavailable}
-                  onClick={() =>
-                    setDurationTarget({
-                      id: reservation.id,
-                      version: reservation.version,
-                      startAt: reservation.startAt,
-                      endAt: reservation.endAt,
-                    })
-                  }
+                  onKeyDown={calendarReschedule && ignoreHeldEnter}
+                  onClick={(event) => {
+                    openForm(event.currentTarget);
+                    setDurationTarget(reservation);
+                  }}
                 >
                   長さを変更
                 </Button>
@@ -860,9 +922,12 @@ export function ReservationDetailPanel({
         onClose={() => setRescheduleTarget(null)}
         calendarSave={calendarChange && {
           pending: calendarChange.pending,
+          confirming: calendarChange.confirmation !== undefined,
+          error: formError,
+          confirmsNotice: true,
           save: (startAt) => {
             if (!rescheduleTarget) return;
-            void calendarChange.save(rescheduleTarget.id, rescheduleTarget.version, { kind: "move", startAt }, () =>
+            void calendarChange.save(rescheduleTarget, { kind: "move", startAt }, () =>
               setRescheduleTarget((current) => current === rescheduleTarget ? null : current),
             );
           },
@@ -873,9 +938,11 @@ export function ReservationDetailPanel({
         onClose={() => setDurationTarget(null)}
         calendarSave={calendarChange && {
           pending: calendarChange.pending,
+          confirming: calendarChange.confirmation !== undefined,
+          error: formError,
           save: (treatmentMinutes) => {
             if (!durationTarget) return;
-            void calendarChange.save(durationTarget.id, durationTarget.version, { kind: "resize", treatmentMinutes }, () =>
+            void calendarChange.save(durationTarget, { kind: "resize", treatmentMinutes }, () =>
               setDurationTarget((current) => current === durationTarget ? null : current),
             );
           },

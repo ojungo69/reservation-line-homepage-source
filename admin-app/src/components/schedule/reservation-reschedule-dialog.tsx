@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { badgeVariants } from "@/components/ui/badge-variants";
+import { useConfirmedSubmit } from "@/hooks/use-confirmed-submit";
 import { useRescheduleReservation, useAvailableSlots } from "@/hooks/use-reservations";
 import { formatJstDate, formatTime, formatDateDisplay } from "@/lib/timeline";
 import { resolveRescheduleKey, type RescheduleKeyState } from "@/lib/reschedule-idempotency";
@@ -29,7 +30,10 @@ export type RescheduleTarget = {
 type Props = {
   reservation: RescheduleTarget | null;
   onClose: () => void;
-  calendarSave?: { save: (startAt: string) => void; pending: boolean };
+  // confirming: the new calendar's confirmation of this save is open over the form.
+  // error: why its last save was turned down, for a time this form can choose again.
+  // confirmsNotice: that confirmation states the LINE plan, so the form does not promise a notice.
+  calendarSave?: { save: (startAt: string) => void; pending: boolean; confirming?: boolean; error?: string; confirmsNotice?: boolean };
 };
 
 export function ReservationRescheduleDialog({ reservation, onClose, calendarSave }: Readonly<Props>) {
@@ -58,6 +62,9 @@ export function ReservationRescheduleDialog({ reservation, onClose, calendarSave
           keyStatesRef={keyStatesRef}
           onClose={onClose}
           saveCalendarChange={calendarSave?.save}
+          confirming={calendarSave?.confirming ?? false}
+          calendarError={calendarSave?.error}
+          confirmsNotice={calendarSave?.confirmsNotice ?? false}
         />
       )}
     </PendingDialog>
@@ -133,6 +140,9 @@ function RescheduleForm({
   keyStatesRef,
   onClose,
   saveCalendarChange,
+  confirming,
+  calendarError,
+  confirmsNotice,
 }: Readonly<{
   reservation: RescheduleTarget;
   reschedule: ReturnType<typeof useRescheduleReservation>["mutate"];
@@ -140,12 +150,16 @@ function RescheduleForm({
   keyStatesRef: React.RefObject<Map<string, RescheduleKeyState>>;
   onClose: () => void;
   saveCalendarChange?: (startAt: string) => void;
+  confirming: boolean;
+  calendarError?: string;
+  confirmsNotice: boolean;
 }>) {
 
   const [date, setDate] = useState(() => formatJstDate(new Date(reservation.startAt)));
   const [time, setTime] = useState(() => formatTime(reservation.startAt));
   const [error, setError] = useState<string | null>(null);
   const calendarInputLocked = saveCalendarChange !== undefined && isPending;
+  const submit = useConfirmedSubmit(saveCalendarChange !== undefined && (isPending || confirming));
 
   // reschedule 照会は excludeReservationId だけを渡す。施術時間・担当リソース・顧客は
   // サーバが予約行から導出する（クライアント計算の keep-in-sync 定数を持たない）ため、
@@ -224,7 +238,8 @@ function RescheduleForm({
       <DialogHeader>
         <DialogTitle>開始時刻を変更</DialogTitle>
         <DialogDescription>
-          施術時間はそのままに、開始時刻を移動します。確定済みの予約はお客様に変更が通知されます。
+          施術時間はそのままに、開始時刻を移動します。
+          {confirmsNotice ? "お客様へのLINE通知の有無は、保存の前の確認でお知らせします。" : "確定済みの予約はお客様に変更が通知されます。"}
         </DialogDescription>
       </DialogHeader>
 
@@ -275,13 +290,15 @@ function RescheduleForm({
         {error && (
           <p className="text-sm text-destructive" role="alert">{error}</p>
         )}
+        {/* The new calendar reads it out from its page, which no closing confirmation hides. */}
+        {!error && calendarError && <p className="text-sm text-destructive">{calendarError}</p>}
       </div>
 
       <DialogFooter>
         <Button variant="outline" onClick={onClose} disabled={isPending}>
           キャンセル
         </Button>
-        <Button onClick={handleSubmit} disabled={isPending}>
+        <Button ref={submit.ref} onKeyDown={saveCalendarChange && submit.onKeyDown} onClick={handleSubmit} disabled={isPending}>
           {isPending ? "変更中..." : "この開始時刻に変更"}
         </Button>
       </DialogFooter>
