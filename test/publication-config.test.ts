@@ -101,7 +101,8 @@ describe("trusted Sonar coverage import", () => {
     return { directory, workspace, runnerTemp, artifact, run, ingest };
   };
 
-  it.skipIf(gnuRealpath === undefined)("keeps artifact source and Git configuration entries out of the checkout", () => {
+  it("keeps artifact source and Git configuration entries out of the checkout", (context) => {
+    if (gnuRealpath === undefined) context.skip("needs GNU realpath -m, as on the Linux runner; on macOS run `brew install coreutils` for grealpath");
     const f = fixture();
     const protectedPaths = ["src/app.ts", ".git/config"];
     const originals = protectedPaths.map(path => readFileSync(join(f.workspace, path)));
