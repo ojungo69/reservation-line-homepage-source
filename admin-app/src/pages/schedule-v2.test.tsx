@@ -47,6 +47,8 @@ vi.mock("@/hooks/use-stores", () => ({
 vi.mock("@/components/shell-v2/store-switch-v2", () => ({ StoreSwitchV2: () => <span>店舗の切り替え</span> }));
 vi.mock("@/components/schedule/sync-attention", () => ({ ScheduleSyncAttention: () => null }));
 vi.mock("@/components/schedule/reservation-detail-panel", () => ({
+  // The page keeps it mounted for its live region; schedule-reservation-change.test.tsx covers it.
+  CalendarRescheduleFeedback: () => null,
   ReservationDetailPanel: (props: { reservationId: string | null; onClose: () => void }) => {
     captured.detail = props;
     // Holds focus like the real sheet, so closing it drops focus to <body>.

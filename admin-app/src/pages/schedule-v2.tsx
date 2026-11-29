@@ -11,6 +11,7 @@ import {
   columnState,
   openingOf,
 } from "@/components/calendar-v2/body";
+import { ChangeSummary } from "@/components/calendar-v2/change-summary";
 import { STORE_COLUMN_MIN_WIDTH_PX, activeResourceIds, buildColumns, effectiveView, visibleStoreId, type CalendarColumn, type CalendarView } from "@/components/calendar-v2/columns";
 import { PX_PER_MINUTE, mondayWeek, type Span } from "@/components/calendar-v2/geometry";
 import { CalendarGrid } from "@/components/calendar-v2/grid";
@@ -36,12 +37,13 @@ import { PendingConfirmDialog } from "@/components/ui/pending-confirm-dialog";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useAuth } from "@/hooks/use-auth";
 import { useCalendarReschedule } from "@/hooks/use-calendar-reschedule";
+import { ignoreHeldEnter } from "@/hooks/use-confirmed-submit";
 import { useExternalBlockCancel } from "@/hooks/use-external-blocks";
 import { DOCKED_QUERY, NARROW_QUERY, useMediaQuery } from "@/hooks/use-media-query";
 import { usePendingReservations } from "@/hooks/use-reservations";
 import { useSettings } from "@/hooks/use-settings";
 import { useStores } from "@/hooks/use-stores";
-import { addDays, formatFullJstDate, formatJstDate, formatTime, toJstDate } from "@/lib/timeline";
+import { addDays, formatFullJstDate, formatJstDate, toJstDate } from "@/lib/timeline";
 import { cn } from "@/lib/utils";
 import type { ExternalBlock } from "@/types/api";
 
@@ -154,7 +156,13 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     [...new Set(states.filter(test).map((state) => state.column.storeName))];
   const { overlayRef, scrollerRef, layout, columnsOverflow } = useCalendarLayout(columns.length, periodKey);
   const detailId = detailReservationId ?? calendarChange.unknown?.operation.id ?? null;
-  const clearDrop = useEffectEvent(() => calendarChange.cancelDrop());
+  const clearDrop = useEffectEvent(() => {
+    // An open detail keeps its form, confirmation and result; a drop and a result over the grid were
+    // the last period's. The result goes first, so the notice that ends a stale re-check stays.
+    if (detailId !== null) return;
+    calendarChange.dismiss();
+    calendarChange.cancel({ periodChanged: true });
+  });
   useLayoutEffect(() => {
     clearDrop();
     setDragError("");
@@ -362,6 +370,8 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   const dayHeader = <DayHeader scrollbarPx={layout.scrollbarPx}>{strip(headerAt)}</DayHeader>;
   const candidate = direct.candidate;
   const confirmation = calendarChange.confirmation;
+  const feedbackShown = candidate === null && detailId === null && Boolean(dragError || calendarChange.notice ||
+    rescheduleUnavailableAt === meRevision() || (calendarChange.pending && !confirmation));
 
   return (
     <div ref={rootRef} className="relative h-full overflow-hidden bg-cal-surface text-cal-text">
@@ -415,15 +425,21 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
             : <div>{gridTime(candidate.span.start)} 開始・{gridTime(candidate.treatmentEnd)} 施術終了・{gridTime(candidate.span.end)} 枠の解放</div>}
         </div>
       )}
-      {candidate === null && detailId === null && (dragError || calendarChange.notice || rescheduleUnavailableAt === meRevision() ||
-        (calendarChange.pending && !confirmation)) && (
-        <div className="pointer-events-none absolute left-2 z-40 max-w-[calc(100%-1rem)] rounded-md border border-cal-outline bg-cal-surface px-3 py-2 shadow-sm"
-          style={{ top: layout.barPx }}>
-          {dragError && <output className="block text-sm">{dragError}</output>}
-          <CalendarRescheduleFeedback change={calendarChange} disabled={rescheduleDisabled} />
-          {calendarChange.pending && !confirmation && <output className="block text-sm">変更できるか確認しています…</output>}
-        </div>
-      )}
+      {/* Always mounted and outside every modal, so its live region is the page's one: there before
+          a detail, form or confirmation opens, exposed under them, and read out as a result arrives
+          (INT-12-05). Out of sight when it has nothing to show, or when the open detail shows it. */}
+      <div
+        data-calendar-feedback=""
+        className={cn(
+          "pointer-events-none absolute left-2 z-40 max-w-[calc(100%-1rem)]",
+          feedbackShown ? "rounded-md border border-cal-outline bg-cal-surface px-3 py-2 shadow-sm" : "sr-only",
+        )}
+        style={{ top: layout.barPx }}
+      >
+        {feedbackShown && dragError && <output className="block text-sm">{dragError}</output>}
+        <CalendarRescheduleFeedback change={calendarChange} disabled={feedbackShown && rescheduleDisabled} live />
+        {feedbackShown && calendarChange.pending && !confirmation && <output className="block text-sm">変更できるか確認しています…</output>}
+      </div>
 
       <div
         ref={scrollerRef}
@@ -502,27 +518,19 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
           defaultCustomer={createDefaults.customer}
         />
       )}
+      {/* Opaque: over a detail and its form, the blur DESIGN.md §3 allows is taken. A held Enter
+          that opened it from a form repeats on its キャンセル, and must not close it (INT-12-14). */}
       <PendingConfirmDialog
         open={confirmation !== undefined}
         pending={calendarChange.pending}
         title="予約の変更を確認"
-        description={confirmation && (
-          <>
-            <span className="block">{confirmation.reservation.storeName}・{confirmation.reservation.resourceName}</span>
-            {([["変更前", confirmation.before], ["変更後", confirmation.after]] as const).map(([label, time]) => (
-              <span key={label} className="mt-2 block">
-                {label} {spanLabel(time.startAt, time.treatmentEndAt)}（施術 {time.treatmentMinutes}分、枠の解放 {formatTime(time.endAt)}）
-              </span>
-            ))}
-            <span className="mt-2 block">{confirmation.notifiesCustomer
-              ? "開始日時の変更をお客様へLINEでお知らせします。"
-              : "お客様へのLINE通知はありません。"}</span>
-          </>
-        )}
+        description={confirmation && <ChangeSummary {...confirmation.summary} />}
         confirmLabel="変更を保存"
         pendingLabel="保存中…"
-        onOpenChange={(open) => { if (!open) calendarChange.cancelDrop(); }}
-        onConfirm={calendarChange.confirmDrop}
+        material="surface"
+        onKeyDown={ignoreHeldEnter}
+        onOpenChange={(open) => { if (!open) calendarChange.cancel(); }}
+        onConfirm={calendarChange.confirm}
       />
       <Sheet open={pendingOpen} onOpenChange={setPendingOpen}>
         <SheetContent side="right" className="w-full sm:max-w-md" aria-describedby={undefined}>

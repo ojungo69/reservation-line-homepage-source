@@ -43,7 +43,7 @@ describe("ReservationRescheduleDialog", () => {
     expect(screen.queryByText(/担当/)).toBeNull();
   });
 
-  it("新しい予定表から開いても、確定済みの予約は通知されると知らせる", () => {
+  it("新しい予定表から開くと、LINE通知の有無は保存の前の確認で知らせると書く", () => {
     render(
       <ReservationRescheduleDialog
         reservation={reservation}
@@ -54,7 +54,7 @@ describe("ReservationRescheduleDialog", () => {
 
     expect(
       screen.getByText(
-        "施術時間はそのままに、開始時刻を移動します。確定済みの予約はお客様に変更が通知されます。",
+        "施術時間はそのままに、開始時刻を移動します。お客様へのLINE通知の有無は、保存の前の確認でお知らせします。",
       ),
     ).toBeTruthy();
   });

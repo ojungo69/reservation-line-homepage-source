@@ -8,6 +8,7 @@ import {
 import { PendingDialog } from "@/components/ui/pending-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useConfirmedSubmit } from "@/hooks/use-confirmed-submit";
 import { useRescheduleReservation } from "@/hooks/use-reservations";
 import { formatTime, formatDateDisplay } from "@/lib/timeline";
 import { resolveRescheduleKey, type RescheduleKeyState } from "@/lib/reschedule-idempotency";
@@ -38,7 +39,9 @@ export function ReservationDurationDialog({
 }: Readonly<{
   reservation: DurationTarget | null;
   onClose: () => void;
-  calendarSave?: { save: (minutes: number) => void; pending: boolean };
+  // confirming: the new calendar's confirmation of this save is open over the form.
+  // error: why its last save was turned down, for a length this form can choose again.
+  calendarSave?: { save: (minutes: number) => void; pending: boolean; confirming?: boolean; error?: string };
 }>) {
   // mutation は Dialog 側で持ち、送信中は Escape・外側クリック・× による dismiss を止める。
   // in-flight のまま form が unmount されて idempotency キーを失うのを防ぐ（reschedule dialog と同方針）。
@@ -62,6 +65,8 @@ export function ReservationDurationDialog({
           keyStatesRef={keyStatesRef}
           onClose={onClose}
           saveCalendarChange={calendarSave?.save}
+          confirming={calendarSave?.confirming ?? false}
+          calendarError={calendarSave?.error}
         />
       )}
     </PendingDialog>
@@ -75,6 +80,8 @@ function DurationForm({
   keyStatesRef,
   onClose,
   saveCalendarChange,
+  confirming,
+  calendarError,
 }: Readonly<{
   reservation: DurationTarget;
   reschedule: ReturnType<typeof useRescheduleReservation>["mutate"];
@@ -82,11 +89,16 @@ function DurationForm({
   keyStatesRef: React.RefObject<Map<string, RescheduleKeyState>>;
   onClose: () => void;
   saveCalendarChange?: (minutes: number) => void;
+  confirming: boolean;
+  calendarError?: string;
 }>) {
   // 旧予約は清掃だけを占有している場合があり、新経路では施術0分から入力できる。
   const currentTreatment = occupancyToTreatment(reservation.startAt, reservation.endAt, saveCalendarChange ? 0 : MIN_TREATMENT_MINUTES);
   const [minutes, setMinutes] = useState<number>(currentTreatment);
   const [error, setError] = useState<string | null>(null);
+  // The new calendar's turn-down is about the length sent, not one entered after it.
+  const [sentMinutes, setSentMinutes] = useState<number | null>(null);
+  const submit = useConfirmedSubmit(saveCalendarChange !== undefined && (isPending || confirming));
 
   const validMinutes =
     Number.isInteger(minutes) &&
@@ -116,6 +128,7 @@ function DurationForm({
       return;
     }
     if (saveCalendarChange) {
+      setSentMinutes(minutes);
       saveCalendarChange(minutes);
       return;
     }
@@ -187,13 +200,15 @@ function DurationForm({
             {error}
           </p>
         )}
+        {/* The new calendar reads it out from its page, which no closing confirmation hides. */}
+        {!error && calendarError && sentMinutes === minutes && <p className="text-sm text-destructive">{calendarError}</p>}
       </div>
 
       <DialogFooter>
         <Button variant="outline" onClick={onClose} disabled={isPending}>
           キャンセル
         </Button>
-        <Button onClick={handleSubmit} disabled={isPending}>
+        <Button ref={submit.ref} onKeyDown={saveCalendarChange && submit.onKeyDown} onClick={handleSubmit} disabled={isPending}>
           {isPending ? "変更中..." : "この長さに変更"}
         </Button>
       </DialogFooter>
