@@ -35,8 +35,9 @@ describe("public repository configuration", () => {
   });
 });
 
-// The workflow's validation runs on Linux runners with GNU realpath. macOS's realpath has no -m,
-// so a Mac runs it through coreutils' grealpath (brew install coreutils), or skips it.
+// The workflow's validation runs on Linux runners, whose realpath has -m (GNU or uutils). macOS's
+// has none, so a Mac runs it through coreutils' grealpath (brew install coreutils), or skips it.
+// CI never skips: a runner without -m must fail here, as the workflow itself would.
 const gnuRealpath = ["realpath", "grealpath"].find(command =>
   spawnSync(command, ["-m", "/missing/a/../b"], { encoding: "utf8" }).stdout?.trim() === "/missing/b");
 
@@ -102,7 +103,7 @@ describe("trusted Sonar coverage import", () => {
   };
 
   it("keeps artifact source and Git configuration entries out of the checkout", (context) => {
-    if (gnuRealpath === undefined) context.skip("needs GNU realpath -m, as on the Linux runner; on macOS run `brew install coreutils` for grealpath");
+    if (gnuRealpath === undefined && !process.env.CI) context.skip("needs a realpath with -m, as on the Linux runner; on macOS run `brew install coreutils` for grealpath");
     const f = fixture();
     const protectedPaths = ["src/app.ts", ".git/config"];
     const originals = protectedPaths.map(path => readFileSync(join(f.workspace, path)));
