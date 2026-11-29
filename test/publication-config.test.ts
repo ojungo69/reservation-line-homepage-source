@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -35,6 +35,11 @@ describe("public repository configuration", () => {
   });
 });
 
+// The workflow's validation runs on Linux runners with GNU realpath. macOS's realpath has no -m,
+// so a Mac runs it through coreutils' grealpath (brew install coreutils), or skips it.
+const gnuRealpath = ["realpath", "grealpath"].find(command =>
+  spawnSync(command, ["-m", "/missing/a/../b"], { encoding: "utf8" }).stdout?.trim() === "/missing/b");
+
 describe("trusted Sonar coverage import", () => {
   const directories: string[] = [];
   const workflow = parse(readFileSync(new URL("../.github/workflows/sonarqube.yml", import.meta.url), "utf8"));
@@ -56,7 +61,9 @@ describe("trusted Sonar coverage import", () => {
   });
 
   const fixture = () => {
-    const directory = mkdtempSync(join(tmpdir(), "public-sonar-coverage-"));
+    // Canonical, as on the runner: macOS's tmpdir sits under the /var -> /private/var symlink,
+    // which realpath resolves and the workflow's GITHUB_WORKSPACE prefix check would then reject.
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), "public-sonar-coverage-")));
     directories.push(directory);
     const workspace = join(directory, "checkout");
     const runnerTemp = join(directory, "runner-temp");
@@ -67,7 +74,13 @@ describe("trusted Sonar coverage import", () => {
     writeFileSync(join(workspace, "src/app.ts"), "export const source = 'checked-out revision';\n");
     writeFileSync(join(workspace, "admin-app/src/app.ts"), "export const source = 'checked-out admin';\n");
     writeFileSync(join(workspace, ".git/config"), "[core]\n\tbare = false\n");
-    const env = { ...process.env, GITHUB_WORKSPACE: workspace, RUNNER_TEMP: runnerTemp, GITHUB_OUTPUT: githubOutput };
+    const shim = join(directory, "bin");
+    if (gnuRealpath === "grealpath") {
+      mkdirSync(shim);
+      writeFileSync(join(shim, "realpath"), '#!/bin/sh\nexec grealpath "$@"\n', { mode: 0o755 });
+    }
+    const searchPath = gnuRealpath === "grealpath" ? `${shim}:${process.env.PATH ?? ""}` : process.env.PATH;
+    const env = { ...process.env, PATH: searchPath, GITHUB_WORKSPACE: workspace, RUNNER_TEMP: runnerTemp, GITHUB_OUTPUT: githubOutput };
     const run = (step: { run?: string }, extra: Record<string, string> = {}) => spawnSync("bash", ["-c", step.run ?? ""], {
       cwd: workspace, env: { ...env, ...extra }, encoding: "utf8", timeout: 5000
     });
@@ -88,7 +101,7 @@ describe("trusted Sonar coverage import", () => {
     return { directory, workspace, runnerTemp, artifact, run, ingest };
   };
 
-  it("keeps artifact source and Git configuration entries out of the checkout", () => {
+  it.skipIf(gnuRealpath === undefined)("keeps artifact source and Git configuration entries out of the checkout", () => {
     const f = fixture();
     const protectedPaths = ["src/app.ts", ".git/config"];
     const originals = protectedPaths.map(path => readFileSync(join(f.workspace, path)));
