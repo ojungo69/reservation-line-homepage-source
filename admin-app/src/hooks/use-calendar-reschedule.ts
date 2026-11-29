@@ -108,6 +108,7 @@ type ChangeState =
   | { kind: "committing"; operation: Operation }
   | { kind: "unknown"; operation: Operation; checking: boolean };
 const IDLE: ChangeState = { kind: "idle" };
+const STALE_NOT_SAVED: Notice = { text: "保存の前に予約の条件が変わったため、この変更は保存されていません。", error: true };
 
 function operationOf(state: ChangeState) {
   return state.kind === "committing" || state.kind === "unknown" ? state.operation : null;
@@ -271,7 +272,9 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
     writeDisabled.current = calendar.disabled;
     const current = stateRef.current;
     if (calendar.disabled && (current.kind === "confirming" || (current.kind === "previewing" && current.direct))) {
-      transition(IDLE);
+      // A re-check confirmation closed by the switch saved nothing, as when its preview meets it.
+      if (current.kind === "confirming" && current.confirmation.stale) endStale();
+      else transition(IDLE);
       // As when a form's save meets the switch turned off: the form closes too.
       if (current.kind === "confirming") current.confirmation.onCloseEditor?.();
     }
@@ -282,11 +285,12 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
   };
 
   /** Whether the form that asked may stay open to choose again. */
-  const reject = (error: unknown, reason: string | undefined) => {
+  const reject = (error: unknown, reason: string | undefined, stale = false) => {
     if (reason) refreshReservations();
     if (reason === "feature_disabled" || reason === "unsupported_contract") {
       calendar.onUnavailable();
-      transition(IDLE);
+      // A re-check refused because changes went off saved nothing either (INT-09-11).
+      transition(stale ? { kind: "idle", notice: STALE_NOT_SAVED } : IDLE);
       return false;
     }
     transition({ kind: "idle", notice: { text: rejectionText(error, reason), error: true } });
@@ -297,7 +301,7 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
   // (changes off, or a drop's re-check cancelled).
   const endStale = () => {
     refreshReservations();
-    transition({ kind: "idle", notice: { text: "保存の前に予約の条件が変わったため、この変更は保存されていません。", error: true } });
+    transition({ kind: "idle", notice: STALE_NOT_SAVED });
   };
 
   const releaseCommitSession = () => {
@@ -452,9 +456,9 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
   };
 
   /** Whether the form that asked may stay open to choose again. */
-  const handlePreviewFailure = (error: unknown) => {
+  const handlePreviewFailure = (error: unknown, stale?: boolean) => {
     const reason = failureReason(error) ?? (error instanceof ApiError && error.status === 404 ? "unsupported_contract" : undefined);
-    return reject(error, reason);
+    return reject(error, reason, stale);
   };
 
   const request = async (reservation: Reservation, intent: CalendarRescheduleIntent, context: ChangeRequestContext) => {
@@ -487,11 +491,7 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
       transition({ kind: "confirming", confirmation: confirmationOf(prepared, reservation, context) });
       confirming = true;
     } catch (error) {
-      if (current()) {
-        chooseAgain = handlePreviewFailure(error);
-        // A re-check refused because changes went off saved nothing either (INT-09-11).
-        if (stale && stateRef.current === IDLE) endStale();
-      }
+      if (current()) chooseAgain = handlePreviewFailure(error, stale);
     } finally {
       // A form stays open behind its confirmation (the commit's result closes it), and to choose
       // again after a turn-down it can fix.

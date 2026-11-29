@@ -1667,6 +1667,28 @@ it("最初の commit が preview_stale で、preview し直すと version_confli
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
 });
 
+it("フォームの最初の commit が preview_stale で、確かめ直した確認を開いている間に切り替えがオフになったら、保存されていないと示す", async () => {
+  commitResponse = () => Response.json({ ok: false, reason: "preview_stale" }, { status: 409 });
+  const { client } = renderSchedule();
+  // A form's commit keeps the new calendar until its detail closes, so the switch reaches it.
+  await changeStartTime();
+  expect(await screen.findByText("保存の前に予約の条件が変わりました。新しい内容を確かめてから、もう一度保存してください。")).toBeTruthy();
+  const reads = detailReads();
+
+  calendarV2 = false;
+  await act(async () => { await client.invalidateQueries({ queryKey: ["auth", "me"] }); });
+
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  const text = "保存の前に予約の条件が変わったため、この変更は保存されていません。";
+  const detail = screen.getByRole("dialog", { name: "予約詳細" });
+  expect(within(detail).getByText(text)).toBeTruthy();
+  expect(announcedAlert()).toBe(text);
+  expect(within(detail).getByText("現在、予約の日時を変更できません。")).toBeTruthy();
+  expect(screen.queryByRole("dialog", { name: "開始時刻を変更" })).toBeNull();
+  await waitFor(() => expect(detailReads()).toBeGreaterThan(reads));
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
+});
+
 it("最初の commit が preview_stale で、preview し直すと切り替えがオフで断られたら、保存されていないと示す", async () => {
   let previews = 0;
   previewResponse = () => (++previews === 1
@@ -1747,7 +1769,8 @@ it("ドラッグの最初の commit が preview_stale で、確かめ直す間�
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
 });
 
-it("ドラッグの最初の commit が preview_stale で、確かめ直した確認を開いている間に表示する日が変わったら、保存されていないと示す", async () => {
+/** A drop whose first commit is turned down as stale, up to the confirmation that asks again. */
+async function staleDropConfirmation() {
   const startAt = "2026-11-23T02:30:00.000Z";
   const after = { startAt, endAt: "2026-11-23T03:30:00.000Z", treatmentEndAt: "2026-11-23T03:25:00.000Z", occupancyMinutes: 60, treatmentMinutes: 55 };
   previewResponse = () => Response.json({ ...previewMove, version: 4, intent: { kind: "move", startAt }, after });
@@ -1757,8 +1780,13 @@ it("ドラッグの最初の commit が preview_stale で、確かめ直した�
   pointer("pointerDown", booking, 250);
   pointer("pointerMove", booking, 274);
   pointer("pointerUp", booking, 274);
-  fireEvent.click(within(await screen.findByRole("alertdialog", { name: "予約の変更を確認" })).getByRole("button", { name: "変更を保存" }));
+  await confirmChange();
   expect(await screen.findByText("保存の前に予約の条件が変わりました。新しい内容を確かめてから、もう一度保存してください。")).toBeTruthy();
+  return screen.getByRole("alertdialog", { name: "予約の変更を確認" });
+}
+
+it("ドラッグの最初の commit が preview_stale で、確かめ直した確認を開いている間に表示する日が変わったら、保存されていないと示す", async () => {
+  await staleDropConfirmation();
 
   // Left on today past JST midnight: the shown day changes with nothing pressed, and closes the drop's confirmation.
   wake("2026-11-23T15:00:10.000Z");
@@ -1766,6 +1794,16 @@ it("ドラッグの最初の commit が preview_stale で、確かめ直した�
   expect(await screen.findByText(text)).toBeTruthy();
   expect(announcedAlert()).toBe(text);
   expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
+});
+
+it("ドラッグの最初の commit が preview_stale で、確かめ直した確認を自分でキャンセルしたら、保存されていないとは示さない", async () => {
+  const confirm = await staleDropConfirmation();
+  fireEvent.click(within(confirm).getByRole("button", { name: "キャンセル" }));
+
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(screen.queryByText("保存の前に予約の条件が変わったため、この変更は保存されていません。")).toBeNull();
+  expect(announcedAlert()).toBeUndefined();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
 });
 
