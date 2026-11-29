@@ -128,6 +128,18 @@ function saveStartTime() {
   fireEvent.click(screen.getByRole("button", { name: "この開始時刻に変更" }));
 }
 
+const NOT_SAVED = "保存の前に予約の条件が変わったため、この変更は保存されていません。";
+
+/** A form's stale re-check ended by the switch: the detail says nothing was saved, and the form is closed. */
+async function expectFormNotSaved() {
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText(NOT_SAVED)).toBeTruthy();
+  expect(announcedAlert()).toBe(NOT_SAVED);
+  expect(within(detail).getByText("現在、予約の日時を変更できません。")).toBeTruthy();
+  expect(screen.queryByRole("dialog", { name: "開始時刻を変更" })).toBeNull();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+}
+
 async function confirmChange() {
   const confirm = await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
   fireEvent.click(within(confirm).getByRole("button", { name: "変更を保存" }));
@@ -1679,12 +1691,7 @@ it("フォームの最初の commit が preview_stale で、確かめ直した�
   await act(async () => { await client.invalidateQueries({ queryKey: ["auth", "me"] }); });
 
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-  const text = "保存の前に予約の条件が変わったため、この変更は保存されていません。";
-  const detail = screen.getByRole("dialog", { name: "予約詳細" });
-  expect(within(detail).getByText(text)).toBeTruthy();
-  expect(announcedAlert()).toBe(text);
-  expect(within(detail).getByText("現在、予約の日時を変更できません。")).toBeTruthy();
-  expect(screen.queryByRole("dialog", { name: "開始時刻を変更" })).toBeNull();
+  await expectFormNotSaved();
   await waitFor(() => expect(detailReads()).toBeGreaterThan(reads));
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
 });
@@ -1698,13 +1705,7 @@ it("最初の commit が preview_stale で、preview し直すと切り替えが
   renderSchedule();
   await changeStartTime();
 
-  const text = "保存の前に予約の条件が変わったため、この変更は保存されていません。";
-  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
-  expect(await within(detail).findByText(text)).toBeTruthy();
-  expect(announcedAlert()).toBe(text);
-  expect(within(detail).getByText("現在、予約の日時を変更できません。")).toBeTruthy();
-  expect(screen.queryByRole("dialog", { name: "開始時刻を変更" })).toBeNull();
-  expect(screen.queryByRole("alertdialog")).toBeNull();
+  await expectFormNotSaved();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
 });
 
@@ -1728,12 +1729,7 @@ it.each([
   const reads = detailReads();
   await act(async () => release?.());
 
-  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
-  expect(await within(detail).findByText("保存の前に予約の条件が変わったため、この変更は保存されていません。")).toBeTruthy();
-  expect(announcedAlert()).toBe("保存の前に予約の条件が変わったため、この変更は保存されていません。");
-  expect(within(detail).getByText("現在、予約の日時を変更できません。")).toBeTruthy();
-  expect(screen.queryByRole("dialog", { name: "開始時刻を変更" })).toBeNull();
-  expect(screen.queryByRole("alertdialog")).toBeNull();
+  await expectFormNotSaved();
   // The booking changed before the save: the detail is read again.
   await waitFor(() => expect(detailReads()).toBeGreaterThan(reads));
   expect(posts().map(([url]) => url)).toEqual(posted);
@@ -1759,13 +1755,12 @@ it("ドラッグの最初の commit が preview_stale で、確かめ直す間�
   // No confirmation is open while the change is checked again, so the bar's buttons work.
   fireEvent.click(screen.getByRole("button", { name: "次の日" }));
 
-  const text = "保存の前に予約の条件が変わったため、この変更は保存されていません。";
-  expect(await screen.findByText(text)).toBeTruthy();
-  expect(announcedAlert()).toBe(text);
+  expect(await screen.findByText(NOT_SAVED)).toBeTruthy();
+  expect(announcedAlert()).toBe(NOT_SAVED);
   // The check that answers late opens nothing.
   await act(async () => release?.());
   expect(screen.queryByRole("alertdialog")).toBeNull();
-  expect(screen.getByText(text)).toBeTruthy();
+  expect(screen.getByText(NOT_SAVED)).toBeTruthy();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
 });
 
@@ -1790,9 +1785,8 @@ it("ドラッグの最初の commit が preview_stale で、確かめ直した�
 
   // Left on today past JST midnight: the shown day changes with nothing pressed, and closes the drop's confirmation.
   wake("2026-11-23T15:00:10.000Z");
-  const text = "保存の前に予約の条件が変わったため、この変更は保存されていません。";
-  expect(await screen.findByText(text)).toBeTruthy();
-  expect(announcedAlert()).toBe(text);
+  expect(await screen.findByText(NOT_SAVED)).toBeTruthy();
+  expect(announcedAlert()).toBe(NOT_SAVED);
   expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
 });
@@ -1802,7 +1796,7 @@ it("ドラッグの最初の commit が preview_stale で、確かめ直した�
   fireEvent.click(within(confirm).getByRole("button", { name: "キャンセル" }));
 
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-  expect(screen.queryByText("保存の前に予約の条件が変わったため、この変更は保存されていません。")).toBeNull();
+  expect(screen.queryByText(NOT_SAVED)).toBeNull();
   expect(announcedAlert()).toBeUndefined();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
 });
