@@ -62,15 +62,14 @@ type ReservationDetailPanelProps = {
 
 /**
  * The new calendar's result of a change, in the detail or over the grid. live: the page's copy,
- * outside every modal (ScheduleV2Page), the only one read out; quiet: the detail shows the
- * result and holds 確認する, so this one keeps the result only to read it out.
+ * outside every modal (ScheduleV2Page), the only one read out; 確認する is the detail's, which a
+ * result not known yet always opens.
  */
 export function CalendarRescheduleFeedback({
   change,
   disabled,
   live = false,
-  quiet = false,
-}: Readonly<{ change: CalendarReschedule; disabled: boolean; live?: boolean; quiet?: boolean }>) {
+}: Readonly<{ change: CalendarReschedule; disabled: boolean; live?: boolean }>) {
   const { notice, unknown } = change;
   const saved = notice?.saved;
   const { data: googleCalendar = false } = useSettingsSelect((data) =>
@@ -101,7 +100,7 @@ export function CalendarRescheduleFeedback({
         ? <div role="status" aria-live="polite" className="text-sm empty:sr-only">{result}</div>
         : result && <div className="text-sm">{result}</div>}
       {notice?.error && <p role={live ? "alert" : undefined} className="text-sm">{notice.text}</p>}
-      {!quiet && unknown && (
+      {!live && unknown && (
         <div className="mt-2">
           <Button size="sm" variant="outline" onClick={change.check} disabled={unknown.checking}>
             {unknown.checking ? "確認中…" : "確認する"}
@@ -317,6 +316,8 @@ export function ReservationDetailPanel({
   const [rescheduleTarget, setRescheduleTarget] = useState<ReservationDetail | null>(null);
   const [durationTarget, setDurationTarget] = useState<ReservationDetail | null>(null);
   const formOpener = useRef<HTMLButtonElement | null>(null);
+  // Found at open, while the opener is in it: an opener removed later has no detail around it.
+  const formDetail = useRef<HTMLElement | null>(null);
   const returnFocus = useRef(false);
   const calendarChange = calendarReschedule?.change;
   // 却下のみ任意の理由を添えられる (監査ログに記録し、入力時はお客様への却下通知にも本文として届く)。
@@ -355,7 +356,8 @@ export function ReservationDetailPanel({
 
   // INT-12-03 on the new calendar: a closed form gives focus back to the button that opened it.
   // The refetch after a save disables that button for a moment, so this waits for the refetch;
-  // when changes stay unavailable (a result unknown, the switch off), the detail takes focus.
+  // when changes stay unavailable (a result unknown, the switch off) or the booking can no longer
+  // change (its buttons are gone), the detail takes focus.
   const formOpen = rescheduleTarget !== null || durationTarget !== null;
   const onNewCalendar = calendarReschedule !== undefined;
   useEffect(() => {
@@ -366,16 +368,17 @@ export function ReservationDetailPanel({
     if (!returnFocus.current || isFetching) return;
     returnFocus.current = false;
     const opener = formOpener.current;
-    const detail = opener?.closest<HTMLElement>("[role=dialog]");
+    const detail = formDetail.current;
     const focused = document.activeElement;
     // Someone who moved on inside the detail during a slow refetch keeps their place.
     if (focused && focused !== detail && detail?.contains(focused)) return;
-    (opener?.disabled ? detail : opener)?.focus();
+    (opener?.isConnected && !opener.disabled ? opener : detail)?.focus();
   }, [formOpen, isFetching, onNewCalendar]);
   // A new form starts a new choice: the last result's notice goes, so an error that kept one
   // form open is never shown in another. Any error notice while a form is open is that form's.
   const openForm = (opener: HTMLButtonElement) => {
     formOpener.current = opener;
+    formDetail.current = opener.closest<HTMLElement>("[role=dialog]");
     calendarChange?.dismiss();
   };
   const formError = calendarChange?.notice?.error ? calendarChange.notice.text : undefined;
@@ -924,7 +927,6 @@ export function ReservationDetailPanel({
           pending: calendarChange.pending,
           confirming: calendarChange.confirmation !== undefined,
           error: formError,
-          confirmsNotice: true,
           save: (startAt) => {
             if (!rescheduleTarget) return;
             void calendarChange.save(rescheduleTarget, { kind: "move", startAt }, () =>

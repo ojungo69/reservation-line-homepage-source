@@ -157,9 +157,11 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   const { overlayRef, scrollerRef, layout, columnsOverflow } = useCalendarLayout(columns.length, periodKey);
   const detailId = detailReservationId ?? calendarChange.unknown?.operation.id ?? null;
   const clearDrop = useEffectEvent(() => {
+    // An open detail keeps its form, confirmation and result; a drop and a result over the grid were
+    // the last period's. The result goes first, so the notice that ends a stale re-check stays.
+    if (detailId !== null) return;
+    calendarChange.dismiss();
     calendarChange.cancel();
-    // A result over the grid was the last period's; one in an open detail stays with it.
-    if (detailId === null) calendarChange.dismiss();
   });
   useLayoutEffect(() => {
     clearDrop();
@@ -435,7 +437,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
         style={{ top: layout.barPx }}
       >
         {feedbackShown && dragError && <output className="block text-sm">{dragError}</output>}
-        <CalendarRescheduleFeedback change={calendarChange} disabled={feedbackShown && rescheduleDisabled} live quiet={detailId !== null} />
+        <CalendarRescheduleFeedback change={calendarChange} disabled={feedbackShown && rescheduleDisabled} live />
         {feedbackShown && calendarChange.pending && !confirmation && <output className="block text-sm">変更できるか確認しています…</output>}
       </div>
 

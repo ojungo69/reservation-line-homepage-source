@@ -96,6 +96,8 @@ function DurationForm({
   const currentTreatment = occupancyToTreatment(reservation.startAt, reservation.endAt, saveCalendarChange ? 0 : MIN_TREATMENT_MINUTES);
   const [minutes, setMinutes] = useState<number>(currentTreatment);
   const [error, setError] = useState<string | null>(null);
+  // The new calendar's turn-down is about the length sent, not one entered after it.
+  const [sentMinutes, setSentMinutes] = useState<number | null>(null);
   const submit = useConfirmedSubmit(saveCalendarChange !== undefined && (isPending || confirming));
 
   const validMinutes =
@@ -126,6 +128,7 @@ function DurationForm({
       return;
     }
     if (saveCalendarChange) {
+      setSentMinutes(minutes);
       saveCalendarChange(minutes);
       return;
     }
@@ -198,7 +201,7 @@ function DurationForm({
           </p>
         )}
         {/* The new calendar reads it out from its page, which no closing confirmation hides. */}
-        {!error && calendarError && <p className="text-sm text-destructive">{calendarError}</p>}
+        {!error && calendarError && sentMinutes === minutes && <p className="text-sm text-destructive">{calendarError}</p>}
       </div>
 
       <DialogFooter>

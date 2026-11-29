@@ -103,7 +103,7 @@ type Operation = Readonly<{
 }>;
 type ChangeState =
   | { kind: "idle"; notice?: Notice }
-  | { kind: "previewing"; direct: boolean }
+  | { kind: "previewing"; direct: boolean; stale?: boolean }
   | { kind: "confirming"; confirmation: Confirmation }
   | { kind: "committing"; operation: Operation }
   | { kind: "unknown"; operation: Operation; checking: boolean };
@@ -293,7 +293,8 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
     return reason !== undefined && EDITABLE_REJECTIONS.has(reason);
   };
 
-  // A first commit turned down as stale saved nothing, and with changes off it is not checked again.
+  // A first commit turned down as stale saved nothing; said so when it is not checked again
+  // (changes off, or a drop's re-check cancelled).
   const endStale = () => {
     refreshReservations();
     transition({ kind: "idle", notice: { text: "保存の前に予約の条件が変わったため、この変更は保存されていません。", error: true } });
@@ -466,7 +467,7 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
       onCloseEditor?.();
       return;
     }
-    const draft = { kind: "previewing", direct: fromGrid } as const;
+    const draft = { kind: "previewing", direct: fromGrid, stale } as const;
     const current = () => scopeSession.current === session && stateRef.current === draft;
     transition(draft);
     let confirming = false;
@@ -523,7 +524,9 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
     },
     cancel: () => {
       const current = stateRef.current;
-      if (current.kind === "confirming" || (current.kind === "previewing" && current.direct)) transition(IDLE);
+      // A drop's re-check follows a save turned down as stale: cut short, it still says nothing was saved (INT-09-11).
+      if (current.kind === "previewing" && current.direct && current.stale) endStale();
+      else if (current.kind === "confirming" || (current.kind === "previewing" && current.direct)) transition(IDLE);
     },
     // Drops an idle notice: what it reported has left the screen, or a new change starts.
     dismiss: () => {

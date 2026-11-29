@@ -172,6 +172,15 @@ function announcedAlert() {
   return feedback ? within(feedback).queryByRole("alert")?.textContent : undefined;
 }
 
+/** The device wakes at a later time; a calendar left on today follows it (useCalendarDate). */
+function wake(iso: string) {
+  vi.setSystemTime(new Date(iso));
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  act(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+}
+
 function posts() {
   return fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
 }
@@ -1252,6 +1261,25 @@ it("保存後の取り直しの間に詳細の別の場所へ移ったら、フ�
   expect(document.activeElement).toBe(chart);
 });
 
+it("フォームを開いている間に予約の状態が変わり、フォームを開いたボタンが消えたら、フォームを閉じると詳細へフォーカスを移す", async () => {
+  // Checked in by someone else meanwhile: the detail read again after the turn-down has no change buttons.
+  previewResponse = () => {
+    reservation = { ...initialReservation, status: "checked_in" };
+    return Response.json({ ok: false, reason: "slot_unavailable" }, { status: 409 });
+  };
+  renderSchedule();
+  await openStartTimeForm();
+  saveStartTime();
+  const form = screen.getByRole("dialog", { name: "開始時刻を変更" });
+  expect(await within(form).findByText("選択した時間帯は既に埋まっています。別の時間を選んでください。")).toBeTruthy();
+  await waitFor(() => expect(screen.queryByRole("button", { name: "開始時刻を変更", hidden: true })).toBeNull());
+
+  // The detail has its own キャンセル for a checked-in booking.
+  fireEvent.click(within(form).getByRole("button", { name: "キャンセル" }));
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  await waitFor(() => expect(document.activeElement).toBe(detail));
+});
+
 it("確認中に切り替えがオフになったら、確認とフォームを閉じて保存しない", async () => {
   const afterResize = { ...afterMove, endAt: "2026-11-23T03:45:00.000Z", treatmentEndAt: "2026-11-23T03:40:00.000Z", occupancyMinutes: 70, treatmentMinutes: 65 };
   previewResponse = () => Response.json(reservation.version === 7 ? previewMove : {
@@ -1281,6 +1309,26 @@ it("確認中に切り替えがオフになったら、確認とフォームを�
   // Its opener is disabled now, so focus stays in the detail.
   await waitFor(() => expect(document.activeElement).toBe(current));
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
+});
+
+it("フォームの確認を開いたまま表示する日が変わっても、確認と詳細の結果を消さない", async () => {
+  renderSchedule();
+  await openStartTimeForm();
+  saveStartTime();
+  const confirm = await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+
+  // Left on today past JST midnight: the shown day changes with nothing pressed.
+  wake("2026-11-23T15:00:10.000Z");
+  await waitFor(() => expect(screen.getByRole("heading", { level: 1, hidden: true }).textContent).toBe("11/24（火）"));
+  expect(screen.getByRole("alertdialog", { name: "予約の変更を確認" })).toBe(confirm);
+
+  fireEvent.click(within(confirm).getByRole("button", { name: "変更を保存" }));
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("予約を変更しました")).toBeTruthy();
+  wake("2026-11-24T15:00:10.000Z");
+  await waitFor(() => expect(screen.getByRole("heading", { level: 1, hidden: true }).textContent).toBe("11/25（水）"));
+  expect(within(detail).getByText("予約を変更しました")).toBeTruthy();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
 });
 
 it("フォームから保存すると、詳細に「予約を変更しました」と LINE・Google の状況を分けて示し、ページの通知欄で読み上げる", async () => {
@@ -1495,6 +1543,26 @@ it.each([
   expect(posts().map(([url]) => url)).toEqual([PREVIEW]);
 });
 
+it.each([
+  { name: "開始時刻を変更", reason: "slot_unavailable", status: 409, text: "選択した時間帯は既に埋まっています。別の時間を選んでください。", other: "12:00", sent: "11:35" },
+  { name: "長さを変更", reason: "outside_business_hours", status: 400, text: "営業時間外の時間帯です。清掃を含めて営業時間内に収まる時間を選んでください。", other: "65", sent: "70" },
+] as const)("$name のフォームで拒否された値を変えると、その理由をフォームに出さず、送った値に戻すとまた示す", async ({ name, reason, status, text, other, sent }) => {
+  previewResponse = () => Response.json({ ok: false, reason }, { status });
+  renderSchedule();
+  fireEvent.click(await openForm(name));
+  const form = screen.getByRole("dialog", { name });
+  expect(await within(form).findByText(text)).toBeTruthy();
+
+  const input = name === "開始時刻を変更"
+    ? within(form).getByLabelText("時間")
+    : within(form).getByRole("spinbutton", { name: "新しい施術時間（分）" });
+  fireEvent.change(input, { target: { value: other } });
+  expect(within(form).queryByText(text)).toBeNull();
+  fireEvent.change(input, { target: { value: sent } });
+  expect(within(form).getByText(text)).toBeTruthy();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW]);
+});
+
 it("最初の commit が preview_stale なら、同じ変更を同じ版で preview し直し、新しい確認で押すまで保存しない", async () => {
   const freshFingerprint = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
   let previews = 0;
@@ -1628,6 +1696,36 @@ it.each([
   // The booking changed before the save: the detail is read again.
   await waitFor(() => expect(detailReads()).toBeGreaterThan(reads));
   expect(posts().map(([url]) => url)).toEqual(posted);
+});
+
+it("ドラッグの最初の commit が preview_stale で、確かめ直す間に表示する日を変えたら、保存されていないと示す", async () => {
+  const startAt = "2026-11-23T02:30:00.000Z";
+  const after = { startAt, endAt: "2026-11-23T03:30:00.000Z", treatmentEndAt: "2026-11-23T03:25:00.000Z", occupancyMinutes: 60, treatmentMinutes: 55 };
+  const proposed = { ...previewMove, version: 4, intent: { kind: "move", startAt }, after };
+  let release: (() => void) | undefined;
+  let previews = 0;
+  previewResponse = () => (++previews === 1
+    ? Response.json(proposed)
+    : new Promise<Response>((resolve) => { release = () => resolve(Response.json(proposed)); }));
+  commitResponse = () => Response.json({ ok: false, reason: "preview_stale" }, { status: 409 });
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  pointer("pointerDown", booking, 250);
+  pointer("pointerMove", booking, 274);
+  pointer("pointerUp", booking, 274);
+  fireEvent.click(within(await screen.findByRole("alertdialog", { name: "予約の変更を確認" })).getByRole("button", { name: "変更を保存" }));
+  await waitFor(() => expect(release).toBeTypeOf("function"));
+  // No confirmation is open while the change is checked again, so the bar's buttons work.
+  fireEvent.click(screen.getByRole("button", { name: "次の日" }));
+
+  const text = "保存の前に予約の条件が変わったため、この変更は保存されていません。";
+  expect(await screen.findByText(text)).toBeTruthy();
+  expect(announcedAlert()).toBe(text);
+  // The check that answers late opens nothing.
+  await act(async () => release?.());
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(screen.getByText(text)).toBeTruthy();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
 });
 
 it("ドラッグの保存の結果が分からないときも、前からあるページの通知欄で読み上げ、確認するは詳細の1つだけにする", async () => {
