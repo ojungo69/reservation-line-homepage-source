@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReservationDetail } from "@/types/api";
 import type { CalendarReschedule } from "@/hooks/use-calendar-reschedule";
 import { ApiError } from "@/lib/api-client";
+import { statusColor } from "@/lib/timeline";
 import { createQueryWrapper, createTestQueryClient } from "@/test-utils/query-client";
 
 const runAction = vi.fn();
@@ -872,5 +873,105 @@ describe("ReservationDetailPanel の新しい予定表で変更している間",
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "次回予約" }).disabled).toBe(false);
     await user.click(screen.getByRole("button", { name: "カルテを開く" }));
     expect(onOpenChart).toHaveBeenCalledWith("customer-1", "reservation-1");
+  });
+});
+
+// Spec 008 T015a: the V2 calendar's look, chosen by the look prop. Only the colours, type and shapes
+// change; the default look (every other screen) stays as it was.
+describe("ReservationDetailPanel look", () => {
+  const COLOUR_CLASS = /\b(?:bg|text|border|ring)-(?:emerald|amber|red|green|blue|slate|gray|yellow|rose|zinc)-/;
+  const CAL_CLASS = /\b(?:bg|text|border|ring)-cal-/;
+  const badge = (label: string) => screen.getByText(label);
+  const renderV2 = () => render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} onOpenChart={() => {}} look="calendar-v2" />);
+
+  it("確定は確定予約の色、承認待ちは承認待ちの色と輪郭の色で、文字のラベルを付ける", () => {
+    reservation = { ...reservation, status: "confirmed" };
+    const { unmount } = renderV2();
+    const confirmed = badge("確定").className;
+    expect(confirmed).toContain("bg-cal-confirmed");
+    expect(confirmed).toContain("text-cal-on-confirmed");
+    expect(confirmed).not.toMatch(COLOUR_CLASS);
+    unmount();
+
+    reservation = { ...reservation, status: "pending_approval" };
+    renderV2();
+    const pending = badge("承認待ち").className;
+    expect(pending).toContain("bg-cal-pending");
+    expect(pending).toContain("text-cal-on-pending");
+    expect(pending).toContain("border-cal-outline");
+    expect(pending).not.toMatch(COLOUR_CLASS);
+  });
+
+  it.each([
+    ["cancelled_by_customer", "顧客キャンセル"],
+    ["rejected", "却下"],
+    ["completed", "完了"],
+    ["no_show", "来店なし"],
+  ])("%s は色を使わない輪郭と文字のバッジで、ラベルを出す", (status, label) => {
+    reservation = { ...reservation, status };
+    renderV2();
+    const className = badge(label).className;
+    expect(className).toContain("border-cal-outline");
+    expect(className).toContain("text-cal-text");
+    expect(className).not.toMatch(/\bbg-cal-(?:confirmed|pending|external|primary)/);
+    expect(className).not.toMatch(COLOUR_CLASS);
+  });
+
+  it("顧客名は太さ 600 で、注意事項は予定表の注意と同じ形（輪郭と文字の色）で見出しの文字を付ける", () => {
+    reservation = { ...reservation, status: "confirmed", customerAllergyNotes: "ナッツのアレルギー" };
+    renderV2();
+    const name = screen.getByRole("heading", { name: "予約 花子" });
+    expect(name.className).toContain("font-semibold");
+    expect(name.className).toContain("text-cal-text");
+    const caution = screen.getByText("ナッツのアレルギー").parentElement!;
+    expect(caution.className).toContain("border-cal-alert/40");
+    expect(caution.className).toContain("text-cal-alert");
+    expect(caution.className).toContain("rounded-md");
+    expect(caution.textContent).toContain("アレルギー・注意事項");
+  });
+
+  it("主操作（承認とカルテを開く）は主操作の色で、保存と入力欄は 16px 以上・角丸 8px", async () => {
+    const user = userEvent.setup();
+    reservation = { ...reservation, status: "pending_approval" };
+    const { unmount } = renderV2();
+    for (const name of ["承認", "カルテを開く"]) {
+      const className = screen.getByRole("button", { name }).className;
+      expect(className).toContain("bg-cal-primary");
+      expect(className).toContain("text-cal-on-primary");
+    }
+    unmount();
+
+    reservation = { ...reservation, status: "completed" };
+    renderV2();
+    await user.click(screen.getByRole("button", { name: "編集" }));
+    const save = screen.getByRole("button", { name: "保存" }).className;
+    expect(save).toContain("bg-cal-primary");
+    expect(save).toContain("text-cal-on-primary");
+    const input = screen.getByRole("textbox", { name: "施術メモ" }).className;
+    expect(input).toContain("text-base");
+    expect(input).toContain("rounded-[8px]");
+  });
+
+  it("色と文字の色は予定表のトークンを使い、色の直書きは無い", () => {
+    reservation = { ...reservation, status: "pending_approval", customerAllergyNotes: "注意" };
+    renderV2();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.querySelector("[data-look='calendar-v2']")).not.toBeNull();
+    expect(dialog.innerHTML).not.toMatch(COLOUR_CLASS);
+    expect(dialog.innerHTML).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(|hsl\(/i);
+  });
+
+  it("look を渡さないと、今までの色・名前・注意事項の形のまま", async () => {
+    const user = userEvent.setup();
+    reservation = { ...reservation, status: "confirmed", customerAllergyNotes: "ナッツのアレルギー" };
+    render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} onOpenChart={() => {}} />);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.innerHTML).not.toMatch(CAL_CLASS);
+    expect(dialog.querySelector("[data-look]")).toBeNull();
+    expect(badge("確定").className).toContain(statusColor("confirmed"));
+    expect(screen.getByText("ナッツのアレルギー").parentElement!.className).toBe("pt-1");
+    expect(screen.getByRole("button", { name: "カルテを開く" }).className).not.toContain("bg-cal-primary");
+    await user.click(screen.getByRole("button", { name: "編集" }));
+    expect(screen.getByRole("textbox", { name: "施術メモ" }).className).not.toContain("rounded-[8px]");
   });
 });

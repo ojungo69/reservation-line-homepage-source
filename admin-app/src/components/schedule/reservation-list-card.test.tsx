@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ReservationListCard } from "./reservation-list-card";
+import { statusColor } from "@/lib/timeline";
 
 const reservation = {
   id: "reservation-1",
@@ -65,5 +66,59 @@ describe("ReservationListCard", () => {
     render(<ReservationListCard reservation={reservation} onDetails={() => {}} />);
 
     expect(screen.getByText("渋谷店")).toBeTruthy();
+  });
+});
+
+// Spec 008 T015a: the V2 calendar's look of the list card, chosen by the look prop.
+describe("ReservationListCard look", () => {
+  const COLOUR_CLASS = /\b(?:bg|text|border|ring)-(?:emerald|amber|red|green|blue|slate|gray|yellow|rose|zinc)-/;
+  const v2 = (status: string, extra: Partial<typeof reservation> = {}, props: Record<string, unknown> = {}) =>
+    render(<ReservationListCard reservation={{ ...reservation, status, cancellationFeeUnpaidAt: null, ...extra }} look="calendar-v2" onDetails={() => {}} {...props} />);
+
+  it("確定と承認待ちは予定表の色、そのほかは色を使わない輪郭と文字のバッジで、ラベルを出す", () => {
+    const { unmount } = v2("confirmed");
+    expect(screen.getByText("確定").className).toContain("bg-cal-confirmed");
+    expect(screen.getByText("確定").className).toContain("text-cal-on-confirmed");
+    unmount();
+    const pending = v2("pending_approval");
+    const pendingClass = screen.getByText("承認待ち").className;
+    expect(pendingClass).toContain("bg-cal-pending");
+    expect(pendingClass).toContain("text-cal-on-pending");
+    expect(pendingClass).toContain("border-cal-outline");
+    pending.unmount();
+    v2("cancelled_by_customer");
+    const hidden = screen.getByText("顧客キャンセル").className;
+    expect(hidden).toContain("border-cal-outline");
+    expect(hidden).toContain("text-cal-text");
+    expect(hidden).not.toMatch(/\bbg-cal-/);
+    expect(hidden).not.toMatch(COLOUR_CLASS);
+  });
+
+  it("顧客名は太さ 600（押せるときも）、面は角丸 24px、キャンセル料未納は文字付きの注意の形", () => {
+    const { unmount } = v2("confirmed", { cancellationFeeUnpaidAt: "2026-07-24T23:50:00+09:00" });
+    const card = screen.getByRole("article");
+    expect(card.dataset.look).toBe("calendar-v2");
+    expect(card.className).toContain("rounded-[24px]");
+    expect(screen.getByText("山田 花子").className).toContain("font-semibold");
+    expect(screen.getByText("キャンセル料未納").className).toContain("text-cal-alert");
+    unmount();
+    v2("confirmed", {}, { onCustomerClick: () => {} });
+    expect(screen.getByRole("button", { name: "山田 花子の顧客情報を開く" }).className).toContain("font-semibold");
+  });
+
+  it("詳細のボタンは今までのまま押せる", () => {
+    const onDetails = vi.fn();
+    render(<ReservationListCard reservation={reservation} look="calendar-v2" onDetails={onDetails} />);
+    fireEvent.click(screen.getByRole("button", { name: "詳細" }));
+    expect(onDetails).toHaveBeenCalledWith("reservation-1");
+  });
+
+  it("look を渡さないと、今までの色と形のまま", () => {
+    render(<ReservationListCard reservation={reservation} onDetails={() => {}} />);
+    const card = screen.getByRole("article");
+    expect(card.dataset.look).toBeUndefined();
+    expect(card.className).toBe("min-w-0 space-y-2 rounded-md border p-3");
+    expect(card.innerHTML).not.toMatch(/\b(?:bg|text|border|ring)-cal-/);
+    expect(screen.getByText("確定").className).toContain(statusColor("confirmed"));
   });
 });

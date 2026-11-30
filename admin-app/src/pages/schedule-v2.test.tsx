@@ -29,6 +29,7 @@ const captured = vi.hoisted(() => ({
     onClose: () => void;
     onOpenChart?: (customerId: string, reservationId: string) => void;
     layout?: string;
+    look?: string;
     anchor?: { current: { getBoundingClientRect: () => DOMRect } | null };
   },
   create: null as null | Record<string, unknown>,
@@ -55,7 +56,7 @@ vi.mock("@/components/schedule/sync-attention", () => ({ ScheduleSyncAttention: 
 vi.mock("@/components/schedule/reservation-detail-panel", () => ({
   // The page keeps it mounted for its live region; schedule-reservation-change.test.tsx covers it.
   CalendarRescheduleFeedback: () => null,
-  ReservationDetailPanel: (props: { reservationId: string | null; onClose: () => void }) => {
+  ReservationDetailPanel: (props: { reservationId: string | null; onClose: () => void; look?: string }) => {
     captured.detail = props;
     // Holds focus like the real sheet, so closing it drops focus to <body>.
     return props.reservationId ? (
@@ -594,6 +595,13 @@ describe("ScheduleV2Page の予約と外部予定", () => {
     expect(captured.detail?.reservationId).toBe("res-off");
   });
 
+  it("詳細は予定表の見た目（look）で開く（T015a）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await eventButton(/^山田/));
+    expect(captured.detail?.look).toBe("calendar-v2");
+  });
+
   it("詳細を閉じても予約の選択と操作ハンドルは残り、Escで選択を解除できる", async () => {
     const user = userEvent.setup();
     renderPage();
@@ -915,6 +923,16 @@ describe("ScheduleV2Page の狭い画面", () => {
     ]);
     expect(screen.queryByRole("button", { name: "週" })).toBeNull();
     expect(screen.getByRole("button", { name: "一覧" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("一覧の予約は予定表の見た目（look）のカードで出す（T015a）", async () => {
+    narrow = true;
+    storeState.selected = null;
+    storeState.stores = STORES;
+    renderPage();
+    const list = await screen.findByRole("region", { name: "選択日の予約" });
+    await waitFor(() => expect(within(list).getAllByRole("article")).toHaveLength(3));
+    for (const card of within(list).getAllByRole("article")) expect(card.dataset.look).toBe("calendar-v2");
   });
 });
 
