@@ -301,8 +301,9 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     const context = restore.current;
     restore.current = null;
     if (!context) return;
-    // The grid's place came back with the settings (above).
-    if (view === "list" && scrollerRef.current) scrollerRef.current.scrollTop = context.scrollTop;
+    // The grid's place came back with the settings (above). The list and the month
+    // have no columns, so the effect above sent them to the top; theirs comes back here.
+    if ((view === "list" || view === "month") && scrollerRef.current) scrollerRef.current.scrollTop = context.scrollTop;
     const booking = drawnBooking(context.reservationId);
     // Not drawn (another period, gone, out of reach): the detail's own fetch says why.
     openDetail(context.reservationId, booking ?? document.body);

@@ -523,16 +523,18 @@ describe("表示の選択肢と保存", () => {
     expect(screen.getByTestId("detail-id").textContent).toBe("res-b");
   });
 
-  it("カルテから戻ると月表示のまま、日付と詳細を戻す", async () => {
+  // UX-12: a short screen scrolls the month's grid; coming back puts it where it was.
+  it("カルテから戻ると月表示のまま、日付・縦の位置・詳細を戻す", async () => {
     const scope = calendarReturnScope(JSON.stringify(["owner@example.invalid", "owner", null, null]), "s1");
     renderPage({
       state: calendarReturnState({
         scope, date: new Date("2026-11-18T03:00:00Z").toISOString(), view: "month", dayFromWeek: false, layers: { pending: true, google: true },
-        reservationId: "res-b", scrollTop: 0, scrollLeft: 0,
+        reservationId: "res-b", scrollTop: 240, scrollLeft: 0,
       }),
     });
     await showsMonth();
     await waitFor(() => expect(screen.getByTestId("detail-id").textContent).toBe("res-b"));
+    expect(scroller().scrollTop).toBe(240);
   });
 });
 
