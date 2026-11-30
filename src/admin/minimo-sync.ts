@@ -44,11 +44,14 @@ function dayToken(row: DayState, configHash: string): Promise<string> {
   return sha256Hex(JSON.stringify([configHash, row.store_id, row.date, row.status, row.snapshot_json, row.owned_json, row.updated_at]));
 }
 
-export async function getAdminMinimoStatus(input: { db: D1Database; admin: AdminUser; env: Environment }) {
+export async function getAdminMinimoStatus(input: { db: D1Database; admin: AdminUser; env: Environment; now?: () => number }) {
   if (input.admin.role !== "system_admin") return { ok: false as const, reason: "forbidden" };
+  // The sweep never revisits a past date, so only today (JST) and later can still need a reconcile token.
+  const today = new Date((input.now ?? Date.now)() + 9 * 60 * 60_000).toISOString().slice(0, 10);
   const [states, days] = await Promise.all([
     input.db.prepare("SELECT * FROM minimo_sync_state ORDER BY store_id").all<SyncState>(),
-    input.db.prepare("SELECT * FROM minimo_schedule_state WHERE status <> 'verified' ORDER BY store_id, date LIMIT 401").all<DayState>()
+    input.db.prepare("SELECT * FROM minimo_schedule_state WHERE status <> 'verified' AND date >= ? ORDER BY store_id, date LIMIT 401")
+      .bind(today).all<DayState>()
   ]);
   const mode = input.env.MINIMO_SYNC_MODE || "off";
   return { ok: true as const, mode: ["off", "preview", "apply"].includes(mode) ? mode : "invalid",

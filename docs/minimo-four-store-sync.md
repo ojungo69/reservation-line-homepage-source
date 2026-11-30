@@ -36,7 +36,7 @@ Inbound and outbound success/error state are separate. Preview never advances ap
 
 Both endpoints require an authenticated `system_admin` and return non-cacheable responses. Staff and owner roles are denied. No dedicated management screen is included.
 
-- `GET /api/admin/sync/minimo` reads recorded state without contacting Minimo. It returns phase timestamps, progress, cooldown, safe reason codes and opaque state tokens. `truncated: true` means more than 400 unresolved dates remain.
+- `GET /api/admin/sync/minimo` reads recorded state without contacting Minimo. It returns phase timestamps, progress, cooldown, safe reason codes and opaque state tokens. It lists unresolved dates from today (JST) on, because the sweep never revisits a past date; `truncated: true` means more than 400 of them remain.
 - `POST /api/admin/sync/minimo/recover` requires `confirm: true` and the current token. It serializes with scheduled work and rechecks the actor, state and leases in the recovery transaction.
 
 After investigating a restriction, `{"action":"resume","storeId":"kyoto","expectedToken":"<store token>","confirm":true}` releases that store's hold without HTTP. Cooldown and other stores' holds remain effective.

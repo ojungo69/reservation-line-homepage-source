@@ -160,6 +160,19 @@ describe("Minimo operator recovery", () => {
     f.db.sqlite.close();
   });
 
+  it("lists unresolved days from today on, so stale past rows cannot push a current day past the cap", async () => {
+    const { f, input } = await fixture();
+    f.db.sqlite.exec("UPDATE minimo_schedule_state SET status = 'pending'");
+    // 400 blocked days from 2025: the sweep never visits a past date again, so nothing resolves them.
+    const stale = f.db.sqlite.prepare(`INSERT INTO minimo_schedule_state (store_id, date, snapshot_json, owned_json, status, updated_at)
+      VALUES ('kyoto', ?, '{}', '{}', 'blocked', '2025-01-01T00:00:00.000Z')`);
+    for (let day = 0; day < 400; day += 1) stale.run(new Date(Date.parse("2025-01-01T00:00:00Z") + day * 86_400_000).toISOString().slice(0, 10));
+    const result = await status(input);
+    expect(result.truncated).toBe(false);
+    expect(result.stores[0].days.map((day) => day.date)).toEqual(["2026-09-29"]);
+    f.db.sqlite.close();
+  });
+
   it("reserves only the store's next outbound attempt, so inbound keeps its cadence after a reconcile", async () => {
     const { f, input } = await fixture();
     f.db.sqlite.exec("UPDATE minimo_schedule_state SET status = 'pending'");
