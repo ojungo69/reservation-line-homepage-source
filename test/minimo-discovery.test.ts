@@ -334,6 +334,28 @@ describe("Minimo catalogue reconciliation", () => {
     f.sqlite.close();
   });
 
+  it("imports a re-confirmed booking on the stylist's new resource after an accepted remap", async () => {
+    const f = fixture();
+    // Without local busy time outbound owns nothing, so moving the stylist to a second calendar needs no review.
+    f.sqlite.exec(`DELETE FROM external_blocks WHERE source = 'admin_block';
+      INSERT INTO store_resources (id, store_id, name, resource_type) VALUES ('resource_kyoto_second', 'kyoto', 'Second calendar', 'staff_calendar')`);
+    await runMinimoSync(f);
+    f.booking("10:00", 12, false);
+    f.advance(11 * 60_000);
+    expect((await runMinimoSync(f)).stores[0]).toMatchObject({ cancelled: 1 });
+    // The cancelled import's tombstone still names the first calendar when Minimo confirms the booking again.
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([{ ...f.accounts[0],
+      staff: [{ ...f.accounts[0].staff[0], resourceId: "resource_kyoto_second" }] }]);
+    f.booking("10:00");
+    f.advance(11 * 60_000);
+    expect((await runMinimoSync(f)).stores[0]).toMatchObject({ updated: 1, conflicts: 0 });
+    expect(f.sqlite.prepare("SELECT resource_id, status FROM external_blocks WHERE source = 'minimo'").get())
+      .toEqual({ resource_id: "resource_kyoto_second", status: "active" });
+    expect(f.sqlite.prepare(`SELECT resource_id, COUNT(*) AS n FROM slot_locks WHERE owner_type = 'external_block'
+      GROUP BY resource_id`).all()).toEqual([{ resource_id: "resource_kyoto_second", n: 18 }]);
+    f.sqlite.close();
+  });
+
   it("reactivates a cancelled import under the mapped stylist Minimo now names, after fresh detail", async () => {
     const f = twoStylists();
     await runMinimoSync(f);

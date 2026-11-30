@@ -147,8 +147,10 @@ async function applyReservation(context: ImportContext, reservation: MinimoReser
     FROM external_blocks WHERE store_id = ? AND source = 'minimo' AND minimo_reservation_id = ?`)
     .bind(account.storeId, reservation.id).first<ImportedBlock>();
   // A booking Minimo moved to another mapped stylist (confirmed by detail in the poller) moves its block with it in one
-  // fenced batch; the same stylist on another resource is a configuration remap that needs review.
-  if (existing && existing.minimo_staff_id === reservation.staffId && existing.resource_id !== mapping.resourceId) {
+  // fenced batch. The same stylist on another resource is a configuration remap that needs review, but only for an
+  // active block that has not ended: the remap review accepts a mapping over cancelled and ended ones, so they follow it.
+  if (existing?.status === "active" && Date.parse(existing.end_at) > now() && existing.minimo_staff_id === reservation.staffId
+    && existing.resource_id !== mapping.resourceId) {
     return recordConflict(context, "mapping_changed", reservation.id);
   }
   const nowIso = new Date(now()).toISOString();
