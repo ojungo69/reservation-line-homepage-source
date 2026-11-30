@@ -365,6 +365,21 @@ describe("Minimo catalogue reconciliation", () => {
     f.sqlite.close();
   });
 
+  it("works through a pass in day order, so each day's schedule is read once", async () => {
+    const f = fixture();
+    // 60 bookings on 30 days, numbered so that ID order visits every day twice, 30 bookings apart.
+    const { fetchImpl, reads } = paced(f, october(60, (n) => `d-${String(n).padStart(2, "0")}`, (n) => n % 30));
+    for (let run = 0; run < 4 && (run === 0 || (f.sqlite.prepare("SELECT next_inbound_id FROM minimo_sync_state").get() as
+      { next_inbound_id: string | null }).next_inbound_id); run += 1) {
+      await runMinimoSync({ ...f, fetchImpl });
+      f.advance(10 * 60_000);
+    }
+    expect(f.sqlite.prepare("SELECT COUNT(*) AS n FROM external_blocks WHERE source = 'minimo'").get()).toEqual({ n: 60 });
+    // Thirty days, plus at most the one day the two segments split.
+    expect(reads.days.filter((date) => date >= "2026-10-01").length).toBeLessThanOrEqual(31);
+    f.sqlite.close();
+  });
+
   it("leaves a booking added during a pass to the next pass, which reads a fresh catalogue", async () => {
     const f = fixture();
     const rows = october(40, (n) => `c-${String(n).padStart(2, "0")}`);

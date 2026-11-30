@@ -32,7 +32,7 @@ async function readCatalogue(context: PollContext): Promise<Map<string, MinimoRe
   return indexed;
 }
 
-type Retained = { id: string; staffId: string; status: string };
+type Retained = { id: string; staffId: string; status: string; startAt: string };
 type PollResult = InboundResult & { error?: string; partial: boolean };
 /** A pass's work item: a catalogue row, or null for a retained booking the catalogue did not list. */
 type PassEntry = { id: string; row: MinimoReservationIndex | null };
@@ -57,8 +57,15 @@ async function startPass(context: PollContext, retained: Map<string, Retained>):
   const indexed = await readCatalogue(context);
   const mapped = new Set(context.account.staff.map(staff => staff.rimaUserId));
   const ids = [...new Set([...indexed.values()].filter(row => mapped.has(row.staffId)).map(row => row.id)
-    .concat([...retained.values()].filter(row => row.status === "active").map(row => row.id)))].sort((a, b) => a.localeCompare(b));
-  return ids.map(id => ({ id, row: indexed.get(id) ?? null }));
+    .concat([...retained.values()].filter(row => row.status === "active").map(row => row.id)))];
+  // JST date, then ID, so each day's schedule is read about once per pass. A retained booking the catalogue did not
+  // list sorts by its block's start.
+  const days = new Map(ids.map(id => {
+    const startAt = retained.get(id)?.startAt;
+    return [id, indexed.get(id)?.date ?? (startAt ? new Date(Date.parse(startAt) + 9 * 3_600_000).toISOString().slice(0, 10) : "")];
+  }));
+  return ids.sort((a, b) => days.get(a)!.localeCompare(days.get(b)!) || a.localeCompare(b))
+    .map(id => ({ id, row: indexed.get(id) ?? null }));
 }
 
 async function reservationSnapshot(context: PollContext, row: MinimoReservationIndex,
@@ -83,7 +90,7 @@ async function applyIndexed(context: PollContext, row: MinimoReservationIndex | 
   // A saved entry whose block ended since its pass began has nothing left to check.
   if (!retained && !row) return result;
   if (!retained && row) {
-    retained = await context.db.prepare(`SELECT minimo_reservation_id AS id, minimo_staff_id AS staffId, status
+    retained = await context.db.prepare(`SELECT minimo_reservation_id AS id, minimo_staff_id AS staffId, status, start_at AS startAt
       FROM external_blocks WHERE store_id = ? AND source = 'minimo' AND minimo_reservation_id = ? AND status = 'cancelled'`)
       .bind(context.account.storeId, row.id).first<Retained>() ?? undefined;
   }
@@ -120,7 +127,7 @@ export async function pollMinimoInbound(context: PollContext): Promise<PollResul
   const { account, client, db, now, deadline } = context;
   const staffIds = await client.getStaffIds(deadline);
   if (account.staff.some(staff => !staffIds.includes(staff.rimaUserId))) throw new Error("minimo_staff_missing");
-  const retainedRows = await db.prepare(`SELECT minimo_reservation_id AS id, minimo_staff_id AS staffId, status
+  const retainedRows = await db.prepare(`SELECT minimo_reservation_id AS id, minimo_staff_id AS staffId, status, start_at AS startAt
     FROM external_blocks WHERE store_id = ? AND source = 'minimo' AND end_at > ?`)
     .bind(account.storeId, new Date(now()).toISOString()).all<Retained>();
   const retained = new Map(retainedRows.results.map(row => [row.id, row]));
