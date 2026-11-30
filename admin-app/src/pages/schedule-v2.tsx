@@ -687,6 +687,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
             setPendingOpen(true);
           }}
           onOpenSearch={openSearch}
+          letterKeys={letterKeys}
           dayHeader={view === "list" ? null : dayHeader}
         />
         <CalendarNotices

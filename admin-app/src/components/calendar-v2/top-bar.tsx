@@ -46,6 +46,7 @@ export function CalendarTopBar({
   pendingCapped,
   onOpenPending,
   onOpenSearch,
+  letterKeys,
   dayHeader,
 }: Readonly<{
   heading: string;
@@ -71,6 +72,8 @@ export function CalendarTopBar({
   onOpenPending: (opener: HTMLElement) => void;
   // 予約を探す: its own button, and the view menu's first entry where the bar has no room (below).
   onOpenSearch: (opener: HTMLElement) => void;
+  // The "/" key opens the search only while the letter keys are on, so it is announced only then.
+  letterKeys: boolean;
   dayHeader: ReactNode;
 }>) {
   const shell = useShellV2();
@@ -170,7 +173,7 @@ export function CalendarTopBar({
           type="button"
           onClick={(event) => onOpenSearch(event.currentTarget)}
           aria-label="予約を探す"
-          aria-keyshortcuts="/"
+          aria-keyshortcuts={letterKeys ? "/" : undefined}
           className={cn(ICON_BUTTON, "max-md:hidden")}
         >
           <UserSearch className="size-5" aria-hidden="true" />

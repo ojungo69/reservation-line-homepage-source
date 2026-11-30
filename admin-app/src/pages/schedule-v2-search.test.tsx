@@ -231,6 +231,17 @@ describe("予約を探すボタン", () => {
     expect(document.activeElement).toBe(field());
   });
 
+  it("/ のショートカットは、文字キーがオンのときだけ読み上げに出す", async () => {
+    const first = renderPage();
+    await ready();
+    expect(opener().hasAttribute("aria-keyshortcuts")).toBe(false);
+    first.unmount();
+    localStorage.setItem("admin-calendar-letter-keys", "on");
+    renderPage();
+    await ready();
+    expect(opener().getAttribute("aria-keyshortcuts")).toBe("/");
+  });
+
   it("表示の切り替えのメニューにも「予約を探す」があり（幅の狭い所のため）、同じ画面を開く", async () => {
     const user = userEvent.setup();
     renderPage();
@@ -446,6 +457,8 @@ describe("結果を選ぶ", () => {
     expect(sheet()).toBeNull();
     expect(localStorage.getItem("admin-calendar-view")).toBe(view);
     expect(heading()).toBe(expected);
+    // Both weeks are headed 2026年11月: the shown pane (the read-ahead one is aria-hidden) must be the result's week.
+    if (view === "week") expect(screen.getByRole("button", { name: "11月25日（水）の日表示を開く" })).toBeTruthy();
     expect(screen.getByRole("button", { name: view === "list" ? "一覧" : { day: "日", week: "週", month: "月" }[view] }).getAttribute("aria-pressed")).toBe("true");
   });
 

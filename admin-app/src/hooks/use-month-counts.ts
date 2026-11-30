@@ -14,6 +14,7 @@ export function monthCountsQuery(range: Readonly<{ from: string; to: string }>, 
     queryKey: ["reservations", "month-counts", range.from, range.to, storeId ?? "all"],
     queryFn: ({ signal }) => api.get<MonthCountsResponse>(`/api/admin/reservations/month-counts?${params}`, { signal }),
     staleTime: REFRESH_MS,
+    // shortcut: a save's ["reservations"] invalidation landing while a month's first counts read is still in flight joins that read (TanStack restarts only reads that already have data), so counts from before the save can stay until the 120 s poll or the next step; upgrade by cancelling no-data reads before the invalidation in one shared helper if staff see stale counts.
   });
 }
 
@@ -32,6 +33,13 @@ export function useMonthCounts(
   const options = monthCountsQuery(range, storeId);
   const query = useQuery({
     ...options,
+    // 404 is the settled feature_disabled answer; other failures keep the client's own retry rule.
+    retry: (failureCount, error) => {
+      if (error instanceof ApiError && error.status === 404) return false;
+      const base = client.getDefaultOptions().queries?.retry;
+      if (typeof base === "function") return base(failureCount, error);
+      return typeof base === "number" ? failureCount < base : (base ?? failureCount < 3);
+    },
     enabled: mode === "shown",
     ...(mode === "shown" ? { refetchInterval: REFRESH_MS, refetchIntervalInBackground: false } : {}),
   });

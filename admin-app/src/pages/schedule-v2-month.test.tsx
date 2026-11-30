@@ -2,7 +2,7 @@ import { mocks } from "@/test-utils/hook-mocks";
 import { useState } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestQueryClient } from "@/test-utils/query-client";
@@ -469,6 +469,15 @@ describe("月の件数の読み込み", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("月表示は今は使えません");
     expect(within(alert).queryByRole("button", { name: "再読み込み" })).toBeNull();
+  });
+
+  // The app's QueryClient retries once (retry: 1); a 404 is the server's settled answer, so it is not retried.
+  it("404 feature_disabled は読み直さず、1 回の読み取りで使えないと言う", async () => {
+    monthMode = "disabled";
+    renderPage({ client: new QueryClient({ defaultOptions: { queries: { retry: 1, retryDelay: 0 } } }) });
+    await showsMonth();
+    expect((await screen.findByRole("alert")).textContent).toContain("月表示は今は使えません");
+    expect(monthRequests.filter((request) => request.startsWith("2026-10-26.."))).toHaveLength(1);
   });
 
   it("承認待ちを表示しない設定では件数から除き、隠した件数を枠に言う", async () => {
