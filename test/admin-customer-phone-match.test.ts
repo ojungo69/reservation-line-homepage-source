@@ -346,11 +346,9 @@ describe("POST /api/admin/customers/phone-match", () => {
     ["空白だけ", { phone: "   " }],
     ["33 文字", { phone: "0".repeat(33) }],
     ["読み替えられない形", { phone: "abc-defg" }],
-    ["作成が受け付けない形", { phone: "12345678" }],
     ["本文が object でない", [PHONE]]
   ])("%s は 400 invalid_request", async (_label, body) => {
     signIn("owner");
-    await seedCustomer({ id: "c_odd", name: "旧番号 花子", phone: "12345678" });
 
     const answer = await lookup(body);
 

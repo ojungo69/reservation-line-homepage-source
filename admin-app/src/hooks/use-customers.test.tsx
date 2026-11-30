@@ -4,6 +4,7 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestQueryClient as createClient } from "@/test-utils/query-client";
 import { mocks } from "@/test-utils/hook-mocks";
+import { ApiError } from "@/lib/api-client";
 import {
   useAddCustomerVisit,
   useCreateCustomer,
@@ -696,5 +697,28 @@ describe("useCustomerPhoneMatch", () => {
 
     expect(mocks.api.post).toHaveBeenCalledTimes(2);
     expect(result.current.isError).toBe(false);
+  });
+
+  // 400 は答え（作成自身が断る番号）。同じ本文は同じ 400 になるので、通信が戻っても照会し直さない。
+  it("400 の答えの後は、通信が戻っても照会し直さない", async () => {
+    mocks.api.post.mockRejectedValue(new ApiError(400, { ok: false, reason: "invalid_request" }));
+    const { result } = renderHook(() => useCustomerPhoneMatch(PHONE), {
+      wrapper: createWrapper(createClient()),
+    });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+
+    try {
+      await act(async () => {
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+    } finally {
+      onlineManager.setOnline(true);
+    }
+
+    expect(mocks.api.post).toHaveBeenCalledTimes(1);
+    expect(result.current.isError).toBe(true);
+    expect(result.current.isPending).toBe(false);
   });
 });
