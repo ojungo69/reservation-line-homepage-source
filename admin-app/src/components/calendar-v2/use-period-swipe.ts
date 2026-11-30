@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, type RefObject } from "react";
 import { flushSync } from "react-dom";
-import { FRAME_MS, frameAt, releaseVelocity, springFrames, swipeAxis, swipeStep, wheelPx, wheelStep, type Sample } from "./swipe";
+import { FRAME_MS, frameAt, releaseVelocity, springFrames, swipeAxis, swipeStep, wheelMotion, wheelPx, wheelStep, type Sample, type WheelMotion } from "./swipe";
 
 // INT-04-09: a touch that starts this close to a screen edge belongs to the
 // system's back gesture.
@@ -42,8 +42,8 @@ function motion() {
 }
 
 /**
- * One-finger swipes on the date bar and body, and sideways wheel gestures on
- * the body, move by one period (T006, INT-04, INT-05, INT-13). Overflowing store
+ * One-finger swipes and sideways wheel gestures on the date bar and body move
+ * by one period (T006, INT-04, INT-05, INT-13). Overflowing store
  * columns keep their native scroll and zoom. While a swipe moves, every [data-swipe-pane] strip
  * under the root follows the finger and brings the neighbouring period in
  * (PeriodStrip); released, it glides on from the finger's speed to that period
@@ -95,6 +95,17 @@ export function usePeriodSwipe({
     let wheelSum = 0;
     let wheelDone = false;
     let wheelTimer = 0;
+    let wheelMoved: WheelMotion | null = null;
+    // The last input's sideways px when a push right after it counts it: kept from
+    // the browser, or kept by its gesture without moving a period with it.
+    let wheelLastPx = 0;
+    // The last input moved a period: a push right after it is the same flick.
+    let wheelLastStepped = false;
+    const newWheelGesture = () => {
+      wheelOwner = null;
+      wheelSum = 0;
+      wheelDone = false;
+    };
 
     const panes = () => [...root.querySelectorAll<HTMLElement>("[data-swipe-pane]")];
     // A scrolled list's neighbours are drawn from their own top, as a step shows
@@ -350,7 +361,7 @@ export function usePeriodSwipe({
     // the swipe; a finger lifted afterwards finds no gesture. A glide lands at
     // once, its step made: a hidden page would hold the landing until it shows.
     // Leaving also drops a wheel gesture's uncommitted amount: the rest of it,
-    // momentum included, is ignored until a 250ms gap starts the next one.
+    // momentum included, is ignored until a 250ms gap or a new push starts the next one.
     const onLeave = () => {
       stop();
       land();
@@ -359,35 +370,65 @@ export function usePeriodSwipe({
     const onHidden = () => {
       if (document.hidden) onLeave();
     };
-    const onPeriodWheel = (event: WheelEvent) => {
+    const armGap = () => {
+      window.clearTimeout(wheelTimer);
+      wheelTimer = window.setTimeout(() => {
+        newWheelGesture();
+        wheelMoved = null;
+      }, WHEEL_GAP_MS);
+    };
+    const onPeriodWheel = (event: WheelEvent, dx: number) => {
       // INT-05-01: a vertical gesture scrolls the hours. INT-05-07: input the
       // page cannot cancel may still become the browser's back or forward.
       if (wheelOwner !== "period" || !event.cancelable) return;
       event.preventDefault();
+      wheelLastPx += dx;
       if (wheelDone) return;
-      wheelSum += wheelPx(event.deltaX, event.deltaMode, scroller.clientWidth);
+      wheelSum += dx;
       const direction = wheelStep(wheelSum);
       if (direction === 0) return;
       wheelDone = true;
+      wheelLastPx = 0;
+      // Only a fast input's step belongs to the flick a push shows later.
+      wheelLastStepped = Boolean(wheelMoved?.rising);
       step(direction);
       enter(direction);
+      // The gap counts from when the page is free again: a slow render must not let it expire before the momentum behind it.
+      armGap();
     };
-    // INT-05: a gesture is wheel input without a 250ms gap, momentum included.
-    // The first input fixes who handles it (INT-03-08). Only sideways input in
-    // a fitting body can move a period, once its signed sum reaches 80px.
+    // INT-05: a gesture is wheel input without a 250ms gap, momentum included,
+    // until a finger pushes again during the momentum (wheelMotion, INT-13-06).
+    // The first input fixes who handles it (INT-03-08). Only sideways input on
+    // the band, or in a fitting body, can move a period, once its signed sum
+    // reaches 80px.
     const onWheel = (event: WheelEvent) => {
       // INT-05-04: ctrl + wheel is the trackpad's pinch zoom.
       if (event.ctrlKey) return;
-      window.clearTimeout(wheelTimer);
-      wheelTimer = window.setTimeout(() => {
-        wheelOwner = null;
-        wheelSum = 0;
-        wheelDone = false;
-      }, WHEEL_GAP_MS);
+      armGap();
       if (event.deltaX === 0 && event.deltaY === 0) return;
+      const dx = wheelPx(event.deltaX, event.deltaMode, scroller.clientWidth);
+      const dy = wheelPx(event.deltaY, event.deltaMode, scroller.clientHeight);
+      const moved = wheelMotion(wheelMoved, Math.hypot(dx, dy), event.timeStamp);
+      wheelMoved = moved.motion;
+      if (moved.push) {
+        newWheelGesture();
+        // A push is the second or a later fast input. The fast inputs before it
+        // went to the gesture before, whose sum the push drops: they count here
+        // unless that gesture's input moved a period, in which case this flick is
+        // done: one flick moves one period.
+        wheelSum = wheelLastPx;
+        wheelDone = wheelLastStepped;
+      }
+      if (moved.motion.rising === 0) wheelLastStepped = false;
+      if (moved.motion.rising <= 1) wheelLastPx = 0;
       const target = event.target;
       const overField = target instanceof Element && target.closest(FIELDS) !== null;
-      wheelOwner ??= !overField && !bodyHasOverflow() && Math.abs(event.deltaX) > Math.abs(event.deltaY) ? "period" : "native";
+      // INT-03-07: the header's band moves periods even while the body's columns
+      // overflow. Read lazily: the body's overflow is a layout read.
+      const onBand = event.currentTarget === dateBand;
+      const takesPeriod = () => !overField && (onBand || !bodyHasOverflow());
+      const sideways = Math.abs(event.deltaX) > Math.abs(event.deltaY);
+      wheelOwner ??= sideways && takesPeriod() ? "period" : "native";
       if (overField) return;
       if (hasDirectPointer()) {
         wheelDone = true;
@@ -405,7 +446,20 @@ export function usePeriodSwipe({
         if (event.cancelable) event.preventDefault();
         return;
       }
-      onPeriodWheel(event);
+      // A sideways flick started in the momentum of the browser's own gesture (a
+      // vertical scroll) is not a push for its first inputs. Kept from the browser
+      // until it is, so the rest of the flick stays cancelable: the browser sends
+      // every input after an uncanceled first one as uncancelable (INT-05-07).
+      if (wheelOwner === "native" && sideways && moved.motion.slowest !== Infinity && event.cancelable && takesPeriod()) {
+        event.preventDefault();
+        // The cancel also stops the input's vertical part (Safari's diagonal glide); the band does not scroll.
+        if (!onBand) scroller.scrollTop += dy;
+        wheelLastPx += dx;
+        return;
+      }
+      // The same for a vertical input still counted to a sideways gesture before a push shows: onPeriodWheel cancels it.
+      if (wheelOwner === "period" && !sideways && moved.motion.slowest !== Infinity && event.cancelable && !onBand) scroller.scrollTop += dy;
+      onPeriodWheel(event, dx);
     };
 
     // On the document: a lost capture is reported there when its target is gone.
@@ -430,6 +484,7 @@ export function usePeriodSwipe({
     sizes?.observe(dateBand);
     // Not passive: a sideways gesture is kept from the browser's history swipe.
     scroller.addEventListener("wheel", onWheel, { passive: false });
+    dateBand.addEventListener("wheel", onWheel, { passive: false });
     return () => {
       document.removeEventListener("pointerdown", onDown, true);
       document.removeEventListener("pointermove", onMove);
@@ -441,6 +496,7 @@ export function usePeriodSwipe({
       document.removeEventListener("visibilitychange", onHidden);
       sizes?.disconnect();
       scroller.removeEventListener("wheel", onWheel);
+      dateBand.removeEventListener("wheel", onWheel);
       window.clearTimeout(wheelTimer);
       endSwipe.current();
       endSwipe.current = () => {};

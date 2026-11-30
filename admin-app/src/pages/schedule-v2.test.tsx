@@ -1451,6 +1451,28 @@ it("列があふれてもヘッダーの帯を触って日を送り、ボタン�
   expect(screen.getByRole("dialog", { name: "日付選択" })).toBeTruthy();
 });
 
+it("列があふれていても、ヘッダーの帯の上の横 wheel で日を送り、ブラウザの戻る・進むに渡さない（INT-03-07、INT-05-02）", async () => {
+  storeState.selected = null;
+  storeState.stores = STORES;
+  renderPage();
+  await eventButton(/^駅前 次郎、/);
+  Object.defineProperties(storeColumnsViewport(), { clientWidth: { value: 280 }, scrollWidth: { value: 360 } });
+  const band = screen.getByRole("group", { name: "日付の移動" });
+
+  // A vertical gesture over the bar is left to the browser.
+  expect(fireEvent.wheel(band, { deltaY: 120 })).toBe(true);
+  expect(heading()).toBe("11月20日（金）");
+  await quiet();
+  expect(fireEvent.wheel(within(band).getByRole("button", { name: "次の日" }), { deltaX: 50 })).toBe(false);
+  expect(fireEvent.wheel(band, { deltaX: 40 })).toBe(false);
+  expect(heading()).toBe("11月21日（土）");
+  await quiet();
+  // The body's overflowing columns (the new day's) still keep their own sideways scroll.
+  Object.defineProperties(storeColumnsViewport(), { clientWidth: { value: 280 }, scrollWidth: { value: 360 } });
+  expect(fireEvent.wheel(storeColumnsViewport(), { deltaX: 100 })).toBe(true);
+  expect(heading()).toBe("11月21日（土）");
+});
+
 it("操作の途中で列が収まっても担当は変わらず、次の操作から本文で日付を送れる", async () => {
   const resized: ResizeObserverCallback[] = [];
   vi.stubGlobal("ResizeObserver", class {
@@ -2756,6 +2778,32 @@ describe("ScheduleV2Page のすべるフリック（T006 の 3 つ目）", () =>
 const wheel = (dx: number, dy = 0, init: { deltaMode?: number; ctrlKey?: boolean; cancelable?: boolean } = {}) =>
   fireEvent.wheel(scroller(), { deltaX: dx, deltaY: dy, deltaMode: init.deltaMode ?? 0, ctrlKey: init.ctrlKey ?? false, cancelable: init.cancelable ?? true });
 const quiet = () => new Promise((resolve) => setTimeout(resolve, 300));
+// A Mac trackpad flick as the browser reports it, one event per 16ms frame: the
+// finger speeds up, then the lifted finger's momentum fades by a tenth a frame
+// (about 0.6s). [ms after the first flick, deltaX, deltaY].
+type WheelSample = [number, number, number];
+const trackpadFlick = (at: number, sign = 1, axis: "x" | "y" = "x"): WheelSample[] => {
+  const amounts = [4, 12, 24, 36, 30];
+  for (let amount = 28; amount >= 0.5; amount *= 0.9) amounts.push(amount);
+  return amounts.map((amount, i) => [at + i * 16, axis === "x" ? sign * amount : 0, axis === "y" ? sign * amount : 0]);
+};
+// Sends flicks one after another, each with its own timestamps (the Date is faked)
+// and no real time between them, as quick input gives no 250ms gap. Touching the
+// trackpad again stops the last flick's momentum. As Chrome and Safari do, input
+// after a flick's uncanceled first one comes uncancelable.
+// Returns, per flick, whether each input was left to the browser (not prevented).
+const replay = (...each: WheelSample[][]) =>
+  each.map((samples, i) => {
+    let cancelable = true;
+    return samples
+      .filter(([at]) => i === each.length - 1 || at < each[i + 1][0][0])
+      .map(([at, dx, dy], n) => {
+        vi.setSystemTime(NOW.getTime() + at);
+        const left = wheel(dx, dy, { cancelable });
+        if (n === 0) cancelable = !left;
+        return left;
+      });
+  });
 
 describe("ScheduleV2Page の横スクロール（T006）", () => {
   it("入力欄から始まった横 wheel は、本文に移っても入力が途切れるまで日付を送らない", async () => {
@@ -2789,6 +2837,206 @@ describe("ScheduleV2Page の横スクロール（T006）", () => {
     expect(heading()).toBe("11月21日（土）");
     await quiet();
     wheel(-100);
+    expect(heading()).toBe("11月20日（金）");
+  });
+
+  it("トラックパッドのフリックは、前のフリックの慣性が続いている間に始めても、1回ごとに 1 日動く", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    replay(trackpadFlick(0), trackpadFlick(400), trackpadFlick(800).filter(([at]) => at < 1200));
+    expect(heading()).toBe("11月23日（月）");
+    // A flick back during the last one's momentum goes back one day.
+    replay(trackpadFlick(1200, -1));
+    expect(heading()).toBe("11月22日（日）");
+  });
+
+  it("慣性の中で始めたフリックは、新しい操作と分かる前の速い入力も、その操作の量に数える", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // The 20px input still goes to the last flick, which has moved its day; 30px starts the new gesture.
+    replay(trackpadFlick(0), [[400, 4, 0], [416, 20, 0], [432, 30, 0], [448, 30, 0]]);
+    expect(heading()).toBe("11月22日（日）");
+  });
+
+  it("縦のスクロールの慣性の中で始めた横のフリックも、新しい操作と分かる前にブラウザから預かった速い入力を、その操作の量に数える（INT-05-07）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // The 20px input is kept from the browser's vertical gesture; 30px starts the new one, and 20 + 30 + 30 reaches 80px.
+    replay(trackpadFlick(0, 1, "y"), [[400, 4, 0], [416, 20, 0], [432, 30, 0], [448, 30, 0]]);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
+  it("縦のスクロールの慣性の中でブラウザから預かった斜めの入力も、縦の分は時間帯を動かす（INT-05-07）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    scroller().scrollTop = 100;
+    // Held back from the browser, which would cancel its vertical 6px too: 6px is scrolled by hand.
+    const [, held] = replay(trackpadFlick(0, 1, "y").filter(([at]) => at < 400), [[400, 4, 0], [416, 18, 6]]);
+    expect(held).toEqual([false, false]);
+    expect(scroller().scrollTop).toBe(106);
+    expect(heading()).toBe("11月20日（金）");
+  });
+
+  it("横のフリックの慣性の中で始めた縦のフリックは、新しい操作と分かる前の入力の縦の分も時間帯を動かす（INT-05-01）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    scroller().scrollTop = 100;
+    // The first inputs still go to the sideways gesture, which cancels them: 4 + 20px is scrolled by hand; 30px starts the new gesture.
+    replay(trackpadFlick(0), [[400, 0, 4], [416, 0, 20], [432, 0, 30], [448, 0, 30]]);
+    expect(scroller().scrollTop).toBe(124);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
+  it("日付を送った入力の後の 250ms の無入力の判定は、その描画が終わってから数え始める", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // A render slower than the gap must not let the timer expire before the momentum behind it.
+    const armed: string[] = [];
+    const set = window.setTimeout.bind(window);
+    const spy = vi.spyOn(window, "setTimeout").mockImplementation(((fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+      if (ms === 250) armed.push(heading());
+      return set(fn, ms, ...args);
+    }) as typeof window.setTimeout);
+    try {
+      replay([[0, 100, 0]]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(heading()).toBe("11月21日（土）");
+    expect(armed.at(-1)).toBe("11月21日（土）");
+  });
+
+  it("前の操作の日付を動かした入力は、すぐ後に新しい操作になっても数え直さない（INT-05-03）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // A gentle flick stops at 73.5px; the next one's first input brings it to 80px.
+    const gentle: WheelSample[] = [16, 14, 11, 9, 7, 5, 4, 3, 2, 1.5, 1].map((dx, i) => [i * 16, dx, 0]);
+    const next: WheelSample[] = [8, 25, 25, 20, 5].map((dx, i) => [176 + i * 16, dx, 0]);
+    replay(gentle, next);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
+  it("前の操作の日付を動かした入力の次に新しい操作と分かったら、その操作は動かし済みとして 1 回のフリックで 2 日動かさない（INT-05-03）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    const gentle: WheelSample[] = [16, 14, 11, 9, 7, 5, 4, 3, 2, 1.5, 1].map((dx, i) => [i * 16, dx, 0]);
+    // The first input (8) completes the gentle flick's 80px; the push after it must not move again.
+    const next: WheelSample[] = [8, 25, 25, 30, 5].map((dx, i) => [176 + i * 16, dx, 0]);
+    replay(gentle, next);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
+  it("新しい操作の最初の速い入力が前の操作の日付を動かし、遅い入力を挟んで押しと分かっても、その操作は動かし済みとして 1 回のフリックで 2 日動かさない（INT-05-03）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // 3px completes the gentle flick's 80px; 4px is rising but under 0.3px/ms, so the push comes on 25px.
+    const gentle: WheelSample[] = [16, 14, 12, 10, 8, 6, 4, 3, 2, 1, 1].map((dx, i) => [i * 16, dx, 0]);
+    const next: WheelSample[] = [3, 4, 25, 25, 30].map((dx, i) => [176 + i * 16, dx, 0]);
+    replay(gentle, next);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
+  it("前の操作の慣性の入力が日付を動かしたあとに新しい操作が始まったら、その操作は 1 日動かす（INT-05-03）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // The 1px momentum input at 208ms moves the gentle flick's day; the flick after it is a new one.
+    const gentle: WheelSample[] = [16, 14, 12, 10, 8, 6, 4, 3, 2, 1, 1, 1, 1, 1].map((dx, i) => [i * 16, dx, 0]);
+    const next: WheelSample[] = [4, 25, 25, 30].map((dx, i) => [224 + i * 16, dx, 0]);
+    replay(gentle, next);
+    expect(heading()).toBe("11月22日（日）");
+  });
+
+  it("押しが 3 つ目以降の速い入力で分かっても、それまでの速い入力の量を新しい操作に数える（INT-05-03）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // 3 + 3 are fast inputs before the push (25px); with 25 + 25 + 24 they reach 80px.
+    const gentle: WheelSample[] = [16, 14, 11, 9, 7, 5, 4, 3, 2, 1.5, 1].map((dx, i) => [i * 16, dx, 0]);
+    const next: WheelSample[] = [3, 3, 25, 25, 24].map((dx, i) => [176 + i * 16, dx, 0]);
+    replay(gentle, next);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
+  it("指で帯を動かしている間に受け付けなかった入力は、新しい操作の量に数えない（INT-04-06）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    replay(trackpadFlick(0).filter(([at]) => at < 400));
+    expect(heading()).toBe("11月21日（土）");
+    // The next flick's first inputs come while a finger holds the strip.
+    point("pointerDown", scroller(), 300, 400);
+    point("pointerMove", scroller(), 280, 400);
+    replay([[400, 4, 0], [416, 20, 0]]);
+    point("pointerUp", scroller(), 280, 400);
+    replay([[432, 30, 0], [448, 30, 0]]);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
+  it("縦のスクロールの慣性の中でも、指で帯を動かしている間に来た横の入力は、新しい操作の量に数えない（INT-04-06）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    replay(trackpadFlick(0, 1, "y").filter(([at]) => at < 400));
+    // The sideways flick's first inputs come while a finger holds the strip: only 30 + 30 counts.
+    point("pointerDown", scroller(), 300, 400);
+    point("pointerMove", scroller(), 280, 400);
+    replay([[400, 4, 0], [416, 20, 0]]);
+    point("pointerUp", scroller(), 280, 400);
+    replay([[432, 30, 0], [448, 30, 0]]);
+    expect(heading()).toBe("11月20日（金）");
+  });
+
+  it("1回のフリックは、慣性が長く続いても、遅れてまとめて届いても 1 日しか動かさない（INT-05-03）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    const samples = trackpadFlick(0);
+    // The page was busy for three frames after the step: their amounts arrive as one event.
+    const merged: WheelSample[] = [...samples.slice(0, 6), [samples[8][0], samples[6][1] + samples[7][1] + samples[8][1], 0], ...samples.slice(9)];
+    replay(merged);
+    expect(heading()).toBe("11月21日（土）");
+    await quiet();
+    replay(trackpadFlick(5000));
+    expect(heading()).toBe("11月22日（日）");
+  });
+
+  it("縦のスクロールの慣性が続いている間に始めた横のフリックで 1 日動き、縦の慣性はブラウザに任せる（INT-05-07）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // The vertical flick's first input is left to the browser, so the rest of it comes uncancelable.
+    const [vertical] = replay(trackpadFlick(0, 1, "y"), trackpadFlick(400));
+    expect(vertical.every(Boolean)).toBe(true);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
+  it("縦のスクロールの慣性の中で始めた次の縦のフリックは、ブラウザに渡す（INT-05-01）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    const [, second] = replay(trackpadFlick(0, 1, "y"), trackpadFlick(400, 1, "y"));
+    expect(second.every(Boolean)).toBe(true);
+    expect(heading()).toBe("11月20日（金）");
+  });
+
+  it("店舗の列があふれた日は、慣性の中で始めた横のフリックも列の横スクロールとしてブラウザに渡す（INT-03-06）", async () => {
+    storeState.selected = null;
+    storeState.stores = STORES;
+    renderPage();
+    await eventButton(/^駅前 次郎、/);
+    Object.defineProperties(storeColumnsViewport(), { clientWidth: { value: 280 }, scrollWidth: { value: 360 } });
+    const [first, second] = replay(trackpadFlick(0), trackpadFlick(400));
+    expect([...first, ...second].every(Boolean)).toBe(true);
     expect(heading()).toBe("11月20日（金）");
   });
 
@@ -3312,6 +3560,21 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
     renderPage({ state: savedState({ dayFromWeek: false }) });
     expect(await screen.findByText(/の予約の読み込みに失敗しました。/)).toBeTruthy();
     await waitFor(() => expect(captured.detail?.reservationId).toBe("res-d"));
+  });
+
+  it("週の表示では、ほかの日の予約がまだ届いていなくても、描かれている予約の詳細はすぐに戻す", async () => {
+    const release = holdRequests(dayRequest("2026-11-17"));
+    renderPage({ state: savedState({ dayFromWeek: false }) });
+    await waitFor(() => expect(captured.detail?.reservationId).toBe("res-d"));
+    await release();
+  });
+
+  it("一覧では、その日の外部の予定がまだ届いていなくても、予約が届けば縦の位置と詳細を戻す", async () => {
+    const release = holdRequests(blockRequest("2026-11-18"));
+    renderPage({ state: savedState({ view: "list", dayFromWeek: false, scrollTop: 300 }) });
+    await waitFor(() => expect(captured.detail?.reservationId).toBe("res-d"));
+    expect(scroller().scrollTop).toBe(300);
+    await release();
   });
 
   it("その日の予約の読み込みに失敗すると、一覧の縦の位置と詳細は、あとで予約が届いてから戻す", async () => {

@@ -17,6 +17,13 @@ const SPRING_MAX_MS = 1000;
 const WHEEL_STEP_PX = 80;
 // DOM_DELTA_LINE: a line taken as one 16px line of text.
 const LINE_PX = 16;
+// INT-13-06: momentum keeps 50–98% of its pace from one input to the next; four
+// such inputs in a row are momentum. A push in it is two inputs in a row faster
+// than 1.5 times its slowest pace, the second at least 0.3px/ms.
+const MOMENTUM_INPUTS = 4;
+const FADE_MIN = 0.5;
+const FADE_MAX = 0.98;
+const PUSH_SPEEDUP = 1.5;
 
 /** One frame of a 60 Hz display, the step of a glide's keyframes. */
 export const FRAME_MS = 1000 / 60;
@@ -110,11 +117,66 @@ export function frameAt(frames: readonly number[], ms: number): number {
   return frames[before] + (frames[after] - frames[before]) * (at - before);
 }
 
-/** A wheel event's horizontal amount in px (deltaMode: pixels, lines or pages). */
-export function wheelPx(deltaX: number, deltaMode: number, pagePx: number): number {
-  if (deltaMode === 1) return deltaX * LINE_PX;
-  if (deltaMode === 2) return deltaX * pagePx;
-  return deltaX;
+/** A wheel event's amount on one axis in px (deltaMode: pixels, lines or pages of pagePx). */
+export function wheelPx(delta: number, deltaMode: number, pagePx: number): number {
+  if (deltaMode === 1) return delta * LINE_PX;
+  if (deltaMode === 2) return delta * pagePx;
+  return delta;
+}
+
+/** A wheel gesture's last input: when, how fast (px/ms), and what its momentum showed. */
+export type WheelMotion = Readonly<{ at: number; px: number; speed: number; fading: number; slowest: number; rising: number; gaps: readonly number[] }>;
+
+// The gesture's input interval: one 60Hz frame or its half or quarter (120Hz,
+// 240Hz), whichever is nearest by ratio to the shortest of its last eight gaps.
+// Pace is px/ms over the whole intervals an input spans, so timestamp wobble does
+// not count, and an input that came late or that a busy page merged with others
+// keeps the pace of the inputs it carries.
+// shortcut: made for 60, 120 and 240Hz with timestamps within about 1.2ms of their
+// frame. More wobble, or about 1ms of it at rates in between (75, 90, 144, 165Hz),
+// can hide the momentum, so a quick next flick may not move, and at 165Hz a flick
+// rarely moves twice. Merged inputs need no wobble: a merged pair reads at 2/3 of
+// the pace at 90Hz, which can hide the momentum, and at twice the pace at 165Hz,
+// where two pairs merged in a row in a slow fade usually move a flick twice. The
+// shortest gap cannot tell 165Hz from 120Hz with a stamp 2ms early. Estimate the
+// interval from the gaps if a real Mac shows it.
+const RECENT_GAPS = 8;
+const paceOf = (px: number, gap: number, gaps: readonly number[]) => {
+  // A gap below 0 (an input stamped before the last: a script's event among the browser's) counts as 0.
+  const interval = FRAME_MS / 2 ** Math.min(2, Math.max(0, Math.round(Math.log2(FRAME_MS / Math.max(0, Math.min(...gaps))))));
+  return { pace: px / (Math.max(1, Math.round(gap / interval)) * interval), interval };
+};
+
+/**
+ * Tells a new push from the momentum of the last one in wheel input without a
+ * gap (INT-13-06): px is the input's length, at its timestamp. Momentum only
+ * slows down: once four inputs in a row each kept 50–98% of the pace before,
+ * two inputs in a row faster than 1.5 times the slowest pace since, the second
+ * at least a flick's 0.3px/ms, are a finger on the trackpad again. They start a
+ * new gesture, so flicks in quick succession each move a period. The browser
+ * does not say when a finger lifts, so a finger held down that slows for four
+ * inputs and then speeds up starts one too. Pace counts the gesture's own input
+ * interval (paceOf), and the slowest pace is the higher of two inputs in a row:
+ * a late input, merged inputs or the gap as a finger lifts do not make a flick
+ * move twice.
+ */
+export function wheelMotion(previous: WheelMotion | null, px: number, at: number): { motion: WheelMotion; push: boolean } {
+  if (!previous) return { motion: { at, px, speed: px / FRAME_MS, fading: 0, slowest: Infinity, rising: 0, gaps: [] }, push: false };
+  const gaps = [...previous.gaps, at - previous.at].slice(-RECENT_GAPS);
+  const { pace: speed, interval } = paceOf(px, at - previous.at, gaps);
+  const momentum = previous.slowest !== Infinity;
+  const rising = momentum && speed > PUSH_SPEEDUP * previous.slowest ? previous.rising + 1 : 0;
+  if (rising >= 2 && speed >= FLICK_PX_PER_MS) {
+    return { motion: { at, px, speed, fading: 0, slowest: Infinity, rising: 0, gaps }, push: true };
+  }
+  // The fade is judged per 60Hz frame, so 120 and 240Hz input fades by the same
+  // share of its pace a second. A notch wheel repeats its px and only spaces out: not a fade.
+  const ratio = (speed / previous.speed) ** (FRAME_MS / interval);
+  const fading = px !== previous.px && ratio >= FADE_MIN && ratio <= FADE_MAX ? previous.fading + 1 : 0;
+  // One slow input (a late frame) does not set the slowest pace: the higher of two in a row does.
+  const pace = Math.max(speed, previous.speed);
+  const slowest = momentum ? Math.min(previous.slowest, pace) : fading >= MOMENTUM_INPUTS ? pace : Infinity;
+  return { motion: { at, px, speed, fading, slowest, rising, gaps }, push: false };
 }
 
 /**
