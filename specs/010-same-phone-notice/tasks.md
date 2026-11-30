@@ -139,6 +139,8 @@
 - [X] T026 文書を直す。spec.md の Clarifications 3（店舗スタッフの顧客一覧の監査との関係。CHK023）、Edge Cases（照会と確定の間の役割・店舗・所属の変化。CHK005）、SC-005（要約値・名前と確かめ方。CHK008）。data-model.md と research.md R2（照会に含めない判定。メニューを含む。CHK016）。research.md R7・contracts・plan.md・quickstart.md を T021〜T023 の振る舞いに合わせる。`checklists/security.md` の 4 件に印と証拠を付ける。
 - [X] T027 CI と同じ確認を通し直す（T019 と同じ一式）。
   - 2026-11-30: T021〜T025 の後のコードで、`test:unit`（194 ファイル 4453 件）・`test:worker`（5 ファイル 35 件）・`typecheck`・`knip`・`admin:test`（110 ファイル 1669 件）・`admin:typecheck`・`admin:build`・`git diff --check` が、負荷による時間切れなしに 1 回で通った。T022 に失敗の後の再接続の試験を足した後、`admin:test`（110 ファイル 1670 件）・`admin:typecheck`・`admin:build`・`git diff --check` を通し直した。build の出力は git の対象外。`git diff --name-only origin/main` に `public/` と `src/line/` は無い（FR-016）。
+- [X] T028 [US2] 照会が 400（作成自身が断る形の電話番号）で答えたときは、確認画面に失敗の行を出さない（親セッションのスタッフ向け文言の決定。その番号では誰の予約にもならず、作成が自分の誤りを伝えるため）。入力した名前は出し、「この内容で予約」は押せて、同じ要求を送る。通信の失敗など 400 以外の失敗は、今までどおり失敗の行を出す。`reservation-create-panel.tsx` の `unconfirmedPhoneMatchText` が `ApiError` の status 400 のときだけ空にする。spec.md（US2 の 2、Edge Cases、FR-005）と contracts/ui-confirmation.md を直した。
+  - 2026-11-30: `reservation-create-panel.test.tsx` に 400 の試験（行が空・名前・確定できる・同じ要求）と 500 の試験（失敗の行）を先に足し、赤（`ApiError` が未解決で失敗）を確かめ、実装の後に緑。`reservation-create-panel.test.tsx` と `use-customers.test.tsx` は 116 件が緑、`npm run admin:typecheck` と `git diff --check` も通る。
 
 ---
 

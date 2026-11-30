@@ -22,6 +22,7 @@ import { useCreateReservation, useAvailableSlots } from "@/hooks/use-reservation
 import { useSettings } from "@/hooks/use-settings";
 import { useCustomerPhoneMatch, useCustomerSearch } from "@/hooks/use-customers";
 import { useAuth } from "@/hooks/use-auth";
+import { ApiError } from "@/lib/api-client";
 import { formatDateTime, formatJstDate, formatTime } from "@/lib/timeline";
 import { CLEANING_MINUTES } from "@/components/calendar-v2/geometry";
 import { gridTime } from "@/components/calendar-v2/labels";
@@ -533,7 +534,7 @@ function ReservationConfirmationDialog({
   );
 }
 
-type PhoneMatch = Pick<ReturnType<typeof useCustomerPhoneMatch>, "data" | "isError" | "isPending">;
+type PhoneMatch = Pick<ReturnType<typeof useCustomerPhoneMatch>, "data" | "error" | "isError" | "isPending">;
 
 const PHONE_MATCH_CHECKING = "同じ電話番号のお客様がいるか確認しています…";
 const PHONE_MATCH_FAILED =
@@ -541,7 +542,8 @@ const PHONE_MATCH_FAILED =
 
 // 照会中・失敗は一致を言わずに短く伝える。どちらでも確定はできる（照会は作成の条件ではない）。
 function unconfirmedPhoneMatchText(phoneMatch: PhoneMatch): string {
-  if (phoneMatch.isError) return PHONE_MATCH_FAILED;
+  // 400 は作成自身が断る番号の答え。その番号では誰の予約にもならないので、失敗の行は出さない（作成が自分の誤りを伝える）。
+  if (phoneMatch.isError) return phoneMatch.error instanceof ApiError && phoneMatch.error.status === 400 ? "" : PHONE_MATCH_FAILED;
   if (phoneMatch.isPending) return PHONE_MATCH_CHECKING;
   return "";
 }

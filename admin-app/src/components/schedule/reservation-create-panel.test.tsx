@@ -59,6 +59,7 @@ type PhoneMatchResult = {
   data?: { ok: true; existingCustomer: { displayName: string } | null };
   isError?: boolean;
   isPending?: boolean;
+  error?: Error;
 };
 const phoneMatchState = vi.hoisted(() => ({
   calls: [] as (string | null)[],
@@ -83,10 +84,11 @@ vi.mock("@/hooks/use-customers", () => ({
   useCustomerPhoneMatch: (phone: string | null) => {
     phoneMatchState.calls.push(phone);
     const result = phone === null ? undefined : phoneMatchState.byPhone[phone];
-    return { data: result?.data, isError: result?.isError ?? false, isPending: result?.isPending ?? false };
+    return { data: result?.data, error: result?.error ?? null, isError: result?.isError ?? false, isPending: result?.isPending ?? false };
   },
 }));
 
+import { ApiError } from "@/lib/api-client";
 import { ReservationCreatePanel } from "./reservation-create-panel";
 
 async function dismissPanel(user: ReturnType<typeof userEvent.setup>, dismissal: string) {
@@ -943,6 +945,31 @@ describe("ReservationCreatePanel の同じ電話番号のお知らせ", () => {
     expect(confirm.disabled).toBe(false);
     await user.click(confirm);
     expectTypedCustomerSent();
+  });
+
+  it("照会が 400（作成自身が断る番号）の答えなら、失敗の行を出さず、入力した名前のまま同じ要求で確定できる", async () => {
+    const user = userEvent.setup();
+    phoneMatchState.byPhone[PHONE] = { isError: true, error: new ApiError(400, { ok: false }) };
+    renderPanel({ defaultCustomer: null });
+
+    const dialog = await openNewCustomerConfirmation(user);
+
+    expect(describedText(dialog).textContent).toContain(`お客様：${TYPED} 様`);
+    expect(within(dialog).getByRole("status").textContent).toBe("");
+    const confirm = within(dialog).getByRole("button", { name: "この内容で予約" }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(false);
+    await user.click(confirm);
+    expectTypedCustomerSent();
+  });
+
+  it("照会が 400 以外の失敗（通信の失敗や 500）なら、失敗の行を出す", async () => {
+    const user = userEvent.setup();
+    phoneMatchState.byPhone[PHONE] = { isError: true, error: new ApiError(500, null) };
+    renderPanel({ defaultCustomer: null });
+
+    const dialog = await openNewCustomerConfirmation(user);
+
+    expect(within(dialog).getByRole("status").textContent).toBe(FAILED);
   });
 
   it("閉じて番号を直し、開き直すと、直した番号の答えだけを出す", async () => {
