@@ -1,0 +1,134 @@
+# Tasks: 同じ電話番号のお客様の予約になることを確認画面で知らせる
+
+**Input**: Design documents from `/specs/010-same-phone-notice/`
+
+**Prerequisites**: plan.md、spec.md、research.md、data-model.md、contracts/phone-match-api.md、contracts/ui-confirmation.md、quickstart.md
+
+**Tests**: 試験を先に書く（plan.md の Constitution Check VI）。新しい振る舞いの試験は、実装の前に正しい理由で赤くなるのを見る。今の振る舞いを固定する試験（作成の既存の試験、ブロック中の番号の作成が今どおり失敗すること、確定で送る本文が今と同じこと）は、変更の前後とも緑のまま通す。期待値は固定の値で書き、試験の中でコードと同じ計算をし直さない。番号と名前は架空のものだけ。
+
+**Organization**: 1 つの PR。サーバーの照会（Phase 2）は US1 と US3 の前提で、US3 のサーバー側の要件（FR-004・FR-010〜014）は T003 の試験で固定する。画面は US1（一致の表示）→ US2（照会中・失敗・開き直し）の順。
+
+## Format: `[ID] [P?] [Story] Description`
+
+- **[P]**: 別のファイルを触り、終わっていない作業に依存しないので、同時に進められる
+- **[Story]**: 対応するユーザーストーリー（US1〜US3）
+
+## Path Conventions
+
+- Worker: `src/`。試験は `test/`。
+- 管理画面: `admin-app/src/`。試験は同じフォルダの `*.test.ts(x)`。
+- node と npm は、同じコマンドの中で先に `nvm use 24` を実行する。
+
+---
+
+## Phase 1: Setup
+
+- [ ] T001 依存を入れた作業ツリーで、今のコードのまま `npm run test:unit`（`package.json`）と `npm run admin:test`（`admin-app/package.json`）を一度通し、もともと落ちる試験が無いことを記録する（以後の赤が、この変更で書いた試験か、この変更が壊したものだけになるように）
+
+---
+
+## Phase 2: Foundational（サーバーの照会。US1・US3 の前提）
+
+**Purpose**: 作成と同じ判定で答える `POST /api/admin/customers/phone-match`（[contracts/phone-match-api.md](./contracts/phone-match-api.md)、[research.md](./research.md) R1〜R6）。
+
+**⚠️ CRITICAL**: 画面の作業（US1・US2）は、この段が終わってから始める。
+
+- [ ] T002 `src/admin/reservation-create.ts` の判定を、作成と照会で共有できる形に整える（振る舞いは変えない）。
+  - `resolveNewCustomerByPhone(db, phone, admin)`: 引数を電話番号の文字列にする。施錠に使う `phoneHash` の導出（見つかった行の `phone_hash`、無ければ入力の番号の要約値）を `resolveAdminCreateCustomer` から中に移し、`{ existingCustomer, normalizedPhone, phoneHash }` を返す。
+  - `getCustomerByPhoneHash` と `findOwnStoreCustomerByPhoneHash` は `display_name` も読む（data-model.md の「照会の答え」`existingCustomer.displayName` の元）。
+  - `isBookingBlocked(db, existingCustomer, phoneHash)`: 作成の 2 つのブロックの判定（見つかった行がブロック中、または `isPhoneHashBlocked`）を 1 つにまとめ、`createAdminReservation` の今の位置（冪等の再送の判定の後）で呼ぶ。返す理由は今と同じ `customer_blocked`。今のコメントは残す。
+  - 証拠: `test/admin-create-reservation.test.ts` が変更の前後とも緑。
+- [ ] T003 `test/admin-customer-phone-match.test.ts` を新しく書き、赤（経路が無いので 404）を確かめる。形は `test/admin-create-reservation.test.ts` と同じ（sqlite の D1、Access JWT、`createApp().request`、`kyoto`・`osaka` の店舗）。
+  - 答え（US1、FR-001〜003）: owner と system_admin は、有効なお客様の名前を受け取る。kyoto の staff は、kyoto に予約のあるお客様の名前を受け取る。統合元（統合の印でブロック中）と統合先が同じ番号のときは、統合先の名前を受け取る。
+  - 答えなし（FR-004）: kyoto の staff にとって osaka だけのお客様、アーカイブ済み（ブロックなし）、ブロック中、ブロック中と有効の 2 行、該当なし。ブロック中と該当なしは、状態コードと本文が同じ。
+  - 作成との一致（FR-002、SC-001）: 上の各場合で、照会の後に同じ電話番号で `POST /api/admin/reservations` を作る。名前を受け取った場合は、予約がそのお客様に入り、お客様の数と名前が変わらない。受け取らなかった場合は、新しいお客様に入るか、ブロック中なら今と同じ `409 customer_blocked`（この作成の結果は今の振る舞いの固定）。
+  - 入力（FR-004・FR-010）: `phone` が無い・文字列でない・33 文字以上・読み替えられない形・作成が受け付けない形は `400 invalid_request`。本文が JSON でないと `400 invalid_json`。電話番号をクエリだけで渡すと `400`（クエリを読まない）。
+  - 権限（FR-011）: 店舗に紐付いていない staff は `403 forbidden`。
+  - 回数の制限（FR-014）: 同じ管理者の送信の制限（`isAdminMutationRateLimited`）を上限まで使った後の照会は `429 rate_limited`。
+  - 漏らさない（FR-012・FR-013）: 応答の項目は `ok` と `existingCustomer` だけで、`existingCustomer` の項目は `displayName` だけ。`Cache-Control: no-store`。照会の前後で `customers`・`reservations`・`audit_logs`・`idempotency_keys`・`notification_jobs` の行数が同じ。照会の間の console の出力に、電話番号・その要約値・名前が出ない。
+- [ ] T004 `src/admin/reservation-create.ts` に `previewNewCustomerByPhone(db, admin, phone)` を足す。`isNonEmptyString(phone, 32)`（作成と同じ）→ `resolveNewCustomerByPhone` → `isAcceptedPhoneForWrite`（作成と同じ）→ `isBookingBlocked` の順に通し、作成がそのお客様を使うときだけ `{ ok: true, existingCustomer: { displayName } }`、使わないときは `{ ok: true, existingCustomer: null }`、入力の誤りは `{ ok: false, reason: "invalid_request" }` を返す（data-model.md の「照会の答え」`existingCustomer`）。何も書き込まない。
+- [ ] T005 `src/routes/admin-api.ts` に `POST /customers/phone-match` を足す。`authenticateAdminWithDb(c, ADMIN_PRIVATE_HEADERS)`（認証と回数の制限）→ `staffHasStore` でなければ `403 FORBIDDEN_BODY` → `parseJsonObjectBody` → `previewNewCustomerByPhone`。成功は 200、失敗は 400、どれも `ADMIN_PRIVATE_HEADERS`。ログを書かない。
+- [ ] T006 [P] `src/sentry-path-templates.ts` の customers の静的な経路に `/api/admin/customers/phone-match` を足す（`:id` の前。`test/sentry-traces-sampler-path-normalize.test.ts` の全経路の確かめが通るように）。
+- [ ] T007 [P] `docs/admin-authz-matrix.md` の顧客の表に `POST /api/admin/customers/phone-match` の行を足す（staff は自店舗のお客様だけ・店舗なしは 403、owner と system_admin は統合されていない全てのお客様、ガード位置、読むだけ・監査なし・回数の制限は共通の送信の制限）。
+- [ ] T008 T003 の試験が緑になるのを確かめる。あわせて `test/admin-create-reservation.test.ts`、`test/admin-authz-matrix-sync.test.ts`、`test/sentry-traces-sampler-path-normalize.test.ts` が緑。
+
+**Checkpoint**: サーバーの照会が緑。ここで 1 回 commit する。
+
+---
+
+## Phase 3: User Story 1 - 確認画面で、誰の予約になるかが分かる (Priority: P1) 🎯 MVP
+
+**Goal**: 一致したとき、確認画面の「お客様」がそのお客様の名前になり、「同じ電話番号の〇〇様の予約になります」が出る。確定で送る内容は今と同じ。
+
+**Independent Test**: 照会のフックを一致の答えにして作成パネルを描き、新規のお客様で確認画面を開く。名前と行が説明の中にあり、確定で入力した内容が送られる。
+
+### Tests for User Story 1
+
+- [ ] T009 [P] [US1] `admin-app/src/hooks/use-customers.test.tsx` に `useCustomerPhoneMatch` の試験を足し、赤（フックが無い）を確かめる。電話番号を渡すと `api.post("/api/admin/customers/phone-match", { phone })` を 1 回呼び、答えを返す（宛先は固定の文字列で、電話番号を含まない。FR-010）。`null` では呼ばない（FR-007）。
+- [ ] T010 [P] [US1] `admin-app/src/components/schedule/reservation-create-panel.test.tsx` に試験を足し、赤を確かめる。`@/hooks/use-customers` のモックに、電話番号ごとに答えを返す `useCustomerPhoneMatch` を足す（渡された電話番号を記録する）。
+  - 一致: 新規のお客様で確認画面を開くと、説明（`aria-describedby` の要素）に「お客様：{表示名} 様」と「同じ電話番号の{表示名}様の予約になります」があり、その行は確認画面の中の status（`<output>`）にある。確定すると、`createReservation` に入力した `customer`（名前・カナ・電話番号）がそのまま渡る（FR-003・FR-006・FR-009）。
+  - 一致しない: 入力した名前が出て、status は空（FR-004）。
+  - 既存のお客様: フックに電話番号が渡らない（FR-007）。
+
+### Implementation for User Story 1
+
+- [ ] T011 [US1] `admin-app/src/types/api.ts` に `CustomerPhoneMatchResponse`（`{ ok: true; existingCustomer: { displayName: string } | null }`、data-model.md の「照会の答え」`existingCustomer`）を足し、`admin-app/src/hooks/use-customers.ts` に `useCustomerPhoneMatch(phone: string | null)` を足す（`useQuery`、キー `["customer-phone-match", phone]`、`enabled: phone !== null`）。
+- [ ] T012 [US1] `admin-app/src/components/schedule/reservation-create-panel.tsx` で、確認画面が新規のお客様の送る内容を持つ間だけ `pendingPayload.customer.phone` をフックに渡し、`confirmationCustomerName` を名前と行を返す形に変える。一致なら名前を差し替えて行を出し、それ以外は入力した名前と空の行。行は `ReservationConfirmationDialog` の説明の「お客様」のすぐ後の `<output>`（新規のお客様のときだけ置く）。送る内容（`pendingPayload`）は変えない。今の予定表と新しい予定表はこのパネルをそのまま使うので、ページは変えない（FR-015）。
+- [ ] T013 [US1] `admin-app/src/pages/schedule.test.tsx` の `@/hooks/use-customers` のモックに、答えの無い `useCustomerPhoneMatch` を足す（本物の作成パネルを描く試験があるため）。
+- [ ] T014 [US1] T009・T010 が緑、`npm run admin:test` の全体が緑になるのを確かめる。
+
+**Checkpoint**: 一致の表示が緑。
+
+---
+
+## Phase 4: User Story 2 - 照会が終わらない・失敗しても、今どおり作成できる (Priority: P1)
+
+**Goal**: 照会中・失敗の間も一致を言わず、確定できる。閉じて開き直したら前の答えを出さない。
+
+**Independent Test**: フックを照会中・失敗にして確認画面を開くと、入力した名前と短い説明の行が出て、確定で今と同じ内容が送られる。
+
+### Tests for User Story 2
+
+- [ ] T015 [P] [US2] `admin-app/src/components/schedule/reservation-create-panel.test.tsx` に試験を足し、赤を確かめる。
+  - 照会中: 入力した名前と「同じ電話番号のお客様がいるか確認しています…」。「この内容で予約」を押せて、入力した内容で送る（FR-005）。
+  - 失敗: 入力した名前と「同じ電話番号のお客様がいるか確認できませんでした。登録済みの番号なら、そのお客様の予約になることがあります。」。押せて、入力した内容で送る（FR-005）。
+  - 開き直し: 番号 A（一致）で開いて「戻る」で閉じ、番号を B（一致しない）に直して開くと、B の答え（入力した名前、空の行）だけが出る（FR-008）。
+- [ ] T016 [P] [US2] `admin-app/src/hooks/use-customers.test.tsx` に試験を足し、赤を確かめる。照会が失敗してもトースト（`toast.error`・`showErrorToast`）を出さない（FR-005）。答えを受け取った後に `null` に戻すと、その電話番号の答えはキャッシュから消え、同じ電話番号でもう一度渡すと、前の答えを出さずに照会し直す（FR-008）。
+
+### Implementation for User Story 2
+
+- [ ] T017 [US2] `admin-app/src/components/schedule/reservation-create-panel.tsx` に照会中と失敗の行を足す（[research.md](./research.md) R9 の文）。`admin-app/src/hooks/use-customers.ts` のフックに `retry: false`・`staleTime: 0`・`gcTime: 0` を足す。
+- [ ] T018 [US2] T015・T016 が緑、`npm run admin:test` の全体が緑になるのを確かめる。
+
+**Checkpoint**: 照会中・失敗・開き直しが緑。
+
+---
+
+## Phase 5: Polish & Cross-Cutting Concerns
+
+- [ ] T019 CI と同じ確認を通す: `npm run test:unit`、`npm run test:worker`、`npm run typecheck`（型の定義が無ければ先に `npm run cf:types`）、`npm run knip`、`npm run admin:typecheck`、`npm run admin:build`、`git diff --check`。build の出力を commit しない。`git diff --name-only origin/main` に、お客様向けの画面（`public/`）と LINE の通知の文面（`src/line/`）が入っていないことを確かめる（FR-016）。
+- [ ] T020 [P] 手で確かめる手順（[quickstart.md](./quickstart.md) の「手で確かめること」）を、非公開側への採用の後に確認用環境で行い、結果をこの tasks.md に日付付きで書く（公開 source の PR の範囲の外。それまで `[ ]` のまま）。行が 1 秒以内に変わること（SC-004）と、VoiceOver での読み上げ（FR-009）も、ここで確かめる。
+
+---
+
+## Dependencies & Execution Order
+
+- Phase 1 → Phase 2 → Phase 3 → Phase 4 → Phase 5。
+- Phase 2 の中: T002 → T003（赤）→ T004 → T005 → T008。T006・T007 は T005 と並べてよい。
+- Phase 3 の中: T009・T010（赤）→ T011 → T012 → T013 → T014。
+- Phase 4 の中: T015・T016（赤）→ T017 → T018。
+- US3 のサーバー側は Phase 2、画面側の FR-010（宛先に入れない）は T009 で固定する。
+
+## Parallel Example: User Story 1
+
+```bash
+Task: "T009 use-customers.test.tsx に useCustomerPhoneMatch の試験"
+Task: "T010 reservation-create-panel.test.tsx に一致・一致しない・既存のお客様の試験"
+```
+
+## Implementation Strategy
+
+1. Phase 1・2 でサーバーの照会を緑にして commit する。
+2. Phase 3（US1）で一致の表示まで行う。ここで止めても、照会中・失敗のときは今の確認画面と同じ表示になり、作成は止まらない。
+3. Phase 4（US2）で照会中・失敗・開き直しを足して commit する。
+4. Phase 5 で CI と同じ確認を通す。手で確かめる T020 は、非公開側への採用の後。
