@@ -291,7 +291,8 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     : days.find((day) => day.reservations.some((row) => row.id === saved.reservationId));
   const gridIn = savedDay ? !savedDay.loading : days.every((day) => !day.loading && day.reservationsRead);
   const daysIn = view === "list" ? days.every((day) => day.reservationsRead) : gridIn;
-  const restoreReady = layout.measured && settings !== null && daysIn;
+  // The month reads no days; its cells may grow when their counts arrive, so its place waits for them.
+  const restoreReady = layout.measured && settings !== null && daysIn && (!month || !monthCounts.loading);
   // A list row's first button is its 詳細; in the grid the booking is the button.
   const drawnBooking = (id: string) => {
     const row = shownPane()?.querySelector<HTMLElement>(`[data-calendar-booking="${id}"]`);

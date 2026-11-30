@@ -536,6 +536,25 @@ describe("表示の選択肢と保存", () => {
     await waitFor(() => expect(screen.getByTestId("detail-id").textContent).toBe("res-b"));
     expect(scroller().scrollTop).toBe(240);
   });
+
+  // The month's cells may grow when their counts arrive, so the place waits for them.
+  it("カルテから戻るとき、月の件数が届くまで縦の位置と詳細を戻さない", async () => {
+    holdFrom = new Set(["2026-10-26"]);
+    const scope = calendarReturnScope(JSON.stringify(["owner@example.invalid", "owner", null, null]), "s1");
+    renderPage({
+      state: calendarReturnState({
+        scope, date: new Date("2026-11-18T03:00:00Z").toISOString(), view: "month", dayFromWeek: false, layers: { pending: true, google: true },
+        reservationId: "res-b", scrollTop: 240, scrollLeft: 0,
+      }),
+    });
+    await showsMonth();
+    await waitFor(() => expect(held.has("2026-10-26")).toBe(true));
+    expect(screen.queryByTestId("detail-id")?.textContent ?? "").not.toBe("res-b");
+    expect(scroller().scrollTop).toBe(0);
+    await act(async () => held.get("2026-10-26")?.());
+    await waitFor(() => expect(screen.getByTestId("detail-id").textContent).toBe("res-b"));
+    expect(scroller().scrollTop).toBe(240);
+  });
 });
 
 describe("承認待ちの一覧", () => {
