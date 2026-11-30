@@ -56,7 +56,10 @@ function resumePass(context: PollContext): PassEntry[] | null {
 async function startPass(context: PollContext, retained: Map<string, Retained>): Promise<PassEntry[]> {
   const indexed = await readCatalogue(context);
   const mapped = new Set(context.account.staff.map(staff => staff.rimaUserId));
-  const ids = [...new Set([...indexed.values()].filter(row => mapped.has(row.staffId)).map(row => row.id)
+  // No booking runs past 12 hours, so one dated before yesterday (JST) has ended and would only cost a day read.
+  const yesterday = new Date(context.now() + 9 * 3_600_000 - 86_400_000).toISOString().slice(0, 10);
+  const ids = [...new Set([...indexed.values()].filter(row => mapped.has(row.staffId) && !(row.date && row.date < yesterday))
+    .map(row => row.id)
     .concat([...retained.values()].filter(row => row.status === "active").map(row => row.id)))];
   // JST date, then ID, so each day's schedule is read about once per pass. A retained booking the catalogue did not
   // list sorts by its block's start.

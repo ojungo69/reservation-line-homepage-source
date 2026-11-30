@@ -506,6 +506,15 @@ describe("Minimo catalogue reconciliation", () => {
     f.sqlite.close();
   });
 
+  it("leaves catalogue rows dated before yesterday out of a pass, so forgotten past visits cost no day reads", async () => {
+    const f = fixture();
+    // Visits Minimo still lists as confirmed two days ago, yesterday (one could still run past midnight) and today.
+    const { fetchImpl, reads } = paced(f, ["2026-09-27", "2026-09-28", "2026-09-29"].map((date) => index(`v-${date}`, date)));
+    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ outcome: "complete" });
+    expect(reads.days.filter((date) => date < "2026-09-29")).toEqual(["2026-09-28"]);
+    f.sqlite.close();
+  });
+
   it("leaves a booking added during a pass to the next pass, which reads a fresh catalogue", async () => {
     const f = fixture();
     const rows = october(40, (n) => `c-${String(n).padStart(2, "0")}`);
