@@ -26,7 +26,10 @@ vi.mock("@/hooks/use-customers", () => ({
   useDeleteCustomerVisit: () => ({ mutate: noOp, isPending: false }),
   useCustomerDelete: () => ({ mutate: noOp, isPending: false }),
 }));
-vi.mock("@/components/schedule/reservation-detail-panel", () => ({ ReservationDetailPanel: () => null }));
+vi.mock("@/components/schedule/reservation-detail-panel", () => ({
+  ReservationDetailPanel: ({ look, reservationId }: { look?: string; reservationId: string | null }) =>
+    reservationId ? <div data-testid="nested-reservation" data-look={look} /> : null,
+}));
 vi.mock("@/components/customers/link-line-from-card-dialog", () => ({ LinkLineFromCardDialog: () => null }));
 
 import { CustomerDetailPanel } from "./customer-detail-panel";
@@ -149,6 +152,24 @@ describe("CustomerDetailPanel look=calendar-v2", () => {
     const root = screen.getByRole("region", { name: "顧客カルテ" });
     expect(root.getAttribute("data-look")).toBe("calendar-v2");
     expect(cls(root)).toContain("text-cal-text");
+  });
+
+  it("来店の追加の店舗選択は入力欄の形、施術メモなしは薄くしない、開いた予約詳細にも同じ見た目を渡す", async () => {
+    const user = userEvent.setup();
+    customer = {
+      ...customer,
+      visits: [{ ...customer.visits[0], treatmentNotes: null }],
+      nextReservation: {
+        id: "r1", startAt: "2026-12-05T01:00:00Z", status: "confirmed", serviceName: "カット",
+        serviceNameSource: "snapshot", storeName: "新宿店",
+      },
+    } as unknown as CustomerDetail;
+    renderPanel("calendar-v2");
+    expect(cls(screen.getByText("施術メモなし"))).not.toContain("/60");
+    await user.click(screen.getByRole("button", { name: "来店履歴を追加" }));
+    expect(cls(screen.getByRole("combobox", { name: "店舗" }))).toContain("rounded-[8px]");
+    await user.click(screen.getByRole("button", { name: "予約詳細を見る →" }));
+    expect(screen.getByTestId("nested-reservation").getAttribute("data-look")).toBe("calendar-v2");
   });
 
   it("今の動きは変えない: 予約詳細に戻るは残り、下書きの確認も出る", async () => {

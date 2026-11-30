@@ -179,6 +179,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
   const card = v2 ? V2_CHART_CARD : "rounded-lg border bg-card p-4 sm:p-5";
   const link = v2 ? V2_LINK : "text-primary";
   const input = v2 ? V2_INPUT : undefined;
+  const tab = v2 ? V2_CHART_TAB : "data-[state=active]:bg-primary data-[state=active]:text-primary-foreground";
   const navigate = useNavigate();
   const detailQuery = useCustomerDetail(customerId);
   const { data, isPending, isError } = detailQuery;
@@ -927,7 +928,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
               </>}
 
                   <Section title="次の予約">
-                    {customer.nextReservation ? <div className={`space-y-2 rounded-lg border p-3 ${v2 ? "border-cal-outline" : statusColor(customer.nextReservation.status)}`}>
+                    {customer.nextReservation ? <div className={`space-y-2 rounded-lg border p-3 ${v2 ? outline : statusColor(customer.nextReservation.status)}`}>
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="font-semibold">{formatFullJstDate(new Date(customer.nextReservation.startAt))} {formatTime(customer.nextReservation.startAt)}</p>
                         <Badge variant="outline" className={v2 ? v2StatusBadge(customer.nextReservation.status) : undefined}>{statusLabel(customer.nextReservation.status)}</Badge>
@@ -964,7 +965,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                             value={visitForm.storeId}
                             onValueChange={(v) => setVisitForm((f) => ({ ...f, storeId: v }))}
                           >
-                            <SelectTrigger id={visitStoreId}>
+                            <SelectTrigger id={visitStoreId} className={input}>
                               <SelectValue placeholder="店舗を選択" />
                             </SelectTrigger>
                             <SelectContent>
@@ -1144,8 +1145,8 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                   <h2 className="mb-3 text-xl font-bold">履歴</h2>
                   <Tabs value={historyTab} onValueChange={setHistoryTab}>
                     <TabsList className="mb-3 grid w-full max-w-sm grid-cols-2 border bg-transparent p-0">
-                      <TabsTrigger value="visits" className={v2 ? V2_CHART_TAB : "data-[state=active]:bg-primary data-[state=active]:text-primary-foreground"}>来店・施術記録</TabsTrigger>
-                      <TabsTrigger value="reservations" className={v2 ? V2_CHART_TAB : "data-[state=active]:bg-primary data-[state=active]:text-primary-foreground"}>予約履歴</TabsTrigger>
+                      <TabsTrigger value="visits" className={tab}>来店・施術記録</TabsTrigger>
+                      <TabsTrigger value="reservations" className={tab}>予約履歴</TabsTrigger>
                     </TabsList>
                     <TabsContent value="visits">
               <Section title={`来店履歴 (${customer.validVisitCount}件)`}>
@@ -1252,7 +1253,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                             {visit.treatmentNotes}
                           </p>
                         ) : (
-                          <p className="text-xs text-muted-foreground/60">施術メモなし</p>
+                          <p className={cn("text-xs", v2 ? "text-muted-foreground" : "text-muted-foreground/60")}>施術メモなし</p>
                         )}
                         {/* 無効化された来店実績は履歴として残すだけ。API 側も
                             status='valid' 以外を 404 で拒否する。 */}
@@ -1390,7 +1391,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
           )}
         </div>
       </section>}
-      <ReservationDetailPanel onOpenChart={() => setSelectedReservationId(null)} reservationId={selectedReservationId} onClose={() => setSelectedReservationId(null)} />
+      <ReservationDetailPanel look={look} onOpenChart={() => setSelectedReservationId(null)} reservationId={selectedReservationId} onClose={() => setSelectedReservationId(null)} />
 
       <PendingConfirmDialog
         open={!!blockConfirm}

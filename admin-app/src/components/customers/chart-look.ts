@@ -1,6 +1,6 @@
 // The V2 calendar's look of the customer chart (spec 008 T015b). Shared constants (caution, badges,
 // primary, inputs) live in ../schedule/reservation-look.ts; these are the chart-only ones.
-// Every foreground/background pair is in test/admin-calendar-tokens.test.ts.
+// Every pair this file defines is in test/admin-calendar-tokens.test.ts.
 
 // Work surface card: radius 24px, the calendar's grid edge, cal-surface so cal-text pairs hold.
 export const V2_CHART_CARD = "rounded-[24px] border border-cal-grid bg-cal-surface p-4 sm:p-5";
