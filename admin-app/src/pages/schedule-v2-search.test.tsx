@@ -246,9 +246,16 @@ describe("予約を探すボタン", () => {
     const user = userEvent.setup();
     renderPage();
     await ready();
-    await user.click(screen.getByRole("button", { name: /^表示を切り替え/ }));
+    const trigger = screen.getByRole("button", { name: /^表示を切り替え/ });
+    await user.click(trigger);
     await user.click(await screen.findByRole("menuitem", { name: "予約を探す" }));
-    expect(await screen.findByRole("dialog", { name: "予約を探す" })).toBeTruthy();
+    const dialog = await screen.findByRole("dialog", { name: "予約を探す" });
+    // The closing menu must not keep the focus or the page's pointer lock (adoption #3 review).
+    await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByRole("searchbox")));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "予約を探す" })).toBeNull());
+    expect(document.body.style.pointerEvents).not.toBe("none");
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
   it("予約管理へのリンクを持つ（細かい条件と CSV はそこで）", async () => {
