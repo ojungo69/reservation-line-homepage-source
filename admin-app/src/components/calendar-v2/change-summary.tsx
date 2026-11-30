@@ -93,7 +93,7 @@ export function ChangeSummary({ storeName, resourceName, before, after, notifica
     <>
       {stale && (
         <span className="mb-2 block font-medium text-foreground">
-          保存の前に予約の条件が変わりました。新しい内容を確かめてから、もう一度保存してください。
+          {`保存の前に予約の条件が変わりました。新しい内容を確かめてから、${undo ? "もう一度「変更を戻す」を押してください。" : "もう一度保存してください。"}`}
         </span>
       )}
       <span className="block">{storeName}・{resourceName}</span>

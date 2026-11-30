@@ -2260,6 +2260,47 @@ it("結果が分からない変更は戻す対象にせず、照合で未適用�
   expect(postedBody(5)).toEqual({ contractVersion: "calendar-interactions-v1", expectedVersion: 8, intent: undoOf("operation-1") });
 });
 
+it("戻す保存が preview_stale なら、同じ戻しを同じ版で確かめ直し、新しい確認で押すまで送らず、新しいキーを使う（契約第5章）", async () => {
+  const freshFingerprint = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+  let undoPreviews = 0;
+  let undoCommits = 0;
+  previewResponse = (init) => {
+    const { expectedVersion, intent } = sentBody(init);
+    if (intent.kind !== "undo") return Response.json(previewMove);
+    undoPreviews += 1;
+    return Response.json({ ...previewUndo, version: expectedVersion, intent, ...(undoPreviews > 1 && { previewFingerprint: freshFingerprint }) });
+  };
+  commitResponse = (_, init) => {
+    if (sentBody(init).intent.kind !== "undo") {
+      reservation = movedReservation;
+      return Response.json(commitMove);
+    }
+    undoCommits += 1;
+    if (undoCommits === 1) return Response.json({ ok: false, reason: "preview_stale" }, { status: 409 });
+    reservation = { ...initialReservation, version: 9 };
+    return Response.json(commitUndo);
+  };
+  renderSchedule();
+  await changeStartTime();
+  fireEvent.click(within(await undoFromDetail()).getByRole("button", { name: "変更を戻す" }));
+
+  await waitFor(() => expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW, COMMIT, PREVIEW]));
+  const again = await screen.findByRole("alertdialog", { name: "変更を戻す" });
+  expect(within(again).getByText("保存の前に予約の条件が変わりました。新しい内容を確かめてから、もう一度「変更を戻す」を押してください。")).toBeTruthy();
+  expect(within(again).getByText(/^戻した後 /)).toBeTruthy();
+  expect(postedBody(4)).toEqual({ contractVersion: "calendar-interactions-v1", expectedVersion: 8, intent: undoOf("operation-1") });
+  expect(posts()).toHaveLength(5);
+  fireEvent.click(within(again).getByRole("button", { name: "変更を戻す" }));
+
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("変更を戻しました")).toBeTruthy();
+  expect(postedBody(5)).toEqual({
+    contractVersion: "calendar-interactions-v1", expectedVersion: 8, intent: undoOf("operation-1"),
+    previewFingerprint: freshFingerprint, idempotencyKey: expect.stringMatching(calendarKeyPattern(freshFingerprint)),
+  });
+  expect(postedBody(5).idempotencyKey).not.toBe(postedBody(3).idempotencyKey);
+});
+
 it.each([
   { label: "保存の後に別の操作で予約が変わった", lost: false },
   { label: "「確認する」で確かめた保存の後に予約が変わっていた", lost: true },
