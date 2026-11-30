@@ -11,7 +11,7 @@ describe("public reservation frontend assets", () => {
   it("ships the public reservation form instead of the bootstrap placeholder", () => {
     expect(indexHtml).toContain("ExampleStudio 予約");
     expect(indexHtml).toContain("/app.js?v=20260911-webmcp-1");
-    expect(indexHtml).toContain("/styles.css?v=20260802-glass-2");
+    expect(indexHtml).toContain("/styles.css?v=20261130-booking-1");
     expect(appJs).toContain("https://static.line-scdn.net/liff/edge/2/sdk.js");
     expect(appJs).toContain("https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit");
     expect(indexHtml).not.toContain("Reservation system foundation is running");

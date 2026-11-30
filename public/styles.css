@@ -43,6 +43,8 @@
   --radius-btn: var(--mg-radius-btn);
   --radius-chip: var(--mg-radius-chip);
   --radius-logo: var(--mg-radius-logo);
+  /* --radius-slot and --shadow-phone stay for the token contract (test); the
+     pill time chips and the flat card no longer read them. */
   --radius-slot: var(--mg-radius-slot);
   --radius-card: var(--mg-radius-card);
   --shadow-phone: var(--mg-active-glass-thick-shadow);
@@ -102,6 +104,13 @@
 /* ── Reset ──────────────────────────────────────────────── */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 html { font-size: 16px; -webkit-text-size-adjust: 100%; }
+/* Booking page only: keep keyboard focus clear of the sticky step bar
+   (WCAG 2.4.11). The legal pages' #anchors keep landing at the top. */
+html:has(.step-progress) {
+  scroll-padding-top: 4.5rem;
+  /* Clear of the pinned step button (#step1-next, #submit below). */
+  scroll-padding-bottom: calc(var(--mg-touch-target) + 2rem + env(safe-area-inset-bottom, 0px));
+}
 [hidden] { display: none !important; }
 /* Remove the 300ms tap delay + double-tap-zoom on interactive controls. */
 button, a, [role="radio"], [role="button"] { touch-action: manipulation; }
@@ -137,13 +146,15 @@ body {
 
 /* ── Phone card ─────────────────────────────────────────── */
 /* Face color/border come from .surface (index.html) so the a11y modes in
-   glass-tokens.css stay effective; only the depth shadow is overridden here
-   (biggest surface = deepest shadow — contrast/transparency modes don't
-   touch shadows, so this override can't defeat them). */
+   glass-tokens.css stay effective; only the shadow is overridden here
+   (contrast/transparency modes don't touch shadows, so this override can't
+   defeat them). */
 .reservation-panel {
   width: 100%; max-width: 400px;
   border-radius: var(--radius-phone);
-  box-shadow: var(--shadow-phone);
+  /* Flat work surface (DESIGN.md §3: shadows only on floating parts); the
+     .surface hairline border still outlines it. */
+  box-shadow: none;
   /* Corner clipping WITHOUT a scroll container: `overflow: hidden` gives this
      panel a scrolling mechanism, which captures the .step-progress sticky bar
      (it sticks to the non-scrolling panel instead of the viewport and just
@@ -154,11 +165,22 @@ body {
   overflow: hidden;
   overflow: clip;
 }
+/* Phones: the form is the work surface itself (edge to edge, square corners),
+   as the admin V2 main surface is below its wide layout. Only the safe-area
+   insets stay as side padding. */
+@media (max-width: 30rem) {
+  .shell {
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+  }
+  .reservation-panel { border-radius: 0; max-width: none; }
+}
 
 /* ── App header ─────────────────────────────────────────── */
+/* No bottom rule: .shell shrink-wraps this panel, so a border drew a short
+   stray line above the card. */
 .brand-panel {
-  padding: 1.5rem 1.25rem 1rem;
-  border-bottom: 1px solid var(--color-border);
+  padding: 1.5rem 1.25rem 1.25rem;
 }
 /* Logo lockup: the J badge pairs with exactly the two brand text lines
    (eyebrow + title), so it centers against them instead of floating against
@@ -172,6 +194,8 @@ body {
 }
 .eyebrow { font-size: 0.78rem; color: var(--color-text-secondary); letter-spacing: 0.06em; margin-bottom: 0.1rem; }
 h1 { font-size: 1.15rem; font-weight: 700; color: var(--color-text); line-height: 1.2; }
+/* Booking page title only (the legal and reservations pages size their own h1). */
+.brand-panel h1 { font-size: 1.25rem; line-height: 1.3; }
 /* A clear, tappable pill instead of a faint text link — same minimal palette as the
    menu chips/tags (chip radius + 1.5px border) so it reads as a button without
    breaking the monochrome design. */
@@ -184,7 +208,7 @@ h1 { font-size: 1.15rem; font-weight: 700; color: var(--color-text); line-height
   padding: 0.45rem 0.8rem; min-height: var(--mg-touch-min);
   border: 1.5px solid var(--color-border); border-radius: var(--radius-chip);
   background: var(--color-surface); color: var(--color-text);
-  font-size: 0.78rem; font-weight: 600; text-decoration: none;
+  font-size: 0.875rem; font-weight: 600; text-decoration: none;
   transition: border-color var(--mg-motion-fast), background-color var(--mg-motion-fast);
   -webkit-tap-highlight-color: transparent;
 }
@@ -247,20 +271,39 @@ h1 { font-size: 1.15rem; font-weight: 700; color: var(--color-text); line-height
 .identity-verified .auth-row { margin-bottom: 0.25rem; }
 .identity-verified #line-login { flex: 0 1 auto; padding: 0.45rem 0.75rem; }
 .consent-group { padding-top: 0.25rem; }
+/* The identity group ends tight (padding-bottom above), so the 同意 heading
+   takes its own space above instead of sitting closer to the previous group. */
+.consent-group legend { padding-top: 1rem; }
+/* Section headings, not small tracked caption labels: one step above the
+   field labels in size and weight (DESIGN.md §4). */
 .group legend {
-  font-size: 0.78rem; font-weight: 700; letter-spacing: 0.08em;
-  color: var(--color-text-secondary); text-transform: uppercase;
-  display: block; float: none; width: 100%; margin-bottom: 1rem;
+  font-size: 1rem; font-weight: 600; line-height: 1.4;
+  color: var(--color-text);
+  display: block; float: none; width: 100%; margin-bottom: 0.5rem;
 }
 
 /* ── Fields ─────────────────────────────────────────────── */
 label { display: block; margin-bottom: 0.85rem; }
 label > span, .control-label { display: block; font-size: 0.78rem; color: var(--color-text-secondary); margin-bottom: 0.3rem; }
+/* Field captions only: a field label's first child span (店舗, 日付, お名前…)
+   and the menu caption. Chip, consent and hint spans come after their input
+   and keep their own type. */
+label > span:first-child, .control-label { font-size: 0.875rem; font-weight: 500; margin-bottom: 0.5rem; color: var(--color-text); }
 select, input[type="tel"], input[type="text"] {
-  width: 100%; border: 1.5px solid var(--color-border); border-radius: var(--radius-field);
-  padding: 0.65rem 0.9rem; font-size: var(--mg-font-input); color: var(--color-text); background: var(--color-bg);
+  width: 100%; border: 1.5px solid var(--color-text-secondary); border-radius: var(--radius-field);
+  padding: 0.65rem 1rem; font-size: var(--mg-font-input); color: var(--color-text); background: var(--color-bg);
   min-height: var(--mg-touch-target);
+  font-variant-numeric: tabular-nums;
   appearance: none; transition: border-color var(--mg-motion-fast);
+}
+/* Room for the drawn caret (label:has(> select)::after below). */
+select { padding-right: 2.75rem; }
+@media (hover: hover) {
+  select:hover:not(:disabled, :focus),
+  input[type="tel"]:hover:not(:disabled, :focus),
+  input[type="text"]:hover:not(:disabled, :focus) {
+    border-color: var(--color-text);
+  }
 }
 select:focus, input:focus { outline: none; border-color: var(--color-border-focus); }
 /* Solid 2px keyboard focus ring (constitution/plan): declared after the
@@ -288,10 +331,10 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
   align-items: center;
   gap: 0.65rem;
   width: 100%;
-  padding: 0.72rem 0.8rem;
+  padding: 0.75rem 1rem;
   border-radius: var(--radius-field);
   border: 1.5px solid var(--color-border);
-  font-size: 0.86rem;
+  font-size: 0.875rem;
   line-height: 1.45;
   color: var(--color-text);
   background: var(--color-bg);
@@ -305,7 +348,7 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  border: 1.5px solid var(--color-border);
+  border: 1.5px solid var(--color-text-secondary);
   background: var(--color-bg);
   align-self: center;
 }
@@ -328,14 +371,17 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
      / 2.3:1 (dark), an AA failure. Inherit the chip's own color instead
      (ink when idle, on-ink when selected). */
   color: inherit;
+  /* Same for its 0.78rem caption size: the menu name reads at the chip's 14px. */
+  font-size: inherit;
 }
 /* Price is a second line inside the chip's single content column; keep it muted
    and regular-weight even when the selected chip switches to font-weight 600. */
 .chip .service-price {
   display: block;
   margin-top: 0.1rem;
-  font-size: 0.78rem;
+  font-size: 0.8125rem;
   font-weight: 400;
+  font-variant-numeric: tabular-nums;
   color: var(--color-text-secondary);
 }
 /* Muted gray fails AA on the ink fill — dim via opacity instead (≈11:1). */
@@ -352,10 +398,9 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .service-category-title {
   display: block;
-  font-size: 0.78rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
   color: var(--color-text-secondary);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 .service-option { cursor: pointer; }
 .service-category-body { display: grid; gap: 0.45rem; }
@@ -372,7 +417,7 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .services-search {
   width: 100%; min-height: var(--mg-touch-min);
-  border: 1.5px solid var(--color-border); border-radius: var(--radius-chip);
+  border: 1.5px solid var(--color-text-secondary); border-radius: var(--radius-chip);
   background: var(--color-bg); color: var(--color-text);
   padding: 0.45rem 0.75rem;
   /* 1rem floor: iOS Safari zooms the page on focus below 16px. */
@@ -399,7 +444,7 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
      category (「顔」) would otherwise shrink under the 44px touch target. */
   padding: 0.35rem 0.75rem; min-height: var(--mg-touch-min); min-width: var(--mg-touch-min);
   flex: 0 0 auto; white-space: nowrap;
-  font-size: 0.78rem; font-weight: 600; cursor: pointer;
+  font-size: 0.8125rem; font-weight: 600; cursor: pointer;
   transition: border-color var(--mg-motion-fast), background-color var(--mg-motion-fast);
   -webkit-tap-highlight-color: transparent;
 }
@@ -411,14 +456,14 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
 .services-trigger {
   width: 100%;
   display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
-  border: 1.5px solid var(--color-border); border-radius: var(--radius-field);
-  padding: 0.65rem 0.9rem; min-height: var(--mg-touch-target);
+  border: 1.5px solid var(--color-text-secondary); border-radius: var(--radius-field);
+  padding: 0.65rem 1rem; min-height: var(--mg-touch-target);
   font-size: var(--mg-font-input); color: var(--color-text); background: var(--color-bg);
   text-align: left; cursor: pointer;
   transition: border-color var(--mg-motion-fast);
   -webkit-tap-highlight-color: transparent;
 }
-.services-trigger:hover:not(:disabled) { border-color: var(--color-text-secondary); }
+.services-trigger:hover:not(:disabled) { border-color: var(--color-text); }
 .services-trigger:focus-visible { outline: 2px solid var(--color-border-focus); outline-offset: 2px; }
 .services-trigger:disabled { opacity: 0.45; cursor: not-allowed; }
 .services-trigger-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -446,8 +491,9 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
 .services-tags:empty { display: none; }
 .services-total {
   margin: 0.5rem 0 0;
-  font-size: 0.9rem;
+  font-size: 1rem;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   color: var(--color-text);
 }
 /* Tags mirror the FR-004 selected state (they ARE the selection summary). */
@@ -456,8 +502,8 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
   background: var(--color-chip-selected-bg);
   border: 1.5px solid var(--color-chip-selected-border);
   border-radius: var(--radius-chip);
-  padding: 0.3rem 0.4rem 0.3rem 0.7rem;
-  font-size: 0.78rem; color: var(--color-chip-selected-text); font-weight: 600;
+  padding: 0.3rem 0.4rem 0.3rem 0.75rem;
+  font-size: 0.8125rem; color: var(--color-chip-selected-text); font-weight: 600;
   cursor: pointer; -webkit-tap-highlight-color: transparent;
   min-height: var(--mg-touch-min);
 }
@@ -476,14 +522,18 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
 #next-date-status { display: block; }
 #next-date-status:empty { display: none; }
 .slot-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.5rem; }
-.slot-header > span { font-size: 0.78rem; color: var(--color-text-secondary); font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+/* Same caption as the other field labels: it names the time picker below. */
+.slot-header > span { font-size: 0.875rem; font-weight: 500; color: var(--color-text); }
+/* Round icon button, as the admin V2 icon buttons. */
 .icon-button {
   background: none; border: none; cursor: pointer; font-size: 1rem;
-  color: var(--color-text-secondary); padding: 0.25rem; border-radius: calc(var(--mg-radius-slot) / 2);
+  color: var(--color-text-secondary); padding: 0.25rem; border-radius: 50%;
   min-width: var(--mg-touch-min); min-height: var(--mg-touch-min); display: flex; align-items: center; justify-content: center;
 }
 .icon-button:hover { background: var(--color-surface); }
-.slots { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.4rem; }
+/* Columns follow the available width (4 on a phone, 3 at 320px, 2 when zoomed)
+   instead of a fixed 4 that squeezes the times at narrow widths or 200% zoom. */
+.slots { display: grid; grid-template-columns: repeat(auto-fill, minmax(4.5rem, 1fr)); gap: 0.5rem; }
 .slots > .inline-state {
   grid-column: 1 / -1;
   text-align: center;
@@ -492,9 +542,12 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
   padding: 0.75rem 0;
   margin: 0;
 }
+/* Pill-shaped time chips (the chip radius, as the admin V2 chips) with
+   tabular figures so the digits line up (DESIGN.md §4). */
 .slot-button {
-  border: 1.5px solid var(--color-border); border-radius: var(--radius-slot);
-  padding: 0.5rem 0.25rem; text-align: center; font-size: 0.78rem;
+  border: 1.5px solid var(--color-border); border-radius: var(--radius-chip);
+  padding: 0.5rem 0.25rem; text-align: center; font-size: 0.875rem; font-weight: 500;
+  font-variant-numeric: tabular-nums;
   color: var(--color-text); background: var(--color-bg); cursor: pointer;
   min-height: var(--mg-touch-min); transition: border-color var(--mg-motion-fast), background-color var(--mg-motion-fast), color var(--mg-motion-fast);
   -webkit-tap-highlight-color: transparent;
@@ -504,14 +557,68 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
 .slot-button.slot-selected { border-color: var(--color-slot-selected-bg); background: var(--color-slot-selected-bg); color: var(--color-slot-selected-text); font-weight: 600; }
 .slot-button:disabled { background: var(--color-slot-unavailable-bg); color: var(--color-slot-unavailable-text); cursor: not-allowed; text-decoration: line-through; }
 
+/* ── Drawn icons (admin V2 line icons) ──────────────────────
+   One stroke family for the select chevrons, the refresh button and the
+   chosen-time check, painted in the control's own text colour through a
+   mask. Without mask support the original glyphs (▾ ↻) stay and the chosen
+   time keeps its fill only. */
+@supports (((mask-image: none) or (-webkit-mask-image: none)) and selector(:has(*))) {
+  .services-trigger-caret,
+  label:has(> select)::after,
+  .icon-button::before,
+  .slot-button.slot-selected::before {
+    background-color: currentColor;
+    -webkit-mask: var(--icon) center / contain no-repeat;
+    mask: var(--icon) center / contain no-repeat;
+    /* Forced colours would repaint the fill as the background and hide the
+       icon; keep it in the (forced) text colour instead. */
+    forced-color-adjust: none;
+  }
+  .services-trigger-caret,
+  label:has(> select)::after {
+    --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    width: 1.25rem; height: 1.25rem;
+  }
+  .services-trigger-caret { font-size: 0; }
+  label:has(> select) { position: relative; }
+  label:has(> select)::after {
+    content: "";
+    position: absolute; right: 1rem;
+    bottom: calc((var(--mg-touch-target) - 1.25rem) / 2);
+    color: var(--color-text-secondary);
+    pointer-events: none;
+  }
+  /* Dim with its disabled select (select:disabled above). */
+  label:has(> select:disabled)::after { opacity: 0.45; }
+  .icon-button { font-size: 0; }
+  .icon-button::before {
+    --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8'/%3E%3Cpath d='M21 3v5h-5'/%3E%3C/svg%3E");
+    content: "";
+    width: 1.25rem; height: 1.25rem;
+  }
+  .slot-button.slot-selected::before {
+    --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+    content: "";
+    display: inline-block;
+    width: 0.875rem; height: 0.875rem;
+    margin-right: 0.25rem;
+    vertical-align: -0.125em;
+  }
+  /* Forced colours drop the fill the check is drawn on; keep the plain label
+     (as today) rather than an empty gap. */
+  @media (forced-colors: active) {
+    .slot-button.slot-selected::before { display: none; }
+  }
+}
+
 /* ── Status output ──────────────────────────────────────── */
 /* 左右 margin 1.25rem: フォーム直下 (fieldset の外) に置かれるため、.group の
    padding が効かずレール (x=1.25rem) から 20px 左に落ちる。 */
-.status { display: block; font-size: 0.78rem; color: var(--color-text-secondary); margin: 0 1.25rem 0.75rem; min-height: 1.4em; }
+.status { display: block; font-size: 0.8125rem; color: var(--color-text-secondary); margin: 0.5rem 1.25rem 0.75rem; min-height: 1.4em; }
 .pending-recovery { margin: 0 1.25rem; }
 
 .inline-state {
-  font-size: 0.78rem;
+  font-size: 0.8125rem;
   color: var(--color-text-secondary);
   margin-bottom: 0.75rem;
 }
@@ -547,7 +654,7 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
   min-width: 0;
   margin: 0;
   color: var(--color-text);
-  font-size: 0.86rem;
+  font-size: 0.875rem;
   line-height: 1.5;
 }
 .turnstile-area {
@@ -592,6 +699,9 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
   color: var(--color-text);
   border: 1.5px solid var(--color-btn-outline-border);
 }
+/* Booking page only (the reservations page reuses .back-button). */
+.reservation-panel .back-button,
+.reservation-panel .auth-row button:not(:first-child) { border-color: var(--color-text-secondary); }
 .cta-btn:disabled,
 .submit-button:disabled,
 .auth-row button:disabled {
@@ -604,12 +714,39 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
   opacity: 0.85;
 }
 .cta-btn--outline { background: var(--color-btn-outline-bg); color: var(--color-text); border: 1.5px solid var(--color-btn-outline-border); margin-top: 0.5rem; }
+/* The two step actions sit directly in the form (outside the padded
+   fieldsets); keep them on the same 1.25rem content rail as the fields
+   instead of running into the card edges. */
+#step1-next,
+#submit {
+  width: calc(100% - 2.5rem);
+  margin: 0.5rem 1.25rem 1.25rem;
+  /* Pinned to the bottom of the screen so the step's action is always in reach. */
+  position: sticky;
+  bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+  z-index: 6;
+  box-shadow: var(--mg-active-glass-thick-shadow);
+}
+#submit { margin-bottom: 0; }
+/* Opaque when disabled: the form scrolls under the pinned button, and a
+   translucent one would show controls it cannot receive taps for. */
+#step1-next:disabled,
+#submit:disabled {
+  opacity: 1;
+  background: var(--color-slot-unavailable-bg);
+  border-color: var(--color-text-secondary);
+  color: var(--color-slot-unavailable-text);
+}
+/* Short viewports (landscape, 400% zoom): no room to pin. */
+@media (max-height: 30rem) {
+  #step1-next, #submit { position: static; }
+}
 
 /* Discoverability hint: tells repeat customers they can skip name/phone entry by
    logging in with LINE (the auto-skip itself happens after LINE verification). Lives
    inside #contact-fields so it disappears once skip mode hides those fields. */
 .contact-skip-hint {
-  font-size: 0.78rem;
+  font-size: 0.8125rem;
   color: var(--color-text-secondary-strong);
   line-height: 1.5;
   margin-bottom: 0.85rem;
@@ -621,16 +758,16 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
 /* Inline example under a field (e.g. phone format) */
 .field-hint {
   display: block;
-  font-size: 0.78rem;
+  font-size: 0.8125rem;
   color: var(--color-text-secondary-strong);
-  margin-top: 0.3rem;
+  margin-top: 0.5rem;
 }
 
 /* Recognized existing-customer contact summary (skip name/phone entry) */
 .recognized-contact {
   display: flex; flex-direction: column; gap: 0.35rem;
   padding: 0.85rem 1rem;
-  border: 1.5px solid var(--color-btn-outline-border);
+  border: 1.5px solid var(--color-text-secondary);
   border-radius: var(--radius-btn);
   background: var(--color-btn-outline-bg);
 }
@@ -686,35 +823,38 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
 #confirm-panel { padding: 1.25rem; }
 .confirm-panel h2,
 .success-panel h2 {
-  font-size: 1.05rem;
+  font-size: 1.25rem;
   line-height: 1.35;
-  margin-bottom: 0.9rem;
+  margin-bottom: 1rem;
 }
 .confirm-dl {
   display: grid;
   grid-template-columns: minmax(5.5rem, max-content) minmax(0, 1fr);
-  gap: 0.55rem 0.9rem;
-  margin-bottom: 1rem;
-  font-size: 0.86rem;
+  gap: 0.75rem 1rem;
+  margin-bottom: 1.25rem;
+  font-size: 0.9375rem;
 }
 .confirm-dl dt {
   color: var(--color-text-secondary);
-  font-size: 0.78rem;
-  line-height: 1.6;
+  font-size: 0.8125rem;
+  line-height: 1.75;
 }
 .confirm-dl dd {
   min-width: 0;
   margin: 0;
   color: var(--color-text);
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
+/* The approval and cancellation terms are body copy the customer must read:
+   body size, not caption size. */
 .confirm-notice,
 .success-message {
   color: var(--color-text-secondary);
-  font-size: 0.78rem;
-  line-height: 1.6;
-  margin-bottom: 1rem;
+  font-size: 0.875rem;
+  line-height: 1.7;
+  margin-bottom: 1.25rem;
 }
 .confirm-actions {
   display: grid;
@@ -732,10 +872,10 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
 .step2-summary-shell { padding: 0 1.25rem; margin-bottom: 1rem; }
 .step2-summary-card { background: var(--color-surface); border-radius: var(--radius-card); padding: 0.9rem 1rem; margin-bottom: 0.65rem; }
 .step2-edit-button { margin: 0; }
-.step2-row { display: flex; justify-content: space-between; align-items: baseline; gap: 0.75rem; font-size: 0.78rem; margin-bottom: 0.35rem; }
+.step2-row { display: flex; justify-content: space-between; align-items: baseline; gap: 0.75rem; font-size: 0.875rem; margin-bottom: 0.5rem; }
 .step2-row:last-child { margin-bottom: 0; }
 .step2-key { color: var(--color-text-secondary); flex: 0 0 auto; }
-.step2-val { color: var(--color-text); font-weight: 500; min-width: 0; text-align: right; overflow-wrap: anywhere; }
+.step2-val { color: var(--color-text); font-weight: 500; min-width: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
 @media (max-width: 380px) {
   .step2-row,
@@ -765,7 +905,8 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
 .cf-turnstile { margin: 0.75rem 0; }
 
 /* ── Submit note ────────────────────────────────────────── */
-.submit-note { font-size: 0.75rem; color: var(--color-text-secondary-strong); text-align: center; margin-top: 0.75rem; line-height: 1.6; }
+.submit-note { font-size: 0.8125rem; color: var(--color-text-secondary-strong); text-align: center; margin: 0.75rem 1.25rem 0; line-height: 1.6; }
+.submit-note.billing-note { margin-bottom: 1.25rem; }
 
 /* ── Consent rows (checkbox + document links) ───────────── */
 .consent-row { margin-bottom: 0.65rem; }
@@ -780,7 +921,7 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .consent-links a {
   color: var(--color-text);
-  font-size: 0.78rem;
+  font-size: 0.8125rem;
   text-decoration: underline;
   text-underline-offset: 2px;
   /* Standalone links (not inline-in-sentence): full 44px hit area. */
@@ -796,7 +937,7 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
   /* Align under the checkbox label text, matching .consent-links. */
   padding-left: 1.85rem;
   margin-top: 0.1rem;
-  font-size: 0.78rem;
+  font-size: 0.8125rem;
 }
 .consent-details > summary {
   cursor: pointer;
@@ -816,22 +957,23 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
 .consent-details li { margin-bottom: 0.2rem; }
 
 /* ── Per-store customer notice (store_settings.customer_notice) ──────────
-   Subtle informational box shown under the store select. Monotone ink accent
-   on the subtle fill so it reads as information, not decoration (FR-001).
-   Text is rendered via textContent in app.js (never innerHTML) — this is
-   free-form operator copy. */
+   Subtle informational box shown under the store select (and, as
+   #slot-notice, above the times): ink text on the subtle fill, no bar down
+   one side of the rounded box. Text is rendered via textContent in app.js
+   (never innerHTML) — this is free-form operator copy. */
 .store-notice {
   margin: 0.5rem 0 0;
-  padding: 0.6rem 0.85rem;
-  border-left: 3px solid var(--mg-active-ink);
+  padding: 0.75rem 1rem;
   border-radius: var(--radius-field);
   background: var(--mg-active-fill-subtle);
   color: var(--color-text);
-  font-size: 0.8rem;
+  font-size: 0.875rem;
   line-height: 1.6;
   white-space: pre-wrap;
 }
 .store-notice[hidden] { display: none; }
+/* The slot notice sits between the "空き時間" caption and the times. */
+#slot-notice { margin: 0 0 0.75rem; }
 
 /* ── Duplicate-reservation warning (recognized customer holds bookings) ── */
 .duplicate-warning {

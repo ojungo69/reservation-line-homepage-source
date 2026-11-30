@@ -46,7 +46,7 @@ export function renderCustomerReservationsPage(input: CustomerReservationsPageIn
     <meta name="line-liff-id" content="${liffIdEscaped}" />
     <title>予約の確認 | ${escapeHtml(INSTANCE_CONFIG.displayName)}</title>
     <link rel="modulepreload" href="/customer/reservations.js" />
-    <link rel="stylesheet" href="/styles.css?v=20260802-glass-2" />
+    <link rel="stylesheet" href="/styles.css?v=20261130-booking-1" />
   </head>
   <body class="customer-reservations-page">
     <main>
