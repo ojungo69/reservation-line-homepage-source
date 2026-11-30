@@ -125,7 +125,7 @@ export function wheelPx(delta: number, deltaMode: number, pagePx: number): numbe
 }
 
 /** A wheel gesture's last input: when, how fast (px/ms), and what its momentum showed. */
-export type WheelMotion = Readonly<{ at: number; speed: number; fading: number; slowest: number; rising: number; gaps: readonly number[] }>;
+export type WheelMotion = Readonly<{ at: number; px: number; speed: number; fading: number; slowest: number; rising: number; gaps: readonly number[] }>;
 
 // The gesture's input interval: one 60Hz frame or its half or quarter (120Hz,
 // 240Hz), whichever is nearest by ratio to the shortest of its last eight gaps.
@@ -144,7 +144,7 @@ const RECENT_GAPS = 8;
 const paceOf = (px: number, gap: number, gaps: readonly number[]) => {
   // A gap below 0 (an input stamped before the last: a script's event among the browser's) counts as 0.
   const interval = FRAME_MS / 2 ** Math.min(2, Math.max(0, Math.round(Math.log2(FRAME_MS / Math.max(0, Math.min(...gaps))))));
-  return px / (Math.max(1, Math.round(gap / interval)) * interval);
+  return { pace: px / (Math.max(1, Math.round(gap / interval)) * interval), interval };
 };
 
 /**
@@ -161,20 +161,22 @@ const paceOf = (px: number, gap: number, gaps: readonly number[]) => {
  * move twice.
  */
 export function wheelMotion(previous: WheelMotion | null, px: number, at: number): { motion: WheelMotion; push: boolean } {
-  if (!previous) return { motion: { at, speed: px / FRAME_MS, fading: 0, slowest: Infinity, rising: 0, gaps: [] }, push: false };
+  if (!previous) return { motion: { at, px, speed: px / FRAME_MS, fading: 0, slowest: Infinity, rising: 0, gaps: [] }, push: false };
   const gaps = [...previous.gaps, at - previous.at].slice(-RECENT_GAPS);
-  const speed = paceOf(px, at - previous.at, gaps);
+  const { pace: speed, interval } = paceOf(px, at - previous.at, gaps);
   const momentum = previous.slowest !== Infinity;
   const rising = momentum && speed > PUSH_SPEEDUP * previous.slowest ? previous.rising + 1 : 0;
   if (rising >= 2 && speed >= FLICK_PX_PER_MS) {
-    return { motion: { at, speed, fading: 0, slowest: Infinity, rising: 0, gaps }, push: true };
+    return { motion: { at, px, speed, fading: 0, slowest: Infinity, rising: 0, gaps }, push: true };
   }
-  const ratio = speed / previous.speed;
-  const fading = ratio >= FADE_MIN && ratio <= FADE_MAX ? previous.fading + 1 : 0;
+  // The fade is judged per 60Hz frame, so 120 and 240Hz input fades by the same
+  // share of its pace a second. A notch wheel repeats its px and only spaces out: not a fade.
+  const ratio = (speed / previous.speed) ** (FRAME_MS / interval);
+  const fading = px !== previous.px && ratio >= FADE_MIN && ratio <= FADE_MAX ? previous.fading + 1 : 0;
   // One slow input (a late frame) does not set the slowest pace: the higher of two in a row does.
   const pace = Math.max(speed, previous.speed);
   const slowest = momentum ? Math.min(previous.slowest, pace) : fading >= MOMENTUM_INPUTS ? pace : Infinity;
-  return { motion: { at, speed, fading, slowest, rising, gaps }, push: false };
+  return { motion: { at, px, speed, fading, slowest, rising, gaps }, push: false };
 }
 
 /**

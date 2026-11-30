@@ -272,9 +272,8 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   const savedDay = view === "list" || saved === null
     ? undefined
     : days.find((day) => day.reservations.some((row) => row.id === saved.reservationId));
-  const daysIn = view === "list"
-    ? days.every((day) => day.reservationsRead)
-    : savedDay ? !savedDay.loading : days.every((day) => !day.loading && day.reservationsRead);
+  const gridIn = savedDay ? !savedDay.loading : days.every((day) => !day.loading && day.reservationsRead);
+  const daysIn = view === "list" ? days.every((day) => day.reservationsRead) : gridIn;
   const restoreReady = layout.measured && settings !== null && daysIn;
   const restorePlace = useEffectEvent(() => {
     const context = restore.current;

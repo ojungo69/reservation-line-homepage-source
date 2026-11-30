@@ -188,7 +188,7 @@ describe("wheelMotion（INT-13-06）", () => {
   });
 
   it("入力の間隔は、そのジェスチャーの直近の最短の間に比で最も近い 1 コマ・半コマ・4 分の 1 コマ（60・120・240Hz）で数え、まとめて届いた入力も 1 回分と同じペースにする", () => {
-    const at60 = { at: 0, speed: 1, fading: 0, slowest: Infinity, rising: 0, gaps: [16.7, 16.7, 16.7] };
+    const at60 = { at: 0, px: 0, speed: 1, fading: 0, slowest: Infinity, rising: 0, gaps: [16.7, 16.7, 16.7] };
     expect(wheelMotion(at60, 6, 16.7).motion.speed).toBeCloseTo(6 / FRAME_MS);
     expect(wheelMotion(at60, 12, 33.4).motion.speed).toBeCloseTo(6 / FRAME_MS);
     const at120 = { ...at60, gaps: [8.3, 8.3, 8.3] };
@@ -226,6 +226,18 @@ describe("wheelMotion（INT-13-06）", () => {
     const result = feed(stamps(13, 16.7, { 2: 15, 6: 14.8 }).map((at, i): [number, number] => [at, amounts[i]]));
     expect(result[7].motion.slowest).not.toBe(Infinity);
     expect(result.map((next) => next.push).indexOf(true)).toBe(11);
+  });
+
+  it("120Hz の慣性が 1 コマあたり 3% ずつ減る遅い減速でも、慣性と分かり、すぐ続けたフリックを新しい操作にする", () => {
+    // 0.985 an input at 8.3ms is 0.97 a 60Hz frame: a glide, as at 60Hz.
+    const glide: Array<[number, number]> = Array.from({ length: 12 }, (_, i) => [i * 8.3, 14 * 0.985 ** i]);
+    expect(pushes([...glide, [12 * 8.3, 24], [13 * 8.3, 28]]).slice(-2)).toEqual([false, true]);
+  });
+
+  it("目盛りごとに同じ量の横ホイールは、間が空いていくだけでは慣性と数えず、続けて回しても 1 回しか動かさない", () => {
+    // 100px a notch, the notches coming further apart and then closer together again.
+    const spin: Array<[number, number]> = [0, 33, 83, 150, 233, 333, 383, 433].map((at) => [at, 100]);
+    expect(pushes(spin)).not.toContain(true);
   });
 
   it("時刻の揺れで短い間があっても、0.3px/ms に届かない動きを新しい操作にしない", () => {

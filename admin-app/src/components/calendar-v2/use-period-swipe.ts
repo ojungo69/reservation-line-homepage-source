@@ -368,6 +368,13 @@ export function usePeriodSwipe({
     const onHidden = () => {
       if (document.hidden) onLeave();
     };
+    const armGap = () => {
+      window.clearTimeout(wheelTimer);
+      wheelTimer = window.setTimeout(() => {
+        newWheelGesture();
+        wheelMoved = null;
+      }, WHEEL_GAP_MS);
+    };
     const onPeriodWheel = (event: WheelEvent, dx: number) => {
       // INT-05-01: a vertical gesture scrolls the hours. INT-05-07: input the
       // page cannot cancel may still become the browser's back or forward.
@@ -382,6 +389,8 @@ export function usePeriodSwipe({
       wheelLastPx = 0;
       step(direction);
       enter(direction);
+      // The gap counts from when the page is free again: a slow render must not let it expire before the momentum behind it.
+      armGap();
     };
     // INT-05: a gesture is wheel input without a 250ms gap, momentum included,
     // until a finger pushes again during the momentum (wheelMotion, INT-13-06).
@@ -391,14 +400,11 @@ export function usePeriodSwipe({
     const onWheel = (event: WheelEvent) => {
       // INT-05-04: ctrl + wheel is the trackpad's pinch zoom.
       if (event.ctrlKey) return;
-      window.clearTimeout(wheelTimer);
-      wheelTimer = window.setTimeout(() => {
-        newWheelGesture();
-        wheelMoved = null;
-      }, WHEEL_GAP_MS);
+      armGap();
       if (event.deltaX === 0 && event.deltaY === 0) return;
       const dx = wheelPx(event.deltaX, event.deltaMode, scroller.clientWidth);
-      const moved = wheelMotion(wheelMoved, Math.hypot(dx, wheelPx(event.deltaY, event.deltaMode, scroller.clientHeight)), event.timeStamp);
+      const dy = wheelPx(event.deltaY, event.deltaMode, scroller.clientHeight);
+      const moved = wheelMotion(wheelMoved, Math.hypot(dx, dy), event.timeStamp);
       wheelMoved = moved.motion;
       if (moved.push) {
         newWheelGesture();
@@ -440,10 +446,12 @@ export function usePeriodSwipe({
       if (wheelOwner === "native" && sideways && moved.motion.slowest !== Infinity && event.cancelable && takesPeriod()) {
         event.preventDefault();
         // The cancel also stops the input's vertical part (Safari's diagonal glide); the band does not scroll.
-        if (!onBand) scroller.scrollTop += wheelPx(event.deltaY, event.deltaMode, scroller.clientHeight);
+        if (!onBand) scroller.scrollTop += dy;
         wheelLastPx = dx;
         return;
       }
+      // The same for a vertical input still counted to a sideways gesture before a push shows: onPeriodWheel cancels it.
+      if (wheelOwner === "period" && !sideways && moved.motion.slowest !== Infinity && event.cancelable && !onBand) scroller.scrollTop += dy;
       onPeriodWheel(event, dx);
     };
 

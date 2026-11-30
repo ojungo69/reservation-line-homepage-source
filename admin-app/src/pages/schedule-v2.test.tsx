@@ -2881,6 +2881,37 @@ describe("ScheduleV2Page の横スクロール（T006）", () => {
     expect(heading()).toBe("11月20日（金）");
   });
 
+  it("横のフリックの慣性の中で始めた縦のフリックは、新しい操作と分かる前の入力の縦の分も時間帯を動かす（INT-05-01）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    scroller().scrollTop = 100;
+    // The first inputs still go to the sideways gesture, which cancels them: 4 + 20px is scrolled by hand; 30px starts the new gesture.
+    replay(trackpadFlick(0), [[400, 0, 4], [416, 0, 20], [432, 0, 30], [448, 0, 30]]);
+    expect(scroller().scrollTop).toBe(124);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
+  it("日付を送った入力の後の 250ms の無入力の判定は、その描画が終わってから数え始める", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // A render slower than the gap must not let the timer expire before the momentum behind it.
+    const armed: string[] = [];
+    const set = window.setTimeout.bind(window);
+    const spy = vi.spyOn(window, "setTimeout").mockImplementation(((fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+      if (ms === 250) armed.push(heading());
+      return set(fn, ms, ...args);
+    }) as typeof window.setTimeout);
+    try {
+      replay([[0, 100, 0]]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(heading()).toBe("11月21日（土）");
+    expect(armed.at(-1)).toBe("11月21日（土）");
+  });
+
   it("前の操作の日付を動かした入力は、すぐ後に新しい操作になっても数え直さない（INT-05-03）", async () => {
     const user = userEvent.setup();
     renderPage();
