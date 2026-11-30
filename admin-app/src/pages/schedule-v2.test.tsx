@@ -3259,6 +3259,252 @@ describe("ScheduleV2Page の表示の保存（T006）", () => {
   });
 });
 
+describe("ScheduleV2Page の文字キー（T006、INT-12-09〜20）", () => {
+  const lettersOn = () => localStorage.setItem("admin-calendar-letter-keys", "on");
+  // Through the named group, so the switch and its list stay under キーボードショートカット.
+  const keysGroup = (shell: ReturnType<typeof fakeShell>) =>
+    within(shell.sidebarSlots.end).getByRole("group", { name: "キーボードショートカット" });
+  const lettersBox = (shell: ReturnType<typeof fakeShell>) =>
+    within(keysGroup(shell)).getByRole("checkbox", { name: "文字キーで操作する" }) as HTMLInputElement;
+  const pressed = (name: string) => screen.getByRole("button", { name }).getAttribute("aria-pressed");
+  // A key pressed with nothing focused reaches the page at <body>.
+  const press = (key: string, init: KeyboardEventInit = {}) => fireEvent.keyDown(document.body, { key, ...init });
+  const closeCreate = () => act(() => (captured.create?.onClose as () => void)());
+
+  it("初めはオフで文字キーでは何もせず、サイドバーでオンにするとキーと働きを示し、開き直してもその選択を保つ（INT-12-09、INT-12-15）", async () => {
+    const shell = fakeShell();
+    const user = userEvent.setup();
+    const first = renderPage({ shell });
+    await eventButton(/^山田 花子、/);
+    expect(lettersBox(shell).checked).toBe(false);
+    // Off, only Esc is listed: it works without the switch (spec.md).
+    expect(within(keysGroup(shell)).getByText("Esc")).toBeTruthy();
+    expect(within(keysGroup(shell)).queryByText("T")).toBeNull();
+    press("d");
+    expect(pressed("週")).toBe("true");
+
+    await user.click(lettersBox(shell));
+    expect(lettersBox(shell).checked).toBe(true);
+    expect(localStorage.getItem("admin-calendar-letter-keys")).toBe("on");
+    const listed = within(keysGroup(shell)).getAllByRole("term").map((term) => term.textContent);
+    expect(listed).toEqual(["T", "D", "W", "C", "Esc"]);
+    expect(within(keysGroup(shell)).getAllByRole("definition").map((line) => line.textContent)).toEqual([
+      "今日", "日表示", "週表示", "予約を追加", "閉じる・取り消し・選択の解除（オフでも使えます）",
+    ]);
+    press("d");
+    expect(pressed("日")).toBe("true");
+    first.unmount();
+
+    const again = fakeShell();
+    renderPage({ shell: again });
+    await eventButton(/^山田 花子、/);
+    expect(lettersBox(again).checked).toBe(true);
+    press("w");
+    expect(pressed("週")).toBe("true");
+    await user.click(lettersBox(again));
+    expect(localStorage.getItem("admin-calendar-letter-keys")).toBe("off");
+    press("d");
+    expect(pressed("週")).toBe("true");
+  });
+
+  it("保存が使えない端末ではオフで開き、オンにするとその間は使える", async () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    try {
+      const shell = fakeShell();
+      const user = userEvent.setup();
+      renderPage({ shell });
+      await eventButton(/^山田 花子、/);
+      expect(lettersBox(shell).checked).toBe(false);
+      await user.click(lettersBox(shell));
+      expect(lettersBox(shell).checked).toBe(true);
+      press("d");
+      expect(pressed("日")).toBe("true");
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("D は選んだ日の日表示、T は表示を保って今日、W は週表示へ、それぞれのボタンと同じく移る。大文字でも同じ（INT-12-16〜18）", async () => {
+    lettersOn();
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "次の週" }));
+    press("D");
+    expect(heading()).toBe("11月27日（金）");
+    expect(pressed("日")).toBe("true");
+    expect(localStorage.getItem("admin-calendar-view")).toBe("day");
+    press("t");
+    expect(heading()).toBe("11月20日（金）");
+    expect(pressed("日")).toBe("true");
+    press("W");
+    expect(heading()).toBe("2026年11月");
+    expect(pressed("週")).toBe("true");
+    expect(localStorage.getItem("admin-calendar-view")).toBe("week");
+    expect(screen.getByRole("button", { name: "11月20日（金）の日表示を開く" })).toBeTruthy();
+  });
+
+  it("全店舗では W でも、週のボタンと同じく日表示のまま店舗を選ぶよう案内する（INT-12-18、INT-02-03）", async () => {
+    lettersOn();
+    storeState.selected = null;
+    storeState.stores = STORES;
+    renderPage();
+    await eventButton(/^駅前 次郎、/);
+    press("w");
+    expect(screen.getByText("週表示は店舗を1つ選ぶと使えます。上部の店舗の切り替えで選んでください。")).toBeTruthy();
+    expect(shownBody().querySelectorAll("[data-calendar-column]")).toHaveLength(3);
+    expect(localStorage.getItem("admin-calendar-view")).toBe("week");
+  });
+
+  it("狭い画面の W は 7 列に縮めず日表示で見せ、選んだ週は広い画面で戻る（INT-12-18、INT-02-01・03）", async () => {
+    lettersOn();
+    narrow = true;
+    renderPage();
+    await screen.findByRole("region", { name: "選択日の予約" });
+    press("w");
+    expect(pressed("日")).toBe("true");
+    expect(screen.queryByRole("button", { name: "週" })).toBeNull();
+    expect(shownBody().querySelectorAll("[data-calendar-column]")).toHaveLength(1);
+    expect(localStorage.getItem("admin-calendar-view")).toBe("week");
+    narrow = false;
+    act(() => refreshPage());
+    expect(pressed("週")).toBe("true");
+    expect(shownBody().querySelectorAll("[data-calendar-column]")).toHaveLength(7);
+  });
+
+  it("C はフォーカスのある空き枠をその日時で、無ければ表示中の店舗と選んだ日で作成画面を開き、何も保存しない（INT-12-20）", async () => {
+    lettersOn();
+    mocks.api.post.mockClear();
+    const user = userEvent.setup();
+    renderPage();
+    const slot = await screen.findByRole("button", { name: "11月18日（水） 13:00 本店に予約を追加" });
+    slot.focus();
+    await user.keyboard("c");
+    expect(captured.create).toMatchObject({ defaultStoreId: "s1", defaultResourceId: "r1", defaultMinutes: 780 });
+    expect(formatJstDate(captured.create?.defaultDate as Date)).toBe("2026-11-18");
+    closeCreate();
+    await waitFor(() => expect(document.activeElement).toBe(slot));
+
+    act(() => slot.blur());
+    await user.keyboard("c");
+    expect(captured.create).toMatchObject({ defaultStoreId: "s1", defaultResourceId: null, defaultMinutes: null });
+    expect(formatJstDate(captured.create?.defaultDate as Date)).toBe("2026-11-20");
+    expect(mocks.api.post).not.toHaveBeenCalled();
+  });
+
+  it("C はマウスの下にある空き枠でも、その枠を押したときと同じ日時で開く（INT-12-20）", async () => {
+    lettersOn();
+    renderPage();
+    const hovered = await screen.findByRole("button", { name: "11月18日（水） 13:00 本店に予約を追加" });
+    // jsdom has no pointer position, so only :hover is stood in for.
+    const matches = Element.prototype.matches;
+    vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector: string) {
+      return selector === ":hover" ? this === hovered : matches.call(this, selector);
+    });
+    try {
+      press("c");
+      expect(captured.create).toMatchObject({ defaultStoreId: "s1", defaultResourceId: "r1", defaultMinutes: 780 });
+      expect(formatJstDate(captured.create?.defaultDate as Date)).toBe("2026-11-18");
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("押し続けた C で作成画面を重ねて開かず、閉じた後に届いた繰り返しでも開かない（INT-12-14）", async () => {
+    lettersOn();
+    renderPage();
+    await eventButton(/^山田 花子、/);
+    press("c");
+    press("c", { repeat: true });
+    expect(screen.getAllByRole("dialog", { name: "予約を追加" })).toHaveLength(1);
+    closeCreate();
+    captured.create = null;
+    // The first press was taken by what is gone now, so its repeats open nothing.
+    press("c", { repeat: true });
+    expect(captured.create).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "予約を追加" })).toBeNull();
+    press("c");
+    expect(captured.create).not.toBeNull();
+  });
+
+  it("作成画面などが開いている間は、ほかの文字キーでも下の予定表を動かさない", async () => {
+    lettersOn();
+    renderPage();
+    await eventButton(/^山田 花子、/);
+    press("c");
+    expect(captured.create).not.toBeNull();
+    press("d");
+    expect(heading()).toBe("2026年11月");
+    closeCreate();
+    press("d");
+    expect(heading()).toBe("11月20日（金）");
+  });
+
+  it("入力欄・選択欄・contenteditable・フォームの中と、ダイアログの中では、文字キーで何もしない（INT-12-10）", async () => {
+    lettersOn();
+    renderPage();
+    await eventButton(/^山田 花子、/);
+    // Parts the page or a later change may hold, and a dialog of the shell's (the drawer, page move).
+    const field = document.createElement("input");
+    const choice = document.createElement("select");
+    const editor = document.createElement("div");
+    editor.setAttribute("contenteditable", "true");
+    const form = document.createElement("form");
+    const submit = document.createElement("button");
+    form.append(submit);
+    scroller().append(field, choice, editor, form);
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    const inDialog = document.createElement("button");
+    dialog.append(inDialog);
+    document.body.append(dialog);
+    try {
+      for (const target of [field, choice, editor, submit, inDialog]) {
+        expect(fireEvent.keyDown(target, { key: "d" })).toBe(true);
+        expect(heading()).toBe("2026年11月");
+      }
+      press("d");
+      expect(heading()).toBe("11月20日（金）");
+    } finally {
+      dialog.remove();
+    }
+  });
+
+  it("IME の変換中と、Ctrl・Cmd・Alt を押しながらの文字キーでは何もせず、ブラウザに任せる（INT-12-10）", async () => {
+    lettersOn();
+    renderPage();
+    await eventButton(/^山田 花子、/);
+    // Safari ends a conversion with keyCode 229 and isComposing already false (MDN, Element: keydown event).
+    for (const init of [{ isComposing: true }, { keyCode: 229 }, { ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      expect(press("d", init)).toBe(true);
+      expect(heading()).toBe("2026年11月");
+    }
+    expect(press("d")).toBe(false);
+    expect(heading()).toBe("11月20日（金）");
+  });
+
+  it("オンでも、空き枠の矢印での移動と Ctrl/Cmd+Z には手を出さない（INT-12-12、INT-12-13）", async () => {
+    lettersOn();
+    const user = userEvent.setup();
+    renderPage();
+    const entry = await screen.findByRole("button", { name: "11月18日（水） 13:00 本店に予約を追加" });
+    entry.focus();
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "11月18日（水） 13:15 本店に予約を追加" }));
+    await user.keyboard("{ArrowRight}");
+    const moved = screen.getByRole("button", { name: "11月19日（木） 13:15 本店に予約を追加" });
+    expect(document.activeElement).toBe(moved);
+    for (const init of [{ ctrlKey: true }, { metaKey: true }]) expect(fireEvent.keyDown(moved, { key: "z", ...init })).toBe(true);
+    expect(heading()).toBe("2026年11月");
+    expect(captured.create).toBeNull();
+    expect(document.activeElement).toBe(moved);
+  });
+});
+
 describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
   // The login the useAuth mock gives, as the page's calendarScope reads it.
   const scopeFor = (store: string | null, email = "owner@example.invalid") =>

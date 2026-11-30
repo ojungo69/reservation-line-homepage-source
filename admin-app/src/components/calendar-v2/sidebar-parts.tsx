@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { Plus } from "lucide-react";
 import { PRESSABLE } from "@/components/shell-v2/pressable";
 import { cn } from "@/lib/utils";
@@ -51,6 +52,50 @@ export function CalendarLayers({ layers, onChange }: Readonly<{ layers: Layers; 
             <span className="min-w-0 wrap-anywhere">{row.label}</span>
           </label>
         ))}
+      </fieldset>
+    </div>
+  );
+}
+
+// What each key does, as the bar's buttons and 予約を追加 do (INT-12-16〜20). M and / wait for
+// the month and the search (T014).
+const LETTER_ROWS = [
+  { key: "T", label: "今日" },
+  { key: "D", label: "日表示" },
+  { key: "W", label: "週表示" },
+  { key: "C", label: "予約を追加" },
+] as const;
+
+// An outline, not a fill: the docked sidebar's fill runs from the surface to the detail color.
+const KEY_CAP = "rounded-md px-1.5 py-0.5 font-mono text-xs ring-1 ring-inset ring-cal-grid";
+
+/**
+ * キーボードショートカット: the letter keys' switch, off until turned on on this device
+ * (INT-12-09), and the keys working now with what they do (INT-12-15). Esc works either way.
+ */
+export function CalendarLetterKeys({ on, onChange }: Readonly<{ on: boolean; onChange: (on: boolean) => void }>) {
+  const rows = [...(on ? LETTER_ROWS : []), { key: "Esc", label: "閉じる・取り消し・選択の解除（オフでも使えます）" }];
+  return (
+    <div className="border-t border-cal-grid px-3 pb-3 pt-2">
+      <fieldset className="min-w-0">
+        <legend className="px-4 pb-1 pt-2 text-xs font-medium text-cal-text-secondary">キーボードショートカット</legend>
+        <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-full px-4 text-sm hover:bg-cal-text/8">
+          <input
+            type="checkbox"
+            className="size-4 shrink-0 accent-cal-primary"
+            checked={on}
+            onChange={(event) => onChange(event.target.checked)}
+          />
+          <span className="min-w-0 wrap-anywhere">文字キーで操作する</span>
+        </label>
+        <dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-3 gap-y-1.5 px-4 pt-1 text-xs text-cal-text-secondary">
+          {rows.map((row) => (
+            <Fragment key={row.key}>
+              <dt><kbd className={KEY_CAP}>{row.key}</kbd></dt>
+              <dd className="min-w-0 wrap-anywhere">{row.label}</dd>
+            </Fragment>
+          ))}
+        </dl>
       </fieldset>
     </div>
   );

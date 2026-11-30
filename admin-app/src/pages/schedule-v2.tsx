@@ -19,7 +19,7 @@ import { dayLabel, gridTime, shortDayLabel, spanLabel, weekHeading } from "@/com
 import { CalendarNotices } from "@/components/calendar-v2/notices";
 import { PeriodStrip } from "@/components/calendar-v2/period-strip";
 import { calendarReturnScope, calendarReturnState, hasCalendarReturnState, readCalendarReturnContext } from "@/components/calendar-v2/return-context";
-import { CalendarLayers, CreateReservationButton } from "@/components/calendar-v2/sidebar-parts";
+import { CalendarLayers, CalendarLetterKeys, CreateReservationButton } from "@/components/calendar-v2/sidebar-parts";
 import { CalendarTopBar, DayHeader, DayHeaderRow } from "@/components/calendar-v2/top-bar";
 import { useCalendarDate, useCalendarDays } from "@/components/calendar-v2/use-calendar-days";
 import { SHOWN_PERIOD, useCalendarLayout } from "@/components/calendar-v2/use-calendar-layout";
@@ -27,6 +27,7 @@ import { stableAnchor } from "@/components/calendar-v2/stable-anchor";
 import { useCalendarLayers } from "@/components/calendar-v2/use-calendar-layers";
 import { useCalendarView } from "@/components/calendar-v2/use-calendar-view";
 import { useDirectManipulation } from "@/components/calendar-v2/use-direct-manipulation";
+import { useLetterKeys } from "@/components/calendar-v2/use-letter-keys";
 import { usePeriodSwipe } from "@/components/calendar-v2/use-period-swipe";
 import { useReturnFocus } from "@/components/calendar-v2/use-return-focus";
 import { PendingApprovalsCard } from "@/components/schedule/pending-approvals-card";
@@ -358,6 +359,24 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
       preferredEndMinute: range?.end,
     });
   };
+  // Escape that no open part took (Radix's own, INT-12-11) and no drag or booking with handles was
+  // there to end (useDirectManipulation), in order (INT-12-22): a drop still being checked, which
+  // keeps direct manipulation off; a booking left selected while changes are off; the message over
+  // the grid. cancel() and dismiss() never end a sent save or a result not known yet.
+  const escapeRest = () => {
+    if (calendarChange.pending && !calendarChange.confirmation) {
+      calendarChange.cancel();
+      return true;
+    }
+    if (view !== "list" && selectedReservationId !== null) {
+      setSelectedReservationId(null);
+      return true;
+    }
+    if (!dragError && !calendarChange.notice) return false;
+    setDragError("");
+    calendarChange.dismiss();
+    return true;
+  };
   const directEnabled = view !== "list" && !rescheduleDisabled && !sheetOpen;
   const direct = useDirectManipulation({
     enabled: directEnabled, scrollerRef, overlayRef, selectedId: selectedReservationId, states,
@@ -370,6 +389,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
       void calendarChange.previewDrop(reservation, intent);
     },
     onInvalid: setDragError,
+    onEscape: escapeRest,
   });
   // The sidebar's 予約を追加 and the ＋ button: the shown store and day, no time,
   // as the current calendar's create button.
@@ -401,6 +421,23 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     chooseView(next);
     setWeekAsked(next === "week");
   };
+  const showToday = () => setDate(new Date());
+  // C opens the booking form as the calendar's ways in do (INT-12-20): a free slot focused, else the
+  // one under the mouse, as pressing it; else the shown store and day with no time, as 予約を追加.
+  const createByKey = () => {
+    const slots = [...(shownPane()?.querySelectorAll<HTMLElement>("[data-slot-minutes]") ?? [])];
+    const slot = slots.find((element) => element === document.activeElement) ?? slots.find((element) => element.matches(":hover"));
+    if (slot) slot.click();
+    else openCreate(document.activeElement instanceof HTMLElement ? document.activeElement : document.body);
+  };
+  // As the bar's buttons (INT-12-16〜18), and never under an open sheet.
+  const [letterKeys, setLetterKeys] = useLetterKeys((key) => {
+    if (sheetOpen) return;
+    if (key === "t") showToday();
+    else if (key === "d") onView("day");
+    else if (key === "w") onView("week");
+    else createByKey();
+  });
 
   const { list: pendingList, count: pendingCount, capped: pendingCapped } = pendingSummary(pendingQuery, storeId);
 
@@ -488,7 +525,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
           view={view}
           weekShown={!narrow}
           onView={onView}
-          onToday={() => setDate(new Date())}
+          onToday={showToday}
           onStep={step}
           stepUnit={bar.stepUnit}
           pendingCount={pendingCount}
@@ -564,7 +601,13 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
 
       {/* The sidebar's parts for this page, before and after its page links (DESIGN.md §5). */}
       {shell?.sidebarSlots.top && createPortal(<CreateReservationButton onCreate={openCreate} />, shell.sidebarSlots.top)}
-      {shell?.sidebarSlots.end && createPortal(<CalendarLayers layers={layers} onChange={setLayers} />, shell.sidebarSlots.end)}
+      {shell?.sidebarSlots.end && createPortal(
+        <>
+          <CalendarLayers layers={layers} onChange={setLayers} />
+          <CalendarLetterKeys on={letterKeys} onChange={setLetterKeys} />
+        </>,
+        shell.sidebarSlots.end,
+      )}
       {/* Without the docked sidebar its create button is in the drawer: this one stays on screen. */}
       {!docked && (
         <button
