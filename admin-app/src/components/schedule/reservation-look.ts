@@ -11,15 +11,14 @@ export const V2_PRIMARY = "border-transparent bg-cal-primary text-cal-on-primary
 // 注意事項: the form of the calendar's own caution (notices.tsx).
 export const V2_CAUTION = "rounded-md border border-cal-alert/40 px-3 py-2 text-cal-alert";
 // Inputs: 16px or more, radius 8px.
-export const V2_INPUT = "rounded-[8px] text-base";
+export const V2_INPUT = "rounded-[8px] text-base md:text-base";
 
-const NEUTRAL_BADGE = "border-cal-outline bg-transparent text-cal-text";
 export const V2_CAUTION_BADGE = "border-cal-alert/40 bg-transparent text-cal-alert";
-export const V2_NEUTRAL_BADGE = NEUTRAL_BADGE;
+export const V2_NEUTRAL_BADGE = "border-cal-outline bg-transparent text-cal-text";
 
 export function v2StatusBadge(status: string): string {
   if (status === "confirmed") return "border-transparent bg-cal-confirmed text-cal-on-confirmed";
   // The pending fill is close to the work surface, so it keeps the outline border (DESIGN.md §5).
   if (status === "pending_approval") return "border-cal-outline bg-cal-pending text-cal-on-pending";
-  return NEUTRAL_BADGE;
+  return V2_NEUTRAL_BADGE;
 }

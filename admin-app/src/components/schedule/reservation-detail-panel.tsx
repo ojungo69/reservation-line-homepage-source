@@ -394,6 +394,7 @@ export function ReservationDetailPanel({
   const formError = calendarChange?.notice?.error ? calendarChange.notice.text : undefined;
 
   const reservation = data?.ok ? data.reservation : null;
+  const hardConsent = reservation?.duplicateConsent?.stage === "hard";
   const calendarChangePending = calendarChange?.busy ?? false;
   // The leave reason names only the buttons on screen: 次回予約 shows for a finished booking, which a change rarely is.
   const rebookShown = !!onRebook && !!reservation && isRebookableStatus(reservation.status);
@@ -573,8 +574,8 @@ export function ReservationDetailPanel({
               )}
               {reservation.duplicateConsent && (
                 <Badge
-                  variant={!v2 && reservation.duplicateConsent.stage === "hard" ? "destructive" : "outline"}
-                  className={v2 ? (reservation.duplicateConsent.stage === "hard" ? V2_CAUTION_BADGE : V2_NEUTRAL_BADGE) : undefined}
+                  variant={!v2 && hardConsent ? "destructive" : "outline"}
+                  className={v2 ? (hardConsent ? V2_CAUTION_BADGE : V2_NEUTRAL_BADGE) : undefined}
                 >
                   既存予約あり・同意済み
                 </Badge>
