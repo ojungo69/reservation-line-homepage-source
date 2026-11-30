@@ -15,7 +15,7 @@ import { DOCKED_QUERY } from "@/hooks/use-media-query";
 import { addDays, formatJstDate } from "@/lib/timeline";
 import type { ExternalBlock, Reservation } from "@/types/api";
 
-const auth = vi.hoisted(() => ({ privileged: true }));
+const auth = vi.hoisted(() => ({ privileged: true, email: "owner@example.invalid" }));
 const storeState = vi.hoisted(() => ({
   selected: "s1" as string | null,
   stores: [] as Array<{ id: string; name: string }>,
@@ -37,7 +37,7 @@ const captured = vi.hoisted(() => ({
 vi.mock("@/hooks/use-auth", () => ({
   useAuth: () => ({
     isPrivileged: auth.privileged,
-    user: { role: auth.privileged ? "owner" : "staff", email: "owner@example.invalid", storeId: null },
+    user: { role: auth.privileged ? "owner" : "staff", email: auth.email, storeId: null },
     calendarV2: true,
   }),
 }));
@@ -309,6 +309,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
   auth.privileged = true;
+  auth.email = "owner@example.invalid";
   storeState.selected = "s1";
   storeState.stores = STORES.slice(0, 2);
   storeState.selectCalls = [];
@@ -4190,6 +4191,33 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
       renderPage({ state: at("s2", { view: "day" }), client });
       expect(await screen.findByText("店舗の一覧を読み込めませんでした。")).toBeTruthy();
       expect(storeState.selectCalls).toEqual([]);
+    });
+
+    // LoginChangeReset owns the store after a new login; the old login's store must not be picked over it.
+    it("戻しを待つ間にログインが変わったら、前のログインの店舗を選ばず、今日から始める", async () => {
+      storeState.stores = STORES.slice(0, 2);
+      storeState.selected = "s1";
+      let release = () => {};
+      const later = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mocks.api.get.mockImplementation(async (url: string) => {
+        if (new URL(url, "http://admin.test").pathname === "/api/admin/settings") await later;
+        return respond(url);
+      });
+      renderPage({ state: at("s2", { view: "day" }) });
+      expect((await screen.findAllByText("予定を読み込み中…")).length).toBeGreaterThan(0);
+      auth.email = "other@example.invalid";
+      await act(async () => refreshPage());
+      await act(async () => {
+        release();
+        await later;
+      });
+      await waitFor(() => expect(mocks.api.get).toHaveBeenCalledWith(expect.stringContaining("/api/admin/reservations")));
+      // Only the shell's reset for the new login picked (its home store); the old target was not picked over it.
+      expect(storeState.selectCalls).toEqual([null]);
+      await eventButton(/^山田 花子、/);
+      expect(captured.detail?.reservationId).toBeNull();
     });
 
     it("その店舗が一覧にもうなければ、何も選ばず、今日から始めて詳細を開かない", async () => {

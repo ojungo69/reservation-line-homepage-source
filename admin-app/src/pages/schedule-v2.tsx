@@ -116,6 +116,15 @@ export default function ScheduleV2Page(props: Readonly<{ onCommitSessionChange?:
   const [restoring, setRestoring] = useState(() => target !== undefined && target !== selectedStoreId);
   // Pressed, keyed or scrolled during the wait: the staff moved on, so the way back is not used.
   const [dropped, setDropped] = useState(false);
+  // A new login or role during the wait ends it: the shell's reset (LoginChangeReset) owns the store then,
+  // and the old login's store must not be picked over it.
+  const scope = calendarReturnScope(loginScope(user));
+  const [scopeAtStart] = useState(scope);
+  const loginChanged = scope !== scopeAtStart;
+  if (restoring && loginChanged) {
+    setDropped(true);
+    setRestoring(false);
+  }
   // The store list comes with the settings. One cached from before is read again first: its list may be out of date.
   // A failed read fails the restore even over an older cached list: that list cannot say the store is still offered.
   const listFailed = settingsQuery.isError;
@@ -124,7 +133,7 @@ export default function ScheduleV2Page(props: Readonly<{ onCommitSessionChange?:
   // A failed read is not a list without the store: it waits for a retry or for the staff to go on.
   const settled = target === selectedStoreId || !isPrivileged || (!listPending && !listFailed && !offered);
   if (restoring && settled) setRestoring(false);
-  const pick = restoring && !settled && offered;
+  const pick = restoring && !settled && offered && !loginChanged;
   useLayoutEffect(() => {
     if (pick && target !== undefined) selectStore(target);
   }, [pick, target, selectStore]);
