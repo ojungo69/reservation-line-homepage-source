@@ -425,10 +425,9 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   // C opens the booking form as the calendar's ways in do (INT-12-20): the focused free slot, as pressing
   // it; else the shown store and day with no time, as 予約を追加. A resting mouse picks no time.
   const createByKey = () => {
-    const slots = [...(shownPane()?.querySelectorAll<HTMLElement>("[data-slot-minutes]") ?? [])];
-    const slot = slots.find((element) => element === document.activeElement);
-    if (slot) slot.click();
-    else openCreate(document.activeElement instanceof HTMLElement ? document.activeElement : document.body);
+    const focused = document.activeElement instanceof HTMLElement ? document.activeElement : document.body;
+    if (focused.matches("[data-slot-minutes]") && shownPane()?.contains(focused)) focused.click();
+    else openCreate(focused);
   };
   // As the bar's buttons (INT-12-16〜18), and never under an open sheet.
   const [letterKeys, setLetterKeys] = useLetterKeys((key) => {

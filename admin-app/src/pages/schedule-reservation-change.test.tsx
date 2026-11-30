@@ -410,6 +410,25 @@ it("保存の後の Esc は、まず予約の選択を解除し、次に予定�
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
 });
 
+it("押し続けた Esc は 1 回分だけ働き、選択の解除に続けて保存の結果まで閉じない（INT-12-22）", async () => {
+  previewResponse = previewHalfHour;
+  commitResponse = commitHalfHour;
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  const region = document.querySelector<HTMLElement>('[data-calendar-feedback] [aria-live="polite"]');
+  dropHalfHourDown(booking);
+  await confirmChange();
+  await waitFor(() => expect(region?.textContent).toContain("予約を変更しました"));
+  const saved = screen.getByRole("button", { name: new RegExp(`^${CUSTOMER}、`) });
+
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  fireEvent.keyDown(document.body, { key: "Escape", repeat: true });
+  expect(saved.getAttribute("aria-current")).toBeNull();
+  expect(region?.textContent).toContain("予約を変更しました");
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(region?.textContent).toBe("");
+});
+
 it("ドラッグの注意は、予定表の上から Esc で閉じる（INT-12-22）", async () => {
   renderSchedule();
   const { column } = await openTimeGrid();

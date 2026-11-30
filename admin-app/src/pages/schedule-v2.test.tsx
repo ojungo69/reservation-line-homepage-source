@@ -3441,6 +3441,31 @@ describe("ScheduleV2Page の文字キー（T006、INT-12-09〜20）", () => {
     }
   });
 
+  it("チェックボックスにフォーカスがあっても Esc は働き、文字を受ける入力欄では今までどおり何もしない（INT-12-11、INT-12-22）", async () => {
+    const shell = fakeShell();
+    const user = userEvent.setup();
+    renderPage({ shell });
+    await user.click(await eventButton(/^山田 花子、/));
+    act(() => captured.detail?.onClose());
+    const selected = await eventButton(/^山田 花子、/);
+    expect(selected.classList.contains("ring-cal-primary")).toBe(true);
+    const text = document.createElement("input");
+    document.body.append(text);
+    try {
+      act(() => text.focus());
+      await user.keyboard("{Escape}");
+      expect(selected.classList.contains("ring-cal-primary")).toBe(true);
+    } finally {
+      text.remove();
+    }
+    await user.click(lettersBox(shell));
+    expect(document.activeElement).toBe(lettersBox(shell));
+    // A click beside the calendar keeps the booking selected, so only Esc can clear it here.
+    expect(selected.classList.contains("ring-cal-primary")).toBe(true);
+    await user.keyboard("{Escape}");
+    expect(selected.classList.contains("ring-cal-primary")).toBe(false);
+  });
+
   it("押し続けた C で作成画面を重ねて開かず、閉じた後に届いた繰り返しでも開かない（INT-12-14）", async () => {
     lettersOn();
     renderPage();

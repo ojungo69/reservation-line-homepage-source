@@ -294,9 +294,11 @@ export function useDirectManipulation({
       event.preventDefault();
       event.stopPropagation();
     };
+    // A held Esc acts once: its repeats would run the next step (INT-12-22). A checkbox or radio has
+    // no Escape of its own, so the sidebar's switches leave it to the page, as they leave the letter keys.
     const onEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-          (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable], [role=dialog], [role=alertdialog]"))) return;
+      if (event.key !== "Escape" || event.repeat || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+          (event.target instanceof Element && event.target.closest("input:not([type=checkbox], [type=radio]), textarea, select, [contenteditable], [role=dialog], [role=alertdialog]"))) return;
       if (active.current) {
         cancel();
       } else if (isSelected()) {
