@@ -196,6 +196,18 @@ const scenarios: Scenario[] = [
     reused: null
   },
   {
+    // The active other-store row sends the staff branch to the own-store query, whose
+    // archived filter is all that keeps the archived own-store row out.
+    name: "staff・自店舗のアーカイブ済みのお客様と、他店舗の有効なお客様",
+    role: "staff",
+    staffStore: "kyoto",
+    seeds: [
+      { id: "c_own_archived", name: "旧 花子", archived: true, reservationStore: "kyoto" },
+      { id: "c_other", name: "他店 花子", reservationStore: "osaka" }
+    ],
+    reused: null
+  },
+  {
     name: "owner・アーカイブ済み（ブロックなし）",
     role: "owner",
     seeds: [{ id: "c_archived", name: "旧 花子", archived: true }],
@@ -319,7 +331,11 @@ describe("POST /api/admin/customers/phone-match", () => {
 
     expect(snapshot()).toEqual(before);
     const printed = JSON.stringify(output.flatMap((spy) => spy.mock.calls));
-    const secrets = ["0750001111", "0750002222", "0750003333", await sha256Hex("0750001111"), "既存 花子", "止 花子"];
+    // Each number as typed and as normalized, its hash, and both names.
+    const phones = [PHONE, OTHER_PHONE, "075-000-3333"];
+    const normalized = phones.map((phone) => normalizePhone(phone)!);
+    const hashes = await Promise.all(normalized.map((phone) => sha256Hex(phone)));
+    const secrets = [...phones, ...normalized, ...hashes, "既存 花子", "止 花子"];
     for (const secret of secrets) expect(printed).not.toContain(secret);
     expect(safeCaptureException).not.toHaveBeenCalled();
   });
@@ -340,6 +356,21 @@ describe("POST /api/admin/customers/phone-match", () => {
 
     expect(answer.status).toBe(400);
     expect(await answer.json()).toEqual({ ok: false, reason: "invalid_request" });
+  });
+
+  it("作成が受け付けない形の番号では、お客様の行を読まない", async () => {
+    signIn("owner");
+    await seedCustomer({ id: "c_odd", name: "旧番号 花子", phone: "12345678" });
+    const prepare = vi.spyOn(db, "prepare");
+
+    const answer = await lookup({ phone: "12345678" });
+
+    expect(answer.status).toBe(400);
+    expect(await answer.json()).toEqual({ ok: false, reason: "invalid_request" });
+    const statements = prepare.mock.calls.map(([sql]) => sql);
+    // The request got past authentication, which reads admin_users.
+    expect(statements.some((sql) => sql.includes("admin_users"))).toBe(true);
+    expect(statements.filter((sql) => /\bFROM customers\b/.test(sql))).toEqual([]);
   });
 
   it("本文が JSON でなければ 400 invalid_json", async () => {

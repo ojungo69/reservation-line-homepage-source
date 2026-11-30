@@ -915,9 +915,13 @@ export const previewNewCustomerByPhone = async (
   if (!isNonEmptyString(phone, 32)) {
     return { ok: false, reason: "invalid_request" };
   }
-  const resolved = await resolveNewCustomerByPhone(db, phone, admin);
-  // The create rejects these phones before writing anything (invalid_request).
-  if ("ok" in resolved || !isAcceptedPhoneForWrite(resolved.normalizedPhone)) {
+  // The create rejects these phones before writing anything (invalid_request). Checked
+  // before the resolution, so a mistyped number reads no customer row. Not inside
+  // resolveNewCustomerByPhone: the create checks it only after its idempotency replay.
+  const typedPhone = normalizePhone(phone);
+  const resolved =
+    typedPhone && isAcceptedPhoneForWrite(typedPhone) ? await resolveNewCustomerByPhone(db, phone, admin) : null;
+  if (!resolved || "ok" in resolved) {
     return { ok: false, reason: "invalid_request" };
   }
   const { existingCustomer, phoneHash } = resolved;
