@@ -19,7 +19,7 @@ vi.mock("react-router", () => ({
   useLocation: () => ({ state: null }),
 }));
 
-const authState = vi.hoisted(() => ({ isPrivileged: true, storeId: null as string | null }));
+const authState = vi.hoisted(() => ({ isPrivileged: true, storeId: null as string | null, calendarV2: false }));
 const searchState = vi.hoisted(() => ({ empty: false, error: false, noData: false, truncated: false, pending: false, refetch: vi.fn() }));
 const listState = vi.hoisted(() => ({ error: false, noData: false, refetch: vi.fn() }));
 // 既定は空 (=セクションは描画されない)。role で出し分けていることを確かめるテストだけが
@@ -27,7 +27,7 @@ const listState = vi.hoisted(() => ({ error: false, noData: false, refetch: vi.f
 // 「staff には出ない」という assert が role と無関係に通ってしまう。
 const mergeState = vi.hoisted(() => ({ groups: [] as Array<{ groupId: string; customers: unknown[] }> }));
 vi.mock("@/hooks/use-auth", () => ({
-  useAuth: () => ({ isPrivileged: authState.isPrivileged, user: { storeId: authState.storeId } }),
+  useAuth: () => ({ isPrivileged: authState.isPrivileged, calendarV2: authState.calendarV2, user: { storeId: authState.storeId } }),
 }));
 
 vi.mock("@/hooks/use-stores", () => ({
@@ -106,8 +106,8 @@ vi.mock("@/hooks/use-customers", () => ({
 }));
 
 vi.mock("@/components/customers/customer-detail-panel", () => ({
-  CustomerDetailPanel: ({ customerId }: { customerId: string | null }) =>
-    customerId ? <p>顧客詳細: {customerId}</p> : null,
+  CustomerDetailPanel: ({ customerId, look }: { customerId: string | null; look?: string }) =>
+    customerId ? <p data-look={look}>顧客詳細: {customerId}</p> : null,
 }));
 
 vi.mock("@/components/customers/add-customer-dialog", () => ({
@@ -119,6 +119,7 @@ afterEach(() => {
   customerState.setParams.mockClear();
   authState.isPrivileged = true;
   authState.storeId = null;
+  authState.calendarV2 = false;
   searchState.empty = false;
   searchState.error = false;
   searchState.noData = false;
@@ -474,5 +475,16 @@ describe("CustomersPage", () => {
     render(<CustomersPage />);
 
     expect(screen.getByText("顧客詳細: customer_42")).toBeTruthy();
+  });
+
+  it("カルテに calendar-v2 の見た目を渡すのは新しい予定表がオンのときだけ", () => {
+    customerState.params = new URLSearchParams("customerId=customer_42");
+    const { unmount } = render(<CustomersPage />);
+    expect(screen.getByText("顧客詳細: customer_42").getAttribute("data-look")).toBeNull();
+    unmount();
+
+    authState.calendarV2 = true;
+    render(<CustomersPage />);
+    expect(screen.getByText("顧客詳細: customer_42").getAttribute("data-look")).toBe("calendar-v2");
   });
 });
