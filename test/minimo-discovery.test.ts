@@ -542,6 +542,24 @@ describe("Minimo catalogue reconciliation", () => {
     f.sqlite.close();
   });
 
+  it("keeps a pass's saved time when a resumed segment ends before its first entry", async () => {
+    const f = fixture();
+    const { fetchImpl } = paced(f, october(40, (n) => `c-${String(n).padStart(2, "0")}`));
+    await runMinimoSync({ ...f, fetchImpl });
+    const savedAt = () => (JSON.parse((f.sqlite.prepare("SELECT inbound_pass_json AS pass FROM minimo_sync_state").get() as
+      { pass: string }).pass) as { savedAt: string }).savedAt;
+    const before = savedAt();
+    // The next segment's staff read takes 31 of its 35 seconds, so no entry starts: the pass made no progress.
+    const slow: typeof fetch = async (input, init) => {
+      if (new URL(String(input)).pathname.endsWith("/staffs")) f.advance(30_000);
+      return fetchImpl(input, init);
+    };
+    f.advance(10 * 60_000);
+    expect((await runMinimoSync({ ...f, fetchImpl: slow })).stores[0]).toMatchObject({ outcome: "partial", imported: 0 });
+    expect(savedAt()).toBe(before);
+    f.sqlite.close();
+  });
+
   it("fails a catalogue too large to page within one segment with its own error, not a timeout behind the provider cooldown", async () => {
     const f = fixture();
     let lists = 0;

@@ -146,8 +146,9 @@ export async function pollMinimoInbound(context: PollContext): Promise<PollResul
   let unsaved: PassEntry[] | null = resumed ? null : entries;
   for (const [index, entry] of entries.entries()) {
     if (now() + 5000 >= deadline) {
-      // What remains is saved again with this time, so a pass that keeps making progress never counts as waiting.
-      await saveCursor(context, entry.id, result.error, entries.slice(index));
+      // What remains is saved again with this time, so a pass that keeps making progress never counts as waiting;
+      // a resumed segment that processed nothing keeps the saved time.
+      await saveCursor(context, entry.id, result.error, resumed && index === 0 ? null : entries.slice(index));
       return { ...result, partial: true };
     }
     await saveCursor(context, entry.id, result.error, unsaved);
