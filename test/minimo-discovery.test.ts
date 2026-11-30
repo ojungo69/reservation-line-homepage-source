@@ -414,6 +414,32 @@ describe("Minimo catalogue reconciliation", () => {
     f.sqlite.close();
   });
 
+  it("keeps a resumed sweep's earlier error when its menu check runs out of time", async () => {
+    const f = twoStylists();
+    await runMinimoSync(f);
+    // The sweep resumes at tomorrow and carries an unresolved error from an earlier day.
+    f.sqlite.exec("UPDATE minimo_sync_state SET next_date = '2026-09-30', sweep_error = 'minimo_write_review_required'");
+    f.advance(31 * 60_000);
+    const fetchImpl: typeof fetch = async (input, init) => {
+      if (new URL(String(input)).pathname.endsWith("/recruitment/menus")) f.advance(9000);
+      return f.fetchImpl(input, init);
+    };
+    // As above, outbound has time for one 9-second menu read but not two.
+    let late = false;
+    const db = { batch: f.db.batch.bind(f.db), prepare: (sql: string) => {
+      if (!late && sql === "SELECT * FROM minimo_sync_state WHERE store_id = ?") {
+        late = true;
+        f.advance(165_000);
+      }
+      return f.db.prepare(sql);
+    } } as unknown as D1Database;
+    expect((await runMinimoSync({ ...f, db, fetchImpl })).stores[0])
+      .toMatchObject({ outcome: "partial", dates: 0, error: "minimo_write_review_required" });
+    expect(f.sqlite.prepare("SELECT next_date, sweep_error, last_error FROM minimo_sync_state").get()).toEqual({
+      next_date: "2026-09-30", sweep_error: "minimo_write_review_required", last_error: "minimo_write_review_required" });
+    f.sqlite.close();
+  });
+
   it("previews a stylist move without moving the block or its locks", async () => {
     const f = twoStylists();
     await runMinimoSync(f);

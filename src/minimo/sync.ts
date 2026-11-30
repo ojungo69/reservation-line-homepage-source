@@ -336,6 +336,9 @@ async function finishInbound(context: StoreContext, partial: boolean): Promise<v
 
 async function runOutbound(context: StoreContext, state: SyncState | undefined, windowDays: number): Promise<void> {
   const stalls = state?.outbound_stalls ?? 0;
+  // A resumed sweep carries its earlier days' error, also through a run that ends before its first day.
+  const cursor = state?.config_hash === context.configHash && state.sweep_mode === context.mode ? state.next_date : null;
+  if (cursor && state?.sweep_error) context.result.error = state.sweep_error;
   for (const staff of context.account.staff) {
     // A read cut off by the store's own time would count as a provider failure; end the run as partial instead.
     if (context.now() + 10_000 >= Math.min(context.deadline, context.lease.expiresAt)) {
@@ -351,10 +354,7 @@ async function runOutbound(context: StoreContext, state: SyncState | undefined, 
       return;
     }
   }
-  const dates = sweepDates(windowDays, context.now());
-  const cursor = state?.config_hash === context.configHash && state.sweep_mode === context.mode ? state.next_date : null;
-  if (cursor && state?.sweep_error) context.result.error = state.sweep_error;
-  await runSweep(context, dates, cursor);
+  await runSweep(context, sweepDates(windowDays, context.now()), cursor);
   await finishStore(context, stalls);
 }
 
