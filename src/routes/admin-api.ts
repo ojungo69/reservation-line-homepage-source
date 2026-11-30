@@ -2257,7 +2257,8 @@ adminApiRoutes.delete("/customers/:id/visits/:visitId", async (c) => {
 // お客様) so the "既存客に紐付け" LINE flow has a record to attach to. Idempotent +
 // audited. Duplicate phones are allowed (surfaced/resolved via the merge UI, by
 // design). Staff are scoped inside createAdminCustomer: the new row is stamped
-// with THEIR store (from the JWT, never the body) and a staff account with no
+// with THEIR store (the DB-matched admin's current
+// staff_members.store_id, never the body) and a staff account with no
 // store binding is refused.
 adminApiRoutes.post("/customers", async (c) => {
   const gate = await authenticateAdminWithDb(c, ADMIN_PRIVATE_HEADERS);
@@ -2302,7 +2303,8 @@ adminApiRoutes.post("/customers", async (c) => {
 // 新規のお客様 reservation with this phone would book, for the create confirmation
 // (specs/010). The phone travels in the body only; the answer is the display name
 // or null (blocked looks like no match), from the create's own resolution. Staff are
-// scoped by THEIR store (from the JWT, never the body). Read-only: nothing is
+// scoped by THEIR store (the DB-matched admin's current
+// staff_members.store_id, never the body). Read-only: nothing is
 // written, audited or logged; the shared admin POST rate limit applies.
 adminApiRoutes.post("/customers/phone-match", async (c) => {
   const gate = await authenticateAdminWithDb(c, ADMIN_PRIVATE_HEADERS);

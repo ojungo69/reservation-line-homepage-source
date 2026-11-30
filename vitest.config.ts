@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
@@ -8,8 +9,8 @@ export default defineConfig({
       // Node-pool tests load LineRateLimiter via src/index.ts's re-export
       // chain but never instantiate it — provide a minimal stub so the
       // import resolves.
-      "cloudflare:workers": new URL("./test/cloudflare-workers-stub.ts", import.meta.url).pathname,
-      "cloudflare:workflows": new URL("./test/cloudflare-workers-stub.ts", import.meta.url).pathname
+      "cloudflare:workers": fileURLToPath(new URL("./test/cloudflare-workers-stub.ts", import.meta.url)),
+      "cloudflare:workflows": fileURLToPath(new URL("./test/cloudflare-workers-stub.ts", import.meta.url))
     }
   },
   test: {
