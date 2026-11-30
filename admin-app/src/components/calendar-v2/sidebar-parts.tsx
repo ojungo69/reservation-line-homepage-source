@@ -66,14 +66,14 @@ export function CalendarLayers({ layers, onChange }: Readonly<{ layers: Layers; 
   );
 }
 
-// What each key does, as the bar's buttons and 予約を追加 do (INT-12-16〜20). / waits for the
-// search (T014b).
+// What each key does, as the bar's buttons and 予約を追加 do (INT-12-16〜20).
 const LETTER_ROWS = [
   { key: "T", label: "今日" },
   { key: "D", label: "日表示" },
   { key: "W", label: "週表示" },
   { key: "M", label: "月表示" },
   { key: "C", label: "予約を追加" },
+  { key: "/", label: "予約を探す" },
 ] as const;
 
 // An outline, not a fill: the docked sidebar's fill runs from the surface to the detail color.
