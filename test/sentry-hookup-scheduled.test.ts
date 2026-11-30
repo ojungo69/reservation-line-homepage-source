@@ -166,10 +166,29 @@ describe("scheduled handler Sentry integration", () => {
     vi.restoreAllMocks();
   });
 
-  it("surfaces an unresolved Minimo error even when the sweep is partial", async () => {
+  // Holds and waits persist by design until an operator acts, so they must not keep the shared monitor red.
+  it.each([
+    { outcome: "partial" as const, error: "minimo_write_review_required" },
+    { outcome: "attention" as const, error: "provider_paused" }
+  ])("reports an unresolved Minimo $outcome store as a Sentry event without failing the tick", async ({ outcome, error }) => {
     vi.mocked(runMinimoSync).mockResolvedValueOnce({ mode: "apply", stores: [{
-      storeId: "kyoto", outcome: "partial", error: "minimo_write_review_required",
-      dates: 30, imported: 0, updated: 0, cancelled: 0, conflicts: 0, closed: 0, reopened: 0
+      storeId: "kyoto", outcome, error, dates: 30, imported: 0, updated: 0, cancelled: 0, conflicts: 0, closed: 0, reopened: 0
+    }] });
+    const { ctx } = createMockCtx();
+    await workerHandlers.scheduled(
+      { cron: "*/10 * * * *", scheduledTime: Date.now(), noRetry: vi.fn() },
+      { ...mockEnv, MINIMO_SYNC_MODE: "apply" }, ctx
+    );
+    expect(Sentry.captureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "minimo_sync_incomplete" }),
+      expect.objectContaining({ tags: { cron: "*/10 * * * *", task: "minimo_sync" } })
+    );
+  });
+
+  it("fails the tick when a Minimo store's run failed", async () => {
+    vi.mocked(runMinimoSync).mockResolvedValueOnce({ mode: "apply", stores: [{
+      storeId: "kyoto", outcome: "failed", error: "forbidden",
+      dates: 0, imported: 0, updated: 0, cancelled: 0, conflicts: 0, closed: 0, reopened: 0
     }] });
     const { ctx } = createMockCtx();
     await expect(workerHandlers.scheduled(

@@ -1311,9 +1311,12 @@ const scheduled: ExportedHandler<WorkerBindings>["scheduled"] = (controller, env
             env.MINIMO_SYNC_MODE && env.MINIMO_SYNC_MODE !== "off"
               ? runMinimoSync({ db: env.DB, env }).then((result) => {
                 console.info("minimo_sync_complete", result);
-                if (result.stores.some((store) => store.outcome === "failed" || store.outcome === "attention"
-                  || (store.outcome === "partial" && Boolean(store.error)))) {
-                  throw new Error("minimo_sync_incomplete");
+                // Only a failed store run fails the tick. Hold and wait states (attention, or a partial sweep
+                // carrying an error) persist by design until an operator acts, so they stay a Sentry event
+                // instead of holding the shared monitor red, as admin_push_expiring does above.
+                if (result.stores.some((store) => store.outcome === "failed")) throw new Error("minimo_sync_incomplete");
+                if (result.stores.some((store) => store.outcome === "attention" || (store.outcome === "partial" && Boolean(store.error)))) {
+                  safeCaptureException(new Error("minimo_sync_incomplete"), { tags: { cron: cronSpec, task: "minimo_sync" } });
                 }
               })
               : Promise.resolve(),
