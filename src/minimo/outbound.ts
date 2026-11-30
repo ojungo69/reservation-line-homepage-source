@@ -27,17 +27,23 @@ function overlaps(start: number, end: number, interval: BusyInterval): boolean {
   return start < Date.parse(interval.endAt) && end > Date.parse(interval.startAt);
 }
 
+/**
+ * A remote edit since the verified baseline makes ownership uncertain, so that day (and a day already blocked
+ * for review) plans close-only: it still closes locally busy open slots of mapped staff, reopens nothing and
+ * owns nothing new. Its earlier ownership waits for operator reconcile.
+ */
 export function planOutboundDay(
   account: MinimoAccount,
   schedule: MinimoSchedule,
   inputs: AvailabilityInputs,
   previous: ScheduleOwnership | null,
-  nowMs: number
-): { schedule: MinimoSchedule; owned: Record<string, string[]>; closed: number; reopened: number; changed: boolean } {
-  if (previous && Object.values(previous.owned).some((slots) => slots.length > 0)
-    && availabilityKey(previous.snapshot) !== availabilityKey(schedule)) {
-    throw new Error("minimo_remote_changed");
-  }
+  nowMs: number,
+  blocked = false
+): { schedule: MinimoSchedule; owned: Record<string, string[]>; closed: number; reopened: number; changed: boolean;
+  diverged: boolean } {
+  const diverged = !blocked && previous !== null && Object.values(previous.owned).some((slots) => slots.length > 0)
+    && availabilityKey(previous.snapshot) !== availabilityKey(schedule);
+  const closeOnly = blocked || diverged;
   for (const mapping of account.staff) {
     const entry = schedule.entries.find((row) => row.staffId === mapping.rimaUserId);
     if (!entry) {
@@ -61,7 +67,7 @@ export function planOutboundDay(
     end: Date.parse(`${schedule.date}T${row.closesAt}:00+09:00`)
   }));
   const owned: Record<string, string[]> = Object.create(null);
-  const previousOwned: Record<string, string[]> = previous?.owned ?? {};
+  const previousOwned: Record<string, string[]> = closeOnly ? {} : previous?.owned ?? {};
   let closed = 0;
   let reopened = 0;
   const entries = schedule.entries.map((entry) => {
@@ -94,10 +100,10 @@ export function planOutboundDay(
         closed += Number(current.has(slot));
       }
     }
-    if (retained.length) owned[entry.staffId] = retained;
+    if (retained.length && !closeOnly) owned[entry.staffId] = retained;
     return { ...entry, openSlots };
   });
-  return { schedule: { date: schedule.date, entries }, owned, closed, reopened, changed: closed + reopened > 0 };
+  return { schedule: { date: schedule.date, entries }, owned, closed, reopened, changed: closed + reopened > 0, diverged };
 }
 
 export async function loadAvailabilityInputs(

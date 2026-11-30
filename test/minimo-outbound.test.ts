@@ -48,12 +48,31 @@ describe("Minimo availability ownership", () => {
     expect(plan.schedule.entries[0].openSlots).toEqual([at("03:00")]);
   });
 
-  it("rejects remote availability edits and missing mapped staff", () => {
+  // A remote edit used to throw and stop every later closure of the day; it now plans close-only.
+  it("plans close-only after a remote availability edit and rejects missing mapped staff", () => {
     const closed = planOutboundDay(account, schedule, inputs, null, now);
-    expect(() => planOutboundDay(account, schedule, inputs,
-      { snapshot: closed.schedule, owned: closed.owned }, now)).toThrow("minimo_remote_changed");
+    const previous = { snapshot: closed.schedule, owned: closed.owned };
+    // Someone reopened the owned 01:00 by hand: it closes again only because it is locally busy.
+    expect(planOutboundDay(account, schedule, inputs, previous, now)).toMatchObject({
+      diverged: true, closed: 1, reopened: 0, owned: {},
+      schedule: { entries: [{ openSlots: [at("03:00")] }, { openSlots: [at("01:00")] }] }
+    });
+    // An unmapped staff edit also diverges; the owned 01:00 stays closed although nothing local occupies it now.
+    const edited = { ...closed.schedule, entries: [closed.schedule.entries[0], { staffId: "unmapped", openSlots: [], reservations: [] }] };
+    expect(planOutboundDay(account, edited, { ...inputs, intervals: [] }, previous, now)).toMatchObject({
+      diverged: true, changed: false, reopened: 0, schedule: { entries: [{ openSlots: [at("03:00")] }, { openSlots: [] }] }
+    });
     expect(() => planOutboundDay(account, { date, entries: [] }, inputs, null, now))
       .toThrow("minimo_staff_missing");
+  });
+
+  it("keeps a blocked day close-only even when its availability matches the owned baseline", () => {
+    const closed = planOutboundDay(account, schedule, inputs, null, now);
+    const previous = { snapshot: closed.schedule, owned: closed.owned };
+    const busyLater = { ...inputs, intervals: [{ resourceId: "resource-osaka", startAt: at("03:30"), endAt: at("04:00") }] };
+    expect(planOutboundDay(account, closed.schedule, busyLater, previous, now, true)).toMatchObject({
+      diverged: false, closed: 1, reopened: 0, owned: {}, schedule: { entries: [{ openSlots: [] }, { openSlots: [at("01:00")] }] }
+    });
   });
 
   it("stops the day when a mapped staff reservation has an unknown or missing status", () => {

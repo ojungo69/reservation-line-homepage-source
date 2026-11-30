@@ -227,6 +227,39 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
+  it("keeps closing new local bookings on a day a Minimo edit blocked, without reopening its owned closure", async () => {
+    const f = fixture("apply");
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+    const db = f.db as unknown as D1Database;
+    const day = "2026-09-29";
+    const remoteKey = `salon-kyoto:${day}`;
+    const block = (id: string, start: string, end: string) => f.db.sqlite.prepare(`INSERT INTO external_blocks
+      (id, store_id, resource_id, source, start_at, end_at, status) VALUES (?, 'kyoto', ?, 'admin_block', ?, ?, 'active')`)
+      .run(id, f.accounts[0].staff[0].resourceId, `${day}T${start}:00.000Z`, `${day}T${end}:00.000Z`);
+    const dayState = () => f.db.sqlite.prepare("SELECT status, snapshot_json, owned_json FROM minimo_schedule_state WHERE date = ?").get(day);
+    await runMinimoSync({ ...f, db });
+    // The first run closed and owns 13:00, which the local block at 14:00-15:00 JST overlaps.
+    expect(f.remote.get(remoteKey)).toEqual([`${day} 16:00:00`]);
+    const verified = dayState() as { snapshot_json: string; owned_json: string };
+    // A stylist opens 18:00 on Minimo, a local booking takes 16:00 and the block behind the owned 13:00 is cancelled.
+    f.remote.set(remoteKey, [`${day} 16:00:00`, `${day} 18:00:00`]);
+    f.db.sqlite.exec("UPDATE external_blocks SET status = 'cancelled' WHERE id = 'local-kyoto'");
+    block("later-kyoto", "07:00", "08:00");
+    f.advance(31 * 60_000);
+    expect((await runMinimoSync({ ...f, db })).stores[0])
+      .toMatchObject({ closed: 1, reopened: 0, error: "minimo_remote_changed" });
+    expect(f.remote.get(remoteKey)).toEqual([`${day} 18:00:00`]);
+    expect(dayState()).toEqual({ status: "blocked", snapshot_json: verified.snapshot_json, owned_json: verified.owned_json });
+    // Later runs keep closing on the blocked day, still reopen nothing and keep the reviewed baseline.
+    block("last-kyoto", "09:00", "10:00");
+    f.advance(31 * 60_000);
+    expect((await runMinimoSync({ ...f, db })).stores[0])
+      .toMatchObject({ closed: 1, reopened: 0, error: "minimo_write_review_required" });
+    expect(f.remote.get(remoteKey)).toEqual([]);
+    expect(dayState()).toEqual({ status: "blocked", snapshot_json: verified.snapshot_json, owned_json: verified.owned_json });
+    f.db.sqlite.close();
+  });
+
   it("retains uncertain writes and never automatically retries their schedule POST", async () => {
     const f = fixture("apply");
     f.uncertain();
