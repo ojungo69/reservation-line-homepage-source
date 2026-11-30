@@ -2,8 +2,8 @@ import { useEffect, useEffectEvent, useState } from "react";
 
 const STORAGE_KEY = "admin-calendar-letter-keys";
 
-export type LetterKey = "c" | "d" | "t" | "w";
-const LETTER = /^[cdtw]$/i;
+export type LetterKey = "c" | "d" | "m" | "t" | "w";
+const LETTER = /^[cdmtw]$/i;
 
 // Where the focused part takes keys itself: typing, a form, a dialog, a menu or a list (INT-12-08, INT-12-10).
 // A checkbox or radio takes no text, so the switch that was just clicked leaves the keys to the page.

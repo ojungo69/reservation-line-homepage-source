@@ -59,7 +59,7 @@ export function readCalendarReturnContext(raw: unknown, scope: string): Calendar
     // Only the form toISOString() writes, in 2000-2999, so the period and both neighbours keep four-digit JST day keys (formatJstDate does not pad; the API takes no other).
     // The round trip turns away dates the engine rolls over to another day (02-30, T24:00).
     typeof date !== "string" || !/^2\d{3}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString() !== date ||
-    (view !== "list" && view !== "day" && view !== "week") ||
+    (view !== "list" && view !== "day" && view !== "week" && view !== "month") ||
     typeof dayFromWeek !== "boolean" ||
     typeof layers.pending !== "boolean" || typeof layers.google !== "boolean" ||
     // Also keeps the id safe to put in a selector and an API path.
