@@ -2,7 +2,7 @@ import { parseDateJstToUtcIso } from "../date-parse";
 import type { MinimoAccount } from "./config";
 import type { MinimoSchedule } from "./schedule";
 
-type BusyInterval = { resourceId: string | null; startAt: string; endAt: string; reopenOnly?: boolean };
+type BusyInterval = { resourceId: string | null; startAt: string; endAt: string; reopenOnly?: boolean; minimoOrigin?: boolean };
 export type AvailabilityInputs = {
   intervals: BusyInterval[];
   hours: { opensAt: string; closesAt: string }[];
@@ -78,6 +78,12 @@ export function planOutboundDay(
     const candidates = new Set([...current, ...priorSlots]);
     const openSlots: string[] = [];
     const retained: string[] = [];
+    const remote = entry.reservations.flatMap((reservation) => (reservation.status === "confirmed" || reservation.status === "held")
+      && reservation.startAt && reservation.endAt ? [{ resourceId: mapping.resourceId, startAt: reservation.startAt, endAt: reservation.endAt }] : []);
+    // Minimo-origin busy only keeps closed slots closed. The local 'minimo' origin is a manual label, so it counts as
+    // Minimo's own booking only while this staff's Minimo schedule shows a booking over it.
+    const reopenOnly = (interval: BusyInterval) => interval.reopenOnly || (interval.minimoOrigin === true
+      && remote.some((booking) => overlaps(Date.parse(booking.startAt), Date.parse(booking.endAt), interval)));
     for (const slot of [...candidates].sort((a, b) => a.localeCompare(b))) {
       const start = Date.parse(slot);
       const end = start + mapping.maxDurationMinutes * 60_000;
@@ -87,11 +93,9 @@ export function planOutboundDay(
       }
       const available = hours.some((hour) => start >= hour.start && end <= hour.end)
         && !inputs.intervals.some((interval) =>
-          (!interval.reopenOnly || !current.has(slot))
+          (!reopenOnly(interval) || !current.has(slot))
           && (interval.resourceId === null || interval.resourceId === mapping.resourceId) && overlaps(start, end, interval));
-      const remoteBusy = !current.has(slot) && entry.reservations.some((reservation) =>
-        (reservation.status === "confirmed" || reservation.status === "held") && reservation.startAt && reservation.endAt
-        && overlaps(start, end, { resourceId: mapping.resourceId, startAt: reservation.startAt, endAt: reservation.endAt }));
+      const remoteBusy = !current.has(slot) && remote.some((booking) => overlaps(start, end, booking));
       if (available && !remoteBusy) {
         openSlots.push(slot);
         reopened += Number(!current.has(slot));
@@ -118,7 +122,7 @@ export async function loadAvailabilityInputs(
   const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
   const [reservations, blocks, closures, hours] = await Promise.all([
     db.prepare(`SELECT resource_id AS resourceId, start_at AS startAt, end_at AS endAt,
-        reservation_origin = 'minimo' AS reopenOnly FROM reservations
+        reservation_origin = 'minimo' AS minimoOrigin FROM reservations
       WHERE store_id = ? AND start_at < ? AND end_at > ?
         AND (status = 'confirmed' OR (status = 'pending_approval' AND pending_expires_at > ?))
       ORDER BY resource_id, start_at, end_at`)
@@ -136,7 +140,7 @@ export async function loadAvailabilityInputs(
   ]);
   return {
     intervals: [...reservations.results, ...blocks.results, ...closures.results]
-      .map((interval) => ({ ...interval, reopenOnly: Boolean(interval.reopenOnly) })),
+      .map((interval) => ({ ...interval, reopenOnly: Boolean(interval.reopenOnly), minimoOrigin: Boolean(interval.minimoOrigin) })),
     hours: hours.results
   };
 }

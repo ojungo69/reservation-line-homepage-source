@@ -102,6 +102,17 @@ describe("Minimo availability ownership", () => {
       .toThrow("minimo_duration_exceeds_mapping");
   });
 
+  it("treats a local Minimo-origin reservation as busy unless the staff's Minimo schedule shows a booking over it", () => {
+    const labeled = { ...inputs, intervals: [{ resourceId: "resource-osaka", startAt: at("03:00"), endAt: at("04:00"), minimoOrigin: true }] };
+    expect(planOutboundDay(account, schedule, labeled, null, now)).toMatchObject({ closed: 1,
+      schedule: { entries: [{ openSlots: [at("01:00")] }, { openSlots: [at("01:00")] }] } });
+    const booked = { ...schedule, entries: schedule.entries.map((entry) => entry.staffId === "artist-1"
+      ? { ...entry, reservations: [{ id: "remote", staffId: "artist-1", status: "held" as const, startAt: at("03:00"), endAt: at("04:00") }] }
+      : entry) };
+    // Re-entered from that Minimo booking, it only keeps a closed slot closed, as an imported block does.
+    expect(planOutboundDay(account, booked, labeled, null, now).closed).toBe(0);
+  });
+
   it("honors closed days and ignores another resource's busy interval", () => {
     expect(planOutboundDay(account, schedule, { intervals: [], hours: [] }, null, now).closed).toBe(2);
     expect(planOutboundDay(account, schedule,

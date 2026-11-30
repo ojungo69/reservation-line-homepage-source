@@ -286,6 +286,20 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
+  it("closes Minimo for a local reservation labeled Minimo when the Minimo schedule shows no booking there", async () => {
+    const f = fixture("apply");
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+    // The origin is a manual label: this one has no Minimo booking behind it at 16:00-17:00 JST.
+    f.db.sqlite.exec("INSERT INTO customers (id, display_name) VALUES ('labeled-customer', 'labeled')");
+    f.db.sqlite.prepare(`INSERT INTO reservations (id, store_id, service_id, customer_id, resource_id, source, status,
+      start_at, end_at, duration_minutes, idempotency_key, reservation_origin) VALUES ('labeled', 'kyoto', 'service_kyoto_default_60',
+      'labeled-customer', ?, 'admin', 'confirmed', '2026-09-30T07:00:00.000Z', '2026-09-30T08:00:00.000Z', 60, 'labeled-key', 'minimo')`)
+      .run(f.accounts[0].staff[0].resourceId);
+    expect((await runMinimoSync({ ...f, db: f.db as unknown as D1Database })).stores[0]).toMatchObject({ outcome: "complete", closed: 2 });
+    expect(f.remote.get("salon-kyoto:2026-09-30")).toEqual(["2026-09-30 13:00:00"]);
+    f.db.sqlite.close();
+  });
+
   it("retains uncertain writes and never automatically retries their schedule POST", async () => {
     const f = fixture("apply");
     f.uncertain();
