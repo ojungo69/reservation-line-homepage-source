@@ -138,3 +138,34 @@ Date: 2026-11-30 (Asia/Tokyo), with the operator's permission from the provider.
 | Menus `GET /staffs/{id}/recruitment/menus`: `is_open`, `is_enable`, `time_required` | 200; all three present; durations 15, 30 and 45 | Match |
 | Login answers 302/303 to `/salontool/home` and sets `minimo_salontool` | The session cookies are HttpOnly, so the page cannot read their names | Unknown; the first preview run fails closed if either differs |
 | Schedule POST status | Not sent | Unknown; 204 or 200 accepted (P014), the read-back decides |
+
+## Review fixes against 7729a22
+
+Date: 2026-11-30 (Asia/Tokyo). Branch `minimo-rebase-20261130`, starting at `77b4212`. A four-reviewer review of `7729a22` confirmed four high and several data-safety medium findings (P016). Each fix below has its own commit. Its new test failed against the code before the fix, for the reason shown, and passes after the smallest change. All provider calls in these tests are synthetic; no request went to any Minimo host.
+
+| Fix | Commit | Before the fix |
+| --- | --- | --- |
+| Plan only the local booking window | `24bef63` | A day 92 days ahead that held an import got a schedule POST closing its open slots |
+| Plan close-only on a diverged or blocked day | `bb3e59b` | The planner threw `minimo_remote_changed`, and a blocked day closed 0 new local bookings instead of 1. The old planner test pinned that throw; it now pins the close-only plan |
+| A complete inbound pass with one booking error releases outbound | `44b0965` | A persistent slot conflict on one date stopped every POST, including another date's closure. A guard test shows that an unfinished pass carrying an error still holds outbound; it fails when that hold is removed |
+| A covering local Minimo-origin reservation is a mirror | `6a0cb11` | The covering case reported 1 conflict and set the inbound error. A partial overlap stays a conflict, and a covering reservation without its own slot locks is imported (that case fails when the lock check is removed) |
+| Pending keeps the verified snapshot and ownership | `cf00675` | The pending marker replaced the day's ownership with `{}`, and a blocked day's landed close-only write could not be reconciled |
+| Write only when the POST and read-back fit | `fd7662f` | A store with about 20 seconds left still wrote the day |
+| Lock the free part of a partly occupied interval | `d5a7d1d` | A first import over one foreign lock created no block and no locks |
+| A Minimo-labeled local reservation is busy unless Minimo shows the booking | `3d09e1e` | The labeled reservation left 16:00 open on Minimo; the planner had no overlap rule |
+| Accept a staff mapping change that moves no imported or owned pair | `f39f4db` | Adding a stylist failed with `minimo_config_changed`. Moving the pair of an import or of an owned closure still refuses; the owned case fails when that check is removed |
+| Reconcile by open slots | `036e9f4` | A reservation-only change returned `minimo_remote_changed` |
+| Reconcile reserves only the next outbound attempt | `55fbeaf` | Reconcile moved the shared `next_attempt_at`, so inbound skipped its next run |
+
+The unshipped 0062 migration gains `minimo_sync_state.staff_json` and `minimo_schedule_state.pending_snapshot_json` / `pending_owned_json`. The migration tests now expect those columns, and the positional `INSERT` in one of them names its columns.
+
+| Check | Result |
+| --- | --- |
+| `npx vitest run test/minimo- test/admin-minimo-sync.test.ts test/admin-external-blocks.test.ts test/admin-sync-recovery-atomic-external-block.test.ts test/sentry-hookup-scheduled.test.ts test/all-day-linked-cancellation.test.ts` | 15 files / 272 tests passed (253 before these fixes) |
+| `npm run test:worker` | 7 files / 40 tests passed |
+| `npm run typecheck` | Passed |
+| `npm run knip` | Passed; existing configuration hints retained |
+| `npm run test:unit` | 204 files / 4604 tests passed |
+| `git diff --check` | Passed |
+
+Node 24.22.3 with the installed dependencies. This stage includes no push, PR update, CI/Sonar run, remote migration, remote Wrangler command or deployment. The scale findings (catalogue reuse across segments, a day-ordered cursor, IDs added behind the cursor, staff moves of imports) and the low findings remain for the next stage. Independent review of these fixes is pending.
