@@ -66,18 +66,21 @@
 
 ### Tests for User Story 1
 
-- [ ] T009 [P] [US1] `admin-app/src/hooks/use-customers.test.tsx` に `useCustomerPhoneMatch` の試験を足し、赤（フックが無い）を確かめる。電話番号を渡すと `api.post("/api/admin/customers/phone-match", { phone })` を 1 回呼び、答えを返す（宛先は固定の文字列で、電話番号を含まない。FR-010）。`null` では呼ばない（FR-007）。
-- [ ] T010 [P] [US1] `admin-app/src/components/schedule/reservation-create-panel.test.tsx` に試験を足し、赤を確かめる。`@/hooks/use-customers` のモックに、電話番号ごとに答えを返す `useCustomerPhoneMatch` を足す（渡された電話番号を記録する）。
+- [X] T009 [P] [US1] `admin-app/src/hooks/use-customers.test.tsx` に `useCustomerPhoneMatch` の試験を足し、赤（フックが無い）を確かめる。電話番号を渡すと `api.post("/api/admin/customers/phone-match", { phone })` を 1 回呼び、答えを返す（宛先は固定の文字列で、電話番号を含まない。FR-010）。`null` では呼ばない（FR-007）。
+  - 2026-11-30: 赤（`useCustomerPhoneMatch is not a function`）→ T011 の後に緑。
+- [X] T010 [P] [US1] `admin-app/src/components/schedule/reservation-create-panel.test.tsx` に試験を足し、赤を確かめる。`@/hooks/use-customers` のモックに、電話番号ごとに答えを返す `useCustomerPhoneMatch` を足す（渡された電話番号を記録する）。
   - 一致: 新規のお客様で確認画面を開くと、説明（`aria-describedby` の要素）に「お客様：{表示名} 様」と「同じ電話番号の{表示名}様の予約になります」があり、その行は確認画面の中の status（`<output>`）にある。確定すると、`createReservation` に入力した `customer`（名前・カナ・電話番号）がそのまま渡る（FR-003・FR-006・FR-009）。
   - 一致しない: 入力した名前が出て、status は空（FR-004）。
   - 既存のお客様: フックに電話番号が渡らない（FR-007）。
+  - 2026-11-30: 一致・一致しないは赤（名前が差し替わらない、status が無い）→ T012 の後に緑。既存のお客様の試験は今の振る舞いの固定で、前後とも緑。
 
 ### Implementation for User Story 1
 
-- [ ] T011 [US1] `admin-app/src/types/api.ts` に `CustomerPhoneMatchResponse`（`{ ok: true; existingCustomer: { displayName: string } | null }`、data-model.md の「照会の答え」`existingCustomer`）を足し、`admin-app/src/hooks/use-customers.ts` に `useCustomerPhoneMatch(phone: string | null)` を足す（`useQuery`、キー `["customer-phone-match", phone]`、`enabled: phone !== null`）。
-- [ ] T012 [US1] `admin-app/src/components/schedule/reservation-create-panel.tsx` で、確認画面が新規のお客様の送る内容を持つ間だけ `pendingPayload.customer.phone` をフックに渡し、`confirmationCustomerName` を名前と行を返す形に変える。一致なら名前を差し替えて行を出し、それ以外は入力した名前と空の行。行は `ReservationConfirmationDialog` の説明の「お客様」のすぐ後の `<output>`（新規のお客様のときだけ置く）。送る内容（`pendingPayload`）は変えない。今の予定表と新しい予定表はこのパネルをそのまま使うので、ページは変えない（FR-015）。
-- [ ] T013 [US1] `admin-app/src/pages/schedule.test.tsx` の `@/hooks/use-customers` のモックに、答えの無い `useCustomerPhoneMatch` を足す（本物の作成パネルを描く試験があるため）。
-- [ ] T014 [US1] T009・T010 が緑、`npm run admin:test` の全体が緑になるのを確かめる。
+- [X] T011 [US1] `admin-app/src/types/api.ts` に `CustomerPhoneMatchResponse`（`{ ok: true; existingCustomer: { displayName: string } | null }`、data-model.md の「照会の答え」`existingCustomer`）を足し、`admin-app/src/hooks/use-customers.ts` に `useCustomerPhoneMatch(phone: string | null)` を足す（`useQuery`、キー `["customer-phone-match", phone]`、`enabled: phone !== null`）。
+- [X] T012 [US1] `admin-app/src/components/schedule/reservation-create-panel.tsx` で、確認画面が新規のお客様の送る内容を持つ間だけ `pendingPayload.customer.phone` をフックに渡し、`confirmationCustomerName` を名前と行を返す形に変える。一致なら名前を差し替えて行を出し、それ以外は入力した名前と空の行。行は `ReservationConfirmationDialog` の説明の「お客様」のすぐ後の `<output>`（新規のお客様のときだけ置く）。送る内容（`pendingPayload`）は変えない。今の予定表と新しい予定表はこのパネルをそのまま使うので、ページは変えない（FR-015）。
+- [X] T013 [US1] `admin-app/src/pages/schedule.test.tsx` の `@/hooks/use-customers` のモックに、答えの無い `useCustomerPhoneMatch` を足す（本物の作成パネルを描く試験があるため）。
+- [X] T014 [US1] T009・T010 が緑、`npm run admin:test` の全体が緑になるのを確かめる。
+  - 2026-11-30: T009・T010 は緑。`npm run admin:test` の全体は T017 の後に 1 回まとめて流した（T018 の注記）。
 
 **Checkpoint**: 一致の表示が緑。
 
@@ -91,16 +94,20 @@
 
 ### Tests for User Story 2
 
-- [ ] T015 [P] [US2] `admin-app/src/components/schedule/reservation-create-panel.test.tsx` に試験を足し、赤を確かめる。
+- [X] T015 [P] [US2] `admin-app/src/components/schedule/reservation-create-panel.test.tsx` に試験を足し、赤を確かめる。
   - 照会中: 入力した名前と「同じ電話番号のお客様がいるか確認しています…」。「この内容で予約」を押せて、入力した内容で送る（FR-005）。
   - 失敗: 入力した名前と「同じ電話番号のお客様がいるか確認できませんでした。登録済みの番号なら、そのお客様の予約になることがあります。」。押せて、入力した内容で送る（FR-005）。
   - 開き直し: 番号 A（一致）で開いて「戻る」で閉じ、番号を B（一致しない）に直して開くと、B の答え（入力した名前、空の行）だけが出る（FR-008）。
-- [ ] T016 [P] [US2] `admin-app/src/hooks/use-customers.test.tsx` に試験を足し、赤を確かめる。照会が失敗してもトースト（`toast.error`・`showErrorToast`）を出さない（FR-005）。答えを受け取った後に `null` に戻すと、その電話番号の答えはキャッシュから消え、同じ電話番号でもう一度渡すと、前の答えを出さずに照会し直す（FR-008）。
+  - 2026-11-30: T010 と一緒に、パネルを変える前に書いた。照会中・失敗は赤（status が無い）のまま T012 を越え、T017 の後に緑。開き直しは、パネルが送る内容の電話番号を渡すようになった T012 の後に緑。
+- [X] T016 [P] [US2] `admin-app/src/hooks/use-customers.test.tsx` に試験を足し、赤を確かめる。照会が失敗してもトースト（`toast.error`・`showErrorToast`）を出さない（FR-005）。答えを受け取った後に `null` に戻すと、その電話番号の答えはキャッシュから消え、同じ電話番号でもう一度渡すと、前の答えを出さずに照会し直す（FR-008）。
+  - 2026-11-30: T009 と一緒に、フックを書く前に書いた。トーストの試験は今の振る舞いの固定（`useQuery` はトーストを出さない）で、T011 から緑。キャッシュの試験は T011 の後も赤（既定の `gcTime` で答えが残る）、T017 の後に緑。
 
 ### Implementation for User Story 2
 
-- [ ] T017 [US2] `admin-app/src/components/schedule/reservation-create-panel.tsx` に照会中と失敗の行を足す（[research.md](./research.md) R9 の文）。`admin-app/src/hooks/use-customers.ts` のフックに `retry: false`・`staleTime: 0`・`gcTime: 0` を足す。
-- [ ] T018 [US2] T015・T016 が緑、`npm run admin:test` の全体が緑になるのを確かめる。
+- [X] T017 [US2] `admin-app/src/components/schedule/reservation-create-panel.tsx` に照会中と失敗の行を足す（[research.md](./research.md) R9 の文）。`admin-app/src/hooks/use-customers.ts` のフックに `retry: false`・`gcTime: 0` を足す。
+  - 2026-11-30: 照会中の判定は `isPending`（確かめた答えがまだ無い）にした。`isFetching` だと、通信が止まって照会が待ちになった間に行が空になり、照会していることが伝わらないため。
+- [X] T018 [US2] T015・T016 が緑、`npm run admin:test` の全体が緑になるのを確かめる。
+  - 2026-11-30: 3 ファイル（フック・パネル・`schedule.test.tsx`）144 件が緑。全体（110 ファイル 1666 件）では、ほかの試験と同時に流した負荷で 6 ファイル 12 件が 5 秒の時間切れになった（`schedule.test.tsx` の 1 件と `schedule-v2.test.tsx` の 5 件を含む）。6 ファイルを単独で流し直して 323 件が緑。
 
 **Checkpoint**: 照会中・失敗・開き直しが緑。
 
@@ -108,7 +115,8 @@
 
 ## Phase 5: Polish & Cross-Cutting Concerns
 
-- [ ] T019 CI と同じ確認を通す: `npm run test:unit`、`npm run test:worker`、`npm run typecheck`（型の定義が無ければ先に `npm run cf:types`）、`npm run knip`、`npm run admin:typecheck`、`npm run admin:build`、`git diff --check`。build の出力を commit しない。`git diff --name-only origin/main` に、お客様向けの画面（`public/`）と LINE の通知の文面（`src/line/`）が入っていないことを確かめる（FR-016）。
+- [X] T019 CI と同じ確認を通す: `npm run test:unit`、`npm run test:worker`、`npm run typecheck`（型の定義が無ければ先に `npm run cf:types`）、`npm run knip`、`npm run admin:typecheck`、`npm run admin:build`、`git diff --check`。build の出力を commit しない。`git diff --name-only origin/main` に、お客様向けの画面（`public/`）と LINE の通知の文面（`src/line/`）が入っていないことを確かめる（FR-016）。
+  - 2026-11-30: `test:worker`（35 件）・`typecheck`（先に `cf:types`）・`knip`・`admin:typecheck`・`admin:build`・`git diff --check` が通った。`test:unit` は 194 ファイル 4451 件のうち、負荷による時間の試験が 3 件落ちた（`admin-customer-actions` の 5 秒の時間切れ、`logging` と `sentry-pii-filter` の CPU 時間の上限）。3 ファイルを単独で流し直して 240 件が緑。新しい試験は全体の実行でも緑。build の出力は git の対象外。変更したファイルに `public/` と `src/line/` は無い（FR-016）。
 - [ ] T020 [P] 手で確かめる手順（[quickstart.md](./quickstart.md) の「手で確かめること」）を、非公開側への採用の後に確認用環境で行い、結果をこの tasks.md に日付付きで書く（公開 source の PR の範囲の外。それまで `[ ]` のまま）。行が 1 秒以内に変わること（SC-004）と、VoiceOver での読み上げ（FR-009）も、ここで確かめる。
 
 ---

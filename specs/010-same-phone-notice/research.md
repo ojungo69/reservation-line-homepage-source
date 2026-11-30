@@ -40,7 +40,7 @@
 
 ## R7. 画面の照会
 
-- **Decision**: `useCustomerPhoneMatch(phone)` を `admin-app/src/hooks/use-customers.ts` に置く。TanStack Query の `useQuery` で、キーは `["customer-phone-match", phone]`、`enabled` は電話番号があるときだけ、`retry: false`、`staleTime: 0`、`gcTime: 0`。作成パネルは、確認画面が「新規のお客様」の送る内容を持っている間だけ、その電話番号を渡す。
+- **Decision**: `useCustomerPhoneMatch(phone)` を `admin-app/src/hooks/use-customers.ts` に置く。TanStack Query の `useQuery` で、キーは `["customer-phone-match", phone]`、`enabled` は電話番号があるときだけ、`retry: false`、`gcTime: 0`（閉じた後に答えを残さないので、開くたびに照会し直す。`staleTime` は既定のままでよい）。作成パネルは、確認画面が「新規のお客様」の送る内容を持っている間だけ、その電話番号を渡す。画面の「照会中」は `isPending`（確かめた答えがまだ無い。通信が止まって待っている間を含む）、「失敗」は `isError` で決める。
 - **Rationale**: 答えはキーの電話番号と必ず対になるので、閉じて番号を直したときに前の答えを出さない（FR-008）。`gcTime: 0` で、閉じた後に答えを残さない。キーを `customers`・`reservations` の外に置き、ほかの操作の取り直しで照会し直さない。`useQuery` の失敗は、全体のトーストを出さない（`useMutation` は、`onError` の無いものに全体のトーストを出す）。
 - **Alternatives considered**: `useMutation`（全体のトーストを止める指定と、閉じたときの取り消しが要り、古い答えを手で捨てることになるので不採用）。`useEffect` で直接呼ぶ（キーが与える対応づけを自分で書くことになるので不採用）。
 

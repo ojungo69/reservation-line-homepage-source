@@ -334,6 +334,13 @@ export type CustomerSearchResponse = {
   truncated: boolean;
 };
 
+// POST /api/admin/customers/phone-match: the existing customer a 新規のお客様
+// reservation with this phone would book, or null (specs/010).
+export type CustomerPhoneMatchResponse = {
+  ok: true;
+  existingCustomer: { displayName: string } | null;
+};
+
 export type ReservationOrigin = "minimo" | "phone" | "walk_in" | "other";
 export type CreateReservationOrigin = Exclude<ReservationOrigin, "phone">;
 

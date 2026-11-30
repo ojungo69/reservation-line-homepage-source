@@ -54,6 +54,17 @@ vi.mock("@/hooks/use-settings", () => ({
   }),
 }));
 
+// specs/010: 電話番号ごとの照会の答え。呼ばれた電話番号も記録する。
+type PhoneMatchResult = {
+  data?: { ok: true; existingCustomer: { displayName: string } | null };
+  isError?: boolean;
+  isPending?: boolean;
+};
+const phoneMatchState = vi.hoisted(() => ({
+  calls: [] as (string | null)[],
+  byPhone: {} as Record<string, PhoneMatchResult>,
+}));
+
 vi.mock("@/hooks/use-customers", () => ({
   useCustomerSearch: () => ({
     data: {
@@ -69,6 +80,11 @@ vi.mock("@/hooks/use-customers", () => ({
     isFetching: false,
     isError: false,
   }),
+  useCustomerPhoneMatch: (phone: string | null) => {
+    phoneMatchState.calls.push(phone);
+    const result = phone === null ? undefined : phoneMatchState.byPhone[phone];
+    return { data: result?.data, isError: result?.isError ?? false, isPending: result?.isPending ?? false };
+  },
 }));
 
 import { ReservationCreatePanel } from "./reservation-create-panel";
@@ -94,6 +110,8 @@ beforeEach(() => {
   settingsState.current = settingsState.fixtures.soleResource;
   settingsState.refetchFailed = false;
   slotsState.slots = [slotsState.defaultSlot];
+  phoneMatchState.calls = [];
+  phoneMatchState.byPhone = {};
 });
 
 afterEach(() => {
@@ -825,5 +843,116 @@ describe("ReservationCreatePanel のリソース・店舗・予約経路の自�
     rerender(<ReservationCreatePanel {...props} />);
     expect(screen.getByRole("status")).toBe(region);
     expect(region.textContent).toBe("この店舗は予約枠が未設定のため、予約を作成できません。");
+  });
+});
+
+// specs/010: 新規のお客様の電話番号が既存のお客様のものなら、確認画面で知らせる。番号と名前は架空のもの。
+describe("ReservationCreatePanel の同じ電話番号のお知らせ", () => {
+  const PHONE = "090-0000-1111";
+  const TYPED = "入力 太郎";
+  const CHECKING = "同じ電話番号のお客様がいるか確認しています…";
+  const FAILED = "同じ電話番号のお客様がいるか確認できませんでした。登録済みの番号なら、そのお客様の予約になることがあります。";
+
+  async function openNewCustomerConfirmation(user: ReturnType<typeof userEvent.setup>, phone = PHONE) {
+    await user.click(screen.getByRole("tab", { name: "新規のお客様" }));
+    await user.type(screen.getByLabelText("氏名"), TYPED);
+    await user.type(screen.getByLabelText("電話番号"), phone);
+    await user.click(screen.getByRole("button", { name: "予約作成" }));
+    return screen.getByRole("alertdialog");
+  }
+
+  // 読み上げで届くのは、確認画面の説明（aria-describedby）として結び付いた部分。
+  function describedText(dialog: HTMLElement) {
+    const description = document.getElementById(dialog.getAttribute("aria-describedby") ?? "");
+    if (!description) throw new Error("confirmation description missing");
+    return description;
+  }
+
+  function expectTypedCustomerSent() {
+    expect(createReservation).toHaveBeenCalledTimes(1);
+    const [payload] = createReservation.mock.calls[0];
+    expect(payload.customer).toEqual({ displayName: TYPED, phone: PHONE });
+    expect(payload).not.toHaveProperty("customerId");
+  }
+
+  it("一致すると、お客様の欄がその名前になり、説明の中の通知に行が出て、確定は入力した内容で送る", async () => {
+    const user = userEvent.setup();
+    phoneMatchState.byPhone[PHONE] = { data: { ok: true, existingCustomer: { displayName: "既存 花子" } } };
+    renderPanel({ defaultCustomer: null });
+
+    const dialog = await openNewCustomerConfirmation(user);
+
+    const description = describedText(dialog);
+    expect(description.textContent).toContain("お客様：既存 花子 様");
+    expect(description.textContent).not.toContain(TYPED);
+    const notice = within(dialog).getByRole("status");
+    expect(notice.textContent).toBe("同じ電話番号の既存 花子様の予約になります");
+    expect(description.contains(notice)).toBe(true);
+    expect(phoneMatchState.calls).toContain(PHONE);
+
+    await user.click(within(dialog).getByRole("button", { name: "この内容で予約" }));
+    expectTypedCustomerSent();
+  });
+
+  it("一致しないと、今どおり入力した名前を出し、通知は空のまま置く", async () => {
+    const user = userEvent.setup();
+    phoneMatchState.byPhone[PHONE] = { data: { ok: true, existingCustomer: null } };
+    renderPanel({ defaultCustomer: null });
+
+    const dialog = await openNewCustomerConfirmation(user);
+
+    expect(describedText(dialog).textContent).toContain(`お客様：${TYPED} 様`);
+    expect(within(dialog).getByRole("status").textContent).toBe("");
+  });
+
+  it("既存のお客様では照会しない", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+
+    await user.click(screen.getByRole("button", { name: "予約作成" }));
+
+    const dialog = screen.getByRole("alertdialog");
+    expect(describedText(dialog).textContent).toContain("お客様：既存 花子 様");
+    expect(phoneMatchState.calls.filter((phone) => phone !== null)).toEqual([]);
+    expect(within(dialog).queryByRole("status")).toBeNull();
+  });
+
+  it.each([
+    { state: "照会中", result: { isPending: true }, line: CHECKING },
+    { state: "照会の失敗", result: { isError: true }, line: FAILED },
+  ])("$state は一致を言わず、入力した名前と短い行を出し、確定できる", async ({ result, line }) => {
+    const user = userEvent.setup();
+    phoneMatchState.byPhone[PHONE] = result;
+    renderPanel({ defaultCustomer: null });
+
+    const dialog = await openNewCustomerConfirmation(user);
+
+    expect(describedText(dialog).textContent).toContain(`お客様：${TYPED} 様`);
+    expect(within(dialog).getByRole("status").textContent).toBe(line);
+    const confirm = within(dialog).getByRole("button", { name: "この内容で予約" }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(false);
+    await user.click(confirm);
+    expectTypedCustomerSent();
+  });
+
+  it("閉じて番号を直し、開き直すと、直した番号の答えだけを出す", async () => {
+    const user = userEvent.setup();
+    const otherPhone = "090-0000-2222";
+    phoneMatchState.byPhone[PHONE] = { data: { ok: true, existingCustomer: { displayName: "既存 花子" } } };
+    phoneMatchState.byPhone[otherPhone] = { data: { ok: true, existingCustomer: null } };
+    renderPanel({ defaultCustomer: null });
+
+    const first = await openNewCustomerConfirmation(user);
+    expect(within(first).getByRole("status").textContent).toBe("同じ電話番号の既存 花子様の予約になります");
+    await user.click(within(first).getByRole("button", { name: "戻る" }));
+    const phoneInput = screen.getByLabelText("電話番号");
+    await user.clear(phoneInput);
+    await user.type(phoneInput, otherPhone);
+    await user.click(screen.getByRole("button", { name: "予約作成" }));
+
+    const second = screen.getByRole("alertdialog");
+    expect(describedText(second).textContent).toContain(`お客様：${TYPED} 様`);
+    expect(within(second).getByRole("status").textContent).toBe("");
+    expect(phoneMatchState.calls).toContain(otherPhone);
   });
 });

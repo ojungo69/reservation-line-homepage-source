@@ -16,6 +16,7 @@ import {
   useCustomerReferrerUpdate,
   useCustomerReservationsPage,
   useCustomerMerge,
+  useCustomerPhoneMatch,
   useCustomerProfileUpdate,
   useCustomerSearch,
   useDeleteCustomerVisit,
@@ -568,4 +569,61 @@ it("予約の追加ページは顧客とoffsetを保持して同じ管理APIか�
   await act(async () => { await result.current.mutateAsync({ customerId: "customer-1", offset: 50 }); });
   expect(mocks.api.get).toHaveBeenCalledWith("/api/admin/customers/customer-1/reservations?offset=50");
   await waitFor(() => expect(result.current.data).toEqual({ ok: true, reservations: [], nextOffset: null }));
+});
+
+// specs/010: 手動予約の確認画面の照会。番号と名前は架空のもの。
+describe("useCustomerPhoneMatch", () => {
+  const PHONE = "090-0000-1111";
+  const answer = { ok: true, existingCustomer: { displayName: "既存 花子" } };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("電話番号は本文だけで送り、宛先は固定の経路にする", async () => {
+    mocks.api.post.mockResolvedValue(answer);
+    const { result } = renderHook(() => useCustomerPhoneMatch(PHONE), {
+      wrapper: createWrapper(createClient()),
+    });
+
+    await waitFor(() => expect(result.current.data).toBe(answer));
+    expect(mocks.api.post.mock.calls).toEqual([["/api/admin/customers/phone-match", { phone: PHONE }]]);
+    expect(mocks.api.get).not.toHaveBeenCalled();
+  });
+
+  it("電話番号が無いと照会しない", () => {
+    renderHook(() => useCustomerPhoneMatch(null), { wrapper: createWrapper(createClient()) });
+
+    expect(mocks.api.post).not.toHaveBeenCalled();
+  });
+
+  it("照会が失敗してもトーストを出さない", async () => {
+    mocks.api.post.mockRejectedValue(new Error("network"));
+    const { result } = renderHook(() => useCustomerPhoneMatch(PHONE), {
+      wrapper: createWrapper(createClient()),
+    });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(mocks.toast.error).not.toHaveBeenCalled();
+    expect(mocks.showErrorToast).not.toHaveBeenCalled();
+  });
+
+  it("確認画面を閉じたら答えを残さず、開き直すと前の答えを出さずに照会し直す", async () => {
+    mocks.api.post.mockResolvedValueOnce(answer).mockImplementation(() => new Promise(() => undefined));
+    const client = createClient();
+    const { result, rerender } = renderHook(
+      ({ phone }: { phone: string | null }) => useCustomerPhoneMatch(phone),
+      { wrapper: createWrapper(client), initialProps: { phone: PHONE as string | null } },
+    );
+    await waitFor(() => expect(result.current.data).toBe(answer));
+
+    rerender({ phone: null });
+    await waitFor(() =>
+      expect(client.getQueryCache().find({ queryKey: ["customer-phone-match", PHONE], exact: true })).toBeUndefined(),
+    );
+
+    rerender({ phone: PHONE });
+    expect(result.current.data).toBeUndefined();
+    expect(mocks.api.post).toHaveBeenCalledTimes(2);
+  });
 });

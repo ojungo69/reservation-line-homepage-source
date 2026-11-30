@@ -6,6 +6,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { isShortPhoneQuery } from "@/lib/customer-search-hints";
 import type {
   CustomerListResponse,
+  CustomerPhoneMatchResponse,
   CustomerSearchResponse,
   CustomerDetailResponse,
   CustomerConsentsPageResponse,
@@ -61,6 +62,21 @@ export function useCustomerSearch(query: string, storeId: string | null = null) 
     },
     enabled: query.trim().length > 0 && !isShortPhoneQuery(query),
     staleTime: 15_000,
+  });
+}
+
+// 手動予約の確認画面: 新規のお客様の電話番号で、作成が使う既存のお客様を照会する
+// （specs/010）。電話番号は URL に入れず本文で送る。null の間は照会しない。
+// 確認画面を閉じたら答えを捨て（gcTime: 0）、開くたびに照会し直す。失敗は確認画面が
+// 行で伝えるので、再試行で待たせない（retry: false）。
+export function useCustomerPhoneMatch(phone: string | null) {
+  return useQuery({
+    queryKey: ["customer-phone-match", phone],
+    queryFn: () =>
+      api.post<CustomerPhoneMatchResponse>("/api/admin/customers/phone-match", { phone }),
+    enabled: phone !== null,
+    retry: false,
+    gcTime: 0,
   });
 }
 
