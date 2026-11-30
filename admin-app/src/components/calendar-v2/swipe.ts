@@ -124,29 +124,39 @@ export function wheelPx(delta: number, deltaMode: number, pagePx: number): numbe
 }
 
 /** A wheel gesture's last input: when, how fast (px/ms), and what its momentum showed. */
-export type WheelMotion = Readonly<{ at: number; speed: number; fading: number; slowest: number }>;
+export type WheelMotion = Readonly<{ at: number; speed: number; fading: number; slowest: number; rising: number }>;
+
+// px/ms over the whole frames an input spans: momentum comes once a frame, so the
+// 1-2ms jitter of its timestamps does not count, and input that a busy page merged
+// or delivered late keeps the pace of the frames it covers.
+const paceOf = (px: number, gap: number) => px / (Math.max(1, Math.round(gap / FRAME_MS)) * FRAME_MS);
 
 /**
  * Tells a new push from the momentum of the last one in wheel input without a
  * gap (INT-13-06): px is the input's length, at its timestamp. Momentum only
- * slows down: once four inputs in a row each kept 50–98% of the speed before,
- * input faster than 1.5 times the slowest momentum since, and at least a
- * flick's 0.3px/ms, is a finger on the trackpad again. It starts a new gesture,
- * so flicks in quick succession each move a period, while a finger that only
- * slows down and speeds up again stays one gesture. Input a busy page delivers
- * late as one event keeps its speed: its timestamp is the latest input's.
+ * slows down: once four inputs in a row each kept 50–98% of the pace before,
+ * two inputs in a row faster than 1.5 times the slowest pace since, the second
+ * at least a flick's 0.3px/ms, are a finger on the trackpad again. They start a
+ * new gesture, so flicks in quick succession each move a period. The browser
+ * does not say when a finger lifts, so a finger held down that slows for four
+ * inputs and then speeds up starts one too. Pace is taken over whole frames
+ * (paceOf), and the slowest pace is the higher of two inputs in a row: a late
+ * frame or the gap as a finger lifts does not make a flick move twice.
  */
 export function wheelMotion(previous: WheelMotion | null, px: number, at: number): { motion: WheelMotion; push: boolean } {
-  if (!previous) return { motion: { at, speed: px / FRAME_MS, fading: 0, slowest: Infinity }, push: false };
-  const speed = px / Math.max(1, at - previous.at);
+  if (!previous) return { motion: { at, speed: px / FRAME_MS, fading: 0, slowest: Infinity, rising: 0 }, push: false };
+  const speed = paceOf(px, at - previous.at);
   const momentum = previous.slowest !== Infinity;
-  if (momentum && speed > PUSH_SPEEDUP * previous.slowest && speed >= FLICK_PX_PER_MS) {
-    return { motion: { at, speed, fading: 0, slowest: Infinity }, push: true };
+  const rising = momentum && speed > PUSH_SPEEDUP * previous.slowest ? previous.rising + 1 : 0;
+  if (rising >= 2 && speed >= FLICK_PX_PER_MS) {
+    return { motion: { at, speed, fading: 0, slowest: Infinity, rising: 0 }, push: true };
   }
   const ratio = speed / previous.speed;
   const fading = ratio >= FADE_MIN && ratio <= FADE_MAX ? previous.fading + 1 : 0;
-  const slowest = momentum ? Math.min(previous.slowest, speed) : fading >= MOMENTUM_INPUTS ? speed : Infinity;
-  return { motion: { at, speed, fading, slowest }, push: false };
+  // One slow input (a late frame) does not set the slowest pace: the higher of two in a row does.
+  const pace = Math.max(speed, previous.speed);
+  const slowest = momentum ? Math.min(previous.slowest, pace) : fading >= MOMENTUM_INPUTS ? pace : Infinity;
+  return { motion: { at, speed, fading, slowest, rising }, push: false };
 }
 
 /**

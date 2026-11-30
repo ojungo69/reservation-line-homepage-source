@@ -402,8 +402,18 @@ export function usePeriodSwipe({
       const overField = target instanceof Element && target.closest(FIELDS) !== null;
       // INT-03-07: the header's band moves periods even while the body's columns overflow.
       const onBand = event.currentTarget === dateBand;
-      wheelOwner ??= !overField && (onBand || !bodyHasOverflow()) && Math.abs(event.deltaX) > Math.abs(event.deltaY) ? "period" : "native";
+      const takesPeriod = !overField && (onBand || !bodyHasOverflow());
+      const sideways = Math.abs(event.deltaX) > Math.abs(event.deltaY);
+      wheelOwner ??= takesPeriod && sideways ? "period" : "native";
       if (overField) return;
+      // A sideways flick started in the momentum of the browser's own gesture (a
+      // vertical scroll) is not a push for its first inputs. Kept from the browser
+      // until it is, so the rest of the flick stays cancelable: the browser sends
+      // every input after an uncanceled first one as uncancelable (INT-05-07).
+      if (wheelOwner === "native" && takesPeriod && sideways && moved.motion.slowest !== Infinity && event.cancelable) {
+        event.preventDefault();
+        return;
+      }
       if (hasDirectPointer()) {
         wheelDone = true;
         if (event.cancelable) event.preventDefault();

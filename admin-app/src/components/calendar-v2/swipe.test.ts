@@ -144,33 +144,45 @@ describe("wheelMotion（INT-13-06）", () => {
   const fade = (from: number, at: number, frames: number): Array<[number, number]> =>
     Array.from({ length: frames }, (_, i) => [at + i * 16, from * 0.9 ** i]);
 
-  it("慣性の 4 回続いた減速の後に、いちばん遅い慣性の 1.5 倍を超え、0.3px/ms 以上の入力が来たら新しい操作", () => {
+  it("慣性の 4 回続いた減速の後に、いちばん遅いペースの 1.5 倍を超える入力が 2 回続き、2 回目が 0.3px/ms 以上なら新しい操作", () => {
     const momentum = fade(16, 0, 6);
-    // The slowest momentum is 16 * 0.9^5 = 9.4px a frame: 15px would be 1.59 times it.
-    expect(pushes([...momentum, [96, 15]])).toEqual([false, false, false, false, false, false, true]);
-    expect(pushes([...momentum, [96, 14]]).at(-1)).toBe(false);
+    // The slowest pace is the higher of the last two frames, 10.5px: 16px is 1.52 times it.
+    expect(pushes([...momentum, [96, 16], [112, 18]])).toEqual([false, false, false, false, false, false, false, true]);
+    // One fast input alone is not a finger: it can be noise in the glide.
+    expect(pushes([...momentum, [96, 16], [112, 9]])).not.toContain(true);
+    expect(pushes([...momentum, [96, 15], [112, 18]])).not.toContain(true);
   });
 
   it("減速が 4 回続く前に速くなった入力（まだ加速している指）は、同じ操作", () => {
-    expect(pushes([[0, 4], [16, 12], [32, 24], [48, 36], [64, 30], [80, 28], [96, 40]])).not.toContain(true);
+    expect(pushes([[0, 4], [16, 12], [32, 24], [48, 36], [64, 30], [80, 28], [96, 40], [112, 44]])).not.toContain(true);
   });
 
   it("慣性の中でも、0.3px/ms に届かない入力は新しい操作にしない", () => {
-    expect(pushes([...fade(2, 0, 6), [96, 4.7]]).at(-1)).toBe(false);
+    expect(pushes([...fade(2, 0, 6), [96, 4.7], [112, 4.9]])).not.toContain(true);
   });
 
-  it("忙しいページがまとめて遅れて届けた慣性は、速さが変わらないので同じ操作", () => {
-    const momentum = fade(16, 0, 9);
+  it("忙しいページがまとめて遅れて届けた慣性は、コマの数で割るのでペースが変わらず、同じ操作", () => {
+    const momentum = fade(16, 0, 10);
     const merged = momentum[6][1] + momentum[7][1] + momentum[8][1];
-    expect(pushes([...momentum.slice(0, 6), [momentum[8][0], merged]])).not.toContain(true);
+    expect(pushes([...momentum.slice(0, 6), [momentum[8][0], merged], momentum[9]])).not.toContain(true);
+  });
+
+  it("1 コマ分の量で遅れて届いた入力や、指を離すときの長い間は、次の普通の入力を新しい操作にしない", () => {
+    const momentum = fade(16, 0, 9);
+    // The 7th frame comes 14ms late with one frame's amount; the next frames are on time again.
+    const late = momentum.map(([at, px], i): [number, number] => [i >= 6 ? at + 14 : at, px]);
+    expect(pushes(late)).not.toContain(true);
   });
 
   it("新しい操作になった後は、また慣性が 4 回続くまで次の操作を探さない", () => {
-    expect(pushes([...fade(16, 0, 6), [96, 30], [112, 60]]).slice(-2)).toEqual([true, false]);
+    expect(pushes([...fade(16, 0, 6), [96, 30], [112, 60], [128, 90], [144, 120]]).slice(-3)).toEqual([true, false, false]);
   });
 
-  it("時刻の進まない入力は 1ms とみなす", () => {
-    expect(wheelMotion({ at: 5, speed: 1, fading: 0, slowest: Infinity }, 3, 5).motion.speed).toBe(3);
+  it("時刻の進まない入力や 1 コマより短い間の入力は 1 コマとみなし、長い間はコマの数で数える", () => {
+    const previous = { at: 5, speed: 1, fading: 0, slowest: Infinity, rising: 0 };
+    expect(wheelMotion(previous, 3, 5).motion.speed).toBeCloseTo(3 / FRAME_MS);
+    expect(wheelMotion(previous, 3, 13).motion.speed).toBeCloseTo(3 / FRAME_MS);
+    expect(wheelMotion(previous, 6, 5 + 2 * FRAME_MS).motion.speed).toBeCloseTo(3 / FRAME_MS);
   });
 });
 

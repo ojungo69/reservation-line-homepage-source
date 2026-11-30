@@ -2787,16 +2787,21 @@ const trackpadFlick = (at: number, sign = 1, axis: "x" | "y" = "x"): WheelSample
   for (let amount = 28; amount >= 0.5; amount *= 0.9) amounts.push(amount);
   return amounts.map((amount, i) => [at + i * 16, axis === "x" ? sign * amount : 0, axis === "y" ? sign * amount : 0]);
 };
-// Flicks one after another: touching the trackpad again stops the last one's momentum.
-const flicks = (...each: WheelSample[][]) =>
-  each.flatMap((samples, i) => samples.filter(([at]) => i === each.length - 1 || at < each[i + 1][0][0]));
-// Sends the samples with their own timestamps (the Date is faked) and no real
-// time between them, as quick input gives no 250ms gap.
-const replay = (samples: WheelSample[]) => {
-  for (const [at, dx, dy] of samples) {
-    vi.setSystemTime(NOW.getTime() + at);
-    wheel(dx, dy);
-  }
+// Sends flicks one after another, each with its own timestamps (the Date is faked)
+// and no real time between them, as quick input gives no 250ms gap. Touching the
+// trackpad again stops the last flick's momentum. As Chrome and Safari do, input
+// after a flick's uncanceled first one comes uncancelable.
+const replay = (...each: WheelSample[][]) => {
+  each.forEach((samples, i) => {
+    let cancelable = true;
+    samples
+      .filter(([at]) => i === each.length - 1 || at < each[i + 1][0][0])
+      .forEach(([at, dx, dy], n) => {
+        vi.setSystemTime(NOW.getTime() + at);
+        const canceled = !wheel(dx, dy, { cancelable });
+        if (n === 0) cancelable = canceled;
+      });
+  });
 };
 
 describe("ScheduleV2Page の横スクロール（T006）", () => {
@@ -2838,11 +2843,10 @@ describe("ScheduleV2Page の横スクロール（T006）", () => {
     const user = userEvent.setup();
     renderPage();
     await user.click(await screen.findByRole("button", { name: "日" }));
-    const samples = flicks(trackpadFlick(0), trackpadFlick(400), trackpadFlick(800), trackpadFlick(1200, -1));
-    replay(samples.filter(([at]) => at < 1200));
+    replay(trackpadFlick(0), trackpadFlick(400), trackpadFlick(800).filter(([at]) => at < 1200));
     expect(heading()).toBe("11月23日（月）");
     // A flick back during the last one's momentum goes back one day.
-    replay(samples.filter(([at]) => at >= 1200));
+    replay(trackpadFlick(1200, -1));
     expect(heading()).toBe("11月22日（日）");
   });
 
@@ -2860,11 +2864,12 @@ describe("ScheduleV2Page の横スクロール（T006）", () => {
     expect(heading()).toBe("11月22日（日）");
   });
 
-  it("縦のスクロールの慣性が続いている間に始めた横のフリックで 1 日動く", async () => {
+  it("縦のスクロールの慣性が続いている間に始めた横のフリックで 1 日動き、縦の慣性はブラウザに任せる（INT-05-07）", async () => {
     const user = userEvent.setup();
     renderPage();
     await user.click(await screen.findByRole("button", { name: "日" }));
-    replay(flicks(trackpadFlick(0, 1, "y"), trackpadFlick(400)));
+    // The vertical flick's first input is left to the browser, so the rest of it comes uncancelable.
+    replay(trackpadFlick(0, 1, "y"), trackpadFlick(400));
     expect(heading()).toBe("11月21日（土）");
   });
 
