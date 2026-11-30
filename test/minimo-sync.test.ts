@@ -490,7 +490,7 @@ describe("Minimo four-store synchronization", () => {
     expect((await run([first])).stores[0]).toMatchObject({ outcome: "complete" });
     f.advance(31 * 60_000);
     expect((await run([{ ...first, resourceId: second.resourceId }])).stores[0])
-      .toMatchObject({ outcome: "failed", error: "minimo_config_changed" });
+      .toMatchObject({ outcome: "attention", error: "minimo_config_changed" });
     f.db.sqlite.close();
   });
 
@@ -504,8 +504,18 @@ describe("Minimo four-store synchronization", () => {
     expect((await run(f.accounts[0].staff[0].resourceId)).stores[0]).toMatchObject({ outcome: "complete", imported: 0, closed: 1 });
     f.advance(31 * 60_000);
     // The owned 13:00 was closed for the old resource's booking; the new resource is free, so it would reopen.
-    expect((await run("resource_kyoto_second")).stores[0]).toMatchObject({ outcome: "failed", error: "minimo_config_changed" });
+    expect((await run("resource_kyoto_second")).stores[0]).toMatchObject({ outcome: "attention", error: "minimo_config_changed" });
     expect(f.remote.get("salon-kyoto:2026-09-29")).toEqual(["2026-09-29 16:00:00"]);
+    f.db.sqlite.close();
+  });
+
+  it("reports a deactivated mapped calendar as attention waiting for review, not as a failed run", async () => {
+    const f = fixture("apply");
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+    f.db.sqlite.prepare("UPDATE store_resources SET active = 0 WHERE id = ?").run(f.accounts[0].staff[0].resourceId);
+    expect((await runMinimoSync({ ...f, db: f.db as unknown as D1Database })).stores[0])
+      .toMatchObject({ outcome: "attention", error: "minimo_resource_invalid" });
+    expect(f.requests).toHaveLength(0);
     f.db.sqlite.close();
   });
 

@@ -163,7 +163,7 @@ describe("Minimo catalogue reconciliation", () => {
       }
       return f.fetchImpl(input, init);
     };
-    expect((await runMinimoSync({ ...f, fetchImpl: missing })).stores[0]).toMatchObject({ outcome: "failed", error: "minimo_staff_missing" });
+    expect((await runMinimoSync({ ...f, fetchImpl: missing })).stores[0]).toMatchObject({ outcome: "attention", error: "minimo_staff_missing" });
     expect(f.sqlite.prepare("SELECT next_attempt_at, next_outbound_at, consecutive_failures, last_error FROM minimo_sync_state").get())
       .toEqual({ next_attempt_at: "2026-09-29T00:00:00.000Z", next_outbound_at: new Date(f.now() + 30 * 60_000).toISOString(),
         consecutive_failures: 0, last_error: "minimo_staff_missing" });
@@ -502,7 +502,7 @@ describe("Minimo catalogue reconciliation", () => {
       return Response.json({ reservations: [index(`p-${String(current).padStart(2, "0")}`)],
         _page: { current_page: current, entities: 31, entities_by_page: 1, max_page: 31 } });
     };
-    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ outcome: "failed", error: "minimo_catalogue_too_large" });
+    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ outcome: "attention", error: "minimo_catalogue_too_large" });
     expect(lists).toBe(1);
     expect(f.sqlite.prepare("SELECT next_attempt_at, inbound_error FROM minimo_sync_state").get())
       .toEqual({ next_attempt_at: "2026-09-29T00:00:00.000Z", inbound_error: "minimo_catalogue_too_large" });

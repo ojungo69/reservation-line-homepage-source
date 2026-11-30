@@ -202,6 +202,6 @@ The unshipped 0062 now creates every `minimo_sync_state` column directly, includ
 
 These checks ran at `67459e8`; the record commit after it changes only documentation.
 
-A persistent local error now fails the store's run at every inbound interval: a synthetic salon change gave `failed` / `minimo_config_changed` on four 10-minute ticks in a row, where the provider cooldown had given failed, skipped, skipped, failed. Because only a failed store fails the cron tick, such an error keeps the shared monitor red until it is resolved.
+A persistent local error now fails the store's run at every inbound interval: a synthetic salon change gave `failed` / `minimo_config_changed` on four 10-minute ticks in a row, where the provider cooldown had given failed, skipped, skipped, failed. Because only a failed store fails the cron tick, such an error keeps the shared monitor red until it is resolved. (P018 reports such review-waiting errors as attention instead; see "Review fixes against 77b4212".)
 
 Node 24.22.3 with the installed dependencies. This stage includes no push, PR update, CI/Sonar run, remote migration, remote Wrangler command or deployment. Independent review of P016 and P017 is pending.

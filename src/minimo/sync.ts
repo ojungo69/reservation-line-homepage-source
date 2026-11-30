@@ -26,6 +26,8 @@ const RUN_MS = 180_000;
 const WRITE_MS = 25_000;
 const ISO = (ms: number) => new Date(ms).toISOString();
 const dateKey = (ms: number) => ISO(ms + 9 * 60 * 60_000).slice(0, 10);
+// Local errors that persist until an operator changes the configuration, the mapping or the data; a retry cannot clear them.
+const reviewCodes = new Set(["minimo_config_changed", "minimo_resource_invalid", "minimo_staff_missing", "minimo_catalogue_too_large"]);
 const safeCodes = new Set(["minimo_remote_changed", "minimo_staff_missing", "minimo_config_changed",
   "minimo_duration_exceeds_mapping", "minimo_catalogue_changed", "minimo_reservation_unresolved",
   "minimo_resource_invalid", "minimo_invalid_state", "minimo_local_changed", "minimo_lease_lost",
@@ -365,8 +367,9 @@ async function runStore(input: RunStoreInput): Promise<MinimoStoreResult> {
     } else await runOutbound(context, state, windowDays);
     await saveSession(context);
   } catch (error) {
-    result.outcome = "failed";
     result.error = safeError(error);
+    // A hold that waits for review is reported, not failed, so it does not keep the shared cron monitor red.
+    result.outcome = !(error instanceof MinimoClientError) && reviewCodes.has(result.error) ? "attention" : "failed";
     try {
       // Only a provider error takes the shared cooldown; a local one retries its phase after that phase's interval.
       if (error instanceof MinimoClientError) await recordMinimoFailure({ db, lease, account, state, nowMs: now(), phase, error });
