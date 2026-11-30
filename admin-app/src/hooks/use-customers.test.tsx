@@ -655,7 +655,7 @@ describe("useCustomerPhoneMatch", () => {
   });
 
   // 確認画面は開いた時点の答えを出す（spec の Edge Cases と Assumptions）。
-  it("開いている間は、通信が戻っても照会し直さない", async () => {
+  it("答えが届いた後は、開いている間に通信が戻っても照会し直さない", async () => {
     mocks.api.post.mockResolvedValue(answer);
     const { result } = renderHook(() => useCustomerPhoneMatch(PHONE), {
       wrapper: createWrapper(createClient()),
@@ -674,5 +674,27 @@ describe("useCustomerPhoneMatch", () => {
 
     expect(mocks.api.post).toHaveBeenCalledTimes(1);
     expect(result.current.data).toBe(answer);
+  });
+
+  // 答えの無い照会（失敗）は、通信が戻るともう一度照会し、届いた答えを出す。
+  it("照会が失敗した後は、通信が戻ると照会し直し、届いた答えを出す", async () => {
+    mocks.api.post.mockRejectedValueOnce(new Error("network")).mockResolvedValue(answer);
+    const { result } = renderHook(() => useCustomerPhoneMatch(PHONE), {
+      wrapper: createWrapper(createClient()),
+    });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+
+    try {
+      act(() => {
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+      });
+      await waitFor(() => expect(result.current.data).toBe(answer));
+    } finally {
+      onlineManager.setOnline(true);
+    }
+
+    expect(mocks.api.post).toHaveBeenCalledTimes(2);
+    expect(result.current.isError).toBe(false);
   });
 });
