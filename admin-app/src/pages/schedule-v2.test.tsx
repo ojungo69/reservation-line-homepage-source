@@ -4486,6 +4486,7 @@ describe("ScheduleV2Page の表示の詰まり（T014c）", () => {
     const user = userEvent.setup();
     renderPage({ shell });
     const booking = await eventButton(/^山田 花子、/);
+    mocks.api.post.mockClear();
     await user.click(radio(shell, "広く"));
 
     expect([booking.style.top, booking.style.height]).toEqual([px(600, WIDE), px(60, WIDE)]);
@@ -4503,6 +4504,8 @@ describe("ScheduleV2Page の表示の詰まり（T014c）", () => {
     await user.click(radio(shell, "詰める"));
     expect([booking.style.top, booking.style.height]).toEqual([px(600), px(60)]);
     expect(localStorage.getItem(DENSITY_KEY)).toBe("compact");
+    // A density change only redraws: it never calls a reservation-change API (API-01).
+    expect(mocks.api.post).not.toHaveBeenCalled();
   });
 
   it("端末に覚えた広い表示で開く。読めない値は詰めた表示にする", async () => {
