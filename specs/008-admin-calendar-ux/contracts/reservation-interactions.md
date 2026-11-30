@@ -283,7 +283,7 @@ Undoの入口は画面仕様に従う。現在の版と業務制約が一致す�
 | 切り替え | `ADMIN_CALENDAR_V2_ENABLED` がオフ、または本番のときは、認証と staff の店舗確認の後、入力の検証より前に 404 `feature_disabled` を返し、予約の表を読まない |
 | 成功（200） | `{ "ok": true, "from", "to", "days": [{ "date", "count", "byStatus" }] }`。`days` は `from` から `to` まで、日ごとに1件（予約がない日は `count: 0`、`byStatus: {}`）。`byStatus` は件数が1以上の状態だけを `pending_approval`・`confirmed`・`checked_in`・`completed` の名前で持つ（`checked_in` は日表示と同じく、来店済みの `confirmed`） |
 | 数える予約 | 日表示・週表示が描く予約と同じ。`cancelled_by_admin`・`cancelled_by_customer`・`rejected`・`no_show`・`expired` を除く。外部ブロックは数えない。日は予約の `start_at` を日本時間に直した日 |
-| エラー | 400 `invalid_date`（日付の形・存在しない日）、400 `invalid_range`（`from` が `to` より後）、400 `range_too_large`（42日を超える）、400 `invalid_filter`（`storeId` の形）、401 認証gateの既存reason、403 `forbidden`、404 `feature_disabled`、429 `rate_limited`、500 `missing_database` |
+| エラー | 400 `invalid_date`（日付の形・存在しない日）、400 `invalid_range`（`from` が `to` より後）、400 `range_too_large`（42日を超える）、400 `invalid_filter`（`storeId` の形）、403 認証gateの既存reason と `forbidden`、404 `feature_disabled`、429 `rate_limited`、500 `missing_database` |
 | ヘッダー | 成功にも上のすべてのエラーにも `ADMIN_PRIVATE_HEADERS` |
 | 期限切れの承認待ち | 他の `/api/admin/reservations` 配下の読み取りと同じく、リクエストの前に期限切れの承認待ちを掃除する（`shouldExpireBeforeFetch`） |
 
