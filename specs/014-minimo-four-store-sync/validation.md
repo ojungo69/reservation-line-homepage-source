@@ -208,7 +208,7 @@ Node 24.22.3 with the installed dependencies. This stage includes no push, PR up
 
 ## Review fixes against 77b4212
 
-Date: 2026-11-30 (Asia/Tokyo). Branch `minimo-rebase-20261130`, continuing from `a54cf23`. A four-reviewer review (OCR, code-review, CodeRabbit CLI, ponytail) of `77b4212..a54cf23` confirmed ten findings, left four uncertain and refuted ten (P018). Each fix has its own commit. Its new or changed test failed against the code before the fix, for the reason shown, and passes after the smallest change. Two changes keep behavior; the table says what pins them instead. All provider calls in these tests are synthetic; no request went to any Minimo host.
+Date: 2026-11-30 (Asia/Tokyo). Branch `minimo-rebase-20261130`, continuing from `a54cf23`. A four-reviewer review (OCR, code-review, CodeRabbit CLI, ponytail) of `77b4212..a54cf23` confirmed ten findings, left four uncertain and refuted eleven (P018). Each fix has its own commit. Its new or changed test failed against the code before the fix, for the reason shown, and passes after the smallest change. Two changes keep behavior; the table says what pins them instead. All provider calls in these tests are synthetic; no request went to any Minimo host.
 
 | Fix | Commit | Before the fix |
 | --- | --- | --- |
@@ -217,13 +217,14 @@ Date: 2026-11-30 (Asia/Tokyo). Branch `minimo-rebase-20261130`, continuing from 
 | Release an earlier conflicted destination | `04514d8` | After two conflicted moves, the first destination's 17 free slots stayed locked: 52 locks instead of 35, and no released history |
 | Keep checking an import that holds a future lock | `7213d93` | After a conflicted move to the next day, the block's stored end passed and Minimo cancelled the booking: cancelled 0, and the next day's 17 locks stayed |
 | A cancelled or ended import follows an accepted remap | `18b7dc9` | After a stylist with only a cancelled import was moved to a second calendar, the re-confirmed booking was a `mapping_changed` conflict with no lock on that calendar |
-| A change seen only before a write does not block the day | `9282fe6` | A cancelled reservation that appeared between the two reads of a day with an owned closure blocked the day, so the next run closed only close-only and left its new closure unowned |
+| A change seen only before a write does not block the day | `9282fe6` | A cancelled reservation that appeared between the two reads of a day with an owned closure blocked the day, so the next run worked close-only and left its new closure unowned |
 | A review-waiting local error is attention | `9f819ab` | `minimo_config_changed`, `minimo_staff_missing`, `minimo_catalogue_too_large` and `minimo_resource_invalid` ended as failed and failed the cron tick. Their four existing tests now expect attention; a deactivated calendar gets its own test |
 | Tests for the salon-change and pending-ownership refusals | `b843218` | No behavior change. Each new test fails when its check is removed: the accepted salon change logs in to the other salon (`auth_failed`), and the accepted move reaches the pending day (`minimo_write_review_required`) |
 | No outbound attempt time from the first inbound insert | `b0eef58` | A store whose first inbound pass threw had `last_attempt_at` set, although outbound never ran |
 | Local-failure columns picked in code | `eb32df5` | No behavior change; the inbound and outbound local-failure tests pin the row values |
 | A menu check out of the store's time is partial | `6315cc9` | A store left with 15 seconds for two 9-second menu reads failed with `aborted`, a provider error: one failure counted and the shared cooldown moved 30 minutes |
 | Report an outbound sweep that stalls twice in a row | `8dc40ae` | Two runs in a row deferred the same changed day (partial, no date completed) and reported nothing |
+| Keep a resumed sweep's error when its menu check runs out of time | `c1e2be4` | Found in self-review of `6315cc9`: a resumed sweep carrying `minimo_write_review_required` whose menu check ran out of time returned partial with no error and wrote `last_error` NULL |
 | Leave catalogue rows dated before yesterday out of a pass | `583a372` | A pass read the schedules of 2026-09-27 and 2026-09-28 for visits still listed as confirmed; now only yesterday's, 2026-09-28 |
 | A resumed segment without progress keeps the saved time | `5981032` | A segment that stopped before its first entry moved the pass's saved time from 00:00:30 to 00:11:02 |
 
@@ -238,11 +239,11 @@ Uncertain findings:
 
 | Check | Result |
 | --- | --- |
-| `npx vitest run test/minimo- test/admin-minimo-sync.test.ts test/admin-external-blocks.test.ts test/admin-sync-recovery-atomic-external-block.test.ts test/sentry-hookup-scheduled.test.ts test/all-day-linked-cancellation.test.ts` | 15 files / 305 tests passed (290 before P018; 15 added) |
+| `npx vitest run test/minimo- test/admin-minimo-sync.test.ts test/admin-external-blocks.test.ts test/admin-sync-recovery-atomic-external-block.test.ts test/sentry-hookup-scheduled.test.ts test/all-day-linked-cancellation.test.ts` | 15 files / 306 tests passed (290 before P018; 16 added) |
 | `npm run test:worker` | 7 files / 40 tests passed |
 | `npm run typecheck` | Passed |
 | `npm run knip` | Passed; existing configuration hints retained |
-| `npm run test:unit` | 204 files / 4637 tests passed (4622 at `67459e8`; 15 added) |
-| `git diff --check` | Passed |
+| `npm run test:unit` | 204 files / 4638 tests passed (4622 at `67459e8`; 16 added) |
+| `git diff --check a54cf23..HEAD` | Passed |
 
-These checks ran at `5981032`; the record commit after it changes only documentation. Node 24.22.3 with the installed dependencies. This stage includes no push, PR update, CI/Sonar run, remote migration, remote Wrangler command or deployment. Independent review of P016–P018 is pending.
+These checks ran at `c1e2be4`; the record commits change only documentation. Node 24.22.3 with the installed dependencies. This stage includes no push, PR update, CI/Sonar run, remote migration, remote Wrangler command or deployment. Independent review of P016–P018 is pending.
