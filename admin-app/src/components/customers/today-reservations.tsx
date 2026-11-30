@@ -85,7 +85,8 @@ export function TodayReservations({ customerId, reservationId, onSelect }: Reado
           return (
             <li key={r.id}>
               {r.customerId ? (
-                <button type="button" aria-current={current ? "true" : undefined} className={cn(cls, "min-h-11 hover:bg-cal-selected/10")} onClick={() => { if (!current) { setOpen(false); onSelect(r.customerId, r.id); } }}>
+                // Only the chart's own reservation does nothing; without one, the highlighted item of the open customer becomes it.
+                <button type="button" aria-current={current ? "true" : undefined} className={cn(cls, "min-h-11 hover:bg-cal-selected/10")} onClick={() => { if (r.id !== reservationId) { setOpen(false); onSelect(r.customerId, r.id); } }}>
                   {content}
                 </button>
               ) : <div className={cls}>{content}</div>}

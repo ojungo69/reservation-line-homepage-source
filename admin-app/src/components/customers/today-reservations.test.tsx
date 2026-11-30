@@ -129,6 +129,16 @@ describe("TodayReservations", () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
+  it("起点が無いときは、開いている顧客の強調した項目を押すと、その予約を起点にする", async () => {
+    vi.useRealTimers();
+    state.reservations = [make({ id: "b", startAt: "2026-12-01T05:00:00Z" })];
+    renderColumn();
+    const item = screen.getByRole("button", { name: /山田 花子/ });
+    expect(item.getAttribute("aria-current")).toBe("true");
+    await userEvent.click(item);
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("c1", "b");
+  });
+
   it("顧客の無い項目はボタンにしない", () => {
     state.reservations = [make({ customerId: "" as string, customerDisplayName: "顧客なし" })];
     renderColumn();
