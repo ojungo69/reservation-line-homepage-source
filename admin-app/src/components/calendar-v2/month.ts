@@ -62,7 +62,8 @@ export function monthCell(
 export function cellName(dayName: string, cell: MonthCell): string {
   if (cell.state === "loading") return `${dayName}、件数を読み込み中`;
   if (cell.state === "failed") return `${dayName}、件数を取得できませんでした`;
-  const parts = [cell.visible > 0 ? `予約${cell.visible}件` : cell.hiddenPending > 0 ? "表示する予約なし" : "予約なし"];
+  const none = cell.hiddenPending > 0 ? "表示する予約なし" : "予約なし";
+  const parts = [cell.visible > 0 ? `予約${cell.visible}件` : none];
   if (cell.pending > 0) parts.push(`承認待ち${cell.pending}件`);
   if (cell.hiddenPending > 0) parts.push(`非表示の承認待ち${cell.hiddenPending}件`);
   if (cell.stale) parts.push("最新ではありません");

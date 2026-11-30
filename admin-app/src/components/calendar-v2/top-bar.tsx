@@ -82,6 +82,8 @@ export function CalendarTopBar({
     return () => setOwnTopBar(false);
   }, [setOwnTopBar]);
 
+  const shownViews = VIEWS.filter((entry) => weekShown || entry.view !== "week");
+  const currentLabel = VIEWS.find((entry) => entry.view === view)?.label;
   return (
     <div className="glass-thick pointer-events-auto text-cal-text">
       <div className="flex min-h-15 flex-wrap items-center gap-1 px-2 py-1.5">
@@ -172,7 +174,7 @@ export function CalendarTopBar({
             rows (measured at 320px in Chromium), so the views are one menu there. */}
         <fieldset className="flex rounded-full bg-cal-detail p-0.5 max-[26rem]:hidden">
           <legend className="sr-only">表示</legend>
-          {VIEWS.filter((entry) => weekShown || entry.view !== "week").map((entry) => {
+          {shownViews.map((entry) => {
             const chosen = view === entry.view;
             return (
               <button
@@ -197,15 +199,15 @@ export function CalendarTopBar({
           <DropdownMenuTrigger asChild>
             <button
               type="button"
-              aria-label={`表示を切り替え（現在：${VIEWS.find((entry) => entry.view === view)?.label}）`}
+              aria-label={`表示を切り替え（現在：${currentLabel}）`}
               className={cn("flex min-h-11 items-center gap-1 rounded-full bg-cal-detail px-3 text-sm min-[26rem]:hidden", PRESSABLE)}
             >
-              {VIEWS.find((entry) => entry.view === view)?.label}
+              {currentLabel}
               <ChevronDown className="size-4 shrink-0" aria-hidden="true" />
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            {VIEWS.filter((entry) => weekShown || entry.view !== "week").map((entry) => (
+            {shownViews.map((entry) => (
               <DropdownMenuItem
                 key={entry.view}
                 role="menuitemradio"
