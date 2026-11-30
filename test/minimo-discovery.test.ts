@@ -300,6 +300,33 @@ describe("Minimo catalogue reconciliation", () => {
     f.sqlite.close();
   });
 
+  it("reactivates a cancelled import under the mapped stylist Minimo now names, after fresh detail", async () => {
+    const f = twoStylists();
+    await runMinimoSync(f);
+    f.booking.status = 12;
+    f.advance(11 * 60_000);
+    expect((await runMinimoSync(f)).stores[0]).toMatchObject({ cancelled: 1 });
+    f.booking.staffId = "artist-kyoto-second";
+    f.booking.status = 1;
+    f.advance(11 * 60_000);
+    expect((await runMinimoSync(f)).stores[0]).toMatchObject({ updated: 1, conflicts: 0 });
+    expect(f.block()).toMatchObject({ resource_id: "resource_kyoto_second", minimo_staff_id: "artist-kyoto-second", status: "active" });
+    expect(f.locks()).toEqual([{ resource_id: "resource_kyoto_second", n: 18 }]);
+    f.sqlite.close();
+  });
+
+  it("previews a stylist move without moving the block or its locks", async () => {
+    const f = twoStylists();
+    await runMinimoSync(f);
+    const [block, locks] = [f.block(), f.locks()];
+    f.booking.staffId = "artist-kyoto-second";
+    f.advance(11 * 60_000);
+    expect((await runMinimoSync({ ...f, env: { ...f.env, MINIMO_SYNC_MODE: "preview" } })).stores[0]).toMatchObject({ updated: 1 });
+    expect(f.block()).toEqual(block);
+    expect(f.locks()).toEqual(locks);
+    f.sqlite.close();
+  });
+
   it.each([
     // An explicit detail cancellation releases the block whichever mapped stylist it names.
     { kind: "a cancellation naming the other stylist", staffId: "artist-kyoto-second", status: 12, cancelled: 1, locks: 0, error: undefined },
