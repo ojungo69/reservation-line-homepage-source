@@ -509,6 +509,36 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
+  it("refuses a salon change once the store holds Minimo data, before any request", async () => {
+    const f = fixture("apply");
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+    expect((await runMinimoSync({ ...f, db: f.db as unknown as D1Database })).stores[0]).toMatchObject({ imported: 1 });
+    const requests = f.requests.length;
+    f.advance(31 * 60_000);
+    const env = { ...f.env, MINIMO_ACCOUNTS_JSON: JSON.stringify([{ ...f.accounts[0], salonId: "salon-elsewhere" }]) };
+    expect((await runMinimoSync({ ...f, env, db: f.db as unknown as D1Database })).stores[0])
+      .toMatchObject({ outcome: "attention", error: "minimo_config_changed" });
+    expect(f.requests).toHaveLength(requests);
+    f.db.sqlite.close();
+  });
+
+  it("refuses to move a stylist's pair while it owns a slot only through a pending write's plan", async () => {
+    const f = fixture("apply");
+    f.booking("10:00", 1, false);
+    f.answerPosts("200-not-applied");
+    f.db.sqlite.exec(`INSERT INTO store_resources (id, store_id, name, resource_type)
+      VALUES ('resource_kyoto_second', 'kyoto', 'Second calendar', 'staff_calendar')`);
+    const run = (resourceId: string) => runMinimoSync({ ...f, db: f.db as unknown as D1Database, env: { ...f.env,
+      MINIMO_ACCOUNTS_JSON: JSON.stringify([{ ...f.accounts[0], staff: [{ ...f.accounts[0].staff[0], resourceId }] }]) } });
+    expect((await run(f.accounts[0].staff[0].resourceId)).stores[0]).toMatchObject({ error: "minimo_write_unverified" });
+    // The day's first write never showed in the read-back, so only the pending plan owns the closed 13:00.
+    expect(f.db.sqlite.prepare("SELECT status, owned_json, pending_owned_json FROM minimo_schedule_state WHERE date = '2026-09-29'").get())
+      .toEqual({ status: "pending", owned_json: "{}", pending_owned_json: JSON.stringify({ "artist-kyoto": ["2026-09-29T04:00:00.000Z"] }) });
+    f.advance(31 * 60_000);
+    expect((await run("resource_kyoto_second")).stores[0]).toMatchObject({ outcome: "attention", error: "minimo_config_changed" });
+    f.db.sqlite.close();
+  });
+
   it("reports a deactivated mapped calendar as attention waiting for review, not as a failed run", async () => {
     const f = fixture("apply");
     f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
