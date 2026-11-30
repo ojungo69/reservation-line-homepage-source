@@ -114,20 +114,51 @@ export default function ScheduleV2Page(props: Readonly<{ onCommitSessionChange?:
   // Read once: the store of the context saved for this login, undefined when there is none.
   const [target] = useState(() => readCalendarReturnContext(location.state, calendarReturnScope(loginScope(user)))?.storeId);
   const [restoring, setRestoring] = useState(() => target !== undefined && target !== selectedStoreId);
-  // The store list comes with the settings.
-  const listPending = !settingsQuery.data?.ok && !settingsQuery.isError;
+  // Pressed, keyed or scrolled during the wait: the staff moved on, so the way back is not used.
+  const [dropped, setDropped] = useState(false);
+  // The store list comes with the settings. One cached from before is read again first: its list may be out of date.
+  const listFailed = settingsQuery.isError && !settingsQuery.data?.ok;
+  const listPending = !settingsQuery.isError && (!settingsQuery.data?.ok || settingsQuery.isFetching);
   const offered = isPrivileged && (target === null || (!listPending && stores.some((store) => store.id === target)));
-  const settled = target === selectedStoreId || !isPrivileged || (!listPending && !offered);
+  // A failed read is not a list without the store: it waits for a retry or for the staff to go on.
+  const settled = target === selectedStoreId || !isPrivileged || (!listPending && !listFailed && !offered);
   if (restoring && settled) setRestoring(false);
   const pick = restoring && !settled && offered;
   useLayoutEffect(() => {
     if (pick && target !== undefined) selectStore(target);
   }, [pick, target, selectStore]);
-  if (restoring && !settled) return <NoColumns loading />;
-  return <ScheduleV2Calendar {...props} />;
+  useEffect(() => {
+    if (!restoring) return;
+    const drop = (event: Event) => {
+      if (event instanceof KeyboardEvent && event.repeat) return;
+      if (event.target instanceof Element && event.target.closest("[data-restore-panel]")) return;
+      setDropped(true);
+      setRestoring(false);
+    };
+    const inputs = ["pointerdown", "touchstart", "keydown", "wheel", "click"] as const;
+    for (const type of inputs) document.addEventListener(type, drop, { capture: true, passive: true });
+    return () => {
+      for (const type of inputs) document.removeEventListener(type, drop, { capture: true });
+    };
+  }, [restoring]);
+  if (restoring && !settled) {
+    if (!listFailed) return <NoColumns loading />;
+    return (
+      <div data-restore-panel className="px-4 py-3 text-sm">
+        <p>店舗の一覧を読み込めませんでした。</p>
+        <div className="mt-2 flex gap-2">
+          <Button type="button" variant="outline" disabled={settingsQuery.isFetching} onClick={() => void settingsQuery.refetch()}>
+            {settingsQuery.isFetching ? "読み込み中…" : "再読み込み"}
+          </Button>
+          <Button type="button" variant="outline" onClick={() => { setDropped(true); setRestoring(false); }}>今日の予定を開く</Button>
+        </div>
+      </div>
+    );
+  }
+  return <ScheduleV2Calendar {...props} dropReturn={dropped} />;
 }
 
-function ScheduleV2Calendar({ onCommitSessionChange }: Readonly<{ onCommitSessionChange?: (open: boolean) => void }>) {
+function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Readonly<{ onCommitSessionChange?: (open: boolean) => void; dropReturn?: boolean }>) {
   const { isPrivileged, user, calendarV2 } = useAuth();
   const calendarScope = loginScope(user);
   const queryClient = useQueryClient();
@@ -149,7 +180,7 @@ function ScheduleV2Calendar({ onCommitSessionChange }: Readonly<{ onCommitSessio
   // (the page above selects the store again when the chart switched it).
   const returnScope = calendarReturnScope(calendarScope);
   const [saved] = useState(() => {
-    const context = readCalendarReturnContext(location.state, returnScope);
+    const context = dropReturn ? null : readCalendarReturnContext(location.state, returnScope);
     return context?.storeId === selectedStoreId ? context : null;
   });
   // Also read once: whether this entry holds one at all, used or not (below).

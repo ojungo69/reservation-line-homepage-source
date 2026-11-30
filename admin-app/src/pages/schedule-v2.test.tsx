@@ -4113,6 +4113,73 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
       expect(scroller().scrollTop).toBe(650);
     });
 
+    it("待つ間に押したり打ったりしたら、店舗を選び直さず、今日から始めて詳細を開かない", async () => {
+      const release = storesWithSettings(STORES.slice(0, 2));
+      storeState.selected = "s1";
+      renderPage({ state: at("s2", { view: "day" }) });
+      expect((await screen.findAllByText("予定を読み込み中…")).length).toBeGreaterThan(0);
+      await userEvent.keyboard("a");
+      await release();
+      await eventButton(/^山田 花子、/);
+      expect(storeState.selectCalls).toEqual([]);
+      expect(captured.detail?.reservationId).toBeNull();
+      await waitFor(() => expect(historyState()).toBe("null"));
+    });
+
+    it("店舗の一覧の読み込みに失敗したら、捨てずに待ち、読み直せたら店舗を選び直して戻す", async () => {
+      settingsFail = true;
+      storeState.stores = [];
+      mocks.api.get.mockImplementation(async (url: string) => {
+        const result = respond(url);
+        if (new URL(url, "http://admin.test").pathname === "/api/admin/settings" && !settingsFail) storeState.stores = STORES.slice(0, 2);
+        return result;
+      });
+      storeState.selected = "s1";
+      renderPage({ state: at("s2", { view: "day" }) });
+      expect(await screen.findByText("店舗の一覧を読み込めませんでした。")).toBeTruthy();
+      expect(storeState.selectCalls).toEqual([]);
+      settingsFail = false;
+      await userEvent.click(screen.getByRole("button", { name: "再読み込み" }));
+      await waitFor(() => expect(captured.detail?.reservationId).toBe("res-c"));
+      expect(storeState.selectCalls).toEqual(["s2"]);
+    });
+
+    it("店舗の一覧の読み込みに失敗したまま「今日の予定を開く」を押したら、今日から始める", async () => {
+      settingsFail = true;
+      storeState.stores = [];
+      storeState.selected = "s1";
+      renderPage({ state: at("s2", { view: "day" }) });
+      await userEvent.click(await screen.findByRole("button", { name: "今日の予定を開く" }));
+      expect(storeState.selectCalls).toEqual([]);
+      expect(captured.detail?.reservationId).toBeNull();
+      await waitFor(() => expect(historyState()).toBe("null"));
+    });
+
+    it("前に読んだ一覧が古いときは、読み直しを待ってから選ぶ（その間に外された店舗へは戻らない）", async () => {
+      storeState.stores = STORES.slice(0, 2);
+      storeState.selected = "s1";
+      let release = () => {};
+      const later = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mocks.api.get.mockImplementation(async (url: string) => {
+        if (new URL(url, "http://admin.test").pathname === "/api/admin/settings") {
+          await later;
+          storeState.stores = STORES.slice(0, 1);
+        }
+        return respond(url);
+      });
+      const client = createTestQueryClient();
+      client.setQueryData(["settings"], { ok: true, settings: settings() }, { updatedAt: Date.now() - 60_000 });
+      renderPage({ state: at("s2", { view: "day" }), client });
+      expect((await screen.findAllByText("予定を読み込み中…")).length).toBeGreaterThan(0);
+      expect(storeState.selectCalls).toEqual([]);
+      await act(async () => release());
+      await eventButton(/^山田 花子、/);
+      expect(storeState.selectCalls).toEqual([]);
+      expect(captured.detail?.reservationId).toBeNull();
+    });
+
     it("その店舗が一覧にもうなければ、何も選ばず、今日から始めて詳細を開かない", async () => {
       renderPage({ state: at("s9", { view: "day" }) });
       await eventButton(/^山田 花子、/);

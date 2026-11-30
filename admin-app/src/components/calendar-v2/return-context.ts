@@ -23,6 +23,8 @@ type CalendarReturnContext = Readonly<{
   scrollLeft: number;
 }>;
 
+const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
 // FNV-1a. It only has to tell this tab's logins and stores apart, and keeps the
 // login's email out of the history entry.
 function fingerprint(text: string): string {
@@ -33,7 +35,7 @@ function fingerprint(text: string): string {
 
 /** The context's scope: the calendar's scope, which is the login. */
 export function calendarReturnScope(calendarScope: string): string {
-  return fingerprint(JSON.stringify([calendarScope]));
+  return fingerprint(calendarScope);
 }
 
 /** The history state that carries the context to the chart and back. */
@@ -59,7 +61,7 @@ export function readCalendarReturnContext(raw: unknown, scope: string): Calendar
   if (
     saved.scope !== scope ||
     // Null is all stores. Also keeps the id safe to compare and to pass to the store switch.
-    (storeId !== null && (typeof storeId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(storeId))) ||
+    (storeId !== null && (typeof storeId !== "string" || !ID_PATTERN.test(storeId))) ||
     // Only the form toISOString() writes, in 2000-2999, so the period and both neighbours keep four-digit JST day keys (formatJstDate does not pad; the API takes no other).
     // The round trip turns away dates the engine rolls over to another day (02-30, T24:00).
     typeof date !== "string" || !/^2\d{3}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString() !== date ||
@@ -67,7 +69,7 @@ export function readCalendarReturnContext(raw: unknown, scope: string): Calendar
     typeof dayFromWeek !== "boolean" ||
     typeof layers.pending !== "boolean" || typeof layers.google !== "boolean" ||
     // Also keeps the id safe to put in a selector and an API path.
-    typeof reservationId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(reservationId) ||
+    typeof reservationId !== "string" || !ID_PATTERN.test(reservationId) ||
     !isOffset(scrollTop) || !isOffset(scrollLeft)
   ) return null;
   return { scope, storeId: storeId as string | null, date, view, dayFromWeek, layers: { pending: layers.pending, google: layers.google }, reservationId, scrollTop, scrollLeft };
