@@ -131,7 +131,9 @@ async function initializeState(
       last_attempt_at = CASE WHEN ? = 'outbound' THEN excluded.last_attempt_at ELSE last_attempt_at END,
       last_inbound_attempt_at = CASE WHEN ? = 'inbound' THEN excluded.last_attempt_at ELSE last_inbound_attempt_at END`)
     .bind(account.storeId, configHash, JSON.stringify(minimoStaffPairs(account.staff)), mode, ISO(nowMs), ISO(nowMs), phase, phase),
-    db.prepare(`UPDATE minimo_sync_state SET last_inbound_attempt_at = ? WHERE store_id = ? AND ? = 'inbound'`)
+    // A row this inbound attempt inserted has no inbound time yet; the insert's last_attempt_at is not an outbound attempt.
+    db.prepare(`UPDATE minimo_sync_state SET last_attempt_at = CASE WHEN last_inbound_attempt_at IS NULL THEN NULL
+        ELSE last_attempt_at END, last_inbound_attempt_at = ? WHERE store_id = ? AND ? = 'inbound'`)
       .bind(ISO(nowMs), account.storeId, phase)], nowMs);
 }
 

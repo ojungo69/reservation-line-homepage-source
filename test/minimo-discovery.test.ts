@@ -154,6 +154,21 @@ describe("Minimo catalogue reconciliation", () => {
     f.sqlite.close();
   });
 
+  it("records no outbound attempt when a store's first inbound pass ends before outbound may run", async () => {
+    const f = fixture();
+    const changing: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/reservations")) {
+        return url.searchParams.get("page") === "1" ? page(1, [index("other")]) : page(2, [], 1);
+      }
+      return f.fetchImpl(input, init);
+    };
+    expect((await runMinimoSync({ ...f, fetchImpl: changing })).stores[0]).toMatchObject({ outcome: "failed", error: "minimo_catalogue_changed" });
+    expect(f.sqlite.prepare("SELECT last_attempt_at, last_inbound_attempt_at FROM minimo_sync_state").get())
+      .toEqual({ last_attempt_at: null, last_inbound_attempt_at: new Date(f.now()).toISOString() });
+    f.sqlite.close();
+  });
+
   it("keeps inbound on its cadence while an outbound day lacks a mapped staff member", async () => {
     const f = fixture();
     const missing: typeof fetch = async (input, init) => {
