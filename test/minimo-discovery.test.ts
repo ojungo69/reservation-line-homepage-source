@@ -33,6 +33,31 @@ describe("Minimo catalogue reconciliation", () => {
     f.sqlite.close();
   });
 
+  it("never writes availability for an imported day beyond the outbound window", async () => {
+    const f = fixture();
+    const posted: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/reservations")) return url.searchParams.get("page") === "1"
+        ? page(1, [index("shared-booking")]) : page(2, [index("future", "2026-12-30")]);
+      if (url.pathname.endsWith("/schedule") && init?.method === "POST") {
+        posted.push((JSON.parse(String(init.body)) as { date: string }).date);
+      }
+      if (url.pathname.endsWith("/schedule") && url.searchParams.get("date") === "2026-12-30") {
+        return Response.json({ entries: [{ staff: { rima_user_id: "artist-kyoto" },
+          schedule: ["2026-12-30 13:00:00", "2026-12-30 16:00:00"],
+          reservation: [{ ...index("future", "2026-12-30"), new_menu_entity: { time_required: 60 } }] }] });
+      }
+      return f.fetchImpl(input, init);
+    };
+    const result = await runMinimoSync({ ...f, fetchImpl });
+    // The booking beyond the window is imported, but its day's other open slots stay open on Minimo.
+    expect(posted).not.toContain("2026-12-30");
+    expect(result.stores[0]).toMatchObject({ outcome: "complete", imported: 2 });
+    expect(f.sqlite.prepare("SELECT COUNT(*) AS n FROM minimo_schedule_state WHERE date = '2026-12-30'").get()).toEqual({ n: 0 });
+    f.sqlite.close();
+  });
+
   it.each(["duplicate", "count_change", "truncated"])("keeps existing locks when pagination is %s", async kind => {
     const f = fixture();
     await runMinimoSync(f);

@@ -55,21 +55,11 @@ async function storeWindow(db: D1Database, account: MinimoAccount): Promise<numb
   return store.days;
 }
 
-async function sweepDates(db: D1Database, account: MinimoAccount, windowDays: number, nowMs: number): Promise<string[]> {
-  const today = dateKey(nowMs);
-  const midnight = Date.parse(parseDateJstToUtcIso(today)!);
-  const dates = new Set(Array.from({ length: windowDays + 1 }, (_, index) => dateKey(midnight + index * 86_400_000)));
-  const [imports, owned] = await Promise.all([
-    db.prepare(`SELECT DISTINCT substr(datetime(start_at, '+9 hours'), 1, 10) AS date FROM external_blocks
-      WHERE store_id = ? AND source = 'minimo' AND status = 'active' AND end_at > ?`)
-      .bind(account.storeId, ISO(nowMs)).all<{ date: string }>(),
-    db.prepare("SELECT date FROM minimo_schedule_state WHERE store_id = ? AND date >= ?")
-      .bind(account.storeId, today).all<{ date: string }>()
-  ]);
-  for (const row of [...imports.results, ...owned.results]) {
-    if (row.date >= today && parseDateJstToUtcIso(row.date)) dates.add(row.date);
-  }
-  return [...dates].sort((a, b) => a.localeCompare(b));
+// Only the local booking window: beyond it nothing local is bookable, so planning a day there would close all of it.
+// Owned closures beyond the window stay as they are until their date enters the window.
+function sweepDates(windowDays: number, nowMs: number): string[] {
+  const midnight = Date.parse(parseDateJstToUtcIso(dateKey(nowMs))!);
+  return Array.from({ length: windowDays + 1 }, (_, index) => dateKey(midnight + index * 86_400_000));
 }
 
 async function initializeState(
@@ -143,13 +133,12 @@ async function saveSchedule(
     .bind(context.account.storeId, schedule.date, JSON.stringify(schedule), JSON.stringify(owned), status, ISO(context.now()))], context.now());
 }
 
-async function updateAvailability(context: StoreContext, schedule: MinimoSchedule, latestDate: string): Promise<void> {
+async function updateAvailability(context: StoreContext, schedule: MinimoSchedule): Promise<void> {
   const { db, account, client, result } = context;
   const row = await db.prepare("SELECT snapshot_json, owned_json, status FROM minimo_schedule_state WHERE store_id = ? AND date = ?")
     .bind(account.storeId, schedule.date).first<ScheduleState>();
   if (row && row.status !== "verified") throw new Error("minimo_write_review_required");
   const inputs = await loadAvailabilityInputs(db, account, schedule.date, context.now());
-  if (schedule.date > latestDate) inputs.hours = [];
   const plan = planOutboundDay(account, schedule, inputs, row ? readOwnership(row) : null, context.now());
   if (context.mode === "preview") {
     result.closed += plan.closed;
@@ -164,7 +153,6 @@ async function updateAvailability(context: StoreContext, schedule: MinimoSchedul
   const remote = await client.getSchedule(schedule.date, Math.min(context.deadline, context.lease.expiresAt));
   if (scheduleKey(remote) !== scheduleKey(schedule)) throw new Error("minimo_remote_changed");
   const freshInputs = await loadAvailabilityInputs(db, account, schedule.date, context.now());
-  if (schedule.date > latestDate) freshInputs.hours = [];
   if (JSON.stringify(inputs) !== JSON.stringify(freshInputs)) throw new Error("minimo_local_changed");
   if (!await renewStoreLease(db, context.lease, context.now())) throw new Error("minimo_lease_lost");
   await saveSchedule(context, plan.schedule, plan.owned, "pending");
@@ -174,7 +162,6 @@ async function updateAvailability(context: StoreContext, schedule: MinimoSchedul
   await client.postSchedule(plan.schedule, Math.min(context.deadline, context.lease.expiresAt));
   const observed = await client.getSchedule(schedule.date, Math.min(context.deadline, context.lease.expiresAt));
   const afterInputs = await loadAvailabilityInputs(db, account, schedule.date, context.now());
-  if (schedule.date > latestDate) afterInputs.hours = [];
   if (scheduleKey(observed) !== scheduleKey(plan.schedule) || JSON.stringify(freshInputs) !== JSON.stringify(afterInputs)) {
     throw new Error("minimo_write_unverified");
   }
@@ -183,14 +170,14 @@ async function updateAvailability(context: StoreContext, schedule: MinimoSchedul
   result.reopened += plan.reopened;
 }
 
-async function processDay(context: StoreContext, date: string, latestDate: string): Promise<void> {
+async function processDay(context: StoreContext, date: string): Promise<void> {
   const schedule = await context.client.getSchedule(date, Math.min(context.deadline, context.lease.expiresAt));
   await saveSession(context);
   for (const mapping of context.account.staff) {
     if (!schedule.entries.some((entry) => entry.staffId === mapping.rimaUserId)) throw new Error("minimo_staff_missing");
   }
   try {
-    await updateAvailability(context, schedule, latestDate);
+    await updateAvailability(context, schedule);
   } catch (error) {
     const code = safeError(error);
     if (error instanceof MinimoClientError || !safeCodes.has(code) || code === "minimo_lease_lost") throw error;
@@ -206,7 +193,7 @@ async function processDay(context: StoreContext, date: string, latestDate: strin
   }
 }
 
-async function runSweep(context: StoreContext, dates: string[], cursor: string | null, latestDate: string): Promise<void> {
+async function runSweep(context: StoreContext, dates: string[], cursor: string | null): Promise<void> {
   const remaining = cursor ? dates.filter((date) => date >= cursor) : dates;
   for (const date of remaining) {
     if (context.now() + 10_000 >= context.deadline) {
@@ -216,7 +203,7 @@ async function runSweep(context: StoreContext, dates: string[], cursor: string |
     if (!await renewStoreLease(context.db, context.lease, context.now())) throw new Error("minimo_lease_lost");
     await fencedBatch(context.db, context.lease, [context.db.prepare("UPDATE minimo_sync_state SET next_date = ? WHERE store_id = ?")
       .bind(date, context.account.storeId)], context.now());
-    await processDay(context, date, latestDate);
+    await processDay(context, date);
     context.result.dates += 1;
     const next = ISO(Date.parse(parseDateJstToUtcIso(date)!) + 86_400_000 + 9 * 60 * 60_000).slice(0, 10);
     await fencedBatch(context.db, context.lease, [context.db.prepare("UPDATE minimo_sync_state SET next_date = ?, sweep_error = ? WHERE store_id = ?")
@@ -280,11 +267,10 @@ async function runOutbound(context: StoreContext, state: SyncState | undefined, 
       return;
     }
   }
-  const dates = await sweepDates(context.db, context.account, windowDays, context.now());
-  const today = Date.parse(parseDateJstToUtcIso(dateKey(context.now()))!);
+  const dates = sweepDates(windowDays, context.now());
   const cursor = state?.config_hash === context.configHash && state.sweep_mode === context.mode ? state.next_date : null;
   if (cursor && state?.sweep_error) context.result.error = state.sweep_error;
-  await runSweep(context, dates, cursor, dateKey(today + windowDays * 86_400_000));
+  await runSweep(context, dates, cursor);
   await finishStore(context);
 }
 
