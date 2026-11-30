@@ -111,14 +111,14 @@ export default function ScheduleV2Page(props: Readonly<{ onCommitSessionChange?:
   const { stores, selectedStoreId, selectStore } = useStores();
   const location = useLocation();
   const settingsQuery = useSettings({ live: true });
+  const scope = calendarReturnScope(loginScope(user));
   // Read once: the store of the context saved for this login, undefined when there is none.
-  const [target] = useState(() => readCalendarReturnContext(location.state, calendarReturnScope(loginScope(user)))?.storeId);
+  const [target] = useState(() => readCalendarReturnContext(location.state, scope)?.storeId);
   const [restoring, setRestoring] = useState(() => target !== undefined && target !== selectedStoreId);
   // Pressed, keyed or scrolled during the wait: the staff moved on, so the way back is not used.
   const [dropped, setDropped] = useState(false);
   // A new login or role during the wait ends it: the shell's reset (LoginChangeReset) owns the store then,
   // and the old login's store must not be picked over it.
-  const scope = calendarReturnScope(loginScope(user));
   const [scopeAtStart] = useState(scope);
   const loginChanged = scope !== scopeAtStart;
   if (restoring && loginChanged) {
