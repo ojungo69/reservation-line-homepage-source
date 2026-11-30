@@ -64,6 +64,7 @@ export const ADMIN_PATH_TEMPLATES: readonly PathTemplate[] = [
 
   // ── admin/customers ── (static siblings + dynamic sub-actions before :id)
   { pattern: /^\/api\/admin\/customers\/merge-candidates$/,               template: "/api/admin/customers/merge-candidates" },
+  { pattern: /^\/api\/admin\/customers\/phone-match$/,                    template: "/api/admin/customers/phone-match" },
   { pattern: new RegExp(`^/api/admin/customers/${ID}/block$`),            template: "/api/admin/customers/:id/block" },
   { pattern: new RegExp(`^/api/admin/customers/${ID}/unblock$`),          template: "/api/admin/customers/:id/unblock" },
   { pattern: new RegExp(`^/api/admin/customers/${ID}/archive$`),          template: "/api/admin/customers/:id/archive" },

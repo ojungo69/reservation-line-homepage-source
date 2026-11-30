@@ -52,6 +52,7 @@ import {
 } from "../admin/reservations";
 import {
   createAdminReservation,
+  previewNewCustomerByPhone,
   type AdminCreateReservationRequest
 } from "../admin/reservation-create";
 import { MAX_TOTAL_SERVICE_DURATION_MINUTES, RESERVATION_INTERVAL_MINUTES } from "../reservations/slot-times";
@@ -2295,6 +2296,23 @@ adminApiRoutes.post("/customers", async (c) => {
   });
 
   return c.json(result, statusForAdminCreateCustomerResult(result), ADMIN_PRIVATE_HEADERS);
+});
+
+// 8c. POST /customers/phone-match — every admin role: which existing customer a
+// 新規のお客様 reservation with this phone would book, for the create confirmation
+// (specs/010). The phone travels in the body only; the answer is the display name
+// or null (blocked looks like no match), from the create's own resolution. Staff are
+// scoped by THEIR store (from the JWT, never the body). Read-only: nothing is
+// written, audited or logged; the shared admin POST rate limit applies.
+adminApiRoutes.post("/customers/phone-match", async (c) => {
+  const gate = await authenticateAdminWithDb(c, ADMIN_PRIVATE_HEADERS);
+  if (!gate.ok) return gate.response;
+  if (!staffHasStore(gate.admin)) return c.json(FORBIDDEN_BODY, 403, ADMIN_PRIVATE_HEADERS);
+  const parsed = await parseJsonObjectBody(c);
+  if (!parsed.ok) return parsed.response;
+
+  const result = await previewNewCustomerByPhone(gate.db, gate.admin, parsed.body.phone);
+  return c.json(result, result.ok ? 200 : 400, ADMIN_PRIVATE_HEADERS);
 });
 
 // 14. POST /customers/:id/merge — via requireAdminContext + respondAdminMutation

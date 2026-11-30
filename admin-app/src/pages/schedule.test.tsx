@@ -97,6 +97,7 @@ vi.mock("@/hooks/use-reservations", () => ({
 
 vi.mock("@/hooks/use-customers", () => ({
   useCustomerSearch: () => ({ data: { ok: true, customers: [] }, isFetching: false, isError: false }),
+  useCustomerPhoneMatch: () => ({ data: undefined, isPending: false, isError: false }),
 }));
 
 vi.mock("@/hooks/use-settings", () => ({

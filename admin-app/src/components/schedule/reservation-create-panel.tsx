@@ -20,8 +20,9 @@ import {
 } from "@/components/ui/pending-confirm-dialog";
 import { useCreateReservation, useAvailableSlots } from "@/hooks/use-reservations";
 import { useSettings } from "@/hooks/use-settings";
-import { useCustomerSearch } from "@/hooks/use-customers";
+import { useCustomerPhoneMatch, useCustomerSearch } from "@/hooks/use-customers";
 import { useAuth } from "@/hooks/use-auth";
+import { ApiError } from "@/lib/api-client";
 import { formatDateTime, formatJstDate, formatTime } from "@/lib/timeline";
 import { CLEANING_MINUTES } from "@/components/calendar-v2/geometry";
 import { gridTime } from "@/components/calendar-v2/labels";
@@ -454,10 +455,13 @@ function CustomerFields({
   );
 }
 
+type CustomerNotice = { text: string; matched: boolean };
+
 function ReservationConfirmationDialog({
   open,
   pending,
   customerName,
+  customerNotice,
   storeName,
   serviceNames,
   totalMinutes,
@@ -470,6 +474,7 @@ function ReservationConfirmationDialog({
   open: boolean;
   pending: boolean;
   customerName: string;
+  customerNotice: CustomerNotice | null;
   storeName: string;
   serviceNames: string[];
   totalMinutes: number;
@@ -485,6 +490,12 @@ function ReservationConfirmationDialog({
         <span className="text-muted-foreground">お客様：</span>
         {customerName} 様
       </span>
+      {/* 照会の答えが開いた後に届いても読み上げられるよう、新規のお客様では空でも置く（specs/010）。 */}
+      {customerNotice && (
+        <output className={cn("block empty:sr-only", customerNotice.matched ? "font-medium" : "text-muted-foreground")}>
+          {customerNotice.text}
+        </output>
+      )}
       <span className="block">
         <span className="text-muted-foreground">店舗：</span>
         {storeName}
@@ -523,12 +534,34 @@ function ReservationConfirmationDialog({
   );
 }
 
-function confirmationCustomerName(
+type PhoneMatch = Pick<ReturnType<typeof useCustomerPhoneMatch>, "data" | "error" | "isError" | "isPending">;
+
+const PHONE_MATCH_CHECKING = "同じ電話番号のお客様がいるか確認しています…";
+const PHONE_MATCH_FAILED =
+  "同じ電話番号のお客様がいるか確認できませんでした。登録済みの番号なら、そのお客様の予約になることがあります。";
+
+// 照会中・失敗は一致を言わずに短く伝える。どちらでも確定はできる（照会は作成の条件ではない）。
+function unconfirmedPhoneMatchText(phoneMatch: PhoneMatch): string {
+  // 400 は作成自身が断る番号の答え。その番号では誰の予約にもならないので、失敗の行は出さない（作成が自分の誤りを伝える）。
+  if (phoneMatch.isError) return phoneMatch.error instanceof ApiError && phoneMatch.error.status === 400 ? "" : PHONE_MATCH_FAILED;
+  if (phoneMatch.isPending) return PHONE_MATCH_CHECKING;
+  return "";
+}
+
+// 新規のお客様は、作成がどのお客様を使うかの照会の答え（specs/010）で名前と行を決める。
+// 一致と言うのは、確かめた答えがあるときだけ。
+function confirmationCustomer(
   mode: CreateMode,
   selectedCustomer: SelectedCustomer | null,
   customerName: string,
-): string {
-  return mode === "existing" ? selectedCustomer?.displayName ?? "" : customerName.trim();
+  phoneMatch: PhoneMatch,
+): { name: string; notice: CustomerNotice | null } {
+  if (mode === "existing") return { name: selectedCustomer?.displayName ?? "", notice: null };
+  const existing = phoneMatch.data?.existingCustomer;
+  if (existing) {
+    return { name: existing.displayName, notice: { text: `同じ電話番号の${existing.displayName}様の予約になります`, matched: true } };
+  }
+  return { name: customerName.trim(), notice: { text: unconfirmedPhoneMatchText(phoneMatch), matched: false } };
 }
 
 function confirmationServiceNames(
@@ -644,6 +677,8 @@ export function ReservationCreatePanel({
   const [discardOpen, setDiscardOpen] = useState(false);
   // 確認ダイアログ。検証済み payload を保持し、null でない間ダイアログを開く。
   const [pendingPayload, setPendingPayload] = useState<CreateReservationPayload | null>(null);
+  // 確認画面が新規のお客様の送る内容を持つ間だけ、その電話番号を照会する（specs/010）。
+  const phoneMatch = useCustomerPhoneMatch(pendingPayload?.customer?.phone ?? null);
 
   const [customerSearch, setCustomerSearch] = useState("");
   const [debouncedSearch] = useDebouncedValue(customerSearch, 250);
@@ -840,6 +875,7 @@ export function ReservationCreatePanel({
     if (isDirty) setDiscardOpen(true);
     else onClose();
   };
+  const confirmation = confirmationCustomer(mode, selectedCustomer, customerName, phoneMatch);
 
   return (
     <Sheet open={open} onOpenChange={(o) => { if (!o) requestClose(); }}>
@@ -993,7 +1029,8 @@ export function ReservationCreatePanel({
           <ReservationConfirmationDialog
             open={pendingPayload !== null}
             pending={isPending}
-            customerName={confirmationCustomerName(mode, selectedCustomer, customerName)}
+            customerName={confirmation.name}
+            customerNotice={confirmation.notice}
             storeName={target.storeName ?? target.storeId}
             serviceNames={confirmationServiceNames(selectedServices, serviceIds)}
             totalMinutes={totalMinutes}
