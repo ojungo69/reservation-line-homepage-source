@@ -2,7 +2,7 @@ import type { AdminUser } from "./access";
 import { adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
 import { sha256Hex } from "../crypto-utils";
 import { parseDateJstToUtcIso } from "../date-parse";
-import { minimoConnectionHash, parseMinimoConfig, type MinimoAccount } from "../minimo/config";
+import { MINIMO_STORE_IDS, minimoConnectionHash, parseMinimoConfig, type MinimoAccount } from "../minimo/config";
 import { MinimoClient, MinimoClientError, type MinimoRequestPacer } from "../minimo/client";
 import { availabilityKey } from "../minimo/outbound";
 import { openSession, sealSession } from "../minimo/session";
@@ -24,7 +24,7 @@ function parseRecovery(value: unknown): RecoveryRequest | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const row = value as Record<string, unknown>;
   if (Object.keys(row).some((key) => !["storeId", "expectedToken", "confirm", "action", "date", "discardOwnership"].includes(key))
-    || typeof row.storeId !== "string" || !["kyoto", "osaka", "nagoya", "wakayama"].includes(row.storeId)
+    || typeof row.storeId !== "string" || !MINIMO_STORE_IDS.has(row.storeId)
     || typeof row.expectedToken !== "string" || !/^[a-f0-9]{64}$/.test(row.expectedToken) || row.confirm !== true) return null;
   const common = { storeId: row.storeId, expectedToken: row.expectedToken, confirm: true as const };
   if (row.action === "resume" && row.date === undefined && row.discardOwnership === undefined) return { ...common, action: "resume" };

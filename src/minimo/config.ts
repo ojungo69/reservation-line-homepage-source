@@ -16,7 +16,7 @@ export type MinimoAccount = {
 };
 
 function invalid(): never { throw new Error("Invalid Minimo configuration"); }
-const stores = new Set(["kyoto", "osaka", "nagoya", "wakayama"]);
+export const MINIMO_STORE_IDS = new Set(["kyoto", "osaka", "nagoya", "wakayama"]);
 const object = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : invalid();
@@ -55,7 +55,7 @@ export function parseMinimoConfig(env: {
     keys(row, ["storeId", "salonId", "password", "intervalMinutes", "inboundIntervalMinutes", "staff"]);
     const storeId = identifier(row.storeId);
     const salonId = identifier(row.salonId);
-    if (!stores.has(storeId) || seenStores.has(storeId) || seenSalons.has(salonId)) invalid();
+    if (!MINIMO_STORE_IDS.has(storeId) || seenStores.has(storeId) || seenSalons.has(salonId)) invalid();
     seenStores.add(storeId);
     seenSalons.add(salonId);
     const password = row.password;

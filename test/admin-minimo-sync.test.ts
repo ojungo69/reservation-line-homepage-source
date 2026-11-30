@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app";
 import type { AdminUser } from "../src/admin/access";
 import { getAdminMinimoStatus, recoverAdminMinimoSync } from "../src/admin/minimo-sync";
+import { MINIMO_STORE_IDS } from "../src/minimo/config";
 import { runMinimoSync } from "../src/minimo/sync";
 import { claimStoreLease } from "../src/minimo/state";
 import { createMinimoFixture } from "./helpers/minimo";
@@ -226,6 +227,15 @@ describe("Minimo operator recovery", () => {
     expect(await recoverAdminMinimoSync({ db, env, admin: { ...admin, role }, request: {}, fetchImpl }))
       .toEqual({ ok: false, reason: "forbidden" });
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("accepts a recovery request for every store the configuration supports", async () => {
+    const { f, input } = await fixture();
+    for (const storeId of MINIMO_STORE_IDS) {
+      expect(await recoverAdminMinimoSync({ ...input, request: { action: "resume", storeId, expectedToken: "a".repeat(64), confirm: true } }))
+        .not.toMatchObject({ reason: "invalid_request" });
+    }
+    f.db.sqlite.close();
   });
 
   it.each([{}, { action: "resume", storeId: "kyoto", expectedToken: "a".repeat(64), confirm: false },
