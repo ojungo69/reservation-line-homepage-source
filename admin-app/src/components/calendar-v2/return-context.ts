@@ -1,11 +1,13 @@
 import type { Layers } from "./body";
 import type { CalendarView } from "./columns";
+import { parseDensity, type Density } from "./density";
 
 /**
  * Where the calendar was when the staff went to a customer's chart, kept in the
  * calendar's own history entry for the way back (UX-12, spec 008 T007): the
  * shown date, the view chosen and a day opened from a week heading, 表示する予定,
- * the open booking and the scroll. The view and the layers are also saved on the
+ * the open booking and the scroll (in pixels, so with the display density it was
+ * read in: the grid's scale may differ when it comes back). The view and the layers are also saved on the
  * device; carried here too, they come back where the device cannot save. No
  * names, phones or other personal data: the login is kept only as a fingerprint.
  * The store selected is kept as its id, outside the scope: a store switched on the
@@ -21,6 +23,8 @@ type CalendarReturnContext = Readonly<{
   reservationId: string;
   scrollTop: number;
   scrollLeft: number;
+  // Absent in an older record, which was always the compact density.
+  density?: Density;
 }>;
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
@@ -72,5 +76,9 @@ export function readCalendarReturnContext(raw: unknown, scope: string): Calendar
     typeof reservationId !== "string" || !ID_PATTERN.test(reservationId) ||
     !isOffset(scrollTop) || !isOffset(scrollLeft)
   ) return null;
-  return { scope, storeId: storeId as string | null, date, view, dayFromWeek, layers: { pending: layers.pending, google: layers.google }, reservationId, scrollTop, scrollLeft };
+  const density = parseDensity(saved.density);
+  return {
+    scope, storeId: storeId as string | null, date, view, dayFromWeek, layers: { pending: layers.pending, google: layers.google }, reservationId, scrollTop, scrollLeft,
+    ...(density && { density }),
+  };
 }

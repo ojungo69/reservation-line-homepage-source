@@ -7,7 +7,7 @@ import { MemoryRouter, Outlet, Route, Routes, useLocation, useNavigate, type Nav
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestQueryClient } from "@/test-utils/query-client";
 import { FRAME_MS, frameAt } from "@/components/calendar-v2/swipe";
-import { PX_PER_MINUTE } from "@/components/calendar-v2/geometry";
+import { HOUR_PX, PX_PER_MINUTE } from "@/components/calendar-v2/geometry";
 import { calendarReturnScope, calendarReturnState } from "@/components/calendar-v2/return-context";
 import { LoginChangeReset } from "@/components/shell-v2/app-shell-v2";
 import { ShellV2Context, type ShellV2 } from "@/components/shell-v2/shell-context";
@@ -4423,5 +4423,256 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
     auth.privileged = false;
     act(() => refreshPage());
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "承認待ち" })).toBeNull());
+  });
+});
+
+describe("ScheduleV2Page の表示の詰まり（T014c）", () => {
+  const DENSITY_KEY = "admin-calendar-density";
+  // Wide is one hour at double the height, so a minute is twice as tall.
+  const WIDE = 2 * PX_PER_MINUTE;
+  const px = (minutes: number, perMinute = PX_PER_MINUTE) => `${minutes * perMinute}px`;
+  const group = (shell: ReturnType<typeof fakeShell>) => within(shell.sidebarSlots.end).getByRole("group", { name: "表示の詰まり" });
+  const radio = (shell: ReturnType<typeof fakeShell>, name: string) => within(group(shell)).getByRole<HTMLInputElement>("radio", { name });
+  const slot = (minute: number) => column("2026-11-20:s1")?.querySelector<HTMLElement>(`[data-slot-minutes="${minute}"]`);
+  const scopeFor = () => calendarReturnScope(JSON.stringify(["owner@example.invalid", "owner", null, null]));
+  const savedState = (extra: Partial<Parameters<typeof calendarReturnState>[0]> = {}) => calendarReturnState({
+    scope: scopeFor(), storeId: "s1", date: jst("2026-11-18", "12:00"), view: "week", dayFromWeek: true,
+    layers: { pending: true, google: true }, reservationId: "res-d", scrollTop: 700, scrollLeft: 0, ...extra,
+  });
+  const goToChart = (customerId: string, reservationId: string) => {
+    act(() => captured.detail?.onOpenChart?.(customerId, reservationId));
+    expect(screen.getByRole("status", { name: "現在の場所" }).textContent)
+      .toBe(`/customers?customerId=${customerId}&reservationId=${reservationId}`);
+  };
+  const back = () => {
+    captured.detail = null;
+    act(() => {
+      void navigateTo(-1);
+    });
+  };
+
+  it("初めは詰めた表示で、何も保存しない", async () => {
+    const shell = fakeShell();
+    renderPage({ shell });
+    const booking = await eventButton(/^山田 花子、/);
+    expect([booking.style.top, booking.style.height]).toEqual([px(600), px(60)]);
+    expect([radio(shell, "詰める").checked, radio(shell, "広く").checked]).toEqual([true, false]);
+    expect(localStorage.getItem(DENSITY_KEY)).toBeNull();
+  });
+
+  it("広くすると、予約・空き枠・時間の線と文字・現在の線の位置と高さが倍になり、端末に覚える", async () => {
+    const shell = fakeShell();
+    const user = userEvent.setup();
+    renderPage({ shell });
+    const booking = await eventButton(/^山田 花子、/);
+    await user.click(radio(shell, "広く"));
+
+    expect([booking.style.top, booking.style.height]).toEqual([px(600, WIDE), px(60, WIDE)]);
+    expect(column("2026-11-20:s1")?.style.height).toBe(px(1440, WIDE));
+    expect([slot(615)?.style.top, slot(615)?.style.height]).toEqual([px(615, WIDE), px(15, WIDE)]);
+    const lines = [...shownBody().querySelectorAll<HTMLElement>("[data-grid-lines] > div")].map((line) => line.style.top);
+    // The half hour after 00:00, then 01:00, as the hour is one 96px (twice 48px).
+    expect(lines.slice(0, 3)).toEqual([`${HOUR_PX}px`, `${2 * HOUR_PX}px`, `${3 * HOUR_PX}px`]);
+    const label = [...shownBody().querySelectorAll<HTMLElement>("span")].find((span) => span.textContent === "10:00");
+    expect(label?.style.top).toBe(`${10 * 2 * HOUR_PX}px`);
+    expect(shownBody().querySelector<HTMLElement>("[data-now-line]")?.style.top).toBe(px(600, WIDE));
+    expect(radio(shell, "広く").checked).toBe(true);
+    expect(localStorage.getItem(DENSITY_KEY)).toBe("wide");
+
+    await user.click(radio(shell, "詰める"));
+    expect([booking.style.top, booking.style.height]).toEqual([px(600), px(60)]);
+    expect(localStorage.getItem(DENSITY_KEY)).toBe("compact");
+  });
+
+  it("端末に覚えた広い表示で開く。読めない値は詰めた表示にする", async () => {
+    localStorage.setItem(DENSITY_KEY, "wide");
+    const shell = fakeShell();
+    renderPage({ shell });
+    const booking = await eventButton(/^山田 花子、/);
+    expect(booking.style.top).toBe(px(600, WIDE));
+    expect(radio(shell, "広く").checked).toBe(true);
+  });
+
+  it.each(["huge", "", "WIDE"])("読めない値（%j）は詰めた表示にする", async (value) => {
+    localStorage.setItem(DENSITY_KEY, value);
+    const shell = fakeShell();
+    renderPage({ shell });
+    expect((await eventButton(/^山田 花子、/)).style.top).toBe(px(600));
+    expect(radio(shell, "詰める").checked).toBe(true);
+  });
+
+  it("保存が使えない端末でも、詰めた表示で開き、選んだ表示はその間だけ使う", async () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    try {
+      const shell = fakeShell();
+      const user = userEvent.setup();
+      renderPage({ shell });
+      const booking = await eventButton(/^山田 花子、/);
+      expect(booking.style.top).toBe(px(600));
+      await user.click(radio(shell, "広く"));
+      expect(booking.style.top).toBe(px(600, WIDE));
+      expect(radio(shell, "広く").checked).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("詰めた表示では、営業開始の30分前の時刻で開く", async () => {
+    renderPage();
+    await eventButton(/^山田 花子、/);
+    expect(scroller().scrollTop).toBe(570 * PX_PER_MINUTE);
+  });
+
+  it("広い表示でも、営業開始の30分前の時刻で開く", async () => {
+    localStorage.setItem(DENSITY_KEY, "wide");
+    renderPage();
+    await eventButton(/^山田 花子、/);
+    expect(scroller().scrollTop).toBeCloseTo(570 * WIDE, 6);
+  });
+
+  it("表示を切り替えても、見えている時刻を保つ（縦の位置を比で変える）", async () => {
+    const shell = fakeShell();
+    const user = userEvent.setup();
+    renderPage({ shell });
+    await eventButton(/^山田 花子、/);
+    scroller().scrollTop = 400;
+    await user.click(radio(shell, "広く"));
+    expect(scroller().scrollTop).toBeCloseTo(800, 6);
+    await user.click(radio(shell, "詰める"));
+    expect(scroller().scrollTop).toBeCloseTo(400, 6);
+  });
+
+  it("表示を切り替えても、開いている詳細・作成の下書きを失わない", async () => {
+    const shell = fakeShell();
+    const user = userEvent.setup();
+    renderPage({ shell });
+    const booking = await eventButton(/^山田 花子、/);
+    await user.click(booking);
+    expect(captured.detail?.reservationId).toBe("res-a");
+    await user.click(radio(shell, "広く"));
+    expect(captured.detail?.reservationId).toBe("res-a");
+    expect(screen.getByRole("dialog", { name: "予約の詳細" })).toBeTruthy();
+    expect(booking.getAttribute("aria-expanded")).toBe("true");
+
+    act(() => captured.detail?.onClose());
+    await user.click(slot(615) as HTMLElement);
+    const minutes = captured.create?.defaultMinutes;
+    expect(minutes).toBe(615);
+    await user.click(radio(shell, "詰める"));
+    expect(screen.getByRole("dialog", { name: "予約を追加" })).toBeTruthy();
+    expect(captured.create?.defaultMinutes).toBe(minutes);
+  });
+
+  it("月表示は、表示の詰まりを変えても月のままで、日付も変わらない", async () => {
+    const shell = fakeShell();
+    const user = userEvent.setup();
+    renderPage({ shell });
+    await user.click(await screen.findByRole("button", { name: "月" }));
+    expect(heading()).toBe("2026年11月");
+    await user.click(radio(shell, "広く"));
+    expect(heading()).toBe("2026年11月");
+    expect(screen.getByRole("button", { name: "月" }).getAttribute("aria-pressed")).toBe("true");
+    expect(localStorage.getItem(DENSITY_KEY)).toBe("wide");
+  });
+
+  it("一覧は、表示の詰まりを変えても位置と行を変えない", async () => {
+    narrow = true;
+    const shell = fakeShell();
+    const user = userEvent.setup();
+    renderPage({ shell });
+    const list = await screen.findByRole("region", { name: "選択日の予約" });
+    await waitFor(() => expect(within(list).getAllByRole("listitem").length).toBeGreaterThan(0));
+    const rows = within(list).getAllByRole("listitem").length;
+    scroller().scrollTop = 300;
+    await user.click(radio(shell, "広く"));
+    expect(scroller().scrollTop).toBe(300);
+    expect(within(screen.getByRole("region", { name: "選択日の予約" })).getAllByRole("listitem")).toHaveLength(rows);
+  });
+
+  it("設定は「表示の詰まり」の名前の付いたラジオボタンで、44px の押せる範囲があり、矢印キーで選べる", async () => {
+    const shell = fakeShell();
+    const user = userEvent.setup();
+    renderPage({ shell });
+    await eventButton(/^山田 花子、/);
+    const options = within(group(shell)).getAllByRole<HTMLInputElement>("radio");
+    expect(options.map((option) => option.labels?.[0]?.textContent)).toEqual(["詰める", "広く"]);
+    expect(new Set(options.map((option) => option.name)).size).toBe(1);
+    for (const option of options) expect(option.closest("label")?.classList.contains("min-h-11")).toBe(true);
+    options[0].focus();
+    await user.keyboard("{ArrowDown}");
+    expect(options[1].checked).toBe(true);
+    expect(document.activeElement).toBe(options[1]);
+    expect(localStorage.getItem(DENSITY_KEY)).toBe("wide");
+  });
+
+  describe("カルテからの復帰", () => {
+    const returnTo = async (state: unknown) => {
+      const { client } = renderPage({ state, atChart: true });
+      warm(client);
+      back();
+      await waitFor(() => expect(captured.detail?.reservationId).toBe("res-d"));
+    };
+
+    it.each([
+      ["同じ詰めた表示", { density: "compact" as const }, null, 700],
+      ["同じ広い表示", { density: "wide" as const, scrollTop: 1400 }, "wide", 1400],
+      ["広い表示で離れ、詰めた表示で戻る", { density: "wide" as const, scrollTop: 1400 }, "compact", 700],
+      ["詰めた表示で離れ、広い表示で戻る", { density: "compact" as const }, "wide", 1400],
+      ["表示の記録が無い（以前の記録）は詰めた表示で離れたことにする", {}, "wide", 1400],
+    ])("%s: 同じ時刻の位置に戻す", async (_name, extra, device, expected) => {
+      if (device) localStorage.setItem(DENSITY_KEY, device);
+      await returnTo(savedState(extra));
+      expect(scroller().scrollTop).toBeCloseTo(expected, 6);
+    });
+
+    it("一覧の位置は表示の詰まりで変えない", async () => {
+      localStorage.setItem(DENSITY_KEY, "wide");
+      await returnTo(savedState({ view: "list", dayFromWeek: false, density: "compact", scrollTop: 300 }));
+      expect(scroller().scrollTop).toBe(300);
+    });
+
+    it("広い表示でカルテへ進んで戻ると、表示と位置を保つ", async () => {
+      localStorage.setItem(DENSITY_KEY, "wide");
+      const user = userEvent.setup();
+      renderPage();
+      await user.click(await eventButton(/^山田 花子、/));
+      scroller().scrollTop = 1400;
+      goToChart("c-res-a", "res-a");
+      back();
+      await waitFor(() => expect(captured.detail?.reservationId).toBe("res-a"));
+      expect((await eventButton(/^山田 花子、/)).style.top).toBe(px(600, WIDE));
+      expect(scroller().scrollTop).toBeCloseTo(1400, 6);
+    });
+
+    it("保存が使えない端末でも、選んだ広い表示と位置をカルテから戻す", async () => {
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new Error("blocked");
+      });
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("blocked");
+      });
+      try {
+        const shell = fakeShell();
+        const user = userEvent.setup();
+        renderPage({ shell });
+        await eventButton(/^山田 花子、/);
+        await user.click(radio(shell, "広く"));
+        await user.click(await eventButton(/^山田 花子、/));
+        scroller().scrollTop = 1400;
+        goToChart("c-res-a", "res-a");
+        back();
+        await waitFor(() => expect(captured.detail?.reservationId).toBe("res-a"));
+        expect((await eventButton(/^山田 花子、/)).style.top).toBe(px(600, WIDE));
+        expect(radio(shell, "広く").checked).toBe(true);
+        expect(scroller().scrollTop).toBeCloseTo(1400, 6);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
   });
 });

@@ -2,7 +2,7 @@
 
 import { createHash, webcrypto } from "node:crypto";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -205,13 +205,14 @@ function calendarKeyPattern(fingerprint: string) {
   return new RegExp(`^calendar-v1:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:${hash}$`);
 }
 
-async function openTimeGrid() {
+async function openTimeGrid(hourPx = 48) {
   fireEvent.click(await screen.findByRole("button", { name: "日" }));
   const booking = await screen.findByRole("button", { name: new RegExp(`^${CUSTOMER}、`) });
   const scroller = booking.closest<HTMLElement>("[data-calendar-scroll]")!;
   const column = booking.closest<HTMLElement>("[data-calendar-column]")!;
   vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 375, 700));
-  vi.spyOn(column, "getBoundingClientRect").mockReturnValue(new DOMRect(48, -288, 327, 1152));
+  // The column's top is 6 hours up, as 6 * hourPx: 288 at 48px an hour.
+  vi.spyOn(column, "getBoundingClientRect").mockReturnValue(new DOMRect(48, -6 * hourPx, 327, 24 * hourPx));
   return { booking, scroller, column };
 }
 
@@ -2561,4 +2562,76 @@ it("切り替えがオフになったら「変更を戻す」を押せず、日�
   fireEvent.click(undo);
   expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
+});
+
+// Wide density: one hour is 96px, so the same minutes take twice the pixels (T014c).
+const WIDE_HOUR_PX = 96;
+
+it("広い表示でも、マウスで同じ30分を下へ動かすと、同じ開始へ確認する", async () => {
+  localStorage.setItem("admin-calendar-density", "wide");
+  const startAt = "2026-11-23T02:30:00.000Z";
+  const endAt = "2026-11-23T03:30:00.000Z";
+  const after = { startAt, endAt, treatmentEndAt: "2026-11-23T03:25:00.000Z", occupancyMinutes: 60, treatmentMinutes: 55 };
+  previewResponse = () => Response.json({ ...previewMove, version: 4, intent: { kind: "move", startAt }, after });
+  renderSchedule();
+  const { booking } = await openTimeGrid(WIDE_HOUR_PX);
+
+  // 48px is 30 minutes here (it is 24px at 48px an hour).
+  pointer("pointerDown", booking, 490);
+  pointer("pointerMove", booking, 538);
+  pointer("pointerUp", booking, 538);
+
+  await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+  expect(JSON.parse(String(posts()[0][1]?.body))).toEqual({
+    contractVersion: "calendar-interactions-v1", expectedVersion: 4, intent: { kind: "move", startAt },
+  });
+});
+
+it("広い表示でも、下端を動かすと、同じ分数だけ施術時間を変える", async () => {
+  localStorage.setItem("admin-calendar-density", "wide");
+  const endAt = "2026-11-23T03:15:00.000Z";
+  const after = { startAt: START, endAt, treatmentEndAt: "2026-11-23T03:10:00.000Z", occupancyMinutes: 75, treatmentMinutes: 70 };
+  const intent = { kind: "resize", treatmentMinutes: 70 };
+  previewResponse = () => Response.json({ ...previewMove, version: 4, intent, after, notificationPlan: { kind: "none", reason: "start_unchanged" } });
+  renderSchedule();
+  const { booking } = await openTimeGrid(WIDE_HOUR_PX);
+  const grip = booking.querySelector("[data-calendar-resize-grip]")!;
+
+  // 26px is 16.25 minutes: 13px at 48px an hour, as the test above.
+  pointer("pointerDown", grip, 580);
+  pointer("pointerMove", grip, 606);
+  pointer("pointerUp", grip, 606);
+
+  await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+  expect(JSON.parse(String(posts()[0][1]?.body))).toEqual({ contractVersion: "calendar-interactions-v1", expectedVersion: 4, intent });
+});
+
+it("広い表示でも、空き範囲の選択は同じ時刻を作成フォームへ渡す", async () => {
+  localStorage.setItem("admin-calendar-density", "wide");
+  renderSchedule();
+  const { column } = await openTimeGrid(WIDE_HOUR_PX);
+  const slot = within(column).getByRole("button", { name: /10:00 本店に予約を追加/ });
+
+  // 10:00 and 10:30 are 960px and 1008px below the day's top.
+  pointer("pointerDown", slot, 384);
+  pointer("pointerMove", slot, 432);
+  pointer("pointerUp", slot, 432);
+  fireEvent.click(slot, { detail: 1 });
+
+  const create = await screen.findByRole("dialog", { name: "予約作成" });
+  expect(within(create).getByText("ご希望の時間帯は 2026-11-23 10:00〜10:30 です。")).toBeTruthy();
+});
+
+it("広い表示で、予約と空き枠は倍の位置と高さに描き、詰めた表示の位置は変えない", async () => {
+  renderSchedule();
+  const compact = await openTimeGrid();
+  const compactBox = [compact.booking.style.top, compact.booking.style.height];
+  expect(within(compact.column).getByRole("button", { name: /10:00 本店に予約を追加/ }).style.top).toBe(`${600 * (48 / 60)}px`);
+  cleanup();
+  localStorage.setItem("admin-calendar-density", "wide");
+  renderSchedule();
+  const wide = await openTimeGrid(WIDE_HOUR_PX);
+  expect([wide.booking.style.top, wide.booking.style.height]).toEqual([`${660 * (WIDE_HOUR_PX / 60)}px`, `${60 * (WIDE_HOUR_PX / 60)}px`]);
+  expect(compactBox).toEqual([`${660 * (48 / 60)}px`, `${60 * (48 / 60)}px`]);
+  expect(within(wide.column).getByRole("button", { name: /10:00 本店に予約を追加/ }).style.top).toBe(`${600 * (WIDE_HOUR_PX / 60)}px`);
 });
