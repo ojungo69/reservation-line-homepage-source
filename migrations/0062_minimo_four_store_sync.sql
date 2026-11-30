@@ -196,6 +196,8 @@ DROP TABLE _0062_google_conflict_links;
 CREATE TABLE minimo_sync_state (
   store_id TEXT PRIMARY KEY REFERENCES stores(id) ON DELETE CASCADE,
   config_hash TEXT NOT NULL,
+  -- The staff/resource pairs behind config_hash, so a mapping change can be told apart from a salon change.
+  staff_json TEXT,
   session_ciphertext TEXT,
   session_expires_at TEXT,
   next_attempt_at TEXT NOT NULL,

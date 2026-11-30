@@ -398,6 +398,51 @@ describe("Minimo four-store synchronization", () => {
     }
   });
 
+  it("accepts an added or removed stylist on a store with imports and owned closures, but not a moved imported pair", async () => {
+    const f = fixture("apply");
+    const db = f.db as unknown as D1Database;
+    f.db.sqlite.exec(`INSERT INTO store_resources (id, store_id, name, resource_type)
+      VALUES ('resource_kyoto_second', 'kyoto', 'Second calendar', 'staff_calendar')`);
+    const first = f.accounts[0].staff[0];
+    const second = { rimaUserId: "artist-kyoto-second", resourceId: "resource_kyoto_second", maxDurationMinutes: 90 };
+    // The salon's schedule always lists both stylists; only the mapping changes.
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/staffs")) return Response.json({ staffs: [{ staff_id: first.rimaUserId }, { staff_id: second.rimaUserId }] });
+      const response = await f.fetchImpl(input, init);
+      if (!url.pathname.endsWith("/schedule") || init?.method !== "GET") return response;
+      const body = await response.json() as { entries: unknown[] };
+      body.entries.push({ staff: { rima_user_id: second.rimaUserId }, schedule: [], reservation: [] });
+      return Response.json(body);
+    };
+    const run = (staff: typeof first[]) => runMinimoSync({ ...f, db, fetchImpl,
+      env: { ...f.env, MINIMO_ACCOUNTS_JSON: JSON.stringify([{ ...f.accounts[0], staff }]) } });
+    expect((await run([first])).stores[0]).toMatchObject({ outcome: "complete", imported: 1, closed: 1 });
+    f.advance(31 * 60_000);
+    expect((await run([first, second])).stores[0]).toMatchObject({ outcome: "complete" });
+    f.advance(31 * 60_000);
+    expect((await run([first])).stores[0]).toMatchObject({ outcome: "complete" });
+    f.advance(31 * 60_000);
+    expect((await run([{ ...first, resourceId: second.resourceId }])).stores[0])
+      .toMatchObject({ outcome: "failed", error: "minimo_config_changed" });
+    f.db.sqlite.close();
+  });
+
+  it("refuses to move a stylist's pair while it owns a current closure, even without an import", async () => {
+    const f = fixture("apply");
+    f.booking("10:00", 1, false);
+    f.db.sqlite.exec(`INSERT INTO store_resources (id, store_id, name, resource_type)
+      VALUES ('resource_kyoto_second', 'kyoto', 'Second calendar', 'staff_calendar')`);
+    const run = (resourceId: string) => runMinimoSync({ ...f, db: f.db as unknown as D1Database, env: { ...f.env,
+      MINIMO_ACCOUNTS_JSON: JSON.stringify([{ ...f.accounts[0], staff: [{ ...f.accounts[0].staff[0], resourceId }] }]) } });
+    expect((await run(f.accounts[0].staff[0].resourceId)).stores[0]).toMatchObject({ outcome: "complete", imported: 0, closed: 1 });
+    f.advance(31 * 60_000);
+    // The owned 13:00 was closed for the old resource's booking; the new resource is free, so it would reopen.
+    expect((await run("resource_kyoto_second")).stores[0]).toMatchObject({ outcome: "failed", error: "minimo_config_changed" });
+    expect(f.remote.get("salon-kyoto:2026-09-29")).toEqual(["2026-09-29 16:00:00"]);
+    f.db.sqlite.close();
+  });
+
   it("allows a larger menu duration without changing salon or staff identity", async () => {
     const f = fixture("apply");
     await runMinimoSync({ ...f, db: f.db as unknown as D1Database });

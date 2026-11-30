@@ -3,7 +3,7 @@ import type { MinimoAccount } from "./config";
 import type { MinimoClientError } from "./client";
 
 export type SyncState = {
-  store_id: string; config_hash: string; session_ciphertext: string | null; session_expires_at: string | null;
+  store_id: string; config_hash: string; staff_json: string | null; session_ciphertext: string | null; session_expires_at: string | null;
   next_attempt_at: string; next_date: string | null; last_attempt_at: string | null;
   last_success_at: string | null; last_error: string | null; consecutive_failures: number;
   sweep_mode: "preview" | "apply" | null; sweep_error: string | null;

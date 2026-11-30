@@ -181,7 +181,7 @@ describe("0062 Minimo migration from populated pre-Minimo data", () => {
       VALUES ('state_only','2030-01-02','[]','[]','verified','2029-12-30');
     `);
     expect(sqlite.prepare("SELECT * FROM minimo_sync_state").get()).toEqual({
-      store_id: "state_only", config_hash: "connection_hash", session_ciphertext: "encrypted_session",
+      store_id: "state_only", config_hash: "connection_hash", staff_json: null, session_ciphertext: "encrypted_session",
       session_expires_at: "2030-01-01", next_attempt_at: "2029-12-31", next_date: "2030-01-02",
       last_attempt_at: "2029-12-30", last_success_at: "2029-12-29", last_error: "safe_reason", consecutive_failures: 0
     });

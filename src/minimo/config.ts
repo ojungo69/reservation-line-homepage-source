@@ -87,8 +87,13 @@ export function parseMinimoConfig(env: {
   return { mode, accounts, sessionKey: sessionKey! };
 }
 
-export function minimoConnectionHash(account: MinimoAccount): Promise<string> {
-  return sha256Hex(JSON.stringify({ salonId: account.salonId,
-    staff: account.staff.map(({ rimaUserId, resourceId }) => ({ rimaUserId, resourceId }))
-      .sort((a, b) => a.rimaUserId.localeCompare(b.rimaUserId)) }));
+export type MinimoStaffPair = Pick<MinimoStaffMapping, "rimaUserId" | "resourceId">;
+
+export function minimoStaffPairs(staff: MinimoStaffPair[]): MinimoStaffPair[] {
+  return staff.map(({ rimaUserId, resourceId }) => ({ rimaUserId, resourceId }))
+    .sort((a, b) => a.rimaUserId.localeCompare(b.rimaUserId));
+}
+
+export function minimoConnectionHash(account: { salonId: string; staff: MinimoStaffPair[] }): Promise<string> {
+  return sha256Hex(JSON.stringify({ salonId: account.salonId, staff: minimoStaffPairs(account.staff) }));
 }

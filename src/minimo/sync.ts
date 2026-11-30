@@ -1,6 +1,6 @@
 import { parseDateJstToUtcIso } from "../date-parse";
 import { createMinimoRequestPacer, MinimoClient, MinimoClientError, type MinimoRequestPacer } from "./client";
-import { minimoConnectionHash, parseMinimoConfig, type MinimoAccount } from "./config";
+import { minimoConnectionHash, minimoStaffPairs, parseMinimoConfig, type MinimoAccount, type MinimoStaffPair } from "./config";
 import type { InboundResult } from "./inbound";
 import { pollMinimoInbound } from "./inbound-poll";
 import { loadAvailabilityInputs, planOutboundDay, scheduleKey, type ScheduleOwnership } from "./outbound";
@@ -64,20 +64,52 @@ function sweepDates(windowDays: number, nowMs: number): string[] {
   return Array.from({ length: windowDays + 1 }, (_, index) => dateKey(midnight + index * 86_400_000));
 }
 
+/**
+ * A changed connection needs review when the salon changed and Minimo data exists, or when the new mapping moves a
+ * staff/resource pair that an active import or a current owned slot belongs to. Other staff mapping changes pass.
+ */
+async function connectionChangeNeedsReview(context: StoreContext, state: SyncState): Promise<boolean> {
+  const { db, account } = context;
+  let previous: MinimoStaffPair[] | null = null;
+  try {
+    // The stored hash, recomputed from the stored pairs and the configured salon, proves that only staff changed.
+    const pairs = JSON.parse(state.staff_json ?? "null") as MinimoStaffPair[];
+    if (await minimoConnectionHash({ salonId: account.salonId, staff: pairs }) === state.config_hash) previous = pairs;
+  } catch { /* Unknown pairs count as a salon change. */ }
+  if (!previous) {
+    const owned = await db.prepare(`SELECT 1 AS found FROM external_blocks
+      WHERE store_id = ? AND source = 'minimo' LIMIT 1`).bind(account.storeId).first();
+    const schedule = await db.prepare("SELECT 1 AS found FROM minimo_schedule_state WHERE store_id = ? LIMIT 1")
+      .bind(account.storeId).first();
+    return Boolean(owned || schedule);
+  }
+  const kept = (staffId: string, resourceId: string) =>
+    account.staff.some((staff) => staff.rimaUserId === staffId && staff.resourceId === resourceId);
+  const moved = previous.filter((pair) => !kept(pair.rimaUserId, pair.resourceId)).map((pair) => pair.rimaUserId);
+  const [imports, days] = await Promise.all([
+    db.prepare(`SELECT DISTINCT minimo_staff_id AS staffId, resource_id AS resourceId FROM external_blocks
+      WHERE store_id = ? AND source = 'minimo' AND status = 'active' AND end_at > ?`)
+      .bind(account.storeId, ISO(context.now())).all<{ staffId: string; resourceId: string }>(),
+    db.prepare("SELECT owned_json, pending_owned_json FROM minimo_schedule_state WHERE store_id = ? AND date >= ?")
+      .bind(account.storeId, dateKey(context.now())).all<{ owned_json: string; pending_owned_json: string | null }>()
+  ]);
+  const owns = (json: string | null) => json !== null && moved.some((staffId) => {
+    try { return (JSON.parse(json)[staffId]?.length ?? 0) > 0; } catch { return true; }
+  });
+  return imports.results.some((row) => !kept(row.staffId, row.resourceId))
+    || days.results.some((day) => owns(day.owned_json) || owns(day.pending_owned_json));
+}
+
 async function initializeState(
   context: StoreContext, state: SyncState | undefined, phase: "inbound" | "outbound"
 ): Promise<void> {
   const { db, account, lease, configHash, mode } = context;
   const nowMs = context.now();
-  if (state && state.config_hash !== configHash) {
-    const owned = await db.prepare(`SELECT 1 AS found FROM external_blocks
-      WHERE store_id = ? AND source = 'minimo' LIMIT 1`).bind(account.storeId).first();
-    const schedule = await db.prepare("SELECT 1 AS found FROM minimo_schedule_state WHERE store_id = ? LIMIT 1")
-      .bind(account.storeId).first();
-    if (owned || schedule) throw new Error("minimo_config_changed");
+  if (state && state.config_hash !== configHash && await connectionChangeNeedsReview(context, state)) {
+    throw new Error("minimo_config_changed");
   }
   await fencedBatch(db, lease, [db.prepare(`INSERT INTO minimo_sync_state
-    (store_id, config_hash, sweep_mode, next_attempt_at, last_attempt_at) VALUES (?, ?, ?, ?, ?)
+    (store_id, config_hash, staff_json, sweep_mode, next_attempt_at, last_attempt_at) VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(store_id) DO UPDATE SET
       session_ciphertext = CASE WHEN config_hash = excluded.config_hash THEN session_ciphertext ELSE NULL END,
       session_expires_at = CASE WHEN config_hash = excluded.config_hash THEN session_expires_at ELSE NULL END,
@@ -91,10 +123,10 @@ async function initializeState(
         THEN next_inbound_at ELSE excluded.last_attempt_at END,
       next_outbound_at = CASE WHEN config_hash = excluded.config_hash AND sweep_mode = excluded.sweep_mode
         THEN next_outbound_at ELSE excluded.last_attempt_at END,
-      config_hash = excluded.config_hash, sweep_mode = excluded.sweep_mode,
+      config_hash = excluded.config_hash, staff_json = excluded.staff_json, sweep_mode = excluded.sweep_mode,
       last_attempt_at = CASE WHEN ? = 'outbound' THEN excluded.last_attempt_at ELSE last_attempt_at END,
       last_inbound_attempt_at = CASE WHEN ? = 'inbound' THEN excluded.last_attempt_at ELSE last_inbound_attempt_at END`)
-    .bind(account.storeId, configHash, mode, ISO(nowMs), ISO(nowMs), phase, phase),
+    .bind(account.storeId, configHash, JSON.stringify(minimoStaffPairs(account.staff)), mode, ISO(nowMs), ISO(nowMs), phase, phase),
     db.prepare(`UPDATE minimo_sync_state SET last_inbound_attempt_at = ? WHERE store_id = ? AND ? = 'inbound'`)
       .bind(ISO(nowMs), account.storeId, phase)], nowMs);
 }
