@@ -147,6 +147,18 @@ describe("CustomerDetailPanel today's reservations column", () => {
     expect(requested.dates.at(-1)).toBe("2026-12-02");
   });
 
+  it("切り替えをやめたあとに閉じるを確認しても、切り替えない", async () => {
+    const user = userEvent.setup();
+    renderPanel("calendar-v2");
+    await user.click(screen.getByRole("button", { name: "編集" }));
+    await user.type(screen.getByRole("textbox"), "書きかけ");
+    await user.click(screen.getByRole("button", { name: /別の 客/ }));
+    await user.click(screen.getByRole("button", { name: "編集に戻る" }));
+    await user.click(screen.getByRole("button", { name: "顧客一覧に戻る" }));
+    await user.click(screen.getByRole("button", { name: "破棄して閉じる" }));
+    expect(onSwitch).not.toHaveBeenCalled();
+  });
+
   it("破棄確認を閉じる間も、文言は切り替えのままで変わらない", async () => {
     const user = userEvent.setup();
     renderPanel("calendar-v2");

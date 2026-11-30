@@ -162,6 +162,25 @@ describe("TodayReservations", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("現在の項目には hover の薄い色を付けず、ほかの項目には付ける", () => {
+    state.reservations = [make({ id: "a", customerId: "c2", customerDisplayName: "他 客" }), make({ id: "b", startAt: "2026-12-01T05:00:00Z" })];
+    renderColumn({ reservationId: "b" });
+    expect(screen.getByRole("button", { name: /山田 花子/ }).className).not.toContain("hover:bg-cal-selected/10");
+    expect(screen.getByRole("button", { name: /他 客/ }).className).toContain("hover:bg-cal-selected/10");
+  });
+
+  it("狭い画面では、開いている項目を押してもリストを畳む（onSelect は呼ばない）", async () => {
+    vi.useRealTimers();
+    state.reservations = [make({ id: "b", startAt: "2026-12-01T05:00:00Z" })];
+    renderColumn({ reservationId: "b" });
+    const toggle = screen.getByRole("button", { name: "今日の予約（1件）" });
+    await userEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    await userEvent.click(screen.getByRole("button", { name: /山田 花子/ }));
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it("読み込み中は文を出し、件数は出さない", () => {
     state.pending = true;
     renderColumn();
