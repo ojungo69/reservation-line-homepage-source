@@ -1764,7 +1764,8 @@ it("最初の commit が preview_stale なら、同じ変更を同じ版で prev
   const confirm = screen.getByRole("alertdialog", { name: "予約の変更を確認" });
   expect(within(confirm).getByText("開始日時の変更をお客様へLINEでお知らせします。")).toBeTruthy();
   // A new confirmation: it opens on キャンセル, and only a new press saves (INT-09-10).
-  await waitFor(() => expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "キャンセル" })));
+  // Under CI coverage the focus move took 1.1-1.2s twice (PR #98, #110), past waitFor's 1s default.
+  await waitFor(() => expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "キャンセル" })), { timeout: 5000 });
   expect(screen.queryByRole("alert")).toBeNull();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
   expect(JSON.parse(String(posts()[2][1]?.body))).toEqual({
