@@ -386,6 +386,34 @@ describe("Minimo catalogue reconciliation", () => {
     f.sqlite.close();
   });
 
+  it("ends outbound as partial before a menu read it has no time for, instead of a provider failure", async () => {
+    const f = twoStylists();
+    let menus = 0;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      if (new URL(String(input)).pathname.endsWith("/recruitment/menus")) {
+        menus += 1;
+        f.advance(9000);
+      }
+      return f.fetchImpl(input, init);
+    };
+    // Inbound ends 15 seconds before the run does, which leaves outbound time for one slow menu read but not two.
+    let late = false;
+    const db = { batch: f.db.batch.bind(f.db), prepare: (sql: string) => {
+      // The runner reads the store's state again after each store's run, here after its inbound pass.
+      if (!late && sql === "SELECT * FROM minimo_sync_state WHERE store_id = ?") {
+        late = true;
+        f.advance(165_000);
+      }
+      return f.db.prepare(sql);
+    } } as unknown as D1Database;
+    const start = new Date(f.now()).toISOString();
+    expect((await runMinimoSync({ ...f, db, fetchImpl })).stores[0]).toMatchObject({ outcome: "partial", dates: 0 });
+    expect(menus).toBe(1);
+    expect(f.sqlite.prepare("SELECT consecutive_failures, paused_reason, next_attempt_at, last_error FROM minimo_sync_state").get())
+      .toEqual({ consecutive_failures: 0, paused_reason: null, next_attempt_at: start, last_error: null });
+    f.sqlite.close();
+  });
+
   it("previews a stylist move without moving the block or its locks", async () => {
     const f = twoStylists();
     await runMinimoSync(f);

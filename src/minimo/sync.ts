@@ -332,6 +332,12 @@ async function finishInbound(context: StoreContext, partial: boolean): Promise<v
 
 async function runOutbound(context: StoreContext, state: SyncState | undefined, windowDays: number): Promise<void> {
   for (const staff of context.account.staff) {
+    // A read cut off by the store's own time would count as a provider failure; end the run as partial instead.
+    if (context.now() + 10_000 >= Math.min(context.deadline, context.lease.expiresAt)) {
+      context.result.outcome = "partial";
+      await finishStore(context);
+      return;
+    }
     const durations = await context.client.getBookableMenuDurations(staff.rimaUserId, Math.min(context.deadline, context.lease.expiresAt));
     if (durations.some(duration => duration > staff.maxDurationMinutes)) {
       context.result.error = "minimo_duration_exceeds_mapping";
