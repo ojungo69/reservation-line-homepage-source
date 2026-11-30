@@ -15,10 +15,13 @@ import { DOCKED_QUERY } from "@/hooks/use-media-query";
 import { addDays, formatJstDate } from "@/lib/timeline";
 import type { ExternalBlock, Reservation } from "@/types/api";
 
-const auth = vi.hoisted(() => ({ privileged: true }));
+const auth = vi.hoisted(() => ({ privileged: true, email: "owner@example.invalid" }));
 const storeState = vi.hoisted(() => ({
   selected: "s1" as string | null,
   stores: [] as Array<{ id: string; name: string }>,
+  // The shell's switch: it picks the store and the pages render again (see refreshPage).
+  selectCalls: [] as Array<string | null>,
+  select: (_id: string | null) => {},
 }));
 const captured = vi.hoisted(() => ({
   detail: null as null | {
@@ -34,7 +37,7 @@ const captured = vi.hoisted(() => ({
 vi.mock("@/hooks/use-auth", () => ({
   useAuth: () => ({
     isPrivileged: auth.privileged,
-    user: { role: auth.privileged ? "owner" : "staff", email: "owner@example.invalid", storeId: null },
+    user: { role: auth.privileged ? "owner" : "staff", email: auth.email, storeId: null },
     calendarV2: true,
   }),
 }));
@@ -42,7 +45,7 @@ vi.mock("@/hooks/use-stores", () => ({
   useStores: () => ({
     stores: storeState.stores,
     selectedStoreId: storeState.selected,
-    selectStore: vi.fn(),
+    selectStore: storeState.select,
     isStoreFixed: false,
     isPending: false,
   }),
@@ -209,6 +212,17 @@ function LocationProbe() {
 // Renders the pages again as a store switch or a /me read does: the useStores and
 // useAuth mocks are read while rendering, by the shell's reset too.
 let refreshPage = () => {};
+// The shell's switch as the shell has it: the pick lands and the pages render again. Off (a no-op)
+// except where a test turns it on, since LoginChangeReset also picks, once on mount.
+const switchStores = () => {
+  let resetOnMount = 1;
+  storeState.select = (id) => {
+    if (resetOnMount-- > 0) return;
+    storeState.selectCalls.push(id);
+    storeState.selected = id;
+    refreshPage();
+  };
+};
 function PagesUnderTest() {
   const [, setTick] = useState(0);
   refreshPage = () => setTick((tick) => tick + 1);
@@ -295,8 +309,10 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
   auth.privileged = true;
+  auth.email = "owner@example.invalid";
   storeState.selected = "s1";
   storeState.stores = STORES.slice(0, 2);
+  storeState.selectCalls = [];
   captured.detail = null;
   captured.create = null;
   reservationsByDay = {
@@ -3595,11 +3611,10 @@ describe("ScheduleV2Page の文字キー（T006、INT-12-09〜20）", () => {
 
 describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
   // The login the useAuth mock gives, as the page's calendarScope reads it.
-  const scopeFor = (store: string | null, email = "owner@example.invalid") =>
-    calendarReturnScope(JSON.stringify([email, "owner", null, null]), store);
+  const scopeFor = (email = "owner@example.invalid", role = "owner") => calendarReturnScope(JSON.stringify([email, role, null, null]));
   // What the calendar saved on its way to 水曜 三郎's chart, from a day opened in the week.
   const savedState = (extra: Partial<Parameters<typeof calendarReturnState>[0]> = {}) => calendarReturnState({
-    scope: scopeFor("s1"), date: jst("2026-11-18", "12:00"), view: "week", dayFromWeek: true,
+    scope: scopeFor(), storeId: "s1", date: jst("2026-11-18", "12:00"), view: "week", dayFromWeek: true,
     layers: { pending: true, google: true }, reservationId: "res-d", scrollTop: 700, scrollLeft: 0, ...extra,
   });
   // Holds the answers the test names until released, as a slow network does.
@@ -3825,7 +3840,7 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
   it("店舗が 1 つで選んでいないときも、店舗の一覧が設定と一緒に後から届いてから、週から開いた日・縦の位置・詳細を戻す", async () => {
     storeState.selected = null;
     const release = storesWithSettings(STORES.slice(0, 1));
-    renderPage({ state: savedState({ scope: scopeFor(null) }) });
+    renderPage({ state: savedState({ storeId: null }) });
     expect((await screen.findAllByText("予定を読み込み中…")).length).toBeGreaterThan(0);
 
     await release();
@@ -3949,7 +3964,7 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
     storeState.stores = STORES;
     const release = holdRequests(dayRequest("2026-11-20"));
     renderPage({ state: savedState({
-      scope: scopeFor(null), date: jst("2026-11-20", "12:00"), dayFromWeek: false, reservationId: "res-c", scrollTop: 650, scrollLeft: 120,
+      storeId: null, date: jst("2026-11-20", "12:00"), dayFromWeek: false, reservationId: "res-c", scrollTop: 650, scrollLeft: 120,
     }) });
     await waitFor(() => expect(storeColumnsViewport().scrollLeft).toBe(120));
     expect(scroller().scrollTop).toBe(650);
@@ -4046,8 +4061,8 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
   });
 
   it.each([
-    ["別の店舗を選んでいる", () => savedState({ scope: scopeFor("s2"), date: jst("2026-11-25", "12:00"), dayFromWeek: false })],
-    ["別のログイン", () => savedState({ scope: scopeFor("s1", "other@example.invalid"), date: jst("2026-11-25", "12:00"), dayFromWeek: false })],
+    ["選べない店舗の", () => savedState({ storeId: "s9", date: jst("2026-11-25", "12:00"), dayFromWeek: false })],
+    ["別のログイン", () => savedState({ scope: scopeFor("other@example.invalid"), date: jst("2026-11-25", "12:00"), dayFromWeek: false })],
     ["壊れた", () => ({ calendarV2Context: { ...savedState({ date: jst("2026-11-25", "12:00") }).calendarV2Context, reservationId: "../settings" } })],
   ])("%s記録では、今日の週から始めて詳細を開かず、記録を履歴から消す", async (_name, state) => {
     renderPage({ state: state() });
@@ -4056,22 +4071,180 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
     expect(screen.getByRole("button", { name: /^11月16日（月）の日表示を開く/ })).toBeTruthy();
     expect(scroller().scrollTop).toBe(456);
     expect(captured.detail?.reservationId).toBeNull();
-    expect(historyState()).toBe("null");
+    await waitFor(() => expect(historyState()).toBe("null"));
   });
 
-  it("別の店舗の記録は、その店舗を選び直してから同じ履歴へ戻っても使わない", async () => {
-    renderPage({ state: savedState({ scope: scopeFor("s2"), date: jst("2026-11-25", "12:00"), dayFromWeek: false }) });
-    await eventButton(/^山田 花子、/);
-    storeState.selected = "s2";
-    act(() => refreshPage());
-    act(() => {
-      void navigateTo("/customers");
+  describe("店舗を切り替えてから戻る（T015）", () => {
+    beforeEach(switchStores);
+    afterEach(() => {
+      storeState.select = () => {};
+    });
+    const at = (storeId: string | null, extra: Partial<Parameters<typeof calendarReturnState>[0]> = {}) =>
+      savedState({ storeId, date: jst("2026-11-20", "12:00"), dayFromWeek: false, reservationId: "res-c", scrollTop: 650, scrollLeft: 0, ...extra });
+
+    it.each(["day", "week", "list"] as const)("%s表示: カルテで店舗を替えても、戻ると元の店舗を選び直し、日付・位置・詳細を戻す", async (view) => {
+      storeState.selected = "s1";
+      renderPage({ state: at("s2", { view }) });
+      await waitFor(() => expect(captured.detail?.reservationId).toBe("res-c"));
+      expect(storeState.selected).toBe("s2");
+      expect(storeState.selectCalls).toEqual(["s2"]);
+      expect(heading()).toBe(view === "week" ? "2026年11月" : "11月20日（金）");
+      expect(scroller().scrollTop).toBe(650);
+      await waitFor(() => expect(historyState()).toBe("null"));
     });
 
-    back();
-    await eventButton(/^駅前 次郎、/);
-    expect(screen.getByRole("button", { name: /^11月16日（月）の日表示を開く/ })).toBeTruthy();
-    expect(captured.detail?.reservationId).toBeNull();
+    it("全店舗を選んでいたなら、全店舗に戻して位置と詳細を戻す", async () => {
+      storeState.selected = "s1";
+      renderPage({ state: at(null, { view: "day" }) });
+      await waitFor(() => expect(captured.detail?.reservationId).toBe("res-c"));
+      expect(storeState.selected).toBeNull();
+      expect(storeState.selectCalls).toEqual([null]);
+      expect(scroller().scrollTop).toBe(650);
+    });
+
+    it("店舗の一覧が設定と一緒に後から届くときは、届いてから店舗を選び直して戻す", async () => {
+      const release = storesWithSettings(STORES.slice(0, 2));
+      storeState.selected = "s1";
+      renderPage({ state: at("s2", { view: "day" }) });
+      expect((await screen.findAllByText("予定を読み込み中…")).length).toBeGreaterThan(0);
+      expect(storeState.selectCalls).toEqual([]);
+      await release();
+      await waitFor(() => expect(captured.detail?.reservationId).toBe("res-c"));
+      expect(storeState.selectCalls).toEqual(["s2"]);
+      expect(scroller().scrollTop).toBe(650);
+    });
+
+    it("待つ間に押したり打ったりしたら、店舗を選び直さず、今日から始めて詳細を開かない", async () => {
+      const release = storesWithSettings(STORES.slice(0, 2));
+      storeState.selected = "s1";
+      renderPage({ state: at("s2", { view: "day" }) });
+      expect((await screen.findAllByText("予定を読み込み中…")).length).toBeGreaterThan(0);
+      await userEvent.keyboard("a");
+      await release();
+      await eventButton(/^山田 花子、/);
+      expect(storeState.selectCalls).toEqual([]);
+      expect(captured.detail?.reservationId).toBeNull();
+      await waitFor(() => expect(historyState()).toBe("null"));
+    });
+
+    it("店舗の一覧の読み込みに失敗したら、捨てずに待ち、読み直せたら店舗を選び直して戻す", async () => {
+      settingsFail = true;
+      storeState.stores = [];
+      mocks.api.get.mockImplementation(async (url: string) => {
+        const result = respond(url);
+        if (new URL(url, "http://admin.test").pathname === "/api/admin/settings" && !settingsFail) storeState.stores = STORES.slice(0, 2);
+        return result;
+      });
+      storeState.selected = "s1";
+      renderPage({ state: at("s2", { view: "day" }) });
+      expect(await screen.findByText("店舗の一覧を読み込めませんでした。")).toBeTruthy();
+      expect(storeState.selectCalls).toEqual([]);
+      settingsFail = false;
+      await userEvent.click(screen.getByRole("button", { name: "再読み込み" }));
+      await waitFor(() => expect(captured.detail?.reservationId).toBe("res-c"));
+      expect(storeState.selectCalls).toEqual(["s2"]);
+    });
+
+    it("店舗の一覧の読み込みに失敗したまま「今日の予定を開く」を押したら、今日から始める", async () => {
+      settingsFail = true;
+      storeState.stores = [];
+      storeState.selected = "s1";
+      renderPage({ state: at("s2", { view: "day" }) });
+      await userEvent.click(await screen.findByRole("button", { name: "今日の予定を開く" }));
+      expect(storeState.selectCalls).toEqual([]);
+      expect(captured.detail?.reservationId).toBeNull();
+      await waitFor(() => expect(historyState()).toBe("null"));
+    });
+
+    it("前に読んだ一覧が古いときは、読み直しを待ってから選ぶ（その間に外された店舗へは戻らない）", async () => {
+      storeState.stores = STORES.slice(0, 2);
+      storeState.selected = "s1";
+      let release = () => {};
+      const later = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mocks.api.get.mockImplementation(async (url: string) => {
+        if (new URL(url, "http://admin.test").pathname === "/api/admin/settings") {
+          await later;
+          storeState.stores = STORES.slice(0, 1);
+        }
+        return respond(url);
+      });
+      const client = createTestQueryClient();
+      client.setQueryData(["settings"], { ok: true, settings: settings() }, { updatedAt: Date.now() - 60_000 });
+      renderPage({ state: at("s2", { view: "day" }), client });
+      expect((await screen.findAllByText("予定を読み込み中…")).length).toBeGreaterThan(0);
+      expect(storeState.selectCalls).toEqual([]);
+      await act(async () => release());
+      await eventButton(/^山田 花子、/);
+      expect(storeState.selectCalls).toEqual([]);
+      expect(captured.detail?.reservationId).toBeNull();
+    });
+
+    // A failed refresh keeps the old list in the cache with isError: it cannot confirm the store is still offered.
+    it("前に読んだ一覧があっても、読み直しに失敗したら古い一覧では選ばず、読み直しを待つ", async () => {
+      storeState.stores = STORES.slice(0, 2);
+      storeState.selected = "s1";
+      settingsFail = true;
+      const client = createTestQueryClient();
+      client.setQueryData(["settings"], { ok: true, settings: settings() }, { updatedAt: Date.now() - 60_000 });
+      renderPage({ state: at("s2", { view: "day" }), client });
+      expect(await screen.findByText("店舗の一覧を読み込めませんでした。")).toBeTruthy();
+      expect(storeState.selectCalls).toEqual([]);
+    });
+
+    // LoginChangeReset owns the store after a new login; the old login's store must not be picked over it.
+    it("戻しを待つ間にログインが変わったら、前のログインの店舗を選ばず、今日から始める", async () => {
+      storeState.stores = STORES.slice(0, 2);
+      storeState.selected = "s1";
+      let release = () => {};
+      const later = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mocks.api.get.mockImplementation(async (url: string) => {
+        if (new URL(url, "http://admin.test").pathname === "/api/admin/settings") await later;
+        return respond(url);
+      });
+      renderPage({ state: at("s2", { view: "day" }) });
+      expect((await screen.findAllByText("予定を読み込み中…")).length).toBeGreaterThan(0);
+      auth.email = "other@example.invalid";
+      await act(async () => refreshPage());
+      await act(async () => {
+        release();
+        await later;
+      });
+      await waitFor(() => expect(mocks.api.get).toHaveBeenCalledWith(expect.stringContaining("/api/admin/reservations")));
+      // Only the shell's reset for the new login picked (its home store); the old target was not picked over it.
+      expect(storeState.selectCalls).toEqual([null]);
+      await eventButton(/^山田 花子、/);
+      expect(captured.detail?.reservationId).toBeNull();
+    });
+
+    it("その店舗が一覧にもうなければ、何も選ばず、今日から始めて詳細を開かない", async () => {
+      renderPage({ state: at("s9", { view: "day" }) });
+      await eventButton(/^山田 花子、/);
+      expect(storeState.selectCalls).toEqual([]);
+      expect(storeState.selected).toBe("s1");
+      expect(heading()).toBe("2026年11月");
+      expect(captured.detail?.reservationId).toBeNull();
+      await waitFor(() => expect(historyState()).toBe("null"));
+    });
+
+    it("店舗を替えられない人（staff）は、記録の店舗が違えば何も選ばず、今日から始める", async () => {
+      auth.privileged = false;
+      renderPage({ state: savedState({ scope: scopeFor("owner@example.invalid", "staff"), storeId: "s2", date: jst("2026-11-25", "12:00"), dayFromWeek: false }) });
+      await eventButton(/^山田 花子、/);
+      expect(storeState.selectCalls).toEqual([]);
+      expect(storeState.selected).toBe("s1");
+      expect(captured.detail?.reservationId).toBeNull();
+    });
+
+    it("ログインが違えば、店舗が選べても記録を使わない", async () => {
+      renderPage({ state: at("s2", { scope: scopeFor("other@example.invalid") }) });
+      await eventButton(/^山田 花子、/);
+      expect(storeState.selectCalls).toEqual([]);
+      expect(captured.detail?.reservationId).toBeNull();
+    });
   });
 
   it("保存が使えない端末でも、選んだ表示と表示する予定をカルテから戻す", async () => {

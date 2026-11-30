@@ -99,8 +99,76 @@ const NO_DEFAULTS: CreateDefaults = { storeId: null, resourceId: null, minutes: 
 /**
  * The calendar on the switch's on side (spec 008 T005): a week of one store or a
  * day with a column per store on one 24-hour axis, under a floating glass bar.
+ *
+ * Back from a chart where the store was switched (T015, UX-12), the store the
+ * calendar was left with is selected again before the calendar below is made, so it
+ * reads its context with that store shown. Only the owner and the system admin can
+ * switch, and only to a store still offered (or all stores); otherwise nothing is
+ * selected and the calendar below drops the context and opens today.
  */
-export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onCommitSessionChange?: (open: boolean) => void }>) {
+export default function ScheduleV2Page(props: Readonly<{ onCommitSessionChange?: (open: boolean) => void }>) {
+  const { isPrivileged, user } = useAuth();
+  const { stores, selectedStoreId, selectStore } = useStores();
+  const location = useLocation();
+  const settingsQuery = useSettings({ live: true });
+  const scope = calendarReturnScope(loginScope(user));
+  // Read once: the store of the context saved for this login, undefined when there is none.
+  const [target] = useState(() => readCalendarReturnContext(location.state, scope)?.storeId);
+  const [restoring, setRestoring] = useState(() => target !== undefined && target !== selectedStoreId);
+  // Pressed, keyed or scrolled during the wait: the staff moved on, so the way back is not used.
+  const [dropped, setDropped] = useState(false);
+  // A new login or role during the wait ends it: the shell's reset (LoginChangeReset) owns the store then,
+  // and the old login's store must not be picked over it.
+  const [scopeAtStart] = useState(scope);
+  const loginChanged = scope !== scopeAtStart;
+  if (restoring && loginChanged) {
+    setDropped(true);
+    setRestoring(false);
+  }
+  // The store list comes with the settings. One cached from before is read again first: its list may be out of date.
+  // A failed read fails the restore even over an older cached list: that list cannot say the store is still offered.
+  const listFailed = settingsQuery.isError;
+  const listPending = !listFailed && (!settingsQuery.data?.ok || settingsQuery.isFetching);
+  const offered = isPrivileged && (target === null || (!listPending && !listFailed && stores.some((store) => store.id === target)));
+  // A failed read is not a list without the store: it waits for a retry or for the staff to go on.
+  const settled = target === selectedStoreId || !isPrivileged || (!listPending && !listFailed && !offered);
+  if (restoring && settled) setRestoring(false);
+  const pick = restoring && !settled && offered && !loginChanged;
+  useLayoutEffect(() => {
+    if (pick && target !== undefined) selectStore(target);
+  }, [pick, target, selectStore]);
+  useEffect(() => {
+    if (!restoring) return;
+    const drop = (event: Event) => {
+      if (event instanceof KeyboardEvent && event.repeat) return;
+      if (event.target instanceof Element && event.target.closest("[data-restore-panel]")) return;
+      setDropped(true);
+      setRestoring(false);
+    };
+    const inputs = ["pointerdown", "touchstart", "keydown", "wheel", "click"] as const;
+    for (const type of inputs) document.addEventListener(type, drop, { capture: true, passive: true });
+    return () => {
+      for (const type of inputs) document.removeEventListener(type, drop, { capture: true });
+    };
+  }, [restoring]);
+  if (restoring && !settled) {
+    if (!listFailed) return <NoColumns loading />;
+    return (
+      <div data-restore-panel className="px-4 py-3 text-sm">
+        <p>店舗の一覧を読み込めませんでした。</p>
+        <div className="mt-2 flex gap-2">
+          <Button type="button" variant="outline" disabled={settingsQuery.isFetching} onClick={() => void settingsQuery.refetch()}>
+            {settingsQuery.isFetching ? "読み込み中…" : "再読み込み"}
+          </Button>
+          <Button type="button" variant="outline" onClick={() => { setDropped(true); setRestoring(false); }}>今日の予定を開く</Button>
+        </div>
+      </div>
+    );
+  }
+  return <ScheduleV2Calendar {...props} dropReturn={dropped} />;
+}
+
+function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Readonly<{ onCommitSessionChange?: (open: boolean) => void; dropReturn?: boolean }>) {
   const { isPrivileged, user, calendarV2 } = useAuth();
   const calendarScope = loginScope(user);
   const queryClient = useQueryClient();
@@ -118,9 +186,13 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   const storeId = visibleStoreId(selectedStoreId, stores);
   const location = useLocation();
   const navigate = useNavigate();
-  // Back from the chart (UX-12): read once, and only for the login and store it was saved for.
-  const returnScope = calendarReturnScope(calendarScope, selectedStoreId);
-  const [saved] = useState(() => readCalendarReturnContext(location.state, returnScope));
+  // Back from the chart (UX-12): read once, and only for the login and store it was saved for
+  // (the page above selects the store again when the chart switched it).
+  const returnScope = calendarReturnScope(calendarScope);
+  const [saved] = useState(() => {
+    const context = dropReturn ? null : readCalendarReturnContext(location.state, returnScope);
+    return context?.storeId === selectedStoreId ? context : null;
+  });
   // Also read once: whether this entry holds one at all, used or not (below).
   const [savedInEntry] = useState(() => hasCalendarReturnState(location.state));
   const narrow = useMediaQuery(NARROW_QUERY);
@@ -706,7 +778,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
         onOpenChart={(customerId, reservationId) => {
           // Into this entry first, as the current calendar does: the chart goes back to it.
           navigate(".", { replace: true, state: calendarReturnState({
-            scope: returnScope, date: date.toISOString(), view: chosenView, dayFromWeek, layers, reservationId,
+            scope: returnScope, storeId: selectedStoreId, date: date.toISOString(), view: chosenView, dayFromWeek, layers, reservationId,
             scrollTop: scrollerRef.current?.scrollTop ?? 0,
             scrollLeft: columnsViewport.current?.scrollLeft ?? 0,
           }) });
