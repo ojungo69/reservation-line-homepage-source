@@ -2706,7 +2706,7 @@ it("pointercancel・ほかの指・ウィンドウの blur・画面が隠れる�
   pointer("pointerDown", booking, 250, 150, "touch");
   pointer("pointerUp", booking, 250, 150, "touch");
   fireEvent.click(booking, { detail: 1 });
-  fireEvent.click(within(await screen.findByRole("dialog", { name: "予約詳細" })).getByRole("button", { name: "Close" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "予約詳細" })).getByRole("button", { name: "閉じる" }));
   move = await screen.findByRole("button", { name: "予約を移動" });
   for (const [label, abort] of aborts) {
     pointer("pointerDown", move, 290, 150, "touch");
