@@ -74,9 +74,9 @@ async function cancelImport(context: ImportContext, existing: ImportedBlock | nu
 function blockWrite(db: D1Database, storeId: string, reservation: MinimoReservation, existing: ImportedBlock | null,
   blockId: string, resourceId: string, nowIso: string): D1PreparedStatement {
   return existing
-    ? db.prepare(`UPDATE external_blocks SET start_at = ?, end_at = ?, status = 'active', updated_at = ?
-        WHERE id = ? AND store_id = ? AND source = 'minimo'`)
-      .bind(reservation.startAt, reservation.endAt, nowIso, blockId, storeId)
+    ? db.prepare(`UPDATE external_blocks SET resource_id = ?, minimo_staff_id = ?, start_at = ?, end_at = ?, status = 'active',
+        updated_at = ? WHERE id = ? AND store_id = ? AND source = 'minimo'`)
+      .bind(resourceId, reservation.staffId, reservation.startAt, reservation.endAt, nowIso, blockId, storeId)
     : db.prepare(`INSERT INTO external_blocks
         (id, store_id, resource_id, source, title_snapshot, start_at, end_at, status,
          minimo_reservation_id, minimo_staff_id, created_by, updated_at)
@@ -136,7 +136,9 @@ async function applyReservation(context: ImportContext, reservation: MinimoReser
         AND slot_at >= external_blocks.start_at AND slot_at < external_blocks.end_at) AS interval_locks
     FROM external_blocks WHERE store_id = ? AND source = 'minimo' AND minimo_reservation_id = ?`)
     .bind(account.storeId, reservation.id).first<ImportedBlock>();
-  if (existing && (existing.resource_id !== mapping.resourceId || existing.minimo_staff_id !== reservation.staffId)) {
+  // A booking Minimo moved to another mapped stylist (confirmed by detail in the poller) moves its block with it in one
+  // fenced batch; the same stylist on another resource is a configuration remap that needs review.
+  if (existing && existing.minimo_staff_id === reservation.staffId && existing.resource_id !== mapping.resourceId) {
     return recordConflict(context, "mapping_changed", reservation.id);
   }
   const nowIso = new Date(now()).toISOString();
@@ -146,8 +148,10 @@ async function applyReservation(context: ImportContext, reservation: MinimoReser
     { maxDurationMs: 720 * 60_000 }
   ) : undefined;
   if (!slots?.length) throw new Error("minimo_invalid_reservation");
-  // Unchanged only while the block holds exactly this interval's locks; a partial set left by a conflict tries again.
+  // Unchanged only while the block holds exactly this interval's locks for this stylist; a partial set left by a
+  // conflict, or a stylist move at the same time, tries again.
   if (existing?.status === "active" && existing.start_at === reservation.startAt && existing.end_at === reservation.endAt
+    && existing.minimo_staff_id === reservation.staffId && existing.resource_id === mapping.resourceId
     && existing.locks === slots.length && existing.interval_locks === slots.length) return null;
   // A booking the operator re-entered locally before its first import (origin 'minimo', covering it on the mapped
   // resource with its own locks) already occupies its time. An imported block cannot move onto such a reservation,

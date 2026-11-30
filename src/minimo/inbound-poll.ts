@@ -56,11 +56,14 @@ async function applyIndexed(context: PollContext, row: MinimoReservationIndex | 
       FROM external_blocks WHERE store_id = ? AND source = 'minimo' AND minimo_reservation_id = ? AND status = 'cancelled'`)
       .bind(context.account.storeId, row.id).first<Retained>() ?? undefined;
   }
-  // A cancelled tombstone also needs current detail before any reactivation.
-  if (retained && (row?.status !== "confirmed" || retained.status === "cancelled")) {
+  // A cancelled tombstone, and a booking whose stylist changed, need current detail before anything changes.
+  if (retained && (row?.status !== "confirmed" || retained.status === "cancelled" || row.staffId !== retained.staffId)) {
     row = await context.client.getReservation(retained.id, context.deadline) ?? undefined;
   }
-  if (!row || (retained && row.staffId !== retained.staffId) || row.status === "ignored") {
+  if (!row || row.status === "ignored") return { ...result, error: "minimo_reservation_unresolved" };
+  // A move is followed only to a mapped stylist; otherwise the old block keeps occupying its time.
+  const staffId = row.staffId;
+  if (retained && staffId !== retained.staffId && !context.account.staff.some((staff) => staff.rimaUserId === staffId)) {
     return { ...result, error: "minimo_reservation_unresolved" };
   }
   const observed = await reservationSnapshot(context, row, days);

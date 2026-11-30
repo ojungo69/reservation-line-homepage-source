@@ -77,6 +77,26 @@ describe("Minimo imported bookings", () => {
     db.sqlite.close();
   });
 
+  it("refuses to move an import when only the configured resource of its stylist changed", async () => {
+    const db = createMigratedSqliteD1();
+    db.sqlite.exec(`INSERT INTO store_resources (id, store_id, name, resource_type)
+      VALUES ('resource_osaka_second', 'osaka', 'Second calendar', 'staff_calendar')`);
+    const { id: resourceId } = db.sqlite.prepare("SELECT id FROM store_resources WHERE store_id = 'osaka' AND active = 1 LIMIT 1")
+      .get() as { id: string };
+    const account = (resource: string) => ({ storeId: "osaka", salonId: "salon-osaka", password: "synthetic", intervalMinutes: 30,
+      staff: [{ rimaUserId: "artist", resourceId: resource, maxDurationMinutes: 90 }] });
+    const lease = (await claimStoreLease(db as unknown as D1Database, "osaka", [resourceId, "resource_osaka_second"], now))!;
+    const day = { date: "2026-09-29", entries: [{ staffId: "artist", openSlots: [], reservations: [booking] }] };
+    expect((await applyInboundDay(db as unknown as D1Database, account(resourceId), day, lease, "apply", () => now)).imported).toBe(1);
+    const before = db.sqlite.prepare("SELECT resource_id, minimo_staff_id FROM external_blocks WHERE source = 'minimo'").get();
+    // A stylist move follows Minimo; the same stylist on another resource is a configuration remap for review.
+    expect(await applyInboundDay(db as unknown as D1Database, account("resource_osaka_second"), day, lease, "apply", () => now))
+      .toEqual({ imported: 0, updated: 0, cancelled: 0, conflicts: 1 });
+    expect(db.sqlite.prepare("SELECT resource_id, minimo_staff_id FROM external_blocks WHERE source = 'minimo'").get()).toEqual(before);
+    expect((db.sqlite.prepare("SELECT COUNT(*) AS n FROM slot_locks WHERE resource_id = ?").get(resourceId) as { n: number }).n).toBe(18);
+    db.sqlite.close();
+  });
+
   it("never imports a negotiating or treated reservation even when its time is readable", async () => {
     const db = createMigratedSqliteD1();
     const { id: resourceId } = db.sqlite.prepare("SELECT id FROM store_resources WHERE store_id = 'osaka' AND active = 1 LIMIT 1")

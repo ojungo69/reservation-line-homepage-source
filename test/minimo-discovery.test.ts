@@ -14,6 +14,37 @@ const index = (id: string, date = "2026-09-29", status = 1) => ({ reservation_id
 const page = (current: number, reservations: unknown[], total = 2) => Response.json({ reservations,
   _page: { current_page: current, entities: total, entities_by_page: 1, max_page: 2 } });
 
+/** Kyoto with a second mapped stylist; `booking` says which stylist holds the fixture's 10:00 booking and in which status. */
+function twoStylists() {
+  const f = fixture();
+  f.sqlite.exec(`DELETE FROM external_blocks WHERE source = 'admin_block';
+    INSERT INTO store_resources (id, store_id, name, resource_type)
+    VALUES ('resource_kyoto_second', 'kyoto', 'Second calendar', 'staff_calendar')`);
+  f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([{ ...f.accounts[0], staff: [f.accounts[0].staff[0],
+    { rimaUserId: "artist-kyoto-second", resourceId: "resource_kyoto_second", maxDurationMinutes: 90 }] }]);
+  const booking = { staffId: "artist-kyoto", status: 1 };
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const row = { ...index("shared-booking", "2026-09-29", booking.status), staff_id: booking.staffId };
+    const active = [1, 2].includes(booking.status);
+    if (url.pathname.endsWith("/staffs")) return Response.json({ staffs: [{ staff_id: "artist-kyoto" }, { staff_id: "artist-kyoto-second" }] });
+    if (url.pathname.endsWith("/reservations")) return Response.json({ reservations: active ? [row] : [],
+      _page: { current_page: 1, entities: active ? 1 : 0, entities_by_page: 100, max_page: active ? 1 : 0 } });
+    if (url.pathname.endsWith("/reservations/shared-booking")) return Response.json({ reservation: row });
+    if (url.pathname.endsWith("/schedule") && init?.method !== "POST") {
+      const date = url.searchParams.get("date")!;
+      return Response.json({ entries: ["artist-kyoto", "artist-kyoto-second"].map((staffId) => ({ staff: { rima_user_id: staffId },
+        schedule: [`${date} 13:00:00`, `${date} 16:00:00`], reservation: date === "2026-09-29" && staffId === booking.staffId && active
+          ? [{ ...row, new_menu_entity: { time_required: 90 } }] : [] })) });
+    }
+    return f.fetchImpl(input, init);
+  };
+  const locks = () => f.sqlite.prepare(`SELECT resource_id, COUNT(*) AS n FROM slot_locks WHERE owner_type = 'external_block'
+    GROUP BY resource_id ORDER BY resource_id`).all();
+  const block = () => f.sqlite.prepare("SELECT resource_id, minimo_staff_id, start_at, end_at, status FROM external_blocks WHERE source = 'minimo'").get();
+  return { ...f, fetchImpl, booking, locks, block };
+}
+
 describe("Minimo catalogue reconciliation", () => {
   it("discovers every page and imports a future appointment beyond the outbound window", async () => {
     const f = fixture();
@@ -202,6 +233,64 @@ describe("Minimo catalogue reconciliation", () => {
     };
     expect((await runMinimoSync({ ...f, fetchImpl })).stores[0].error).toBe("minimo_catalogue_changed");
     expect(f.sqlite.prepare("SELECT * FROM slot_locks ORDER BY id").all()).toEqual(before);
+    f.sqlite.close();
+  });
+
+  it("moves an imported booking, its locks and its Google event to the mapped stylist Minimo moved it to", async () => {
+    const f = twoStylists();
+    expect((await runMinimoSync(f)).stores[0]).toMatchObject({ outcome: "complete", imported: 1 });
+    expect(f.block()).toMatchObject({ resource_id: f.accounts[0].staff[0].resourceId, minimo_staff_id: "artist-kyoto" });
+    // Same day and time; only the stylist changes, so the catalogue, the detail and the day schedule all show the new one.
+    f.booking.staffId = "artist-kyoto-second";
+    f.advance(11 * 60_000);
+    const moved = (await runMinimoSync(f)).stores[0];
+    expect(moved).toMatchObject({ outcome: "complete", updated: 1, conflicts: 0 });
+    expect(moved.error).toBeUndefined();
+    expect(f.block()).toEqual({ resource_id: "resource_kyoto_second", minimo_staff_id: "artist-kyoto-second",
+      start_at: "2026-09-29T01:00:00.000Z", end_at: "2026-09-29T02:30:00.000Z", status: "active" });
+    expect(f.locks()).toEqual([{ resource_id: "resource_kyoto_second", n: 18 }]);
+    expect(f.sqlite.prepare("SELECT COUNT(*) AS n FROM calendar_sync_jobs WHERE owner_type = 'external_block' AND google_action = 'upsert'").get())
+      .toEqual({ n: 2 });
+    f.sqlite.close();
+  });
+
+  it("keeps a moved booking's old block and locks, and locks the free part of the new stylist's time, while that time is taken", async () => {
+    const f = twoStylists();
+    await runMinimoSync(f);
+    const original = f.block();
+    f.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+      VALUES ('foreign-lock', 'kyoto', 'resource_kyoto_second', '2026-09-29T01:30:00.000Z', 'admin_hold', 'foreign', 'confirmed')`).run();
+    f.booking.staffId = "artist-kyoto-second";
+    f.advance(11 * 60_000);
+    expect((await runMinimoSync(f)).stores[0]).toMatchObject({ updated: 0, conflicts: 1, error: "minimo_inbound_conflict" });
+    expect(f.block()).toEqual(original);
+    expect(f.locks()).toEqual([{ resource_id: f.accounts[0].staff[0].resourceId, n: 18 }, { resource_id: "resource_kyoto_second", n: 17 }]
+      .sort((a, b) => a.resource_id.localeCompare(b.resource_id)));
+    // Once the new stylist's time is free, the next pass completes the move and releases the old stylist's time.
+    f.sqlite.exec("DELETE FROM slot_locks WHERE id = 'foreign-lock'");
+    f.advance(11 * 60_000);
+    expect((await runMinimoSync(f)).stores[0]).toMatchObject({ updated: 1, conflicts: 0 });
+    expect(f.block()).toMatchObject({ resource_id: "resource_kyoto_second", minimo_staff_id: "artist-kyoto-second" });
+    expect(f.locks()).toEqual([{ resource_id: "resource_kyoto_second", n: 18 }]);
+    f.sqlite.close();
+  });
+
+  it.each([
+    // An explicit detail cancellation releases the block whichever mapped stylist it names.
+    { kind: "a cancellation naming the other stylist", staffId: "artist-kyoto-second", status: 12, cancelled: 1, locks: 0, error: undefined },
+    // A stylist outside the mapping cannot be followed, so the old block keeps occupying its time.
+    { kind: "a move to an unmapped stylist", staffId: "artist-unmapped", status: 1, cancelled: 0, locks: 18, error: "minimo_reservation_unresolved" }
+  ])("follows the detail for $kind", async ({ staffId, status, cancelled, locks, error }) => {
+    const f = twoStylists();
+    await runMinimoSync(f);
+    f.booking.staffId = staffId;
+    f.booking.status = status;
+    f.advance(11 * 60_000);
+    const result = (await runMinimoSync(f)).stores[0];
+    expect(result).toMatchObject({ cancelled });
+    expect(result.error).toBe(error);
+    expect(f.sqlite.prepare("SELECT COUNT(*) AS n FROM slot_locks WHERE owner_type = 'external_block'").get()).toEqual({ n: locks });
+    expect(f.block()).toMatchObject({ resource_id: f.accounts[0].staff[0].resourceId, minimo_staff_id: "artist-kyoto" });
     f.sqlite.close();
   });
 
