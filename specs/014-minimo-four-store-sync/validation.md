@@ -185,7 +185,7 @@ Date: 2026-11-30 (Asia/Tokyo). Branch `minimo-rebase-20261130`, continuing from 
 | Outbound time only for stores that will run | `be65282` | The only due store, sorted first, got a quarter of the time and ended partial after 3 of 31 days |
 | Local errors keep the provider cooldown | `4759003` | A catalogue race or a day missing a mapped stylist moved `next_attempt_at` 30 minutes ahead and counted a failure, so inbound waited |
 | Cron fails only for a failed store | `9708a06` | A partial sweep with `minimo_write_review_required` and a paused provider rejected the tick. The old test pinned that rejection and now expects a Sentry event; a failed store still rejects |
-| Follow a booking moved to another mapped stylist | `fcb1117` | A same-time move stayed `minimo_reservation_unresolved` on the old resource, a move onto taken time reported no conflict, and a cancellation naming the other stylist released nothing. Unmapped stylists and a same-stylist resource remap still refuse (guards) |
+| Follow a booking moved to another mapped stylist | `fcb1117`, tests `67459e8` | A same-time move stayed `minimo_reservation_unresolved` on the old resource, a move onto taken time reported no conflict, and a cancellation naming the other stylist released nothing. `67459e8` adds a cancelled import reactivated under the other stylist and a preview move; both fail against the code before `fcb1117`. Unmapped stylists and a same-stylist resource remap still refuse (guards) |
 | Read the catalogue once per inbound pass | `00a5183` | The resumed segment read the catalogue again, and a 31-page catalogue timed out as `aborted` behind the provider cooldown. Guards show that a booking added during a pass waits for the next pass and that entries saved over an hour ago restart the pass; the hour guard fails when the bound is removed |
 | Work through a pass in day order | `8bdbf81` | 60 bookings on 30 days read 60 day schedules; now at most 31 |
 
@@ -193,11 +193,15 @@ The unshipped 0062 now creates every `minimo_sync_state` column directly, includ
 
 | Check | Result |
 | --- | --- |
-| `npx vitest run test/minimo- test/admin-minimo-sync.test.ts test/admin-external-blocks.test.ts test/admin-sync-recovery-atomic-external-block.test.ts test/sentry-hookup-scheduled.test.ts test/all-day-linked-cancellation.test.ts` | 15 files / 288 tests passed (272 before P017; two removed upgrade tests and 18 added) |
+| `npx vitest run test/minimo- test/admin-minimo-sync.test.ts test/admin-external-blocks.test.ts test/admin-sync-recovery-atomic-external-block.test.ts test/sentry-hookup-scheduled.test.ts test/all-day-linked-cancellation.test.ts` | 15 files / 290 tests passed (272 before P017; two removed upgrade tests and 20 added) |
 | `npm run test:worker` | 7 files / 40 tests passed |
 | `npm run typecheck` | Passed |
 | `npm run knip` | Passed; existing configuration hints retained |
-| `npm run test:unit` | 204 files / 4620 tests passed |
+| `npm run test:unit` | 204 files / 4622 tests passed |
 | `git diff --check` | Passed |
+
+These checks ran at `67459e8`; the record commit after it changes only documentation.
+
+A persistent local error now fails the store's run at every inbound interval: a synthetic salon change gave `failed` / `minimo_config_changed` on four 10-minute ticks in a row, where the provider cooldown had given failed, skipped, skipped, failed. Because only a failed store fails the cron tick, such an error keeps the shared monitor red until it is resolved.
 
 Node 24.22.3 with the installed dependencies. This stage includes no push, PR update, CI/Sonar run, remote migration, remote Wrangler command or deployment. Independent review of P016 and P017 is pending.
