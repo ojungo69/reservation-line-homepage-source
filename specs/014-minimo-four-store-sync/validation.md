@@ -205,3 +205,44 @@ These checks ran at `67459e8`; the record commit after it changes only documenta
 A persistent local error now fails the store's run at every inbound interval: a synthetic salon change gave `failed` / `minimo_config_changed` on four 10-minute ticks in a row, where the provider cooldown had given failed, skipped, skipped, failed. Because only a failed store fails the cron tick, such an error keeps the shared monitor red until it is resolved. (P018 reports such review-waiting errors as attention instead; see "Review fixes against 77b4212".)
 
 Node 24.22.3 with the installed dependencies. This stage includes no push, PR update, CI/Sonar run, remote migration, remote Wrangler command or deployment. Independent review of P016 and P017 is pending.
+
+## Review fixes against 77b4212
+
+Date: 2026-11-30 (Asia/Tokyo). Branch `minimo-rebase-20261130`, continuing from `a54cf23`. A four-reviewer review (OCR, code-review, CodeRabbit CLI, ponytail) of `77b4212..a54cf23` confirmed ten findings, left four uncertain and refuted ten (P018). Each fix has its own commit. Its new or changed test failed against the code before the fix, for the reason shown, and passes after the smallest change. Two changes keep behavior; the table says what pins them instead. All provider calls in these tests are synthetic; no request went to any Minimo host.
+
+| Fix | Commit | Before the fix |
+| --- | --- | --- |
+| A server error takes the store's cooldown | `6bf4739` | A 503 on a read gave `invalid_response`, and on the login page `auth_failed`; both set `paused_reason`, which stops every store until a system_admin resumes. A 503 challenge page without the `cf-mitigated` header stays a challenge hold |
+| A Minimo-labeled reservation counts only where a booking covers it | `24a691f` | A local 13:00–15:00 JST reservation labeled `minimo`, with a 13:00–13:30 Minimo booking, left Minimo's 14:00 open (closed 0). Now 14:00 closes and 12:30, which reaches only the covered half hour, stays open |
+| Release an earlier conflicted destination | `04514d8` | After two conflicted moves, the first destination's 17 free slots stayed locked: 52 locks instead of 35, and no released history |
+| Keep checking an import that holds a future lock | `7213d93` | After a conflicted move to the next day, the block's stored end passed and Minimo cancelled the booking: cancelled 0, and the next day's 17 locks stayed |
+| A cancelled or ended import follows an accepted remap | `18b7dc9` | After a stylist with only a cancelled import was moved to a second calendar, the re-confirmed booking was a `mapping_changed` conflict with no lock on that calendar |
+| A change seen only before a write does not block the day | `9282fe6` | A cancelled reservation that appeared between the two reads of a day with an owned closure blocked the day, so the next run closed only close-only and left its new closure unowned |
+| A review-waiting local error is attention | `9f819ab` | `minimo_config_changed`, `minimo_staff_missing`, `minimo_catalogue_too_large` and `minimo_resource_invalid` ended as failed and failed the cron tick. Their four existing tests now expect attention; a deactivated calendar gets its own test |
+| Tests for the salon-change and pending-ownership refusals | `b843218` | No behavior change. Each new test fails when its check is removed: the accepted salon change logs in to the other salon (`auth_failed`), and the accepted move reaches the pending day (`minimo_write_review_required`) |
+| No outbound attempt time from the first inbound insert | `b0eef58` | A store whose first inbound pass threw had `last_attempt_at` set, although outbound never ran |
+| Local-failure columns picked in code | `eb32df5` | No behavior change; the inbound and outbound local-failure tests pin the row values |
+| A menu check out of the store's time is partial | `6315cc9` | A store left with 15 seconds for two 9-second menu reads failed with `aborted`, a provider error: one failure counted and the shared cooldown moved 30 minutes |
+| Report an outbound sweep that stalls twice in a row | `8dc40ae` | Two runs in a row deferred the same changed day (partial, no date completed) and reported nothing |
+| Leave catalogue rows dated before yesterday out of a pass | `583a372` | A pass read the schedules of 2026-09-27 and 2026-09-28 for visits still listed as confirmed; now only yesterday's, 2026-09-28 |
+| A resumed segment without progress keeps the saved time | `5981032` | A segment that stopped before its first entry moved the pass's saved time from 00:00:30 to 00:11:02 |
+
+The unshipped 0062 gains `minimo_sync_state.outbound_stalls`, and the migration test expects it.
+
+Uncertain findings:
+
+- Starvation of a store whose outbound share stays below a write (`sync.ts:223`) held in part. Synthetic multi-tick runs outside the test suite used four stores with 20 mapped stylists each, one request per second and ten-minute ticks. At `a54cf23`, with 26 booked days per store (inbound passes of about 30 seconds), menu checks ran out of the store's time and failed as `aborted` on ticks 5, 9 and 13 of 14 (numbered from 0), each time moving the provider cooldown, which also held inbound. With a 90-day window and 18 booked days, kyoto, sorted first, deferred the same changed day for five runs in a row with no error and wrote it after 70 minutes, once the other stores finished their sweeps. No run starved a store for good: every changed day was written within 70 minutes. After `6315cc9` and `8dc40ae` the same runs had no provider failure, and kyoto stalled for three runs, reported `minimo_outbound_stalled` on the second and third, and wrote the day after 50 minutes. The reviewer's other remedy, reading menus only when a sweep starts, was not adopted: the connection hash does not cover `maxDurationMinutes`, so a resumed sweep would miss a lowered maximum or a new longer menu, which weakens the duration guard for the rest of the sweep.
+- Past bookings in the catalogue (`inbound-poll.ts:59`): the logged-in check found the live account closing past visits (43 unfiltered rows in statuses 1, 10 and 12; the filter left 1), but nothing bounded the cost of a forgotten one, so `583a372` leaves rows dated before yesterday out.
+- A resumed segment without progress (`inbound-poll.ts:145`): the trigger needs slow logins on every tick, but the code contradicted its own comment, so `5981032` keeps the saved time.
+- A cookie change clearing the verified account (`client.ts:213`): not changed. Whether logged-in API responses set changing cookies is unknown, and comparing the whole cookie header may guard a salon switch (one login reaches three salons). The first preview run should count the account GETs per read.
+
+| Check | Result |
+| --- | --- |
+| `npx vitest run test/minimo- test/admin-minimo-sync.test.ts test/admin-external-blocks.test.ts test/admin-sync-recovery-atomic-external-block.test.ts test/sentry-hookup-scheduled.test.ts test/all-day-linked-cancellation.test.ts` | 15 files / 305 tests passed (290 before P018; 15 added) |
+| `npm run test:worker` | 7 files / 40 tests passed |
+| `npm run typecheck` | Passed |
+| `npm run knip` | Passed; existing configuration hints retained |
+| `npm run test:unit` | 204 files / 4637 tests passed (4622 at `67459e8`; 15 added) |
+| `git diff --check` | Passed |
+
+These checks ran at `5981032`; the record commit after it changes only documentation. Node 24.22.3 with the installed dependencies. This stage includes no push, PR update, CI/Sonar run, remote migration, remote Wrangler command or deployment. Independent review of P016–P018 is pending.
