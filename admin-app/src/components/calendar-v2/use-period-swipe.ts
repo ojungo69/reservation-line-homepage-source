@@ -439,6 +439,8 @@ export function usePeriodSwipe({
       // every input after an uncanceled first one as uncancelable (INT-05-07).
       if (wheelOwner === "native" && sideways && moved.motion.slowest !== Infinity && event.cancelable && takesPeriod()) {
         event.preventDefault();
+        // The cancel also stops the input's vertical part (Safari's diagonal glide); the band does not scroll.
+        if (!onBand) scroller.scrollTop += wheelPx(event.deltaY, event.deltaMode, scroller.clientHeight);
         wheelLastPx = dx;
         return;
       }

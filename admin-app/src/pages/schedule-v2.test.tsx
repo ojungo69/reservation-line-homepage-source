@@ -2869,6 +2869,18 @@ describe("ScheduleV2Page の横スクロール（T006）", () => {
     expect(heading()).toBe("11月21日（土）");
   });
 
+  it("縦のスクロールの慣性の中でブラウザから預かった斜めの入力も、縦の分は時間帯を動かす（INT-05-07）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    scroller().scrollTop = 100;
+    // Held back from the browser, which would cancel its vertical 6px too: 6px is scrolled by hand.
+    const [, held] = replay(trackpadFlick(0, 1, "y").filter(([at]) => at < 400), [[400, 4, 0], [416, 18, 6]]);
+    expect(held).toEqual([false, false]);
+    expect(scroller().scrollTop).toBe(106);
+    expect(heading()).toBe("11月20日（金）");
+  });
+
   it("前の操作の日付を動かした入力は、すぐ後に新しい操作になっても数え直さない（INT-05-03）", async () => {
     const user = userEvent.setup();
     renderPage();
