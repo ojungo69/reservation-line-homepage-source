@@ -159,6 +159,22 @@ describe("Minimo operator recovery", () => {
     f.db.sqlite.close();
   });
 
+  it("reserves only the store's next outbound attempt, so inbound keeps its cadence after a reconcile", async () => {
+    const { f, input } = await fixture();
+    f.db.sqlite.exec("UPDATE minimo_schedule_state SET status = 'pending'");
+    f.advance(31 * 60_000);
+    const before = f.db.sqlite.prepare("SELECT next_attempt_at FROM minimo_sync_state").get();
+    const day = (await status(input)).stores[0].days[0];
+    expect(await recoverAdminMinimoSync({ ...input, request: { action: "reconcile", storeId: "kyoto", date: day.date,
+      expectedToken: day.token, confirm: true } })).toMatchObject({ ok: true });
+    expect(f.db.sqlite.prepare("SELECT next_attempt_at, next_outbound_at FROM minimo_sync_state").get())
+      .toEqual({ ...before, next_outbound_at: new Date(f.now() + 30 * 60_000).toISOString() });
+    f.booking("11:00");
+    f.advance(11 * 60_000);
+    expect((await runMinimoSync(input)).stores[0]).toMatchObject({ updated: 1 });
+    f.db.sqlite.close();
+  });
+
   it("requires explicit ownership relinquishment for divergence and retains every remote closure", async () => {
     const { f, input } = await fixture();
     f.db.sqlite.exec("UPDATE minimo_schedule_state SET status = 'blocked'");

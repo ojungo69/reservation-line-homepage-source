@@ -137,16 +137,17 @@ async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryR
   if (!account || await minimoConnectionHash(account) !== state.config_hash) return { ok: false as const, reason: "minimo_config_changed" };
   lease.resourceIds = account.staff.map((staff) => staff.resourceId);
   const attemptedAt = new Date(now()).toISOString();
-  const nextAttemptAt = new Date(now() + account.intervalMinutes * 60_000).toISOString();
-  // Reserve the attempt before any login/read so mismatches cannot be polled
-  // repeatedly through the operator endpoint. This also validates the mapping.
+  const nextOutboundAt = new Date(now() + account.intervalMinutes * 60_000).toISOString();
+  // Reserve the store's next outbound attempt before any login/read so mismatches cannot be polled
+  // repeatedly through the operator endpoint. This also validates the mapping. The shared provider
+  // cooldown is left alone, so inbound keeps its cadence.
   await fencedBatch(db, lease, [leaseFence(db, context.runner, now()), adminWriteGuard(db, context.admin),
     recoveryGuard(context, row),
-    db.prepare("UPDATE minimo_sync_state SET last_attempt_at = ?, next_attempt_at = ? WHERE store_id = ?")
-      .bind(attemptedAt, nextAttemptAt, state.store_id)
+    db.prepare("UPDATE minimo_sync_state SET last_attempt_at = ?, next_outbound_at = ? WHERE store_id = ?")
+      .bind(attemptedAt, nextOutboundAt, state.store_id)
   ], now());
   state.last_attempt_at = attemptedAt;
-  state.next_attempt_at = nextAttemptAt;
+  state.next_outbound_at = nextOutboundAt;
   try {
     const observed = await readRecoverySchedule(context, row, account, config.sessionKey);
     // Open slots per staff member decide, as for the planner's baseline; reservations may change on their own.
