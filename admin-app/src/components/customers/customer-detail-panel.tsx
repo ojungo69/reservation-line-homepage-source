@@ -244,8 +244,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
   const [clearNoteVisitId, setClearNoteVisitId] = useState<string | null>(null);
   // 下書きを持ったまま Esc / 一覧へ戻る操作でカルテを閉じようとしたとき。
   // 破棄確認のあとに何をするか。閉じる以外に「次回予約へ移動する」があるので真偽値では足りない。
-  const [discardDraftNext, setDiscardDraftNext] = useState<"close" | "quickBook" | "schedule" | "switch" | null>(null);
-  const [pendingSwitch, setPendingSwitch] = useState<{ customerId: string; reservationId: string } | null>(null);
+  const [discardDraftNext, setDiscardDraftNext] = useState<"close" | "quickBook" | "schedule" | { kind: "switch"; customerId: string; reservationId: string } | null>(null);
   // 来店日のインライン編集 (手動 visit のみ)。idempotencyKey は編集開始時に採番。
   const [editingDateId, setEditingDateId] = useState<string | null>(null);
   const [dateValue, setDateValue] = useState("");
@@ -464,14 +463,14 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
   // The same customer's other reservation loses nothing, so it switches the origin at once.
   const switchTo = (nextCustomerId: string, reservationId: string) => {
     if (nextCustomerId !== customerId && hasUnsavedDraft()) {
-      setPendingSwitch({ customerId: nextCustomerId, reservationId });
-      setDiscardDraftNext("switch");
+      setDiscardDraftNext({ kind: "switch", customerId: nextCustomerId, reservationId });
     } else onSwitchCustomer?.(nextCustomerId, reservationId);
   };
 
   // The dialog stays mounted while it fades out; keep its wording from the last open kind so it does not flip.
-  const discardKindRef = useRef(discardDraftNext);
-  if (discardDraftNext !== null) discardKindRef.current = discardDraftNext;
+  const discardKind = typeof discardDraftNext === "object" ? discardDraftNext?.kind : discardDraftNext;
+  const discardKindRef = useRef(discardKind);
+  if (discardKind) discardKindRef.current = discardKind;
   const discardIsSwitch = discardKindRef.current === "switch";
 
   const closePanel = () => {
@@ -1506,7 +1505,10 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
         cancelLabel="編集に戻る"
         destructive
         onOpenChange={() => setDiscardDraftNext(null)}
-        onConfirm={{ close: closePanel, quickBook, schedule: () => navigate(-1), switch: () => { setDiscardDraftNext(null); if (pendingSwitch) onSwitchCustomer?.(pendingSwitch.customerId, pendingSwitch.reservationId); } }[discardDraftNext ?? "close"]}
+        onConfirm={() => {
+          if (typeof discardDraftNext === "object" && discardDraftNext) { const { customerId: nextId, reservationId } = discardDraftNext; setDiscardDraftNext(null); onSwitchCustomer?.(nextId, reservationId); }
+          else ({ close: closePanel, quickBook, schedule: () => navigate(-1) })[discardDraftNext ?? "close"]();
+        }}
       />
 
       <PendingConfirmDialog
