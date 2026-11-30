@@ -80,10 +80,11 @@ export function planOutboundDay(
     const retained: string[] = [];
     const remote = entry.reservations.flatMap((reservation) => (reservation.status === "confirmed" || reservation.status === "held")
       && reservation.startAt && reservation.endAt ? [{ resourceId: mapping.resourceId, startAt: reservation.startAt, endAt: reservation.endAt }] : []);
-    // Minimo-origin busy only keeps closed slots closed. The local 'minimo' origin is a manual label, so it counts as
-    // Minimo's own booking only while this staff's Minimo schedule shows a booking over it.
-    const reopenOnly = (interval: BusyInterval) => interval.reopenOnly || (interval.minimoOrigin === true
-      && remote.some((booking) => overlaps(Date.parse(booking.startAt), Date.parse(booking.endAt), interval)));
+    // Minimo-origin busy only keeps closed slots closed. The local 'minimo' origin is a manual label, so for one slot it
+    // counts as Minimo's own booking only while one of this staff's Minimo bookings covers its part inside that slot.
+    const reopenOnly = (interval: BusyInterval, start: number, end: number) => interval.reopenOnly
+      || (interval.minimoOrigin === true && remote.some((booking) => Date.parse(booking.startAt) <= Math.max(start, Date.parse(interval.startAt))
+        && Date.parse(booking.endAt) >= Math.min(end, Date.parse(interval.endAt))));
     for (const slot of [...candidates].sort((a, b) => a.localeCompare(b))) {
       const start = Date.parse(slot);
       const end = start + mapping.maxDurationMinutes * 60_000;
@@ -93,7 +94,7 @@ export function planOutboundDay(
       }
       const available = hours.some((hour) => start >= hour.start && end <= hour.end)
         && !inputs.intervals.some((interval) =>
-          (!reopenOnly(interval) || !current.has(slot))
+          (!reopenOnly(interval, start, end) || !current.has(slot))
           && (interval.resourceId === null || interval.resourceId === mapping.resourceId) && overlaps(start, end, interval));
       const remoteBusy = !current.has(slot) && remote.some((booking) => overlaps(start, end, booking));
       if (available && !remoteBusy) {

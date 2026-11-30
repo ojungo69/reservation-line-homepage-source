@@ -113,6 +113,17 @@ describe("Minimo availability ownership", () => {
     expect(planOutboundDay(account, booked, labeled, null, now).closed).toBe(0);
   });
 
+  it("counts a Minimo-labeled reservation as Minimo's own only over the part a Minimo booking covers", () => {
+    const hour = { ...account, staff: [{ ...account.staff[0], maxDurationMinutes: 60 }] };
+    const day = { date, entries: [{ staffId: "artist-1", openSlots: [at("03:30"), at("05:00")],
+      reservations: [{ id: "remote", staffId: "artist-1", status: "confirmed" as const, startAt: at("04:00"), endAt: at("04:30") }] }] };
+    const labeled = { ...inputs, intervals: [{ resourceId: "resource-osaka", startAt: at("04:00"), endAt: at("06:00"), minimoOrigin: true }] };
+    // Local 13:00-15:00 JST, Minimo's booking only 13:00-13:30: 14:00 lies where nothing on Minimo occupies the
+    // stylist, so it closes. 12:30 reaches only the covered half hour and stays open, as for an imported block.
+    expect(planOutboundDay(hour, day, labeled, null, now)).toMatchObject({ closed: 1,
+      schedule: { entries: [{ openSlots: [at("03:30")] }] } });
+  });
+
   it("honors closed days and ignores another resource's busy interval", () => {
     expect(planOutboundDay(account, schedule, { intervals: [], hours: [] }, null, now).closed).toBe(2);
     expect(planOutboundDay(account, schedule,
