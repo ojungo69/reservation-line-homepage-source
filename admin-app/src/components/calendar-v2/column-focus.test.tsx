@@ -86,4 +86,15 @@ describe("empty slot focus when the slot goes away", () => {
     rerender(<Column slots={[540, 570]} />);
     expect(document.activeElement).toBe(slot(container, 570));
   });
+
+  it("keeps the mark when the same slot is focused again within the tick, so a later removal still recovers", async () => {
+    const { container, rerender } = render(<Column slots={[540, 570, 600]} />);
+    const focused = slot(container, 600) as HTMLElement;
+    focused.focus();
+    fireEvent.blur(focused);
+    focused.focus();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    rerender(<Column slots={[540, 570]} />);
+    expect(document.activeElement).toBe(slot(container, 570));
+  });
 });

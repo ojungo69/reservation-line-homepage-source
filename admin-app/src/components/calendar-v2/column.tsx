@@ -220,10 +220,12 @@ export function CalendarColumnView({
             setTabMinute(minute);
           }}
           // A tick later: some browsers fire blur as a focused slot is removed, before the
-          // layout effect above looks at it. A focus that moved on has set a newer minute.
-          onBlur={() => {
+          // layout effect above looks at it. A focus that moved on has set a newer minute,
+          // and a slot focused again within the tick keeps its mark.
+          onBlur={(event) => {
+            const slot = event.currentTarget;
             setTimeout(() => {
-              if (focusedSlot.current === minute) focusedSlot.current = null;
+              if (focusedSlot.current === minute && document.activeElement !== slot) focusedSlot.current = null;
             }, 0);
           }}
           onKeyDown={moveSlotFocus}
