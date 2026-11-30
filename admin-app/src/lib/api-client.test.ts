@@ -219,6 +219,24 @@ describe("api client", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("gives a read-only POST the caller's signal and the read deadline, without the unknown-outcome wrap", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation((_path, options) => new Promise((_resolve, reject) => {
+      options?.signal?.addEventListener("abort", () => reject(options.signal?.reason));
+    }));
+    const caller = new AbortController();
+    const cancelled = api.post("/api/items/lookup", { value: 1 }, { signal: caller.signal, read: true })
+      .catch((error: unknown) => error);
+    const timedOut = api.post("/api/items/lookup", { value: 2 }, { read: true }).catch((error: unknown) => error);
+    caller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await Promise.race([cancelled, Promise.resolve("still pending")])).toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(await Promise.race([timedOut, Promise.resolve("still pending")])).toMatchObject({ name: "TimeoutError" });
+    expect(fetchMock.mock.calls.map(([, options]) => options && "read" in options)).toEqual([false, false]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.each(["network", "body"])("marks a lost write %s response as an unknown outcome without retrying", async (failure) => {
     if (failure === "network") fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
     else fetchMock.mockResolvedValue(new Response("incomplete JSON", { status: 200 }));

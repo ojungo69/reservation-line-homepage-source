@@ -1,6 +1,6 @@
 import type { PropsWithChildren } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestQueryClient as createClient } from "@/test-utils/query-client";
 import { mocks } from "@/test-utils/hook-mocks";
@@ -590,7 +590,10 @@ describe("useCustomerPhoneMatch", () => {
 
     await waitFor(() => expect(result.current.data).toBe(answer));
     expect(result.current.isPending).toBe(false);
-    expect(mocks.api.post.mock.calls).toEqual([["/api/admin/customers/phone-match", { phone: PHONE }]]);
+    // 読むだけの POST。閉じたら止められるように signal を渡す。
+    expect(mocks.api.post.mock.calls).toEqual([
+      ["/api/admin/customers/phone-match", { phone: PHONE }, { signal: expect.any(AbortSignal), read: true }],
+    ]);
     expect(mocks.api.get).not.toHaveBeenCalled();
   });
 
@@ -629,5 +632,47 @@ describe("useCustomerPhoneMatch", () => {
     rerender({ phone: PHONE });
     expect(result.current.data).toBeUndefined();
     expect(mocks.api.post).toHaveBeenCalledTimes(2);
+  });
+
+  it("照会中に閉じると照会を止め、同じ番号で開き直すと照会し直す", async () => {
+    mocks.api.post.mockImplementation(() => new Promise(() => undefined));
+    const client = createClient();
+    const { result, rerender } = renderHook(
+      ({ phone }: { phone: string | null }) => useCustomerPhoneMatch(phone),
+      { wrapper: createWrapper(client), initialProps: { phone: PHONE as string | null } },
+    );
+    await waitFor(() => expect(mocks.api.post).toHaveBeenCalledTimes(1));
+
+    rerender({ phone: null });
+    await waitFor(() =>
+      expect(client.getQueryCache().find({ queryKey: ["customer-phone-match", PHONE], exact: true })).toBeUndefined(),
+    );
+    expect(mocks.api.post.mock.calls[0]?.[2]?.signal.aborted).toBe(true);
+
+    rerender({ phone: PHONE });
+    expect(result.current.isPending).toBe(true);
+    expect(mocks.api.post).toHaveBeenCalledTimes(2);
+  });
+
+  // 確認画面は開いた時点の答えを出す（spec の Edge Cases と Assumptions）。
+  it("開いている間は、通信が戻っても照会し直さない", async () => {
+    mocks.api.post.mockResolvedValue(answer);
+    const { result } = renderHook(() => useCustomerPhoneMatch(PHONE), {
+      wrapper: createWrapper(createClient()),
+    });
+    await waitFor(() => expect(result.current.data).toBe(answer));
+
+    try {
+      await act(async () => {
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+    } finally {
+      onlineManager.setOnline(true);
+    }
+
+    expect(mocks.api.post).toHaveBeenCalledTimes(1);
+    expect(result.current.data).toBe(answer);
   });
 });

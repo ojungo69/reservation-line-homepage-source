@@ -67,16 +67,19 @@ export function useCustomerSearch(query: string, storeId: string | null = null) 
 
 // 手動予約の確認画面: 新規のお客様の電話番号で、作成が使う既存のお客様を照会する
 // （specs/010）。電話番号は URL に入れず本文で送る。null の間は照会しない。
-// 確認画面を閉じたら答えを捨て（gcTime: 0）、開くたびに照会し直す。失敗は確認画面が
-// 行で伝えるので、再試行で待たせない（retry: false）。
+// 確認画面を閉じたら照会を止めて答えを捨て（signal・gcTime: 0）、開くたびに照会し直す。
+// 開いている間は照会し直さない（staleTime: Infinity。確認画面は開いた時点の答えを出す）。
+// 読むだけなので読み込みの時間切れにする（read）。失敗は確認画面が行で伝えるので、
+// 再試行で待たせない（retry: false）。
 export function useCustomerPhoneMatch(phone: string | null) {
   return useQuery({
     queryKey: ["customer-phone-match", phone],
-    queryFn: () =>
-      api.post<CustomerPhoneMatchResponse>("/api/admin/customers/phone-match", { phone }),
+    queryFn: ({ signal }) =>
+      api.post<CustomerPhoneMatchResponse>("/api/admin/customers/phone-match", { phone }, { signal, read: true }),
     enabled: phone !== null,
     retry: false,
     gcTime: 0,
+    staleTime: Infinity,
   });
 }
 
