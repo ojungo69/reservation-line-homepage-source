@@ -40,8 +40,8 @@ export function useReservationSearch(filter: ReservationSearchFilter | null) {
 
 // The calendar's search looks at 90 days around today (the API takes at most 92): the last two
 // weeks, which staff look back at, and the next 75 days.
-const SEARCH_DAYS_BACK = 14;
-const SEARCH_DAYS_AHEAD = 75;
+export const SEARCH_DAYS_BACK = 14;
+export const SEARCH_DAYS_AHEAD = 75;
 
 /**
  * 予定表の検索 (spec 008 T014b): the same API as 予約管理, by name, kana or phone number. The key holds the

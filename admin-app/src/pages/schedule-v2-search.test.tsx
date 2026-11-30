@@ -362,7 +362,7 @@ describe("検索の動き", () => {
     renderPage();
     await ready();
     await search(user, "空");
-    await waitFor(() => expect(within(sheet() as HTMLElement).getByRole("status").textContent).toContain("見つかりません"));
+    await waitFor(() => expect(within(sheet() as HTMLElement).getByRole("status").textContent).toContain("見つかりません（検索範囲: 過去14日〜今後75日）"));
     await user.clear(field());
     await user.type(field(), "不通");
     const alert = await within(sheet() as HTMLElement).findByRole("alert");

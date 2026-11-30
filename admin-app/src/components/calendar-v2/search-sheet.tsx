@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
-import { useCalendarReservationSearch } from "@/hooks/use-reservation-search";
+import { SEARCH_DAYS_AHEAD, SEARCH_DAYS_BACK, useCalendarReservationSearch } from "@/hooks/use-reservation-search";
 import { formatDateTime, isScheduleVisibleReservationStatus, statusLabel } from "@/lib/timeline";
 import type { ReservationSearchItem } from "@/types/api";
 
@@ -31,7 +31,9 @@ function Results({
     );
   }
   const { reservations, truncated } = query.data;
-  if (reservations.length === 0) return <p role="status" className="px-3 py-2 text-sm">見つかりません。</p>;
+  if (reservations.length === 0) return <p role="status" className="px-3 py-2 text-sm">
+        見つかりません（検索範囲: 過去{SEARCH_DAYS_BACK}日〜今後{SEARCH_DAYS_AHEAD}日）。それ以外の日付は予約管理で探せます。
+      </p>;
   return (
     <>
       <ul className="space-y-0.5">
