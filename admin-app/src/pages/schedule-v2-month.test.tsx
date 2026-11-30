@@ -11,6 +11,7 @@ import { LoginChangeReset } from "@/components/shell-v2/app-shell-v2";
 import { ShellV2Context, type ShellV2 } from "@/components/shell-v2/shell-context";
 import { DOCKED_QUERY } from "@/hooks/use-media-query";
 import { ApiError } from "@/lib/api-client";
+import { retryUnlessNotFound } from "@/lib/query-retry";
 import { addDays, formatJstDate } from "@/lib/timeline";
 import type { Reservation } from "@/types/api";
 
@@ -471,10 +472,10 @@ describe("月の件数の読み込み", () => {
     expect(within(alert).queryByRole("button", { name: "再読み込み" })).toBeNull();
   });
 
-  // The app's QueryClient retries once (retry: 1); a 404 is the server's settled answer, so it is not retried.
+  // The app's QueryClient retries a failed read once, but not a 404, the server's settled answer (retryUnlessNotFound).
   it("404 feature_disabled は読み直さず、1 回の読み取りで使えないと言う", async () => {
     monthMode = "disabled";
-    renderPage({ client: new QueryClient({ defaultOptions: { queries: { retry: 1, retryDelay: 0 } } }) });
+    renderPage({ client: new QueryClient({ defaultOptions: { queries: { retry: retryUnlessNotFound, retryDelay: 0 } } }) });
     await showsMonth();
     expect((await screen.findByRole("alert")).textContent).toContain("月表示は今は使えません");
     expect(monthRequests.filter((request) => request.startsWith("2026-10-26.."))).toHaveLength(1);
