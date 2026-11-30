@@ -20,6 +20,7 @@ import { CalendarNotices } from "@/components/calendar-v2/notices";
 import { monthHeading, monthKeyOf, monthRange, stepMonth } from "@/components/calendar-v2/month";
 import { MonthView, MonthWeekdays } from "@/components/calendar-v2/month-view";
 import { PeriodStrip } from "@/components/calendar-v2/period-strip";
+import { ReservationSearchSheet } from "@/components/calendar-v2/search-sheet";
 import { calendarReturnScope, calendarReturnState, hasCalendarReturnState, readCalendarReturnContext } from "@/components/calendar-v2/return-context";
 import { CalendarLayers, CalendarLetterKeys, CreateReservationButton } from "@/components/calendar-v2/sidebar-parts";
 import { CalendarTopBar, DayHeader, DayHeaderRow } from "@/components/calendar-v2/top-bar";
@@ -52,7 +53,7 @@ import { useStores } from "@/hooks/use-stores";
 import { addDays, formatFullJstDate, formatJstDate, toJstDate } from "@/lib/timeline";
 import { cn } from "@/lib/utils";
 import { loginScope } from "@/providers/auth-context";
-import type { ExternalBlock } from "@/types/api";
+import type { ExternalBlock, ReservationSearchItem } from "@/types/api";
 
 // The pending list's row limit (listPendingReservations in src/admin/reservations.ts).
 const PENDING_ROW_CAP = 200;
@@ -166,6 +167,9 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   const [dragError, setDragError] = useState("");
   const [createDefaults, setCreateDefaults] = useState<CreateDefaults | null>(null);
   const [pendingOpen, setPendingOpen] = useState(false);
+  // The search's term outlives its sheet, so the next opening has it (T014b).
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchTerm, setSearchTerm] = useState("");
   const [cancelBlock, setCancelBlock] = useState<ExternalBlock | null>(null);
   const [layers, setLayers] = useCalendarLayers(saved?.layers);
 
@@ -193,7 +197,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   }, [periodKey]);
 
   // Page move stays shut while a sheet of this page is open (see ShellV2).
-  const sheetOpen = detailId !== null || createDefaults !== null || pendingOpen || cancelBlock !== null || calendarChange.busy;
+  const sheetOpen = detailId !== null || createDefaults !== null || pendingOpen || searchOpen || cancelBlock !== null || calendarChange.busy;
   useEffect(() => {
     if (!shell) return;
     shell.setPaletteBlocked(sheetOpen);
@@ -347,6 +351,8 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     setDetailReservationId(null);
     setCreateDefaults(null);
     setPendingOpen(false);
+    setSearchOpen(false);
+    setSearchTerm("");
     setCancelBlock(null);
   }, [calendarScope]);
 
@@ -420,6 +426,19 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     opener.current = from;
     setCreateDefaults(NO_DEFAULTS);
   };
+  const openSearch = (from: HTMLElement) => {
+    if (calendarChange.busy) return;
+    shell?.closeMenu();
+    opener.current = from;
+    setSearchOpen(true);
+  };
+  // As the pending list's pick: the day of the booking in the view that is shown, and its detail.
+  // The detail opens for a status the calendar hides too (the row says so).
+  const openSearchResult = (found: ReservationSearchItem) => {
+    setSearchOpen(false);
+    setDate(new Date(found.startAt));
+    openDetail(found.id, opener.current ?? document.body);
+  };
   const onBlock = (block: ExternalBlock, from: HTMLElement) => {
     if (calendarChange.busy) return;
     opener.current = from;
@@ -457,6 +476,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     else if (key === "d") onView("day");
     else if (key === "w") onView("week");
     else if (key === "m") onView("month");
+    else if (key === "/") openSearch(document.activeElement instanceof HTMLElement ? document.activeElement : document.body);
     else createByKey();
   });
 
@@ -574,6 +594,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
             opener.current = from;
             setPendingOpen(true);
           }}
+          onOpenSearch={openSearch}
           dayHeader={view === "list" ? null : dayHeader}
         />
         <CalendarNotices
@@ -750,6 +771,16 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
           </div>
         </SheetContent>
       </Sheet>
+      <ReservationSearchSheet
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        term={searchTerm}
+        onTermChange={setSearchTerm}
+        storeId={storeId}
+        showStore={storeId === null}
+        staff={!isPrivileged}
+        onSelect={openSearchResult}
+      />
       <PendingConfirmDialog
         open={cancelBlock !== null}
         pending={cancelBlockMutation.isPending}

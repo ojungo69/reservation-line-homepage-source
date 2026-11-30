@@ -608,7 +608,7 @@ describe("M キー", () => {
     expect(pressed("週")).toBe("true");
     await user.click(within(shell.sidebarSlots.end).getByRole("checkbox", { name: "文字キーで操作する" }));
     const rows = within(within(shell.sidebarSlots.end).getByRole("group", { name: "キーボードショートカット" }));
-    expect(rows.getAllByRole("term").map((term) => term.textContent)).toEqual(["T", "D", "W", "M", "C", "Esc"]);
+    expect(rows.getAllByRole("term").map((term) => term.textContent)).toEqual(["T", "D", "W", "M", "C", "/", "Esc"]);
     expect(rows.getByText("月表示")).toBeTruthy();
     press("M");
     await showsMonth();

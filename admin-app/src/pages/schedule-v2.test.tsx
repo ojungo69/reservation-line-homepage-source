@@ -3315,9 +3315,9 @@ describe("ScheduleV2Page の文字キー（T006、INT-12-09〜20）", () => {
     expect(lettersBox(shell).checked).toBe(true);
     expect(localStorage.getItem("admin-calendar-letter-keys")).toBe("on");
     const listed = within(keysGroup(shell)).getAllByRole("term").map((term) => term.textContent);
-    expect(listed).toEqual(["T", "D", "W", "M", "C", "Esc"]);
+    expect(listed).toEqual(["T", "D", "W", "M", "C", "/", "Esc"]);
     expect(within(keysGroup(shell)).getAllByRole("definition").map((line) => line.textContent)).toEqual([
-      "今日", "日表示", "週表示", "月表示", "予約を追加", "閉じる・取り消し・選択の解除（オフでも使えます）",
+      "今日", "日表示", "週表示", "月表示", "予約を追加", "予約を探す", "閉じる・取り消し・選択の解除（オフでも使えます）",
     ]);
     press("d");
     expect(pressed("日")).toBe("true");
