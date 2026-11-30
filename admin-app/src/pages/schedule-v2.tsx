@@ -99,8 +99,35 @@ const NO_DEFAULTS: CreateDefaults = { storeId: null, resourceId: null, minutes: 
 /**
  * The calendar on the switch's on side (spec 008 T005): a week of one store or a
  * day with a column per store on one 24-hour axis, under a floating glass bar.
+ *
+ * Back from a chart where the store was switched (T015, UX-12), the store the
+ * calendar was left with is selected again before the calendar below is made, so it
+ * reads its context with that store shown. Only the owner and the system admin can
+ * switch, and only to a store still offered (or all stores); otherwise nothing is
+ * selected and the calendar below drops the context and opens today.
  */
-export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onCommitSessionChange?: (open: boolean) => void }>) {
+export default function ScheduleV2Page(props: Readonly<{ onCommitSessionChange?: (open: boolean) => void }>) {
+  const { isPrivileged, user } = useAuth();
+  const { stores, selectedStoreId, selectStore } = useStores();
+  const location = useLocation();
+  const settingsQuery = useSettings({ live: true });
+  // Read once: the store of the context saved for this login, undefined when there is none.
+  const [target] = useState(() => readCalendarReturnContext(location.state, calendarReturnScope(loginScope(user)))?.storeId);
+  const [restoring, setRestoring] = useState(() => target !== undefined && target !== selectedStoreId);
+  // The store list comes with the settings.
+  const listPending = !settingsQuery.data?.ok && !settingsQuery.isError;
+  const offered = isPrivileged && (target === null || (!listPending && stores.some((store) => store.id === target)));
+  const settled = target === selectedStoreId || !isPrivileged || (!listPending && !offered);
+  if (restoring && settled) setRestoring(false);
+  const pick = restoring && !settled && offered;
+  useLayoutEffect(() => {
+    if (pick && target !== undefined) selectStore(target);
+  }, [pick, target, selectStore]);
+  if (restoring && !settled) return <NoColumns loading />;
+  return <ScheduleV2Calendar {...props} />;
+}
+
+function ScheduleV2Calendar({ onCommitSessionChange }: Readonly<{ onCommitSessionChange?: (open: boolean) => void }>) {
   const { isPrivileged, user, calendarV2 } = useAuth();
   const calendarScope = loginScope(user);
   const queryClient = useQueryClient();
@@ -118,9 +145,13 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   const storeId = visibleStoreId(selectedStoreId, stores);
   const location = useLocation();
   const navigate = useNavigate();
-  // Back from the chart (UX-12): read once, and only for the login and store it was saved for.
-  const returnScope = calendarReturnScope(calendarScope, selectedStoreId);
-  const [saved] = useState(() => readCalendarReturnContext(location.state, returnScope));
+  // Back from the chart (UX-12): read once, and only for the login and store it was saved for
+  // (the page above selects the store again when the chart switched it).
+  const returnScope = calendarReturnScope(calendarScope);
+  const [saved] = useState(() => {
+    const context = readCalendarReturnContext(location.state, returnScope);
+    return context?.storeId === selectedStoreId ? context : null;
+  });
   // Also read once: whether this entry holds one at all, used or not (below).
   const [savedInEntry] = useState(() => hasCalendarReturnState(location.state));
   const narrow = useMediaQuery(NARROW_QUERY);
@@ -706,7 +737,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
         onOpenChart={(customerId, reservationId) => {
           // Into this entry first, as the current calendar does: the chart goes back to it.
           navigate(".", { replace: true, state: calendarReturnState({
-            scope: returnScope, date: date.toISOString(), view: chosenView, dayFromWeek, layers, reservationId,
+            scope: returnScope, storeId: selectedStoreId, date: date.toISOString(), view: chosenView, dayFromWeek, layers, reservationId,
             scrollTop: scrollerRef.current?.scrollTop ?? 0,
             scrollLeft: columnsViewport.current?.scrollLeft ?? 0,
           }) });

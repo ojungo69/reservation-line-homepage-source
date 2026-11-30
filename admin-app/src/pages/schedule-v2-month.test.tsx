@@ -16,7 +16,12 @@ import type { Reservation } from "@/types/api";
 
 // Spec 008 T014: the month view of the V2 calendar. The harness follows schedule-v2.test.tsx.
 const auth = vi.hoisted(() => ({ privileged: true }));
-const storeState = vi.hoisted(() => ({ selected: "s1" as string | null, stores: [] as Array<{ id: string; name: string }> }));
+const storeState = vi.hoisted(() => ({
+  selected: "s1" as string | null,
+  stores: [] as Array<{ id: string; name: string }>,
+  selectCalls: [] as Array<string | null>,
+  select: (_id: string | null) => {},
+}));
 const captured = vi.hoisted(() => ({ detail: null as null | { reservationId: string | null; onClose: () => void }, create: null as null | Record<string, unknown> }));
 
 vi.mock("@/hooks/use-auth", () => ({
@@ -27,7 +32,7 @@ vi.mock("@/hooks/use-auth", () => ({
   }),
 }));
 vi.mock("@/hooks/use-stores", () => ({
-  useStores: () => ({ stores: storeState.stores, selectedStoreId: storeState.selected, selectStore: vi.fn(), isStoreFixed: false, isPending: false }),
+  useStores: () => ({ stores: storeState.stores, selectedStoreId: storeState.selected, selectStore: storeState.select, isStoreFixed: false, isPending: false }),
 }));
 vi.mock("@/components/shell-v2/store-switch-v2", () => ({ StoreSwitchV2: () => <span>店舗の切り替え</span> }));
 vi.mock("@/components/schedule/sync-attention", () => ({ ScheduleSyncAttention: () => null }));
@@ -125,6 +130,17 @@ function respond(url: string) {
 }
 
 let refreshPage = () => {};
+// The shell's switch as the shell has it: the pick lands and the pages render again. Off (a no-op)
+// except where a test turns it on, since LoginChangeReset also picks, once on mount.
+const switchStores = () => {
+  let resetOnMount = 1;
+  storeState.select = (id) => {
+    if (resetOnMount-- > 0) return;
+    storeState.selectCalls.push(id);
+    storeState.selected = id;
+    refreshPage();
+  };
+};
 function PagesUnderTest() {
   const [, setTick] = useState(0);
   refreshPage = () => setTick((tick) => tick + 1);
@@ -195,6 +211,8 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
   auth.privileged = true;
   storeState.selected = "s1";
+  storeState.selectCalls = [];
+  storeState.select = () => {};
   storeState.stores = STORES;
   captured.detail = null;
   captured.create = null;
@@ -544,10 +562,10 @@ describe("表示の選択肢と保存", () => {
 
   // UX-12: a short screen scrolls the month's grid; coming back puts it where it was.
   it("カルテから戻ると月表示のまま、日付・縦の位置・詳細を戻す", async () => {
-    const scope = calendarReturnScope(JSON.stringify(["owner@example.invalid", "owner", null, null]), "s1");
+    const scope = calendarReturnScope(JSON.stringify(["owner@example.invalid", "owner", null, null]));
     renderPage({
       state: calendarReturnState({
-        scope, date: new Date("2026-11-18T03:00:00Z").toISOString(), view: "month", dayFromWeek: false, layers: { pending: true, google: true },
+        scope, storeId: "s1", date: new Date("2026-11-18T03:00:00Z").toISOString(), view: "month", dayFromWeek: false, layers: { pending: true, google: true },
         reservationId: "res-b", scrollTop: 240, scrollLeft: 0,
       }),
     });
@@ -556,13 +574,30 @@ describe("表示の選択肢と保存", () => {
     expect(scroller().scrollTop).toBe(240);
   });
 
+  it("カルテで店舗を替えても、戻ると月表示のまま元の店舗を選び直し、日付・縦の位置・詳細を戻す", async () => {
+    switchStores();
+    const scope = calendarReturnScope(JSON.stringify(["owner@example.invalid", "owner", null, null]));
+    storeState.selected = "s1";
+    renderPage({
+      state: calendarReturnState({
+        scope, storeId: "s2", date: new Date("2026-11-18T03:00:00Z").toISOString(), view: "month", dayFromWeek: false, layers: { pending: true, google: true },
+        reservationId: "res-b", scrollTop: 240, scrollLeft: 0,
+      }),
+    });
+    await showsMonth();
+    await waitFor(() => expect(screen.getByTestId("detail-id").textContent).toBe("res-b"));
+    expect(storeState.selected).toBe("s2");
+    expect(storeState.selectCalls).toEqual(["s2"]);
+    expect(scroller().scrollTop).toBe(240);
+  });
+
   // The month's cells may grow when their counts arrive, so the place waits for them.
   it("カルテから戻るとき、月の件数が届くまで縦の位置と詳細を戻さない", async () => {
     holdFrom = new Set(["2026-10-26"]);
-    const scope = calendarReturnScope(JSON.stringify(["owner@example.invalid", "owner", null, null]), "s1");
+    const scope = calendarReturnScope(JSON.stringify(["owner@example.invalid", "owner", null, null]));
     renderPage({
       state: calendarReturnState({
-        scope, date: new Date("2026-11-18T03:00:00Z").toISOString(), view: "month", dayFromWeek: false, layers: { pending: true, google: true },
+        scope, storeId: "s1", date: new Date("2026-11-18T03:00:00Z").toISOString(), view: "month", dayFromWeek: false, layers: { pending: true, google: true },
         reservationId: "res-b", scrollTop: 240, scrollLeft: 0,
       }),
     });
