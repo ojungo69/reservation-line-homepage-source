@@ -1451,6 +1451,28 @@ it("列があふれてもヘッダーの帯を触って日を送り、ボタン�
   expect(screen.getByRole("dialog", { name: "日付選択" })).toBeTruthy();
 });
 
+it("列があふれていても、ヘッダーの帯の上の横 wheel で日を送り、ブラウザの戻る・進むに渡さない（INT-03-07、INT-05-02）", async () => {
+  storeState.selected = null;
+  storeState.stores = STORES;
+  renderPage();
+  await eventButton(/^駅前 次郎、/);
+  Object.defineProperties(storeColumnsViewport(), { clientWidth: { value: 280 }, scrollWidth: { value: 360 } });
+  const band = screen.getByRole("group", { name: "日付の移動" });
+
+  // A vertical gesture over the bar is left to the browser.
+  expect(fireEvent.wheel(band, { deltaY: 120 })).toBe(true);
+  expect(heading()).toBe("11月20日（金）");
+  await quiet();
+  expect(fireEvent.wheel(within(band).getByRole("button", { name: "次の日" }), { deltaX: 50 })).toBe(false);
+  expect(fireEvent.wheel(band, { deltaX: 40 })).toBe(false);
+  expect(heading()).toBe("11月21日（土）");
+  await quiet();
+  // The body's overflowing columns (the new day's) still keep their own sideways scroll.
+  Object.defineProperties(storeColumnsViewport(), { clientWidth: { value: 280 }, scrollWidth: { value: 360 } });
+  expect(fireEvent.wheel(storeColumnsViewport(), { deltaX: 100 })).toBe(true);
+  expect(heading()).toBe("11月21日（土）");
+});
+
 it("操作の途中で列が収まっても担当は変わらず、次の操作から本文で日付を送れる", async () => {
   const resized: ResizeObserverCallback[] = [];
   vi.stubGlobal("ResizeObserver", class {

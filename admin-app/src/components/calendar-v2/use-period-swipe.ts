@@ -42,8 +42,8 @@ function motion() {
 }
 
 /**
- * One-finger swipes on the date bar and body, and sideways wheel gestures on
- * the body, move by one period (T006, INT-04, INT-05, INT-13). Overflowing store
+ * One-finger swipes and sideways wheel gestures on the date bar and body move
+ * by one period (T006, INT-04, INT-05, INT-13). Overflowing store
  * columns keep their native scroll and zoom. While a swipe moves, every [data-swipe-pane] strip
  * under the root follows the finger and brings the neighbouring period in
  * (PeriodStrip); released, it glides on from the finger's speed to that period
@@ -400,7 +400,9 @@ export function usePeriodSwipe({
       if (moved.push) newWheelGesture();
       const target = event.target;
       const overField = target instanceof Element && target.closest(FIELDS) !== null;
-      wheelOwner ??= !overField && !bodyHasOverflow() && Math.abs(event.deltaX) > Math.abs(event.deltaY) ? "period" : "native";
+      // INT-03-07: the header's band moves periods even while the body's columns overflow.
+      const onBand = event.currentTarget === dateBand;
+      wheelOwner ??= !overField && (onBand || !bodyHasOverflow()) && Math.abs(event.deltaX) > Math.abs(event.deltaY) ? "period" : "native";
       if (overField) return;
       if (hasDirectPointer()) {
         wheelDone = true;
@@ -443,6 +445,7 @@ export function usePeriodSwipe({
     sizes?.observe(dateBand);
     // Not passive: a sideways gesture is kept from the browser's history swipe.
     scroller.addEventListener("wheel", onWheel, { passive: false });
+    dateBand.addEventListener("wheel", onWheel, { passive: false });
     return () => {
       document.removeEventListener("pointerdown", onDown, true);
       document.removeEventListener("pointermove", onMove);
@@ -454,6 +457,7 @@ export function usePeriodSwipe({
       document.removeEventListener("visibilitychange", onHidden);
       sizes?.disconnect();
       scroller.removeEventListener("wheel", onWheel);
+      dateBand.removeEventListener("wheel", onWheel);
       window.clearTimeout(wheelTimer);
       endSwipe.current();
       endSwipe.current = () => {};
