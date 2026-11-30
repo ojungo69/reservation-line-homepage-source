@@ -3,6 +3,7 @@ import { Plus } from "lucide-react";
 import { PRESSABLE } from "@/components/shell-v2/pressable";
 import { cn } from "@/lib/utils";
 import type { Layers } from "./body";
+import type { Density } from "./density";
 
 /** The sidebar's 予約を追加: a raised pill, as DESIGN.md §3 keeps shadows for the create button. */
 export function CreateReservationButton({ onCreate }: Readonly<{ onCreate: (from: HTMLElement) => void }>) {
@@ -59,6 +60,34 @@ export function CalendarLayers({ layers, onChange }: Readonly<{ layers: Layers; 
           />
           <span aria-hidden="true" className={cn("size-3 shrink-0 rounded-sm", row.swatch)} />
           {/* wrap-anywhere: with very large text, "Google" too breaks within the drawer. */}
+          <span className="min-w-0 wrap-anywhere">{row.label}</span>
+        </label>
+      ))}
+    </SidebarGroup>
+  );
+}
+
+const DENSITY_ROWS = [
+  { value: "compact", label: "詰める" },
+  { value: "wide", label: "広く" },
+] as const satisfies ReadonlyArray<{ value: Density; label: string }>;
+
+/**
+ * 表示の詰まり: the time axis' height, per device (T014c). Radio buttons, so a choice is the
+ * group's one value and the arrow keys move it; not one of the letter keys.
+ */
+export function CalendarDensity({ density, onChange }: Readonly<{ density: Density; onChange: (next: Density) => void }>) {
+  return (
+    <SidebarGroup legend="表示の詰まり">
+      {DENSITY_ROWS.map((row) => (
+        <label key={row.value} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-full px-4 text-sm hover:bg-cal-text/8">
+          <input
+            type="radio"
+            name="calendar-density"
+            className="size-4 shrink-0 accent-cal-primary"
+            checked={density === row.value}
+            onChange={() => onChange(row.value)}
+          />
           <span className="min-w-0 wrap-anywhere">{row.label}</span>
         </label>
       ))}

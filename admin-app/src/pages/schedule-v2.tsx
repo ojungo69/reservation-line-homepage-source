@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router";
@@ -13,7 +13,7 @@ import {
 } from "@/components/calendar-v2/body";
 import { ChangeSummary } from "@/components/calendar-v2/change-summary";
 import { STORE_COLUMN_MIN_WIDTH_PX, activeResourceIds, buildColumns, effectiveView, visibleStoreId, type CalendarColumn, type CalendarView } from "@/components/calendar-v2/columns";
-import { PX_PER_MINUTE, mondayWeek, type Span } from "@/components/calendar-v2/geometry";
+import { mondayWeek, type Span } from "@/components/calendar-v2/geometry";
 import { CalendarGrid } from "@/components/calendar-v2/grid";
 import { dayLabel, gridTime, shortDayLabel, spanLabel, weekHeading } from "@/components/calendar-v2/labels";
 import { CalendarNotices } from "@/components/calendar-v2/notices";
@@ -22,11 +22,12 @@ import { MonthView, MonthWeekdays } from "@/components/calendar-v2/month-view";
 import { PeriodStrip } from "@/components/calendar-v2/period-strip";
 import { ReservationSearchSheet } from "@/components/calendar-v2/search-sheet";
 import { calendarReturnScope, calendarReturnState, hasCalendarReturnState, readCalendarReturnContext } from "@/components/calendar-v2/return-context";
-import { CalendarLayers, CalendarLetterKeys, CreateReservationButton } from "@/components/calendar-v2/sidebar-parts";
+import { CalendarDensity, CalendarLayers, CalendarLetterKeys, CreateReservationButton } from "@/components/calendar-v2/sidebar-parts";
 import { CalendarTopBar, DayHeader, DayHeaderRow } from "@/components/calendar-v2/top-bar";
 import { useCalendarDate, useCalendarDays } from "@/components/calendar-v2/use-calendar-days";
 import { SHOWN_PERIOD, useCalendarLayout } from "@/components/calendar-v2/use-calendar-layout";
 import { stableAnchor } from "@/components/calendar-v2/stable-anchor";
+import { CalendarScaleProvider, scaleOf, useCalendarDensity, type Density } from "@/components/calendar-v2/density";
 import { useCalendarLayers } from "@/components/calendar-v2/use-calendar-layers";
 import { useCalendarView } from "@/components/calendar-v2/use-calendar-view";
 import { useDirectManipulation } from "@/components/calendar-v2/use-direct-manipulation";
@@ -244,6 +245,9 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   const [searchTerm, setSearchTerm] = useState("");
   const [cancelBlock, setCancelBlock] = useState<ExternalBlock | null>(null);
   const [layers, setLayers] = useCalendarLayers(saved?.layers);
+  // The one scale the time axis is drawn and measured by (T014c).
+  const [density, chooseDensity] = useCalendarDensity(saved?.density);
+  const scale = useMemo(() => scaleOf(density), [density]);
 
   const columnsAt = (at: Date) => (view === "day" || view === "week" ? buildColumns(view, at, storeId, stores) : []);
   const columns = columnsAt(date);
@@ -340,16 +344,31 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
     // The grid has its height and its columns once the settings are in: back from
     // the chart, it opens where it was left instead of at the opening time.
     if (restore.current) {
-      scroller.scrollTop = restore.current.scrollTop;
-      if (overlayRef.current && overlayRef.current.offsetHeight !== layout.barPx) restoredTop.current = restore.current.scrollTop;
+      // Pixels in the density it was left in; the same time here when the device's has changed since.
+      const top = (restore.current.scrollTop * scale.pxPerMinute) / scaleOf(restore.current.density ?? "compact").pxPerMinute;
+      scroller.scrollTop = top;
+      if (overlayRef.current && overlayRef.current.offsetHeight !== layout.barPx) restoredTop.current = top;
       if (columnsViewport.current) columnsViewport.current.scrollLeft = restore.current.scrollLeft;
       return;
     }
     // A closed day has no opening, so it does not pull the start back to 09:00.
     const opens = columns.map((column) => openingOf(settings, column)).filter((minute) => minute !== null);
     const open = opens.length > 0 ? Math.min(...opens) : FALLBACK_OPENING_MINUTE;
-    scroller.scrollTop = Math.max(0, (open - 30) * PX_PER_MINUTE);
+    scroller.scrollTop = Math.max(0, (open - 30) * scale.pxPerMinute);
   }, [scrollKey]);
+  // A density chosen keeps the time in view: the scroll as it was when pressed (a shorter grid
+  // would have cut it), in the new scale. The list and the month have no time axis.
+  const densityFrom = useRef<{ pxPerMinute: number; scrollTop: number } | null>(null);
+  const onDensity = (next: Density) => {
+    if (next === density) return;
+    densityFrom.current = { pxPerMinute: scale.pxPerMinute, scrollTop: scrollerRef.current?.scrollTop ?? 0 };
+    chooseDensity(next);
+  };
+  useLayoutEffect(() => {
+    const from = densityFrom.current;
+    densityFrom.current = null;
+    if (from && scrollerRef.current && gridOpen.current) scrollerRef.current.scrollTop = (from.scrollTop * scale.pxPerMinute) / from.pxPerMinute;
+  }, [scale.pxPerMinute]);
   // A move that stayed in the shown period (a day picked in the week) changed no
   // key; its flag must not carry over to a later change of view or store.
   useLayoutEffect(() => {
@@ -479,7 +498,8 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   const directEnabled = (view === "day" || view === "week") && !rescheduleDisabled && !sheetOpen;
   const direct = useDirectManipulation({
     enabled: directEnabled, scrollerRef, overlayRef, selectedId: selectedReservationId, states,
-    layoutKey: `${calendarScope}|${periodKey}|${layout.barPx}|${layout.columnPx}|${layout.scrollbarPx}`,
+    pxPerMinute: scale.pxPerMinute,
+    layoutKey: `${calendarScope}|${periodKey}|${layout.barPx}|${layout.columnPx}|${layout.scrollbarPx}|${density}`,
     onSelect: setSelectedReservationId,
     onRange: (column, span, from) => createFromGrid(column, span.start, from, span),
     onChange: (reservation, intent, from) => {
@@ -738,7 +758,9 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
             Room below for the ＋ button while the sidebar is a drawer: the grid's last
             hour and the list's last card scroll clear of it. It is the strip's, so the
             neighbours' previews, clipped to the strip, take it too. */}
-        {strip(bodyAt, cn("min-h-full", !docked && "pb-[calc(6rem+env(safe-area-inset-bottom))]"))}
+        <CalendarScaleProvider value={scale}>
+          {strip(bodyAt, cn("min-h-full", !docked && "pb-[calc(6rem+env(safe-area-inset-bottom))]"))}
+        </CalendarScaleProvider>
       </div>
 
       {/* The sidebar's parts for this page, before and after its page links (DESIGN.md §5). */}
@@ -746,6 +768,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
       {shell?.sidebarSlots.end && createPortal(
         <>
           <CalendarLayers layers={layers} onChange={setLayers} />
+          <CalendarDensity density={density} onChange={onDensity} />
           <CalendarLetterKeys on={letterKeys} onChange={setLetterKeys} />
         </>,
         shell.sidebarSlots.end,
@@ -781,6 +804,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
             scope: returnScope, storeId: selectedStoreId, date: date.toISOString(), view: chosenView, dayFromWeek, layers, reservationId,
             scrollTop: scrollerRef.current?.scrollTop ?? 0,
             scrollLeft: columnsViewport.current?.scrollLeft ?? 0,
+            density,
           }) });
           navigate(`/customers?customerId=${encodeURIComponent(customerId)}&reservationId=${encodeURIComponent(reservationId)}`, {
             state: { fromSchedule: true },

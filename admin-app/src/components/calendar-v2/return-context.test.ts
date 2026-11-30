@@ -63,3 +63,15 @@ describe("カルテから予定表へ戻るための記録", () => {
     expect(hasCalendarReturnState(null)).toBe(false);
   });
 });
+
+describe("カルテから戻るための記録の表示の詰まり", () => {
+  it.each(["compact", "wide"] as const)("離れたときの表示（%s）を持ち、読むと返す", (density) => {
+    expect(readCalendarReturnContext(calendarReturnState({ ...context, density }), scope)).toEqual({ ...context, density });
+  });
+
+  it.each([undefined, "huge", 1, null])("表示の記録が無い、または読めない（%j）ときは、記録を捨てず、表示なしで読む", (density) => {
+    const read = readCalendarReturnContext({ calendarV2Context: { ...context, density } }, scope);
+    expect(read).toEqual(context);
+    expect(read && "density" in read).toBe(false);
+  });
+});

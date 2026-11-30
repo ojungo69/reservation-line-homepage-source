@@ -1,9 +1,13 @@
 import { addDays, jstWeekday, parseHHMM } from "@/lib/timeline";
 import type { BusinessHour } from "@/types/api";
 
-// The approved prototype's grid: 48px per hour over the whole day (DESIGN.md §5).
+// The approved prototype's grid: 48px per hour over the whole day (DESIGN.md §5). This is the
+// compact density's scale; what is drawn reads the chosen density's (density.tsx).
 export const HOUR_PX = 48;
 export const PX_PER_MINUTE = HOUR_PX / 60;
+// The wide density shows one hour at double the height (spec 008 T014c). The owner judges the
+// exact height on staging, so it is this one number.
+export const WIDE_HOUR_PX = HOUR_PX * 2;
 export const DAY_MINUTES = 24 * 60;
 // A stored reservation includes five minutes of cleanup.
 export const CLEANING_MINUTES = 5;
