@@ -1,8 +1,8 @@
 # Local source-port validation
 
-Date: 2026-11-17 (Asia/Tokyo). Current base: `d0fe863572c3a1320f3f863eb1eafb84d2a9d5c6`. Earlier checkpoints below used `3cd583d8106c1d49a5795dc43f934c9e300526fd`; the latest-base results are recorded at the end.
+Date: 2026-11-17 (Asia/Tokyo); rebased 2026-11-30. Current base: `5563c4fd50ddf01c97ea8922587f9de415319b62`. Earlier checkpoints below used `3cd583d8106c1d49a5795dc43f934c9e300526fd` and then `d0fe863572c3a1320f3f863eb1eafb84d2a9d5c6`; the latest-base results are recorded at the end.
 
-Local verification and both independent review axes passed for the initial port. The closure-preserving migration delta uses Minimo 0061–0063 after application migrations 0059 and 0060. It is now integrated on the current normal application base, with fresh verification complete and independent review pending. Earlier reviews cover only the earlier packet. All provider calls in local tests are synthetic. No production DB migration, secret synchronization, provider availability write or booking mutation is part of this port.
+Local verification and both independent review axes passed for the initial port. The closure-preserving migration delta uses Minimo 0062–0064 after application migrations 0059, 0060 and 0061. It is now integrated on the current normal application base, with fresh verification complete and independent review pending. Earlier reviews cover only the earlier packet. All provider calls in local tests are synthetic. No production DB migration, secret synchronization, provider availability write or booking mutation is part of this port.
 
 Initial compatibility checks using the existing local dependency installation passed 423 focused tests across 17 files and 5 native D1/workerd tests across 2 files. Generated Worker types resolved the fresh-worktree type declarations, and typecheck passed. These initial checks used an older installed Wrangler than the committed lock; final checks below used clean root and admin `npm ci --ignore-scripts` installations.
 
@@ -19,7 +19,7 @@ Initial compatibility checks using the existing local dependency installation pa
 
 The Worker test plugin's existing nested Wrangler 4.124.0 emits an `observability.redact_query_string` warning. Its installed version matches the committed nested dependency; no configuration or gate was weakened to suppress it. Knip also notes the upstream Worker plugin rename. These are existing dependency maintenance items, not evidence of failed Minimo checks.
 
-All ten `src/minimo/` modules and `src/admin/minimo-sync.ts` were reused without byte changes. Shared integration was adapted separately. Existing migration files through 0058 are unchanged. At the earlier combined checkpoint, new migrations and populated-upgrade fixtures used 0060–0062; the latest closure follow-up below moves them to 0061–0063. Private runtime/deployment tooling and operational account evidence were not copied into this source tree.
+All ten `src/minimo/` modules and `src/admin/minimo-sync.ts` were reused without byte changes. Shared integration was adapted separately. Existing migration files through 0058 are unchanged. At the earlier combined checkpoint, new migrations and populated-upgrade fixtures used 0060–0062; the closure follow-up below moved them to 0061–0063, and the rebase onto `5563c4f` moves them to 0062–0064. Private runtime/deployment tooling and operational account evidence were not copied into this source tree.
 
 No commit, push, PR, CI/Sonar run, staging deployment or production activation was performed for this port. Earlier implementation checks or historical live-account evidence do not substitute for a future fixed-SHA review, provider preflight and deployment verification.
 
@@ -39,7 +39,9 @@ These combined checks do not replace a future fixed-SHA full CI run after integr
 
 ## Closure-pairing compatibility follow-up
 
-The later application prerequisite `0060_all_day_closure_block_link.sql` has SHA-256 `d4c0c60c5dc30edd3ae4e9d340d16a6ec339416e4ed12d92f89987dd97d2ae96` and is copied unchanged. The Minimo migrations are now 0061–0063. Existing 0001–0058, Google 0059 and closure 0060 bytes are unchanged. Runtime code remains unchanged; 0061 and its tests are a new migration delta requiring independent review.
+Migration numbers in this section and the next are the then-current ones: Minimo 0061–0063 here are 0062–0064 since the rebase onto `5563c4f`.
+
+The later application prerequisite `0060_all_day_closure_block_link.sql` has SHA-256 `d4c0c60c5dc30edd3ae4e9d340d16a6ec339416e4ed12d92f89987dd97d2ae96` and is copied unchanged. The Minimo migrations then became 0061–0063. Existing 0001–0058, Google 0059 and closure 0060 bytes are unchanged. Runtime code remains unchanged; 0061 and its tests are a new migration delta requiring independent review.
 
 - RED: the two populated SQLite closure cases, with recursive triggers 0/1, failed on the former parent-table DROP with a foreign-key error.
 - GREEN: `npm run test:unit -- test/minimo-migration.test.ts` passed 28 tests. It checks exact closure rows/links/FK/index/trigger definitions, jobs/history/audits unchanged during migration, retained legacy null links, both cancellation directions and SQLite integrity/FK checks.
@@ -50,9 +52,9 @@ The later application prerequisite `0060_all_day_closure_block_link.sql` has SHA
 
 [Wrangler's official migration contract](https://developers.cloudflare.com/d1/wrangler-commands/#d1-migrations-apply) documents per-migration rollback on failure. Installed Wrangler builds one full migration command including its history row: local execution uses one `db.batch`, and remote execution sends one query body. The local CLI/native proofs support this implementation; no remote production failure was induced. Run the migration atomically through the supported migration command, not by executing its statements individually.
 
-## Current normal-application base
+## Previous normal-application base
 
-The current feature tree starts at `d0fe863572c3a1320f3f863eb1eafb84d2a9d5c6`. The earlier feature's tracked patch was applied with Git's three-way merge from `3cd583d`, and new feature files were copied only where absent. Application migrations 0059/0060 are already tracked in this base and were not copied over or modified. The merge had no conflicts. All eleven Minimo runtime files and Minimo migrations 0061–0063 match the prepared feature. Current Google import changes remain intact except for the additional `minimo` source type; current claim fences, default fetcher, consent, hours and all-day implementations are retained.
+The feature tree then started at `d0fe863572c3a1320f3f863eb1eafb84d2a9d5c6`. The earlier feature's tracked patch was applied with Git's three-way merge from `3cd583d`, and new feature files were copied only where absent. Application migrations 0059/0060 are already tracked in this base and were not copied over or modified. The merge had no conflicts. All eleven Minimo runtime files and Minimo migrations 0061–0063 match the prepared feature. Current Google import changes remain intact except for the additional `minimo` source type; current claim fences, default fetcher, consent, hours and all-day implementations are retained.
 
 Full current-base unit verification initially passed 197 files / 4238 tests, with one historical-upgrade fixture failing because it applied all migrations except its target 0060, including future 0061. Its selection now uses `name < migration`, so it constructs the intended pre-0060 schema. The corrected file passed all 11 tests. Combined without double-counting the ten tests that had already passed: 198 files / 4239 unique tests passed across the two runs.
 
@@ -74,3 +76,26 @@ git diff --check
 ```
 
 The feature delta now changes 48 files, including the one additional historical-fixture correction. The review manifest also records the two unchanged prerequisite migrations as context, for 50 entries total; they are not feature changes. Current-base integration and the closure migration still require independent review. No commit, push, PR, CI/Sonar or deployment is claimed for this feature.
+
+## Rebase onto `5563c4f`
+
+Date: 2026-11-30 (Asia/Tokyo). The ten feature commits were rebased from `ba46bea8` onto `5563c4fd50ddf01c97ea8922587f9de415319b62`. The merge commit `5baaa7f` carried no conflict resolution and was dropped. The only textual conflict was `.env.example`; it keeps both the base's `ADMIN_CALENDAR_V2_ENABLED` sample and the disabled `MINIMO_*` samples. `docs/admin-authz-matrix.md`, `src/admin/admin-error-codes.ts`, `src/bindings.ts` and `src/routes/admin-api.ts` merged automatically and keep both sides' changes unchanged. Before renumbering, every other feature file matched the pre-rebase head `ad3a3f4` and every other base file matched `5563c4f`.
+
+The base adds application migration `0061_reservation_change_operations.sql`. The Minimo migrations move to `0062_minimo_four_store_sync.sql`, `0063_minimo_recovery_state.sql` and `0064_minimo_phase_state.sql`, and their temporary tables to `_0062_*`; their SQL is otherwise unchanged. The populated-upgrade fixtures now start from the 0061 schema (`<= 61` in the SQLite suite, `< "0062"` in the native D1 test).
+
+0061 creates only `reservation_change_operations`, whose one foreign key references `reservations`, plus one index and two triggers on that table. None of them mentions `external_blocks`. A local SQLite probe applied 0001–0061 and then 0062: every existing schema object kept its exact SQL, except the rebuilt `external_blocks` table, which gains the Minimo columns and source. Foreign-key violations: 0; integrity: `ok`. The base's reservation move/resize overlap check reads every active external block without a source filter, so imported Minimo blocks still count as busy.
+
+| Check | Result |
+| --- | --- |
+| `npm ci --ignore-scripts` at the root and with `--prefix admin-app` | Passed; Node 24.22.3, npm 12.2.2 |
+| `npm run cf:types`, `npm run typecheck` and `npm run knip` | Passed; existing Knip configuration hints retained |
+| `npm run test:unit -- --coverage` | 204 files / 4582 tests passed, none skipped |
+| `npm run test:worker` | 7 files / 40 tests passed |
+| `node --test .github/scripts/*.test.mjs` | 78 tests passed |
+| `npm run admin:typecheck`, `npm run admin:test` and `npm run coverage:admin` | Passed; 110 files / 1656 tests |
+| `npm run admin:build` | Passed; existing large-chunk warning retained |
+| `npm run cf:check` | Dry-run passed, `MINIMO_SYNC_MODE=off`, no upload |
+| `npm run audit:root` and `npm run audit:admin` | No unlisted high/critical advisories |
+| `git diff --check` | Passed |
+
+The feature delta against `5563c4f` still changes 48 files. This rebase includes no push, PR update, CI/Sonar run, remote migration or deployment. Independent review (P012) remains pending.

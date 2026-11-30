@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SqliteD1Database } from "./helpers/sqlite-d1";
 
-const migrationPath = join(process.cwd(), "migrations/0061_minimo_four_store_sync.sql");
+const migrationPath = join(process.cwd(), "migrations/0062_minimo_four_store_sync.sql");
 let sqlite: DatabaseSync;
 
 const migrate = () => {
@@ -21,7 +21,7 @@ const migrate = () => {
 beforeEach(() => {
   sqlite = new DatabaseSync(":memory:");
   sqlite.exec("PRAGMA foreign_keys = ON");
-  for (const name of readdirSync(join(process.cwd(), "migrations")).filter((name) => /^\d{4}_.*\.sql$/.test(name) && Number(name.slice(0, 4)) <= 60).sort()) {
+  for (const name of readdirSync(join(process.cwd(), "migrations")).filter((name) => /^\d{4}_.*\.sql$/.test(name) && Number(name.slice(0, 4)) <= 61).sort()) {
     sqlite.exec(readFileSync(join(process.cwd(), "migrations", name), "utf8"));
   }
   sqlite.exec(readFileSync(join(process.cwd(), "seeds/dev.sql"), "utf8"));
@@ -49,7 +49,7 @@ const insertMinimo = (id: string, store = "kyoto", bookingId: string | null = "b
     VALUES (?,?,?,'minimo','2030-01-01T00:00:00Z','2030-01-01T01:00:00Z','active',?,?)`)
     .run(id, store, `resource_${store}_calendar`, bookingId, staffId);
 
-describe("0061 Minimo migration from populated pre-Minimo data", () => {
+describe("0062 Minimo migration from populated pre-Minimo data", () => {
   it.each([0, 1])("preserves linked all-day closures without cancellation and retains both cancellation directions (recursive=%i)", (recursive) => {
     sqlite.exec(`PRAGMA recursive_triggers = ${recursive}`);
     sqlite.exec(`
@@ -74,8 +74,8 @@ describe("0061 Minimo migration from populated pre-Minimo data", () => {
       WHERE tbl_name IN ('external_blocks','store_closures') AND type IN ('index','trigger') ORDER BY name`).all();
     const foreignKeys = sqlite.prepare("PRAGMA foreign_key_list(store_closures)").all();
     migrate();
-    sqlite.exec(readFileSync(join(process.cwd(), "migrations/0062_minimo_recovery_state.sql"), "utf8"));
-    sqlite.exec(readFileSync(join(process.cwd(), "migrations/0063_minimo_phase_state.sql"), "utf8"));
+    sqlite.exec(readFileSync(join(process.cwd(), "migrations/0063_minimo_recovery_state.sql"), "utf8"));
+    sqlite.exec(readFileSync(join(process.cwd(), "migrations/0064_minimo_phase_state.sql"), "utf8"));
     for (const table of tables) {
       expect(sqlite.prepare(`SELECT * FROM ${table} ORDER BY id`).all()).toEqual(table === "external_blocks"
         ? before[table].map(row => ({ ...row, minimo_reservation_id: null, minimo_staff_id: null })) : before[table]);
@@ -105,7 +105,7 @@ describe("0061 Minimo migration from populated pre-Minimo data", () => {
     expect(sqlite.prepare("SELECT external_block_id FROM store_closures WHERE id='legacy_unlinked'").get()).toEqual({ external_block_id: null });
     expect(sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     expect(sqlite.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
-    expect(sqlite.prepare("SELECT name FROM sqlite_schema WHERE name LIKE '_0061_%'").all()).toEqual([]);
+    expect(sqlite.prepare("SELECT name FROM sqlite_schema WHERE name LIKE '_0062_%'").all()).toEqual([]);
   });
 
   it("upgrades existing sync state without shortening cooldown or changing owned slots and imports", () => {
@@ -117,7 +117,7 @@ describe("0061 Minimo migration from populated pre-Minimo data", () => {
       VALUES ('kyoto','2026-10-20','{}','{}','pending','2026-09-29')`);
     const imports = sqlite.prepare("SELECT * FROM external_blocks ORDER BY id").all();
     const owned = sqlite.prepare("SELECT * FROM minimo_schedule_state").all();
-    sqlite.exec(readFileSync(join(process.cwd(), "migrations/0062_minimo_recovery_state.sql"), "utf8"));
+    sqlite.exec(readFileSync(join(process.cwd(), "migrations/0063_minimo_recovery_state.sql"), "utf8"));
     expect(sqlite.prepare("SELECT next_attempt_at,next_date,last_success_at,sweep_mode,sweep_error,last_preview_at,paused_reason FROM minimo_sync_state").get())
       .toEqual({ next_attempt_at: "2030-01-01", next_date: null, last_success_at: null,
         sweep_mode: null, sweep_error: null, last_preview_at: null, paused_reason: "forbidden" });
@@ -126,15 +126,15 @@ describe("0061 Minimo migration from populated pre-Minimo data", () => {
     expect(sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   });
 
-  it("separates phase cadence while preserving failures, rate limits and established health in 0063", () => {
+  it("separates phase cadence while preserving failures, rate limits and established health in 0064", () => {
     migrate();
-    sqlite.exec(readFileSync(join(process.cwd(), "migrations/0062_minimo_recovery_state.sql"), "utf8"));
+    sqlite.exec(readFileSync(join(process.cwd(), "migrations/0063_minimo_recovery_state.sql"), "utf8"));
     sqlite.exec(`INSERT INTO minimo_sync_state
       (store_id,config_hash,next_attempt_at,last_success_at,last_error,consecutive_failures,sweep_mode,next_date)
       VALUES ('kyoto','hash','2030-01-01','2026-09-29',NULL,0,'apply','2026-10-01'),
       ('osaka','hash','2030-01-02','2026-09-29','rate_limited',1,'apply','2026-10-01'),
       ('nagoya','hash','2030-01-03','2026-09-29','forbidden',1,'apply','2026-10-01')`);
-    sqlite.exec(readFileSync(join(process.cwd(), "migrations/0063_minimo_phase_state.sql"), "utf8"));
+    sqlite.exec(readFileSync(join(process.cwd(), "migrations/0064_minimo_phase_state.sql"), "utf8"));
     expect(sqlite.prepare(`SELECT store_id,next_attempt_at,next_outbound_at,rate_limited_until,
       next_inbound_at,next_inbound_id,last_success_at,next_date FROM minimo_sync_state ORDER BY store_id`).all())
       .toEqual([
@@ -168,7 +168,7 @@ describe("0061 Minimo migration from populated pre-Minimo data", () => {
     expect(sqlite.prepare("PRAGMA foreign_key_list(google_calendar_conflicts)").all()).toEqual(conflictForeignKeys);
     expect(sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     expect(sqlite.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
-    expect(sqlite.prepare("SELECT name FROM sqlite_schema WHERE name LIKE '_0061_%'").all()).toEqual([]);
+    expect(sqlite.prepare("SELECT name FROM sqlite_schema WHERE name LIKE '_0062_%'").all()).toEqual([]);
   });
 
   it("persists store-scoped sync and schedule state and cascades an isolated store deletion", () => {

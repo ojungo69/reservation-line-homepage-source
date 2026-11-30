@@ -1,9 +1,9 @@
 -- Preserve explicit closure ownership while replacing its FK parent. Suspend only
 -- the paired-link triggers so migration cannot enqueue cancellation side effects.
 -- Apply this whole file atomically through Wrangler migrations, never statement by statement.
-CREATE TABLE _0061_closure_links AS
+CREATE TABLE _0062_closure_links AS
 SELECT id, external_block_id FROM store_closures WHERE external_block_id IS NOT NULL;
-CREATE UNIQUE INDEX _0061_closure_links_id ON _0061_closure_links(id);
+CREATE UNIQUE INDEX _0062_closure_links_id ON _0062_closure_links(id);
 
 DROP TRIGGER trg_store_closures_link_insert;
 DROP TRIGGER trg_store_closures_link_update;
@@ -12,20 +12,20 @@ DROP TRIGGER trg_store_closures_cancel_linked_block;
 DROP TRIGGER trg_external_blocks_cancel_linked_closure;
 
 UPDATE store_closures SET external_block_id = NULL
-WHERE id IN (SELECT id FROM _0061_closure_links);
+WHERE id IN (SELECT id FROM _0062_closure_links);
 
 -- Extend managed block ownership without disabling FK enforcement. The event
 -- ledger uses RESTRICT and a source/link CHECK; conflicts use SET NULL. Save
 -- both links before replacing their parent, then restore them in this migration.
-CREATE TABLE _0061_google_event_links AS
+CREATE TABLE _0062_google_event_links AS
 SELECT id, external_block_id, source_type FROM google_calendar_events
 WHERE external_block_id IS NOT NULL;
-CREATE UNIQUE INDEX _0061_google_event_links_id ON _0061_google_event_links(id);
+CREATE UNIQUE INDEX _0062_google_event_links_id ON _0062_google_event_links(id);
 
-CREATE TABLE _0061_google_conflict_links AS
+CREATE TABLE _0062_google_conflict_links AS
 SELECT id, external_block_id FROM google_calendar_conflicts
 WHERE external_block_id IS NOT NULL;
-CREATE UNIQUE INDEX _0061_google_conflict_links_id ON _0061_google_conflict_links(id);
+CREATE UNIQUE INDEX _0062_google_conflict_links_id ON _0062_google_conflict_links(id);
 
 UPDATE google_calendar_events
 SET external_block_id = NULL, source_type = 'unknown'
@@ -35,7 +35,7 @@ UPDATE google_calendar_conflicts
 SET external_block_id = NULL
 WHERE external_block_id IS NOT NULL;
 
-CREATE TABLE _0061_external_blocks (
+CREATE TABLE _0062_external_blocks (
   id TEXT PRIMARY KEY,
   store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
   resource_id TEXT NOT NULL REFERENCES store_resources(id) ON DELETE CASCADE,
@@ -59,7 +59,7 @@ CREATE TABLE _0061_external_blocks (
   )
 );
 
-INSERT INTO _0061_external_blocks (
+INSERT INTO _0062_external_blocks (
   id, store_id, resource_id, source, title_snapshot, start_at, end_at, status,
   google_event_id, google_event_etag, created_by, created_at, updated_at
 )
@@ -68,7 +68,7 @@ SELECT id, store_id, resource_id, source, title_snapshot, start_at, end_at, stat
 FROM external_blocks;
 
 DROP TABLE external_blocks;
-ALTER TABLE _0061_external_blocks RENAME TO external_blocks;
+ALTER TABLE _0062_external_blocks RENAME TO external_blocks;
 
 CREATE INDEX IF NOT EXISTS idx_external_blocks_store_time ON external_blocks(store_id, start_at, end_at);
 CREATE INDEX IF NOT EXISTS idx_external_blocks_resource_time ON external_blocks(resource_id, start_at, end_at);
@@ -93,18 +93,18 @@ BEGIN
 END;
 
 UPDATE google_calendar_events
-SET external_block_id = (SELECT external_block_id FROM _0061_google_event_links WHERE id = google_calendar_events.id),
-    source_type = (SELECT source_type FROM _0061_google_event_links WHERE id = google_calendar_events.id)
-WHERE id IN (SELECT id FROM _0061_google_event_links);
+SET external_block_id = (SELECT external_block_id FROM _0062_google_event_links WHERE id = google_calendar_events.id),
+    source_type = (SELECT source_type FROM _0062_google_event_links WHERE id = google_calendar_events.id)
+WHERE id IN (SELECT id FROM _0062_google_event_links);
 
 UPDATE google_calendar_conflicts
-SET external_block_id = (SELECT external_block_id FROM _0061_google_conflict_links WHERE id = google_calendar_conflicts.id)
-WHERE id IN (SELECT id FROM _0061_google_conflict_links);
+SET external_block_id = (SELECT external_block_id FROM _0062_google_conflict_links WHERE id = google_calendar_conflicts.id)
+WHERE id IN (SELECT id FROM _0062_google_conflict_links);
 
 UPDATE store_closures
-SET external_block_id = (SELECT external_block_id FROM _0061_closure_links WHERE id = store_closures.id)
-WHERE id IN (SELECT id FROM _0061_closure_links);
-DROP TABLE _0061_closure_links;
+SET external_block_id = (SELECT external_block_id FROM _0062_closure_links WHERE id = store_closures.id)
+WHERE id IN (SELECT id FROM _0062_closure_links);
+DROP TABLE _0062_closure_links;
 
 -- Restore the exact 0060 link/cancellation trigger contract; the closure table,
 -- its RESTRICT FK and its partial unique index were never replaced.
@@ -190,8 +190,8 @@ BEGIN
   DELETE FROM store_closures WHERE external_block_id = NEW.id AND store_id = NEW.store_id;
 END;
 
-DROP TABLE _0061_google_event_links;
-DROP TABLE _0061_google_conflict_links;
+DROP TABLE _0062_google_event_links;
+DROP TABLE _0062_google_conflict_links;
 
 CREATE TABLE minimo_sync_state (
   store_id TEXT PRIMARY KEY REFERENCES stores(id) ON DELETE CASCADE,
