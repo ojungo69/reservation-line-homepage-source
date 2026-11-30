@@ -382,14 +382,15 @@ export function usePeriodSwipe({
       // page cannot cancel may still become the browser's back or forward.
       if (wheelOwner !== "period" || !event.cancelable) return;
       event.preventDefault();
-      wheelLastPx = dx;
+      wheelLastPx += dx;
       if (wheelDone) return;
       wheelSum += dx;
       const direction = wheelStep(wheelSum);
       if (direction === 0) return;
       wheelDone = true;
       wheelLastPx = 0;
-      wheelLastStepped = true;
+      // Only a fast input's step belongs to the flick a push shows later.
+      wheelLastStepped = Boolean(wheelMoved?.rising);
       step(direction);
       enter(direction);
       // The gap counts from when the page is free again: a slow render must not let it expire before the momentum behind it.
@@ -409,18 +410,17 @@ export function usePeriodSwipe({
       const dy = wheelPx(event.deltaY, event.deltaMode, scroller.clientHeight);
       const moved = wheelMotion(wheelMoved, Math.hypot(dx, dy), event.timeStamp);
       wheelMoved = moved.motion;
-      const lastStepped = wheelLastStepped;
-      wheelLastStepped = false;
       if (moved.push) {
         newWheelGesture();
-        // A push is its second fast input. The first went to the gesture before,
-        // whose sum the push drops: it counts here unless it was not accepted or
-        // moved a period itself, in which case this flick is done: one flick
-        // moves one period.
+        // A push is the second or a later fast input. The fast inputs before it
+        // went to the gesture before, whose sum the push drops: they count here
+        // unless that gesture's input moved a period, in which case this flick is
+        // done: one flick moves one period.
         wheelSum = wheelLastPx;
-        wheelDone = lastStepped;
+        wheelDone = wheelLastStepped;
       }
-      wheelLastPx = 0;
+      if (moved.motion.rising === 0) wheelLastStepped = false;
+      if (moved.motion.rising <= 1) wheelLastPx = 0;
       const target = event.target;
       const overField = target instanceof Element && target.closest(FIELDS) !== null;
       // INT-03-07: the header's band moves periods even while the body's columns
@@ -454,7 +454,7 @@ export function usePeriodSwipe({
         event.preventDefault();
         // The cancel also stops the input's vertical part (Safari's diagonal glide); the band does not scroll.
         if (!onBand) scroller.scrollTop += dy;
-        wheelLastPx = dx;
+        wheelLastPx += dx;
         return;
       }
       // The same for a vertical input still counted to a sideways gesture before a push shows: onPeriodWheel cancels it.

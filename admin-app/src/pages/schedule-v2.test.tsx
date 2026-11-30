@@ -2934,6 +2934,39 @@ describe("ScheduleV2Page の横スクロール（T006）", () => {
     expect(heading()).toBe("11月21日（土）");
   });
 
+  it("新しい操作の最初の速い入力が前の操作の日付を動かし、遅い入力を挟んで押しと分かっても、その操作は動かし済みとして 1 回のフリックで 2 日動かさない（INT-05-03）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // 3px completes the gentle flick's 80px; 4px is rising but under 0.3px/ms, so the push comes on 25px.
+    const gentle: WheelSample[] = [16, 14, 12, 10, 8, 6, 4, 3, 2, 1, 1].map((dx, i) => [i * 16, dx, 0]);
+    const next: WheelSample[] = [3, 4, 25, 25, 30].map((dx, i) => [176 + i * 16, dx, 0]);
+    replay(gentle, next);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
+  it("前の操作の慣性の入力が日付を動かしたあとに新しい操作が始まったら、その操作は 1 日動かす（INT-05-03）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // The 1px momentum input at 208ms moves the gentle flick's day; the flick after it is a new one.
+    const gentle: WheelSample[] = [16, 14, 12, 10, 8, 6, 4, 3, 2, 1, 1, 1, 1, 1].map((dx, i) => [i * 16, dx, 0]);
+    const next: WheelSample[] = [4, 25, 25, 30].map((dx, i) => [224 + i * 16, dx, 0]);
+    replay(gentle, next);
+    expect(heading()).toBe("11月22日（日）");
+  });
+
+  it("押しが 3 つ目以降の速い入力で分かっても、それまでの速い入力の量を新しい操作に数える（INT-05-03）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // 3 + 3 are fast inputs before the push (25px); with 25 + 25 + 24 they reach 80px.
+    const gentle: WheelSample[] = [16, 14, 11, 9, 7, 5, 4, 3, 2, 1.5, 1].map((dx, i) => [i * 16, dx, 0]);
+    const next: WheelSample[] = [3, 3, 25, 25, 24].map((dx, i) => [176 + i * 16, dx, 0]);
+    replay(gentle, next);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
   it("指で帯を動かしている間に受け付けなかった入力は、新しい操作の量に数えない（INT-04-06）", async () => {
     const user = userEvent.setup();
     renderPage();
