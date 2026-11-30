@@ -23,7 +23,8 @@
 
 ## Phase 1: Setup
 
-- [ ] T001 依存を入れた作業ツリーで、今のコードのまま `npm run test:unit`（`package.json`）と `npm run admin:test`（`admin-app/package.json`）を一度通し、もともと落ちる試験が無いことを記録する（以後の赤が、この変更で書いた試験か、この変更が壊したものだけになるように）
+- [X] T001 依存を入れた作業ツリーで、今のコードのまま `npm run test:unit`（`package.json`）と `npm run admin:test`（`admin-app/package.json`）を一度通し、もともと落ちる試験が無いことを記録する（以後の赤が、この変更で書いた試験か、この変更が壊したものだけになるように）
+  - 2026-11-30: 全体の実行で、マシンの負荷による時間の試験が 2 件落ちた（`test/logging.test.ts` の「handles very long strings without runaway CPU」が 130ms > 100ms、`admin-app` の `customer-detail-panel.test.tsx` の 1 件が 5 秒の時間切れ）。どちらもファイル単独の再実行で緑（97 件・66 件）。この変更と無関係。ほかは root 4426 件・admin 1655 件が緑。
 
 ---
 
@@ -33,24 +34,25 @@
 
 **⚠️ CRITICAL**: 画面の作業（US1・US2）は、この段が終わってから始める。
 
-- [ ] T002 `src/admin/reservation-create.ts` の判定を、作成と照会で共有できる形に整える（振る舞いは変えない）。
+- [X] T002 `src/admin/reservation-create.ts` の判定を、作成と照会で共有できる形に整える（振る舞いは変えない）。
   - `resolveNewCustomerByPhone(db, phone, admin)`: 引数を電話番号の文字列にする。施錠に使う `phoneHash` の導出（見つかった行の `phone_hash`、無ければ入力の番号の要約値）を `resolveAdminCreateCustomer` から中に移し、`{ existingCustomer, normalizedPhone, phoneHash }` を返す。
   - `getCustomerByPhoneHash` と `findOwnStoreCustomerByPhoneHash` は `display_name` も読む（data-model.md の「照会の答え」`existingCustomer.displayName` の元）。
   - `isBookingBlocked(db, existingCustomer, phoneHash)`: 作成の 2 つのブロックの判定（見つかった行がブロック中、または `isPhoneHashBlocked`）を 1 つにまとめ、`createAdminReservation` の今の位置（冪等の再送の判定の後）で呼ぶ。返す理由は今と同じ `customer_blocked`。今のコメントは残す。
-  - 証拠: `test/admin-create-reservation.test.ts` が変更の前後とも緑。
-- [ ] T003 `test/admin-customer-phone-match.test.ts` を新しく書き、赤（経路が無いので 404）を確かめる。形は `test/admin-create-reservation.test.ts` と同じ（sqlite の D1、Access JWT、`createApp().request`、`kyoto`・`osaka` の店舗）。
+  - 証拠: `test/admin-create-reservation.test.ts` が変更の前後とも緑（前: T001 の全体の実行、後: 2026-11-30 の単独の実行で `test/logging.test.ts` と合わせて 233 件が緑）。
+- [X] T003 `test/admin-customer-phone-match.test.ts` を新しく書き、赤（経路が無いので 404）を確かめる。形は `test/admin-create-reservation.test.ts` と同じ（sqlite の D1、Access JWT、`createApp().request`、`kyoto`・`osaka` の店舗）。
   - 答え（US1、FR-001〜003）: owner と system_admin は、有効なお客様の名前を受け取る。kyoto の staff は、kyoto に予約のあるお客様の名前を受け取る。統合元（統合の印でブロック中）と統合先が同じ番号のときは、統合先の名前を受け取る。
   - 答えなし（FR-004）: kyoto の staff にとって osaka だけのお客様、アーカイブ済み（ブロックなし）、ブロック中、ブロック中と有効の 2 行、該当なし。ブロック中と該当なしは、状態コードと本文が同じ。
-  - 作成との一致（FR-002、SC-001）: 上の各場合で、照会の後に同じ電話番号で `POST /api/admin/reservations` を作る。名前を受け取った場合は、予約がそのお客様に入り、お客様の数と名前が変わらない。受け取らなかった場合は、新しいお客様に入るか、ブロック中なら今と同じ `409 customer_blocked`（この作成の結果は今の振る舞いの固定）。
+  - 作成との一致（FR-002、SC-001）: 上の各場合で、照会の後に同じ電話番号で `POST /api/admin/reservations` を作る。名前を受け取った場合は、予約がそのお客様に入り、お客様の数と名前が変わらない。受け取らなかった場合は、新しいお客様に入るか、ブロック中なら今と同じ `400 customer_blocked`（この作成の結果は今の振る舞いの固定）。
   - 入力（FR-004・FR-010）: `phone` が無い・文字列でない・33 文字以上・読み替えられない形・作成が受け付けない形は `400 invalid_request`。本文が JSON でないと `400 invalid_json`。電話番号をクエリだけで渡すと `400`（クエリを読まない）。
   - 権限（FR-011）: 店舗に紐付いていない staff は `403 forbidden`。
   - 回数の制限（FR-014）: 同じ管理者の送信の制限（`isAdminMutationRateLimited`）を上限まで使った後の照会は `429 rate_limited`。
   - 漏らさない（FR-012・FR-013）: 応答の項目は `ok` と `existingCustomer` だけで、`existingCustomer` の項目は `displayName` だけ。`Cache-Control: no-store`。照会の前後で `customers`・`reservations`・`audit_logs`・`idempotency_keys`・`notification_jobs` の行数が同じ。照会の間の console の出力に、電話番号・その要約値・名前が出ない。
-- [ ] T004 `src/admin/reservation-create.ts` に `previewNewCustomerByPhone(db, admin, phone)` を足す。`isNonEmptyString(phone, 32)`（作成と同じ）→ `resolveNewCustomerByPhone` → `isAcceptedPhoneForWrite`（作成と同じ）→ `isBookingBlocked` の順に通し、作成がそのお客様を使うときだけ `{ ok: true, existingCustomer: { displayName } }`、使わないときは `{ ok: true, existingCustomer: null }`、入力の誤りは `{ ok: false, reason: "invalid_request" }` を返す（data-model.md の「照会の答え」`existingCustomer`）。何も書き込まない。
-- [ ] T005 `src/routes/admin-api.ts` に `POST /customers/phone-match` を足す。`authenticateAdminWithDb(c, ADMIN_PRIVATE_HEADERS)`（認証と回数の制限）→ `staffHasStore` でなければ `403 FORBIDDEN_BODY` → `parseJsonObjectBody` → `previewNewCustomerByPhone`。成功は 200、失敗は 400、どれも `ADMIN_PRIVATE_HEADERS`。ログを書かない。
-- [ ] T006 [P] `src/sentry-path-templates.ts` の customers の静的な経路に `/api/admin/customers/phone-match` を足す（`:id` の前。`test/sentry-traces-sampler-path-normalize.test.ts` の全経路の確かめが通るように）。
-- [ ] T007 [P] `docs/admin-authz-matrix.md` の顧客の表に `POST /api/admin/customers/phone-match` の行を足す（staff は自店舗のお客様だけ・店舗なしは 403、owner と system_admin は統合されていない全てのお客様、ガード位置、読むだけ・監査なし・回数の制限は共通の送信の制限）。
-- [ ] T008 T003 の試験が緑になるのを確かめる。あわせて `test/admin-create-reservation.test.ts`、`test/admin-authz-matrix-sync.test.ts`、`test/sentry-traces-sampler-path-normalize.test.ts` が緑。
+- [X] T004 `src/admin/reservation-create.ts` に `previewNewCustomerByPhone(db, admin, phone)` を足す。`isNonEmptyString(phone, 32)`（作成と同じ）→ `resolveNewCustomerByPhone` → `isAcceptedPhoneForWrite`（作成と同じ）→ `isBookingBlocked` の順に通し、作成がそのお客様を使うときだけ `{ ok: true, existingCustomer: { displayName } }`、使わないときは `{ ok: true, existingCustomer: null }`、入力の誤りは `{ ok: false, reason: "invalid_request" }` を返す（data-model.md の「照会の答え」`existingCustomer`）。何も書き込まない。
+- [X] T005 `src/routes/admin-api.ts` に `POST /customers/phone-match` を足す。`authenticateAdminWithDb(c, ADMIN_PRIVATE_HEADERS)`（認証と回数の制限）→ `staffHasStore` でなければ `403 FORBIDDEN_BODY` → `parseJsonObjectBody` → `previewNewCustomerByPhone`。成功は 200、失敗は 400、どれも `ADMIN_PRIVATE_HEADERS`。ログを書かない。
+- [X] T006 [P] `src/sentry-path-templates.ts` の customers の静的な経路に `/api/admin/customers/phone-match` を足す（`:id` の前。`test/sentry-traces-sampler-path-normalize.test.ts` の全経路の確かめが通るように）。
+- [X] T007 [P] `docs/admin-authz-matrix.md` の顧客の表に `POST /api/admin/customers/phone-match` の行を足す（staff は自店舗のお客様だけ・店舗なしは 403、owner と system_admin は統合されていない全てのお客様、ガード位置、読むだけ・監査なし・回数の制限は共通の送信の制限）。
+- [X] T008 T003 の試験が緑になるのを確かめる。あわせて `test/admin-create-reservation.test.ts`、`test/admin-authz-matrix-sync.test.ts`、`test/sentry-traces-sampler-path-normalize.test.ts` が緑。
+  - 2026-11-30: 赤は、経路を一時的に外した状態で T003 の 24 件がすべて失敗（404）。緑は 4 ファイル 231 件。`npm run typecheck` と `npm run knip` も通る。
 
 **Checkpoint**: サーバーの照会が緑。ここで 1 回 commit する。
 
