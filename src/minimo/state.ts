@@ -114,12 +114,9 @@ export async function recordMinimoLocalFailure(input: {
 }): Promise<void> {
   const { db, lease, account, code, nowMs, phase } = input;
   const next = new Date(nowMs + (phase === "inbound" ? account.inboundIntervalMinutes ?? 10 : account.intervalMinutes) * 60_000).toISOString();
-  await fencedBatch(db, { ...lease, resourceIds: [] }, [db.prepare(`UPDATE minimo_sync_state SET
-    last_error = CASE WHEN ? = 'outbound' THEN ? ELSE last_error END,
-    inbound_error = CASE WHEN ? = 'inbound' THEN ? ELSE inbound_error END,
-    next_outbound_at = CASE WHEN ? = 'outbound' THEN ? ELSE next_outbound_at END,
-    next_inbound_at = CASE WHEN ? = 'inbound' THEN ? ELSE next_inbound_at END WHERE store_id = ?`)
-    .bind(phase, code, phase, code, phase, next, phase, next, account.storeId)], nowMs);
+  const [error, due] = phase === "inbound" ? ["inbound_error", "next_inbound_at"] : ["last_error", "next_outbound_at"];
+  await fencedBatch(db, { ...lease, resourceIds: [] }, [db.prepare(`UPDATE minimo_sync_state SET ${error} = ?, ${due} = ?
+    WHERE store_id = ?`).bind(code, next, account.storeId)], nowMs);
 }
 
 /** A provider delay is a lower bound; recovery and mode changes never shorten it. */
