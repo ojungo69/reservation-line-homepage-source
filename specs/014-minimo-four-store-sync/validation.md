@@ -165,7 +165,7 @@ The unshipped 0062 migration gains `minimo_sync_state.staff_json` and `minimo_sc
 | `npm run test:worker` | 7 files / 40 tests passed |
 | `npm run typecheck` | Passed |
 | `npm run knip` | Passed; existing configuration hints retained |
-| `npm run test:unit` | 204 files / 4604 tests passed |
+| `npm run test:unit` | 204 files / 4604 tests passed. A rerun after the record commit had two unrelated tests time out once under load (5 s), in `admin-recurring-preview-endpoint` and `settings-staff-self-deactivation`; both files then passed alone (12 and 18 tests) |
 | `git diff --check` | Passed |
 
 Node 24.22.3 with the installed dependencies. This stage includes no push, PR update, CI/Sonar run, remote migration, remote Wrangler command or deployment. The scale findings (catalogue reuse across segments, a day-ordered cursor, IDs added behind the cursor, staff moves of imports) and the low findings remain for the next stage. Independent review of these fixes is pending.
