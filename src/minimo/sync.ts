@@ -22,6 +22,8 @@ type StoreContext = {
 
 const SESSION_MS = 6 * 60 * 60_000;
 const RUN_MS = 180_000;
+// A POST and its read-back each take up to one 10-second request timeout, pacing included, plus the local writes.
+const WRITE_MS = 25_000;
 const ISO = (ms: number) => new Date(ms).toISOString();
 const dateKey = (ms: number) => ISO(ms + 9 * 60 * 60_000).slice(0, 10);
 const safeCodes = new Set(["minimo_remote_changed", "minimo_staff_missing", "minimo_config_changed",
@@ -183,6 +185,11 @@ async function updateAvailability(context: StoreContext, schedule: MinimoSchedul
   const freshInputs = await loadAvailabilityInputs(db, account, schedule.date, context.now());
   if (JSON.stringify(inputs) !== JSON.stringify(freshInputs)) throw new Error("minimo_local_changed");
   if (!await renewStoreLease(db, context.lease, context.now())) throw new Error("minimo_lease_lost");
+  // Without room for the POST and its read-back, write nothing: the sweep ends here and the next run resumes this day.
+  if (Math.min(context.deadline, context.lease.expiresAt) - context.now() < WRITE_MS) {
+    result.outcome = "partial";
+    return;
+  }
   await markPending(context, schedule, plan, closeOnly);
   if (!await renewStoreLease(db, context.lease, context.now()) || context.now() >= context.lease.expiresAt) {
     throw new Error("minimo_lease_lost");
@@ -229,6 +236,7 @@ async function runSweep(context: StoreContext, dates: string[], cursor: string |
     await fencedBatch(context.db, context.lease, [context.db.prepare("UPDATE minimo_sync_state SET next_date = ? WHERE store_id = ?")
       .bind(date, context.account.storeId)], context.now());
     await processDay(context, date);
+    if (context.result.outcome === "partial") return;
     context.result.dates += 1;
     const next = ISO(Date.parse(parseDateJstToUtcIso(date)!) + 86_400_000 + 9 * 60 * 60_000).slice(0, 10);
     await fencedBatch(context.db, context.lease, [context.db.prepare("UPDATE minimo_sync_state SET next_date = ?, sweep_error = ? WHERE store_id = ?")

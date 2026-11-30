@@ -260,6 +260,32 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
+  it("ends the sweep at a changed day whose POST and read-back no longer fit before the store deadline", async () => {
+    const f = fixture("apply");
+    f.booking("10:00", 1, false);
+    let reads = 0;
+    // Four stores split the outbound time, so kyoto has about 45 seconds; its re-check before the write uses 25 of them.
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const response = await f.fetchImpl(input, init);
+      const last = f.requests.at(-1)!;
+      if (last.salon === "salon-kyoto" && last.method === "GET" && last.path.endsWith("/schedule")
+        && new URL(String(input)).searchParams.get("date") === "2026-09-29" && ++reads === 2) f.advance(25_000);
+      return response;
+    };
+    const kyotoPosts = () => f.requests.filter((request) => request.salon === "salon-kyoto" && request.method === "POST"
+      && request.path.includes("/api/")).length;
+    const first = await runMinimoSync({ ...f, fetchImpl, db: f.db as unknown as D1Database });
+    expect(first.stores[0]).toMatchObject({ storeId: "kyoto", outcome: "partial", dates: 0 });
+    expect(kyotoPosts()).toBe(0);
+    expect(f.db.sqlite.prepare("SELECT COUNT(*) AS n FROM minimo_schedule_state WHERE store_id = 'kyoto'").get()).toEqual({ n: 0 });
+    expect(f.db.sqlite.prepare("SELECT next_date FROM minimo_sync_state WHERE store_id = 'kyoto'").get()).toEqual({ next_date: "2026-09-29" });
+    f.advance(5 * 60_000);
+    const resumed = await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
+    expect(resumed.stores[0]).toMatchObject({ outcome: "complete", closed: 1 });
+    expect(kyotoPosts()).toBe(1);
+    f.db.sqlite.close();
+  });
+
   it("retains uncertain writes and never automatically retries their schedule POST", async () => {
     const f = fixture("apply");
     f.uncertain();
