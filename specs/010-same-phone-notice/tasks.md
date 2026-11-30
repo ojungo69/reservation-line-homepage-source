@@ -119,6 +119,7 @@
 - [X] T019 CI と同じ確認を通す: `npm run test:unit`、`npm run test:worker`、`npm run typecheck`（型の定義が無ければ先に `npm run cf:types`）、`npm run knip`、`npm run admin:typecheck`、`npm run admin:build`、`git diff --check`。build の出力を commit しない。`git diff --name-only origin/main` に、お客様向けの画面（`public/`）と LINE の通知の文面（`src/line/`）が入っていないことを確かめる（FR-016）。
   - 2026-11-30: `test:worker`（35 件）・`typecheck`（先に `cf:types`）・`knip`・`admin:typecheck`・`admin:build`・`git diff --check` が通った。`test:unit` は 194 ファイル 4451 件のうち、負荷による時間の試験が 3 件落ちた（`admin-customer-actions` の 5 秒の時間切れ、`logging` と `sentry-pii-filter` の CPU 時間の上限）。3 ファイルを単独で流し直して 240 件が緑。新しい試験は全体の実行でも緑。build の出力は git の対象外。変更したファイルに `public/` と `src/line/` は無い（FR-016）。
 - [ ] T020 [P] 手で確かめる手順（[quickstart.md](./quickstart.md) の「手で確かめること」）を、非公開側への採用の後に確認用環境で行い、結果をこの tasks.md に日付付きで書く（公開 source の PR の範囲の外。それまで `[ ]` のまま）。行が 1 秒以内に変わること（SC-004）と、VoiceOver での読み上げ（FR-009）も、ここで確かめる。
+  - 2026-11-30（確認用環境、非公開 `264bea6` で公開 `831acbf` を採用した後。Mac の Chrome、system_admin）: 新しい予定表の空き枠（名古屋駅前店）から作成画面を開いて確かめた。手順 1・4: 架空のテストのお客様と同じ電話番号を「新規のお客様」に入れて確認画面を開くと、「同じ電話番号のお客様がいるか確認しています…」の後、確認画面のお客様の名前がそのお客様に替わり、「同じ電話番号の〇〇様の予約になります」が、開いてから 0.2 秒で出た（照会は 177ms。SC-004）。手順 2: 登録の無い架空の番号では、入力した名前が出て、行は出なかった（照会は 131ms）。行は `<output>`（暗黙の role は status）で、確認画面の `aria-describedby` の中にあり、開いたときのフォーカスは「戻る」だった。どちらも作成せずに閉じた。残り: 手順 3（店舗スタッフで、他店舗だけのお客様の番号）は歩いていない（staff の店舗の絞り込みは `test/admin-customer-phone-match.test.ts` が確かめている）。手順 5（VoiceOver での実際の読み上げ）はオーナーの実機で確かめる。それまで `[ ]` のまま。
 
 ---
 
