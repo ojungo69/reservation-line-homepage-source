@@ -127,9 +127,11 @@ export async function pollMinimoInbound(context: PollContext): Promise<PollResul
   const { account, client, db, now, deadline } = context;
   const staffIds = await client.getStaffIds(deadline);
   if (account.staff.some(staff => !staffIds.includes(staff.rimaUserId))) throw new Error("minimo_staff_missing");
+  // A block also stays in view while a lock it took for a conflicted move is still ahead, so a cancellation can free it.
   const retainedRows = await db.prepare(`SELECT minimo_reservation_id AS id, minimo_staff_id AS staffId, status, start_at AS startAt
-    FROM external_blocks WHERE store_id = ? AND source = 'minimo' AND end_at > ?`)
-    .bind(account.storeId, new Date(now()).toISOString()).all<Retained>();
+    FROM external_blocks WHERE store_id = ? AND source = 'minimo' AND (end_at > ? OR EXISTS (SELECT 1 FROM slot_locks
+      WHERE owner_type = 'external_block' AND owner_id = external_blocks.id AND slot_at >= ?))`)
+    .bind(account.storeId, new Date(now()).toISOString(), new Date(now()).toISOString()).all<Retained>();
   const retained = new Map(retainedRows.results.map(row => [row.id, row]));
   // A pass reads the catalogue once and later segments resume from its saved entries, so the pass checks one
   // snapshot; a booking added meanwhile waits for the next pass.

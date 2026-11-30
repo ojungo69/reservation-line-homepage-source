@@ -300,6 +300,40 @@ describe("Minimo catalogue reconciliation", () => {
     f.sqlite.close();
   });
 
+  it("keeps visiting an import that holds a future lock after its stored end, so a later cancellation releases that lock", async () => {
+    const f = fixture();
+    await runMinimoSync(f);
+    // Minimo moves the 10:00 JST booking to the next day's 10:00, where 10:30 is taken locally.
+    f.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+      VALUES ('foreign-lock', 'kyoto', ?, '2026-09-30T01:30:00.000Z', 'admin_hold', 'foreign', 'confirmed')`).run(f.accounts[0].staff[0].resourceId);
+    let status = 1;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const row = { ...index("shared-booking", "2026-09-30"), status };
+      if (url.pathname.endsWith("/reservations")) return Response.json({ reservations: status === 1 ? [row] : [],
+        _page: { current_page: 1, entities: status === 1 ? 1 : 0, entities_by_page: 100, max_page: status === 1 ? 1 : 0 } });
+      if (url.pathname.endsWith("/reservations/shared-booking")) return Response.json({ reservation: row });
+      if (url.pathname.endsWith("/schedule") && init?.method !== "POST") {
+        const date = url.searchParams.get("date")!;
+        const open = f.remote.get(`salon-kyoto:${date}`) ?? [`${date} 13:00:00`, `${date} 16:00:00`];
+        return Response.json({ entries: [{ staff: { rima_user_id: "artist-kyoto" }, schedule: open,
+          reservation: date === "2026-09-30" && status === 1 ? [{ ...row, new_menu_entity: { time_required: 90 } }] : [] }] });
+      }
+      return f.fetchImpl(input, init);
+    };
+    const blockLocks = () => f.sqlite.prepare("SELECT COUNT(*) AS n FROM slot_locks WHERE owner_type = 'external_block'").get();
+    f.advance(11 * 60_000);
+    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ conflicts: 1 });
+    expect(blockLocks()).toEqual({ n: 18 + 17 });
+    // The block's stored end, 11:30 JST, passes; then Minimo cancels the booking, so the catalogue stops listing it.
+    f.advance(3 * 3_600_000);
+    status = 12;
+    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ cancelled: 1 });
+    expect(blockLocks()).toEqual({ n: 0 });
+    expect(f.sqlite.prepare("SELECT status FROM external_blocks WHERE source = 'minimo'").get()).toEqual({ status: "cancelled" });
+    f.sqlite.close();
+  });
+
   it("reactivates a cancelled import under the mapped stylist Minimo now names, after fresh detail", async () => {
     const f = twoStylists();
     await runMinimoSync(f);
