@@ -2642,10 +2642,13 @@ const PREVIEW_DETAIL = { contractVersion: "calendar-interactions-v1", expectedVe
 it("日付の移動（ボタンと wheel）は、予約を変える API を一度も呼ばない（API-01）", async () => {
   renderSchedule();
   const { scroller } = await openTimeGrid();
+  const heading = () => screen.getByRole("heading", { level: 1 }).textContent;
   fireEvent.click(screen.getByRole("button", { name: "次の日" }));
+  expect(heading()).toBe("11/24（火）");
   fireEvent.click(screen.getByRole("button", { name: "前の日" }));
+  expect(heading()).toBe("11/23（月）");
   fireEvent.wheel(scroller, { deltaX: 100, deltaY: 0 });
-  fireEvent.wheel(scroller, { deltaX: 0, deltaY: 120 });
+  expect(heading()).toBe("11/24（火）");
   expect(posts()).toHaveLength(0);
 });
 
@@ -2660,10 +2663,9 @@ it.each([
   const { booking } = await openTimeGrid();
   dropHalfHourDown(booking);
   await confirmChange();
-  await waitFor(() => expect(posts().length).toBeGreaterThanOrEqual(2));
-  const urls = posts().map(([url]) => String(url));
-  expect(urls).not.toContain(LEGACY);
-  expect(new Set(urls)).toEqual(new Set([PREVIEW, COMMIT]));
+  // The dialog closes once the commit failure is handled; only then is the POST list final.
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(posts().map(([url]) => String(url))).toEqual([PREVIEW, COMMIT]);
 });
 
 it("横へ大きく動かしても、previewは店舗・リソースを含めず、同じ列の開始だけを送る（API-11、INT-14-T17）", async () => {
