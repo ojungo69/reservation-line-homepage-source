@@ -186,7 +186,8 @@ describe("0062 Minimo migration from populated pre-Minimo data", () => {
       last_attempt_at: "2029-12-30", last_success_at: "2029-12-29", last_error: "safe_reason", consecutive_failures: 0
     });
     expect(sqlite.prepare("SELECT * FROM minimo_schedule_state").get()).toEqual({
-      store_id: "state_only", date: "2030-01-02", snapshot_json: "[]", owned_json: "[]", status: "verified", updated_at: "2029-12-30"
+      store_id: "state_only", date: "2030-01-02", snapshot_json: "[]", owned_json: "[]", status: "verified", updated_at: "2029-12-30",
+      pending_snapshot_json: null, pending_owned_json: null
     });
     sqlite.exec("DELETE FROM stores WHERE id='state_only'");
     expect(sqlite.prepare("SELECT * FROM minimo_sync_state").all()).toEqual([]);
@@ -249,7 +250,8 @@ describe("0062 Minimo migration from populated pre-Minimo data", () => {
     const db = new SqliteD1Database(sqlite);
     await expect(db.batch([
       db.prepare("UPDATE external_blocks SET status='cancelled' WHERE id='legacy_google'"),
-      db.prepare("INSERT INTO minimo_schedule_state VALUES ('kyoto','2030-01-01','[]','[]','unknown','2026-01-01')")
+      db.prepare(`INSERT INTO minimo_schedule_state (store_id,date,snapshot_json,owned_json,status,updated_at)
+        VALUES ('kyoto','2030-01-01','[]','[]','unknown','2026-01-01')`)
     ])).rejects.toThrow(/CHECK constraint/);
     expect(sqlite.prepare("SELECT status FROM external_blocks WHERE id='legacy_google'").get()).toEqual({ status: "active" });
     expect(sqlite.prepare("SELECT * FROM minimo_schedule_state").all()).toEqual([]);

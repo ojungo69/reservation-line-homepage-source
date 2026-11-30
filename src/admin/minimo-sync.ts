@@ -10,7 +10,8 @@ import { claimStoreLease, fencedBatch, leaseFence, recordMinimoFailure, releaseS
   type StoreLease, type SyncState } from "../minimo/state";
 
 type Environment = Parameters<typeof parseMinimoConfig>[0];
-type DayState = { store_id: string; date: string; status: string; snapshot_json: string; owned_json: string; updated_at: string };
+type DayState = { store_id: string; date: string; status: string; snapshot_json: string; owned_json: string; updated_at: string;
+  pending_snapshot_json: string | null; pending_owned_json: string | null };
 type RecoveryRequest = { storeId: string; expectedToken: string; confirm: true } & (
   { action: "resume" } | { action: "reconcile"; date: string; discardOwnership: boolean }
 );
@@ -148,16 +149,22 @@ async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryR
   state.next_attempt_at = nextAttemptAt;
   try {
     const observed = await readRecoverySchedule(context, row, account, config.sessionKey);
-    if (!request.discardOwnership && scheduleKey(observed) !== scheduleKey(JSON.parse(row.snapshot_json))) {
-      return { ok: false as const, reason: "minimo_remote_changed" };
-    }
+    const matches = (json: string | null) => json !== null && scheduleKey(observed) === scheduleKey(JSON.parse(json));
+    let next: [status: string, snapshot: string, owned: string];
+    if (request.discardOwnership) next = ["verified", JSON.stringify(observed), "{}"];
+    // The pending write landed. A close-only one owns nothing, so its day stays blocked on the reviewed baseline.
+    else if (matches(row.pending_snapshot_json)) next = row.pending_owned_json === null
+      ? ["blocked", row.snapshot_json, row.owned_json] : ["verified", JSON.stringify(observed), row.pending_owned_json];
+    // Nothing changed since the verified snapshot, so a write that never reached Minimo keeps its ownership.
+    else if (matches(row.snapshot_json)) next = ["verified", JSON.stringify(observed), row.owned_json];
+    else return { ok: false as const, reason: "minimo_remote_changed" };
     if (account.staff.some((staff) => !observed.entries.some((entry) => entry.staffId === staff.rimaUserId))) {
       return { ok: false as const, reason: "minimo_config_changed" };
     }
     await commitRecovery(context, [
-      db.prepare(`UPDATE minimo_schedule_state SET status = 'verified', snapshot_json = ?, owned_json = ?, updated_at = ?
-        WHERE store_id = ? AND date = ?`).bind(JSON.stringify(observed), request.discardOwnership ? "{}" : row.owned_json,
-          new Date(now()).toISOString(), request.storeId, request.date),
+      db.prepare(`UPDATE minimo_schedule_state SET status = ?, snapshot_json = ?, owned_json = ?, updated_at = ?,
+        pending_snapshot_json = NULL, pending_owned_json = NULL WHERE store_id = ? AND date = ?`)
+        .bind(...next, new Date(now()).toISOString(), request.storeId, request.date),
       db.prepare("UPDATE minimo_sync_state SET next_date = NULL, sweep_error = NULL WHERE store_id = ?").bind(request.storeId)
     ], row);
     return { ok: true as const, action: request.action, storeId: request.storeId };

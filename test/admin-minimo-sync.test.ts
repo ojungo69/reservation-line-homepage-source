@@ -73,6 +73,78 @@ describe("Minimo operator recovery", () => {
     f.db.sqlite.close();
   });
 
+  it("reconciles a pending write that never reached Minimo without discarding the ownership it kept", async () => {
+    const { f, input } = await fixture();
+    const owned = f.db.sqlite.prepare("SELECT owned_json FROM minimo_schedule_state").get();
+    expect(owned).toEqual({ owned_json: JSON.stringify({ "artist-kyoto": ["2026-09-29T04:00:00.000Z"] }) });
+    f.db.sqlite.exec("UPDATE external_blocks SET status = 'cancelled' WHERE source = 'admin_block'");
+    f.advance(31 * 60_000);
+    // The store lease is lost right after the pending marker, so the reopening POST is never sent.
+    let stolen = false;
+    const db = { prepare: f.db.prepare.bind(f.db), batch: async (statements: D1PreparedStatement[]) => {
+      const result = await f.db.batch(statements);
+      if (!stolen && f.db.sqlite.prepare("SELECT 1 FROM minimo_schedule_state WHERE status = 'pending'").get()) {
+        stolen = true;
+        f.advance(91_000);
+        await claimStoreLease(input.db, "kyoto", [f.accounts[0].staff[0].resourceId], f.now());
+      }
+      return result;
+    } } as unknown as D1Database;
+    expect((await runMinimoSync({ ...input, db })).stores[0].error).toBe("minimo_lease_lost");
+    expect(f.db.sqlite.prepare("SELECT status, owned_json FROM minimo_schedule_state").get())
+      .toEqual({ status: "pending", ...owned });
+    f.advance(91_000);
+    const day = (await status(input)).stores[0].days[0];
+    expect(await recoverAdminMinimoSync({ ...input, request: { action: "reconcile", storeId: "kyoto", date: day.date,
+      expectedToken: day.token, confirm: true } })).toMatchObject({ ok: true });
+    expect(f.db.sqlite.prepare("SELECT status, owned_json FROM minimo_schedule_state").get()).toEqual({ status: "verified", ...owned });
+    // Kept ownership lets the next run reopen the slot it closed.
+    f.advance(31 * 60_000);
+    await runMinimoSync(input);
+    expect(f.remote.get("salon-kyoto:2026-09-29")).toEqual(["2026-09-29 13:00:00", "2026-09-29 16:00:00"]);
+    f.db.sqlite.close();
+  });
+
+  it.each(["verified", "blocked"])("adopts a %s day's write that landed although its read-back differed", async (kind) => {
+    const { f, input } = await fixture();
+    const before = f.db.sqlite.prepare("SELECT snapshot_json, owned_json FROM minimo_schedule_state").get() as Record<string, string>;
+    if (kind === "verified") {
+      // The owned 13:00 reopens once nothing local occupies it.
+      f.db.sqlite.exec("UPDATE external_blocks SET status = 'cancelled' WHERE source = 'admin_block'");
+    } else {
+      // A stylist opens 18:00 and a local booking takes 16:00: the blocked day closes 16:00 only.
+      f.remote.set("salon-kyoto:2026-09-29", ["2026-09-29 16:00:00", "2026-09-29 18:00:00"]);
+      f.db.sqlite.prepare(`INSERT INTO external_blocks (id, store_id, resource_id, source, start_at, end_at, status)
+        VALUES ('later-kyoto', 'kyoto', ?, 'admin_block', '2026-09-29T07:00:00.000Z', '2026-09-29T08:00:00.000Z', 'active')`)
+        .run(f.accounts[0].staff[0].resourceId);
+    }
+    // The POST applies, but the read-back shows one extra slot once.
+    let posted = false;
+    const fetchImpl: typeof fetch = async (url, init) => {
+      const response = await f.fetchImpl(url, init);
+      if (!new URL(String(url)).pathname.endsWith("/schedule")) return response;
+      if (init?.method === "POST") posted = true;
+      else if (posted) {
+        posted = false;
+        const body = await response.json() as { entries: { schedule: string[] }[] };
+        body.entries[0].schedule.push("2026-09-29 19:00:00");
+        return Response.json(body);
+      }
+      return response;
+    };
+    f.advance(31 * 60_000);
+    expect((await runMinimoSync({ ...input, fetchImpl })).stores[0].error).toBe("minimo_write_unverified");
+    f.advance(31 * 60_000);
+    const day = (await status(input)).stores[0].days[0];
+    expect(await recoverAdminMinimoSync({ ...input, request: { action: "reconcile", storeId: "kyoto", date: day.date,
+      expectedToken: day.token, confirm: true } })).toMatchObject({ ok: true });
+    const row = f.db.sqlite.prepare("SELECT status, snapshot_json, owned_json FROM minimo_schedule_state").get();
+    // The planned ownership applies to a verified day; a blocked day keeps its reviewed baseline for a later reconcile.
+    expect(row).toEqual(kind === "verified" ? expect.objectContaining({ status: "verified", owned_json: "{}" })
+      : { status: "blocked", ...before });
+    f.db.sqlite.close();
+  });
+
   it("requires explicit ownership relinquishment for divergence and retains every remote closure", async () => {
     const { f, input } = await fixture();
     f.db.sqlite.exec("UPDATE minimo_schedule_state SET status = 'blocked'");

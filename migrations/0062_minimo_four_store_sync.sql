@@ -213,5 +213,9 @@ CREATE TABLE minimo_schedule_state (
   owned_json TEXT NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('verified', 'pending', 'blocked')),
   updated_at TEXT NOT NULL,
+  -- A pending write's plan. The verified snapshot and ownership above stay until reconcile. A close-only write on a
+  -- blocked day owns nothing (NULL ownership), so confirming it leaves the day blocked.
+  pending_snapshot_json TEXT,
+  pending_owned_json TEXT,
   PRIMARY KEY (store_id, date)
 );
