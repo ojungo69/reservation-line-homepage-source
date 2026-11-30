@@ -222,6 +222,8 @@ export class MinimoClient {
     if (response.redirected) throw new MinimoClientError("redirect", response.status);
     if (response.status >= 300 && response.status < 400) validateLoginRedirect(response, method, login);
     else if (response.status === 401) throw new MinimoClientError("auth_failed", 401);
+    // A server error is read below, so a challenge page served as one still stops every account.
+    else if (response.status >= 500) return;
     // A schedule POST may answer 204, or 200 as the salon tool's other writes do; postSchedule checks the
     // 200 body, and the day's read-back, not the status, decides whether the write applied.
     else if (response.status !== 200 && !(response.status === 204 && method === "POST" && !login)) {
@@ -253,6 +255,8 @@ export class MinimoClient {
       signal.throwIfAborted();
       if (deadlineMs !== undefined && this.now() >= deadlineMs) throw new MinimoClientError("aborted", response.status);
       validateChallenge(response, text, login);
+      // A plain server error (maintenance, overload) takes the store's cooldown, not a hold on every account.
+      if (response.status >= 500) throw new MinimoClientError("server_error", response.status);
       this.absorb(response);
       return { response, text };
     } catch (error) {

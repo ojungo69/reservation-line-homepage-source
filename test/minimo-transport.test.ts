@@ -352,6 +352,19 @@ describe("Minimo HTTP boundary", () => {
     await expect(client.getSchedule("2026-10-01")).rejects.toMatchObject({ code: "challenge", status: 429, retryAfterMs: 600_000 });
   });
 
+  it("reports a plain server error as server_error, on a read and on the login page, but a challenge page served as one as a challenge", async () => {
+    const answer = (body: string, headers: Record<string, string> = {}) =>
+      (async () => new Response(body, { status: 503, headers })) as typeof fetch;
+    // A cached session reads the schedule directly; without one, the login page answers first.
+    for (const cookie of ["minimo_salontool=test", undefined]) {
+      await expect(testClient({ account: { ...account, intervalMinutes: 30 }, cookie, fetchImpl: answer("maintenance") })
+        .getSchedule("2026-10-01")).rejects.toMatchObject({ code: "server_error", status: 503 });
+    }
+    await expect(testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=test",
+      fetchImpl: answer('<html><script src="/cdn-cgi/challenge-platform/h/b/orchestrate"></script></html>', { "content-type": "text/html" }) })
+      .getSchedule("2026-10-01")).rejects.toMatchObject({ code: "challenge", status: 503 });
+  });
+
   it("rejects expired write and read-back deadlines before any login or HTTP dispatch", async () => {
     let calls = 0;
     for (const cookie of [undefined, "minimo_salontool=cached"]) {

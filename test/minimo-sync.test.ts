@@ -98,6 +98,18 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
+  it("takes a Minimo server error as the store's cooldown without a hold on every account", async () => {
+    const f = fixture("apply");
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+    const fetchImpl: typeof fetch = async (input, init) => String(input).includes("/api/")
+      ? new Response("maintenance", { status: 503 }) : f.fetchImpl(input, init);
+    expect((await runMinimoSync({ ...f, fetchImpl, db: f.db as unknown as D1Database })).stores[0])
+      .toMatchObject({ outcome: "failed", error: "server_error" });
+    expect(f.db.sqlite.prepare("SELECT paused_reason, consecutive_failures, next_attempt_at FROM minimo_sync_state").get())
+      .toEqual({ paused_reason: null, consecutive_failures: 1, next_attempt_at: new Date(f.now() + 30 * 60_000).toISOString() });
+    f.db.sqlite.close();
+  });
+
   it("uses the store interval and increasing backoff as lower bounds for repeated short Retry-After responses", async () => {
     const f = fixture("apply");
     f.throttle("1");
