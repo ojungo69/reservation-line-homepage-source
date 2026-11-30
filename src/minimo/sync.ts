@@ -412,16 +412,20 @@ async function runPhase(input: Omit<RunStoreInput, "account" | "state"> & {
   const field = phase === "inbound" ? "last_inbound_attempt_at" : "last_attempt_at";
   const accounts = [...input.accounts].sort((a, b) =>
     (states.get(a.storeId)?.[field] ?? "").localeCompare(states.get(b.storeId)?.[field] ?? ""));
+  const skip = (account: MinimoAccount) => input.stop.reason ?? providerBlock(states, now())
+    ?? skipReason(states.get(account.storeId), phase, input.mode, now(), deadline);
   for (const [index, account] of accounts.entries()) {
     const state = states.get(account.storeId);
-    const reason = input.stop.reason ?? providerBlock(states, now()) ?? skipReason(state, phase, input.mode, now(), deadline);
+    const reason = skip(account);
     if (reason) {
       const skipped: MinimoStoreResult = { ...emptyResult(account.storeId),
         outcome: reason === "provider_paused" ? "attention" : "skipped", error: reason };
       results.set(account.storeId, mergeResult(results.get(account.storeId)!, skipped));
       continue;
     }
-    const budget = phase === "inbound" ? 35_000 : (deadline - now()) / (accounts.length - index);
+    // Only the stores that will run share the remaining time; one that is not due or not ready uses none.
+    const running = accounts.slice(index).filter((item) => !skip(item)).length;
+    const budget = phase === "inbound" ? 35_000 : (deadline - now()) / running;
     const result = await runStore({ ...input, account, state, deadline: Math.min(deadline, now() + budget) });
     if (MINIMO_RESTRICTION_CODES.has(result.error ?? "")) input.stop.reason = "provider_paused";
     if (result.error === "rate_limited") input.stop.reason = "rate_limited";

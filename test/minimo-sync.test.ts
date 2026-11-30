@@ -286,6 +286,24 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
+  it("gives the only store due for outbound the whole remaining time instead of a share for stores that will not run", async () => {
+    const f = fixture("apply");
+    const db = f.db as unknown as D1Database;
+    await runMinimoSync({ ...f, db });
+    // Kyoto, sorted first, is the only store due for outbound, and its 31-day sweep needs about 64 seconds.
+    f.db.sqlite.exec(`UPDATE store_settings SET booking_window_days = 30 WHERE store_id = 'kyoto';
+      UPDATE minimo_sync_state SET last_attempt_at = '2000-01-01T00:00:00.000Z' WHERE store_id = 'kyoto';
+      UPDATE minimo_sync_state SET next_outbound_at = '2030-01-01T00:00:00.000Z' WHERE store_id <> 'kyoto'`);
+    f.advance(31 * 60_000);
+    const fetchImpl: typeof fetch = async (input, init) => {
+      f.advance(2000);
+      return f.fetchImpl(input, init);
+    };
+    const result = await runMinimoSync({ ...f, db, fetchImpl });
+    expect(result.stores[0]).toMatchObject({ storeId: "kyoto", outcome: "complete", dates: 31 });
+    f.db.sqlite.close();
+  });
+
   it("closes Minimo for a local reservation labeled Minimo when the Minimo schedule shows no booking there", async () => {
     const f = fixture("apply");
     f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
