@@ -3396,21 +3396,48 @@ describe("ScheduleV2Page の文字キー（T006、INT-12-09〜20）", () => {
     expect(mocks.api.post).not.toHaveBeenCalled();
   });
 
-  it("C はマウスの下にある空き枠でも、その枠を押したときと同じ日時で開く（INT-12-20）", async () => {
+  it("C は希望時刻を表示中の空き枠のフォーカスからだけ取る。マウスが枠の上にあるだけでは、時刻なしで開く（INT-12-20）", async () => {
     lettersOn();
     renderPage();
     const hovered = await screen.findByRole("button", { name: "11月18日（水） 13:00 本店に予約を追加" });
-    // jsdom has no pointer position, so only :hover is stood in for.
+    // jsdom has no pointer position, so :hover is stood in for: a resting mouse must not pick the time.
     const matches = Element.prototype.matches;
     vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector: string) {
       return selector === ":hover" ? this === hovered : matches.call(this, selector);
     });
     try {
       press("c");
-      expect(captured.create).toMatchObject({ defaultStoreId: "s1", defaultResourceId: "r1", defaultMinutes: 780 });
-      expect(formatJstDate(captured.create?.defaultDate as Date)).toBe("2026-11-18");
+      expect(captured.create).toMatchObject({ defaultStoreId: "s1", defaultResourceId: null, defaultMinutes: null });
     } finally {
       vi.restoreAllMocks();
+    }
+  });
+
+  it("チェックボックスは文字を受けないので、押した直後も文字キーが効く。文字を受ける入力欄は今までどおり止める（INT-12-10）", async () => {
+    const shell = fakeShell();
+    const user = userEvent.setup();
+    renderPage({ shell });
+    await eventButton(/^山田 花子、/);
+    await user.click(lettersBox(shell));
+    expect(document.activeElement).toBe(lettersBox(shell));
+    await user.keyboard("d");
+    expect(pressed("日")).toBe("true");
+    await user.keyboard("t");
+    expect(heading()).toBe("11月20日（金）");
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    const text = document.createElement("input");
+    document.body.append(radio, text);
+    try {
+      act(() => radio.focus());
+      await user.keyboard("w");
+      expect(pressed("週")).toBe("true");
+      act(() => text.focus());
+      await user.keyboard("d");
+      expect(pressed("日")).toBe("false");
+    } finally {
+      radio.remove();
+      text.remove();
     }
   });
 

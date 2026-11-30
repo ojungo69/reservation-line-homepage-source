@@ -422,11 +422,11 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     setWeekAsked(next === "week");
   };
   const showToday = () => setDate(new Date());
-  // C opens the booking form as the calendar's ways in do (INT-12-20): a free slot focused, else the
-  // one under the mouse, as pressing it; else the shown store and day with no time, as 予約を追加.
+  // C opens the booking form as the calendar's ways in do (INT-12-20): the focused free slot, as pressing
+  // it; else the shown store and day with no time, as 予約を追加. A resting mouse picks no time.
   const createByKey = () => {
     const slots = [...(shownPane()?.querySelectorAll<HTMLElement>("[data-slot-minutes]") ?? [])];
-    const slot = slots.find((element) => element === document.activeElement) ?? slots.find((element) => element.matches(":hover"));
+    const slot = slots.find((element) => element === document.activeElement);
     if (slot) slot.click();
     else openCreate(document.activeElement instanceof HTMLElement ? document.activeElement : document.body);
   };

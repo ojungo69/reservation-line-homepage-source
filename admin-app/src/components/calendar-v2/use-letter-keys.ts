@@ -6,7 +6,8 @@ export type LetterKey = "c" | "d" | "t" | "w";
 const LETTER = /^[cdtw]$/i;
 
 // Where the focused part takes keys itself: typing, a form, a dialog, a menu or a list (INT-12-08, INT-12-10).
-const OWNS_KEYS = "input, textarea, select, form, [contenteditable], [role=textbox], [role=combobox], [role=listbox], [role=menu], [role=dialog], [role=alertdialog]";
+// A checkbox or radio takes no text, so the switch that was just clicked leaves the keys to the page.
+const OWNS_KEYS = "input:not([type=checkbox], [type=radio]), textarea, select, form, [contenteditable], [role=textbox], [role=combobox], [role=listbox], [role=menu], [role=dialog], [role=alertdialog]";
 
 // A blocked store (a private window, cleared site data) reads as off, the default (INT-12-09).
 function savedOn() {
