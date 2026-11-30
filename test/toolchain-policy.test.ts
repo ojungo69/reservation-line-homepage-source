@@ -24,10 +24,11 @@ it("enforces the same native Node/npm policy at both install roots", () => {
 });
 
 it("keeps root allowScripts exactly aligned with the lockfile's install-script packages", () => {
-  const lock = JSON.parse(read("package-lock.json")).packages as Record<string, { version?: string; hasInstallScript?: boolean }>;
+  const lock = JSON.parse(read("package-lock.json")).packages as Record<string, { name?: string; version?: string; hasInstallScript?: boolean }>;
+  // An npm alias installs under the alias path; the lockfile entry then records the real name.
   const locked = Object.entries(lock)
     .filter(([path, pkg]) => path.includes("node_modules/") && pkg.hasInstallScript)
-    .map(([path, pkg]) => `${path.slice(path.lastIndexOf("node_modules/") + 13)}@${pkg.version}`);
+    .map(([path, pkg]) => `${pkg.name ?? path.slice(path.lastIndexOf("node_modules/") + 13)}@${pkg.version}`);
   const allowed = Object.keys(JSON.parse(read("package.json")).allowScripts);
   expect(locked.filter(key => !allowed.includes(key)).sort(), "install-script package without an allowScripts entry").toEqual([]);
   expect(allowed.filter(key => !locked.includes(key)).sort(), "stale allowScripts pin").toEqual([]);
