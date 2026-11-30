@@ -127,15 +127,18 @@ export function wheelPx(delta: number, deltaMode: number, pagePx: number): numbe
 /** A wheel gesture's last input: when, how fast (px/ms), and what its momentum showed. */
 export type WheelMotion = Readonly<{ at: number; speed: number; fading: number; slowest: number; rising: number; gaps: readonly number[] }>;
 
-// The gesture's input interval: the shortest of its last eight gaps, held between
-// 4ms (240Hz) and one 60Hz frame. Pace is px/ms over the whole intervals an input
-// spans, so timestamp jitter does not count, and an input that came late or that a
-// busy page merged with others keeps the pace of the inputs it carries, at 60Hz and
-// 120Hz alike.
+// The gesture's input interval: one 60Hz frame or its half or quarter (120Hz,
+// 240Hz), whichever is nearest by ratio to the shortest of its last eight gaps.
+// Pace is px/ms over the whole intervals an input spans, so timestamp wobble does
+// not count, and an input that came late or that a busy page merged with others
+// keeps the pace of the inputs it carries.
+// shortcut: made for 60, 120 and 240Hz with timestamps within about 1.2ms of their
+// frame. More wobble, or about 1ms of it at rates in between (75, 90, 144, 165Hz),
+// can hide the momentum, so a quick next flick may not move, and at 165Hz a flick
+// rarely moves twice. Estimate the interval from the gaps if a real Mac shows it.
 const RECENT_GAPS = 8;
-const MIN_INTERVAL_MS = 4;
 const paceOf = (px: number, gap: number, gaps: readonly number[]) => {
-  const interval = Math.min(FRAME_MS, Math.max(MIN_INTERVAL_MS, Math.min(...gaps)));
+  const interval = FRAME_MS / 2 ** Math.min(2, Math.max(0, Math.round(Math.log2(FRAME_MS / Math.min(...gaps)))));
   return px / (Math.max(1, Math.round(gap / interval)) * interval);
 };
 

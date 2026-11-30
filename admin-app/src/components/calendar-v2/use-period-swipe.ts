@@ -96,7 +96,8 @@ export function usePeriodSwipe({
     let wheelDone = false;
     let wheelTimer = 0;
     let wheelMoved: WheelMotion | null = null;
-    // The last input's sideways amount in px.
+    // The last input's sideways px when a push right after it counts it: kept from
+    // the browser, or kept by its gesture without moving a period with it.
     let wheelLastPx = 0;
     const newWheelGesture = () => {
       wheelOwner = null;
@@ -367,16 +368,18 @@ export function usePeriodSwipe({
     const onHidden = () => {
       if (document.hidden) onLeave();
     };
-    const onPeriodWheel = (event: WheelEvent) => {
+    const onPeriodWheel = (event: WheelEvent, dx: number) => {
       // INT-05-01: a vertical gesture scrolls the hours. INT-05-07: input the
       // page cannot cancel may still become the browser's back or forward.
       if (wheelOwner !== "period" || !event.cancelable) return;
       event.preventDefault();
+      wheelLastPx = dx;
       if (wheelDone) return;
-      wheelSum += wheelPx(event.deltaX, event.deltaMode, scroller.clientWidth);
+      wheelSum += dx;
       const direction = wheelStep(wheelSum);
       if (direction === 0) return;
       wheelDone = true;
+      wheelLastPx = 0;
       step(direction);
       enter(direction);
     };
@@ -394,18 +397,17 @@ export function usePeriodSwipe({
         wheelMoved = null;
       }, WHEEL_GAP_MS);
       if (event.deltaX === 0 && event.deltaY === 0) return;
-      const moved = wheelMotion(
-        wheelMoved,
-        Math.hypot(wheelPx(event.deltaX, event.deltaMode, scroller.clientWidth), wheelPx(event.deltaY, event.deltaMode, scroller.clientHeight)),
-        event.timeStamp,
-      );
+      const dx = wheelPx(event.deltaX, event.deltaMode, scroller.clientWidth);
+      const moved = wheelMotion(wheelMoved, Math.hypot(dx, wheelPx(event.deltaY, event.deltaMode, scroller.clientHeight)), event.timeStamp);
       wheelMoved = moved.motion;
       if (moved.push) {
         newWheelGesture();
-        // A push is its second fast input: the first went to the gesture before.
+        // A push is its second fast input. The first went to the gesture before,
+        // whose sum the push drops: it counts here unless it was not accepted or
+        // moved a period itself.
         wheelSum = wheelLastPx;
       }
-      wheelLastPx = wheelPx(event.deltaX, event.deltaMode, scroller.clientWidth);
+      wheelLastPx = 0;
       const target = event.target;
       const overField = target instanceof Element && target.closest(FIELDS) !== null;
       // INT-03-07: the header's band moves periods even while the body's columns
@@ -421,6 +423,7 @@ export function usePeriodSwipe({
       // every input after an uncanceled first one as uncancelable (INT-05-07).
       if (wheelOwner === "native" && sideways && moved.motion.slowest !== Infinity && event.cancelable && takesPeriod()) {
         event.preventDefault();
+        wheelLastPx = dx;
         return;
       }
       if (hasDirectPointer()) {
@@ -439,7 +442,7 @@ export function usePeriodSwipe({
         if (event.cancelable) event.preventDefault();
         return;
       }
-      onPeriodWheel(event);
+      onPeriodWheel(event, dx);
     };
 
     // On the document: a lost capture is reported there when its target is gone.

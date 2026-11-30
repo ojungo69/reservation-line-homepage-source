@@ -2851,6 +2851,41 @@ describe("ScheduleV2Page の横スクロール（T006）", () => {
     expect(heading()).toBe("11月22日（日）");
   });
 
+  it("慣性の中で始めたフリックは、新しい操作と分かる前の速い入力も、その操作の量に数える", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // The 20px input still goes to the last flick, which has moved its day; 30px starts the new gesture.
+    replay(trackpadFlick(0), [[400, 4, 0], [416, 20, 0], [432, 30, 0], [448, 30, 0]]);
+    expect(heading()).toBe("11月22日（日）");
+  });
+
+  it("前の操作の日付を動かした入力は、すぐ後に新しい操作になっても数え直さない（INT-05-03）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // A gentle flick stops at 73.5px; the next one's first input brings it to 80px.
+    const gentle: WheelSample[] = [16, 14, 11, 9, 7, 5, 4, 3, 2, 1.5, 1].map((dx, i) => [i * 16, dx, 0]);
+    const next: WheelSample[] = [8, 25, 25, 20, 5].map((dx, i) => [176 + i * 16, dx, 0]);
+    replay(gentle, next);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
+  it("指で帯を動かしている間に受け付けなかった入力は、新しい操作の量に数えない（INT-04-06）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    replay(trackpadFlick(0).filter(([at]) => at < 400));
+    expect(heading()).toBe("11月21日（土）");
+    // The next flick's first inputs come while a finger holds the strip.
+    point("pointerDown", scroller(), 300, 400);
+    point("pointerMove", scroller(), 280, 400);
+    replay([[400, 4, 0], [416, 20, 0]]);
+    point("pointerUp", scroller(), 280, 400);
+    replay([[432, 30, 0], [448, 30, 0]]);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
   it("1回のフリックは、慣性が長く続いても、遅れてまとめて届いても 1 日しか動かさない（INT-05-03）", async () => {
     const user = userEvent.setup();
     renderPage();
