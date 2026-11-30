@@ -12,7 +12,7 @@ export function monthCountsQuery(range: Readonly<{ from: string; to: string }>, 
   if (storeId) params.set("storeId", storeId);
   return queryOptions({
     queryKey: ["reservations", "month-counts", range.from, range.to, storeId ?? "all"],
-    queryFn: () => api.get<MonthCountsResponse>(`/api/admin/reservations/month-counts?${params}`),
+    queryFn: ({ signal }) => api.get<MonthCountsResponse>(`/api/admin/reservations/month-counts?${params}`, { signal }),
     staleTime: REFRESH_MS,
   });
 }

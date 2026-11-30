@@ -58,8 +58,9 @@ export function monthCell(
   };
 }
 
-/** The box's name: the day, then its state in words (a count of 0 says 予約なし, never an unread day). */
-export function cellName(dayName: string, cell: MonthCell): string {
+/** The box's name: the day (and 選択中 when it is the selected one), then its state in words (a count of 0 says 予約なし, never an unread day). */
+export function cellName(day: string, cell: MonthCell, selected = false): string {
+  const dayName = selected ? `${day}、選択中` : day;
   if (cell.state === "loading") return `${dayName}、件数を読み込み中`;
   if (cell.state === "failed") return `${dayName}、件数を取得できませんでした`;
   const none = cell.hiddenPending > 0 ? "表示する予約なし" : "予約なし";
