@@ -87,7 +87,8 @@ async function boundedText(response: Response, limit: number, signal: AbortSigna
   }
 }
 
-function csrfToken(html: string, cookie: string | undefined): string | null {
+// The login page carries the token; the observed anonymous `minimo` cookie is opaque and holds none.
+function csrfToken(html: string): string | null {
   for (const input of html.matchAll(/<input\b[^>]{0,4096}>/gi)) {
     const attributes = new Map<string, string>();
     for (const attribute of input[0].matchAll(/\b(name|value)\s*=\s*(["'])(.*?)\2/gi)) {
@@ -97,14 +98,6 @@ function csrfToken(html: string, cookie: string | undefined): string | null {
       const value = attributes.get("value");
       if (value && value.length <= 1024 && !/[\u0000-\u001f\u007f]/.test(value)) return value;
     }
-  }
-  if (cookie) {
-    try {
-      const value = cookie.split(".")[0].replaceAll("-", "+").replaceAll("_", "/");
-      const decoded = JSON.parse(atob(value.padEnd(Math.ceil(value.length / 4) * 4, "="))) as { csrf_token?: unknown };
-      if (typeof decoded.csrf_token === "string" && decoded.csrf_token && decoded.csrf_token.length <= 1024
-        && !/[\u0000-\u001f\u007f]/.test(decoded.csrf_token)) return decoded.csrf_token;
-    } catch { /* An unusable CSRF cookie must not authenticate the session. */ }
   }
   return null;
 }
@@ -275,7 +268,7 @@ export class MinimoClient {
 
   private async login(deadlineMs?: number): Promise<void> {
     const { text } = await this.request(loginPath, { method: "GET", headers: { Accept: "text/html" } }, true, deadlineMs);
-    const csrf = csrfToken(text, this.cookies.get("minimo"));
+    const csrf = csrfToken(text);
     if (!csrf) throw new MinimoClientError("auth_failed", 200);
     await this.request(loginPath, {
       method: "POST",

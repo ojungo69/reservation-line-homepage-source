@@ -112,7 +112,7 @@ Date: 2026-11-30 (Asia/Tokyo). Six unauthenticated GET requests, at least 1.5 se
 | `GET /api/v1/salontool/accounts` and `current_account.salon_id` | Same path; the app keeps `current_account` and `other_accounts` and can switch salons | Match |
 | `GET /api/v1/salontool/staffs` and `staffs[].staff_id` | Same path and key | Match |
 | A 401 on a read means an expired session | The app sends the browser to the login page on any API 401 | Match |
-| CSRF fallback from a `minimo` cookie of the form `base64(JSON).signature` | The anonymous `minimo` cookie is a 1434-character base64url value without a dot or JSON, expiring after one hour | Mismatch, no effect while the page carries the token |
+| CSRF fallback from a `minimo` cookie of the form `base64(JSON).signature` | The anonymous `minimo` cookie is a 1434-character base64url value without a dot or JSON, expiring after one hour | Mismatch, no effect while the page carries the token; the fallback was removed in P017 |
 | Login answers 302/303 to `/salontool/home` and sets `minimo_salontool` | Not visible without logging in | Unknown |
 | `staff_id`, the schedule's `rima_user_id` and the configured id are one value | The public script never mentions `rima_user_id`; staff link to a separate embedded account record | Unknown, and every inbound pass fails if they differ |
 | Schedule GET/POST shape, reservation list paging and `exclude_statuses`, detail shape, status numbers, `new_menu_entity.time_required` | Not in the public script | Unknown |

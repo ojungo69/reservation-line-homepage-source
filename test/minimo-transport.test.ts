@@ -420,13 +420,28 @@ describe("Minimo HTTP boundary", () => {
   });
 
   it("requires a real session cookie after login and never treats CSRF as authentication", async () => {
-    const responses = [new Response("normal login", { headers: {
-      "set-cookie": `minimo=${btoa(JSON.stringify({ csrf_token: "cookie-csrf" }))}.signature; Path=/`
+    const responses = [new Response('<input name="csrf_token" value="page-csrf">', { headers: {
+      "set-cookie": "minimo=anonymous-session; Path=/"
     } }), new Response(null, { status: 302, headers: { location: "/salontool/home" } })];
     const client = testClient({ account: { ...account, intervalMinutes: 30 },
       fetchImpl: (async () => responses.shift()!) as typeof fetch });
     await expect(client.getSchedule("2026-10-01")).rejects.toMatchObject({ code: "auth_failed" });
+    expect(responses).toHaveLength(0);
     expect(client.sessionCookie).toBeNull();
+  });
+
+  it("takes the login CSRF token only from the login page, never from a minimo cookie", async () => {
+    const requests: string[] = [];
+    // The observed anonymous cookie is opaque base64url; a page without the hidden token cannot log in.
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push(`${init?.method} ${new URL(String(input)).pathname}`);
+      return requests.length === 1 ? new Response("login page without a token", { headers: {
+        "set-cookie": `minimo=${btoa(JSON.stringify({ csrf_token: "cookie-csrf" }))}.signature; Path=/`
+      } }) : new Response(null, { status: 302, headers: { location: "/salontool/home" } });
+    }) as typeof fetch;
+    const client = testClient({ account: { ...account, intervalMinutes: 30 }, fetchImpl });
+    await expect(client.getSchedule("2026-10-01")).rejects.toMatchObject({ code: "auth_failed" });
+    expect(requests).toEqual(["GET /salontool/login"]);
   });
 
   it("respects cookie deletion but lets Max-Age override Expires", async () => {
