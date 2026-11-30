@@ -52,7 +52,7 @@ export function MonthView({
             type="button"
             data-month-day={key}
             data-stale={cell.stale ? "" : undefined}
-            aria-label={cellName(dayLabel(day), cell)}
+            aria-label={cellName(dayLabel(day), cell, key === selectedKey)}
             aria-current={key === todayKey ? "date" : undefined}
             onClick={() => onOpenDay(day)}
             className={cn(

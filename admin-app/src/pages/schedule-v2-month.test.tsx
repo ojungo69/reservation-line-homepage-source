@@ -275,7 +275,9 @@ describe("月表示の格子", () => {
     renderPage();
     await showsMonth();
     await waitFor(() => expect(cell(/^11月18日（水）、予約3件、承認待ち1件$/)).toBeTruthy());
-    expect(cell(/^11月20日（金）、予約2件$/).getAttribute("aria-current")).toBe("date");
+    // The selected day (today at first) says 選択中; no other day does.
+    expect(cell(/^11月20日（金）、選択中、予約2件$/).getAttribute("aria-current")).toBe("date");
+    expect(cells().filter((element) => element.getAttribute("aria-label")?.includes("選択中"))).toHaveLength(1);
     expect(cell(/^11月21日（土）、予約なし$/).getAttribute("aria-current")).toBeNull();
     expect(cells().filter((element) => element.getAttribute("aria-current") === "date")).toHaveLength(1);
     // The count and the pending count are text in the cell too.

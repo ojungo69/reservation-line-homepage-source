@@ -74,6 +74,12 @@ describe("日の枠の状態と名前", () => {
     expect(cellName(label, monthCell({ count: 1, byStatus: { pending_approval: 1 } }, ready, false))).toBe("11月20日（金）、表示する予約なし、非表示の承認待ち1件");
   });
 
+  it("選択中の日だけ、名前に「選択中」を入れる", () => {
+    const cell = monthCell({ count: 1, byStatus: { confirmed: 1 } }, ready, true);
+    expect(cellName(label, cell, true)).toBe("11月20日（金）、選択中、予約1件");
+    expect(cellName(label, cell, false)).toBe("11月20日（金）、予約1件");
+  });
+
   it("読み込み中は 0 件と言わず、失敗は取得できなかったと言い、前の件数が残るときは最新でないと添える", () => {
     expect(cellName(label, monthCell(undefined, { loading: true, failed: false, stale: false }, true))).toBe("11月20日（金）、件数を読み込み中");
     expect(cellName(label, monthCell(undefined, { loading: false, failed: true, stale: false }, true))).toBe("11月20日（金）、件数を取得できませんでした");
