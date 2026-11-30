@@ -276,6 +276,7 @@ export function CalendarColumnView({
               label={shown.label}
               selected={selected}
               expanded={detailId === shown.id}
+              bookingId={item.kind === "reservation" ? shown.id : undefined}
               onSelect={onSelect}
               onPointerDown={onPointerDown}
               cleaning={cleaning ? { top: (cleaning.start - start) * PX_PER_MINUTE, height: (cleaning.end - cleaning.start) * PX_PER_MINUTE } : null}

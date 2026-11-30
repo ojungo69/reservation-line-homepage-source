@@ -1,0 +1,55 @@
+import { describe, expect, it } from "vitest";
+import { calendarReturnScope, calendarReturnState, hasCalendarReturnState, readCalendarReturnContext } from "./return-context";
+
+const LOGIN = JSON.stringify(["owner@example.invalid", "owner", null, null]);
+const scope = calendarReturnScope(LOGIN, "s1");
+const context = {
+  scope, date: "2026-11-18T03:00:00.000Z", view: "week", dayFromWeek: true, layers: { pending: false, google: true },
+  reservationId: "res_A-1", scrollTop: 700, scrollLeft: 120,
+} as const;
+
+describe("カルテから予定表へ戻るための記録", () => {
+  it("同じログイン・同じ店舗の記録だけを読み、ログインのメールアドレスを持たない", () => {
+    const state = calendarReturnState(context);
+    expect(readCalendarReturnContext(state, scope)).toEqual(context);
+    expect(readCalendarReturnContext(state, calendarReturnScope(LOGIN, "s2"))).toBeNull();
+    expect(readCalendarReturnContext(state, calendarReturnScope(LOGIN, null))).toBeNull();
+    expect(readCalendarReturnContext(state, calendarReturnScope(JSON.stringify(["other@example.invalid", "owner", null, null]), "s1"))).toBeNull();
+    expect(JSON.stringify(state)).not.toContain("example.invalid");
+  });
+
+  it("読んだ記録には、記録の形にない値を持ち込まない", () => {
+    const extra = { ...context, customerName: "鈴木", layers: { ...context.layers, phone: "09000000000" } };
+    expect(readCalendarReturnContext({ calendarV2Context: extra }, scope)).toEqual(context);
+  });
+
+  it.each([undefined, null, "calendar", 1, {}, { rebook: { displayName: "鈴木" } }, { calendarV2Context: null }, { calendarV2Context: "x" }])(
+    "記録の形でない履歴の状態は読まない: %j",
+    (raw) => {
+      expect(readCalendarReturnContext(raw, scope)).toBeNull();
+    },
+  );
+
+  it.each([
+    { scope: undefined }, { date: "not a date" }, { date: 1_763_434_800_000 }, { dayFromWeek: "true" },
+    // In the Date range, but past what the calendar's date arithmetic can hold.
+    { date: "+275760-09-13T00:00:00.000Z" }, { date: "-271821-04-20T00:00:00.000Z" },
+    // Their JST day keys lose the four-digit year (999-06-15, 10000-01-01), which the API turns away.
+    { date: "0999-06-15T03:00:00.000Z" }, { date: "9999-12-31T15:00:00.000Z" },
+    // They parse, but as 03-02 and 01-02.
+    { date: "2026-02-30T00:00:00.000Z" }, { date: "2026-01-01T24:00:00.000Z" },
+    { view: "month" }, { view: undefined }, { layers: null }, { layers: { pending: 0, google: true } }, { layers: { pending: true } },
+    { reservationId: "" }, { reservationId: "../settings" }, { reservationId: 'res"]' }, { reservationId: "a".repeat(129) },
+    { scrollTop: -1 }, { scrollTop: Number.NaN }, { scrollLeft: Number.POSITIVE_INFINITY }, { scrollLeft: "120" }, { scrollLeft: undefined },
+  ])("値の壊れた記録は読まない: %j", (invalid) => {
+    expect(readCalendarReturnContext({ calendarV2Context: { ...context, ...invalid } }, scope)).toBeNull();
+  });
+
+  // The page drops such a state from its history entry even when it does not use it.
+  it("記録を持つ履歴の状態は、ほかのログインや壊れた記録でも見分ける", () => {
+    expect(hasCalendarReturnState(calendarReturnState({ ...context, scope: calendarReturnScope(LOGIN, "s2") }))).toBe(true);
+    expect(hasCalendarReturnState({ calendarV2Context: "x" })).toBe(true);
+    expect(hasCalendarReturnState({ rebook: { displayName: "鈴木" } })).toBe(false);
+    expect(hasCalendarReturnState(null)).toBe(false);
+  });
+});

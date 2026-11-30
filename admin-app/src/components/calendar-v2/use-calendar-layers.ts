@@ -21,10 +21,11 @@ function savedLayers(): Layers {
 /**
  * 表示する予定, remembered per device like the view (useCalendarView): the
  * owner chose this on 2026-11-22. Hidden pending bookings stay counted on the
- * bar's 承認待ち button either way.
+ * bar's 承認待ち button either way. back: the layers brought back from the
+ * chart, also where the device cannot save; not saved again.
  */
-export function useCalendarLayers() {
-  const [layers, setLayers] = useState<Layers>(savedLayers);
+export function useCalendarLayers(back?: Layers) {
+  const [layers, setLayers] = useState<Layers>(() => back ?? savedLayers());
   const choose = (next: Layers) => {
     setLayers(next);
     try {

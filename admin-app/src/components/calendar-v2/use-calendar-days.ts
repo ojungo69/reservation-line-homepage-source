@@ -17,6 +17,7 @@ const OTHER_DAY_POLL_MS = 120_000;
 // so nothing polls them or reads them again on focus or an invalidation; a step
 // makes them the shown period, whose own queries read them again as they come
 // into view.
+// A login change empties them (LoginChangeReset), so they are read ahead again then.
 const PREVIEW = { enabled: false } as const;
 
 export type DayData = Readonly<{
@@ -30,6 +31,8 @@ export type DayData = Readonly<{
   capped: boolean;
   // The bookings' own fetch, for the list, which shows no blocks.
   reservationsStatus: "pending" | "failed" | "capped" | "ready";
+  // Bookings have been read, and are kept through a failed refresh: the way back from the chart waits for them.
+  reservationsRead: boolean;
   // The older of the two fetch times; 0 before both have one.
   updatedAt: number;
   refetch: () => void;
@@ -44,9 +47,9 @@ function reservationsStatusOf(pending: boolean, failed: boolean, rows: number): 
 /**
  * Bookings and external blocks for each shown day, one day per request as today
  * (the same queries and cache as the current day view, no server change). With
- * preview, the days of a neighbouring period: see PREVIEW.
+ * preview, the days of a neighbouring period, read ahead for the login scope: see PREVIEW.
  */
-export function useCalendarDays(dayKeys: readonly string[], { preview = false } = {}): DayData[] {
+export function useCalendarDays(dayKeys: readonly string[], { preview = false, scope = "" } = {}): DayData[] {
   const client = useQueryClient();
   const todayKey = formatJstDate(new Date());
   // A day that comes into view is read again even when its cache is fresh: it
@@ -77,8 +80,12 @@ export function useCalendarDays(dayKeys: readonly string[], { preview = false } 
     if (!preview) shownBefore.current = new Set(keys ? keys.split(" ") : []);
   }, [keys, preview]);
   const readAhead = useRef(new Set<string>());
+  const readFor = useRef(scope);
   useEffect(() => {
     if (!preview) return;
+    // A new login: the shell's reset (a layout effect, so before this one) emptied what was read ahead.
+    if (readFor.current !== scope) readAhead.current = new Set();
+    readFor.current = scope;
     const near = keys ? keys.split(" ") : [];
     for (const dateKey of near) {
       if (readAhead.current.has(dateKey)) continue;
@@ -86,7 +93,7 @@ export function useCalendarDays(dayKeys: readonly string[], { preview = false } 
       void client.prefetchQuery({ ...externalBlocksQuery(dateKey), staleTime: OTHER_DAY_POLL_MS });
     }
     readAhead.current = new Set(near);
-  }, [client, keys, preview]);
+  }, [client, keys, preview, scope]);
   return dayKeys.map((dateKey, index) => {
     const bookings = reservations[index];
     const others = blocks[index];
@@ -103,6 +110,7 @@ export function useCalendarDays(dayKeys: readonly string[], { preview = false } 
       ].filter((name): name is string => Boolean(name)),
       capped: rows.length >= RESERVATION_ROW_CAP || Boolean(others.data?.ok && others.data.truncated),
       reservationsStatus: reservationsStatusOf(bookings.isPending, bookings.isError, rows.length),
+      reservationsRead: bookings.data !== undefined,
       updatedAt: bookings.dataUpdatedAt > 0 && others.dataUpdatedAt > 0 ? Math.min(bookings.dataUpdatedAt, others.dataUpdatedAt) : 0,
       refetch: () => {
         void bookings.refetch();
@@ -115,12 +123,13 @@ export function useCalendarDays(dayKeys: readonly string[], { preview = false } 
 /**
  * The shown date and the current time. A device left open on today moves on to
  * the next day after JST midnight (also after waking up); a day picked by hand
- * stays until today is picked again, as in the current calendar.
+ * stays until today is picked again, as in the current calendar. start: the day
+ * brought back from the chart, which stays the same way.
  */
-export function useCalendarDate() {
-  const [shownDate, setShownDate] = useState(() => new Date());
+export function useCalendarDate(start?: Date) {
+  const [shownDate, setShownDate] = useState(() => start ?? new Date());
   const [now, setNow] = useState(() => new Date());
-  const followToday = useRef(true);
+  const followToday = useRef(!start || formatJstDate(start) === formatJstDate(new Date()));
   const setDate = useCallback((next: Date) => {
     followToday.current = formatJstDate(next) === formatJstDate(new Date());
     setShownDate(next);

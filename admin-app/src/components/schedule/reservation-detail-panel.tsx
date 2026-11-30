@@ -35,6 +35,7 @@ import { displayServiceName } from "@/lib/service-pricing";
 import { reservationOriginLabel, reservationSourceLabel } from "@/lib/reservation-origin";
 import type { ReservationAction, ReservationDetail } from "@/types/api";
 import { DetailRow as Row } from "@/components/ui/detail-row";
+import { FormHint } from "@/components/ui/form-hint";
 import { PendingConfirmDialog } from "@/components/ui/pending-confirm-dialog";
 import { ApiError } from "@/lib/api-client";
 
@@ -385,6 +386,9 @@ export function ReservationDetailPanel({
 
   const reservation = data?.ok ? data.reservation : null;
   const calendarChangePending = calendarChange?.busy ?? false;
+  // The leave reason names only the buttons on screen: 次回予約 shows for a finished booking, which a change rarely is.
+  const rebookShown = !!onRebook && !!reservation && isRebookableStatus(reservation.status);
+  const leaveReason = rebookShown ? "保存の確認が終わるまで、カルテと次回予約は開けません。" : "保存の確認が終わるまで、カルテは開けません。";
   const calendarChangeUnavailable = calendarReschedule !== undefined && (
     calendarReschedule.disabled || calendarChangePending || isFetching || reservationQuery.isError ||
     !reservation || !Number.isSafeInteger(reservation.version) || reservation.version < 1
@@ -595,9 +599,15 @@ export function ReservationDetailPanel({
             <Separator />
 
             <Section title="顧客情報">
-              {onOpenChart && <Button variant="outline" className="w-full" onClick={() => {
+              {/* Back from the chart, the Enter held on its 予約詳細に戻る repeats here and on 次回予約 (INT-12-14). */}
+              {onOpenChart && <Button variant="outline" className="w-full" disabled={calendarChangePending}
+                aria-describedby={calendarChangePending ? "detail-leave-reason" : undefined}
+                onKeyDown={calendarReschedule && ignoreHeldEnter} onClick={() => {
                 if (hasUnsavedNotes) setDiscardDraftNext("chart"); else openChart();
               }}>カルテを開く</Button>}
+              {/* Only the new calendar passes calendarReschedule. Leaving while its change is
+                  unsettled would drop the change's key and its result check (spec 008 T007). */}
+              {calendarReschedule && <FormHint id="detail-leave-reason" reason={calendarChangePending ? leaveReason : null} />}
               {reservation.phoneNormalized && (
                 <Row label="電話" value={reservation.phoneNormalized} />
               )}
@@ -793,10 +803,13 @@ export function ReservationDetailPanel({
                   長さを変更
                 </Button>
               )}
-              {onRebook && isRebookableStatus(reservation.status) && (
+              {rebookShown && (
                 <Button
                   size="sm"
                   variant="outline"
+                  disabled={calendarChangePending}
+                  aria-describedby={calendarChangePending ? "detail-leave-reason" : undefined}
+                  onKeyDown={calendarReschedule && ignoreHeldEnter}
                   onClick={() => {
                     // 閉じる経路と同じ確認を挟む。ここを素通りさせると、書きかけの
                     // 施術メモが reservationId の切り替えで無確認に消える。

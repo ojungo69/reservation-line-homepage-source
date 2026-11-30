@@ -91,6 +91,7 @@ export function CalendarEvent({
   selected = false,
   expanded = false,
   cleaning = null,
+  bookingId,
   onSelect,
   onPointerDown,
 }: Readonly<{
@@ -101,6 +102,8 @@ export function CalendarEvent({
   style: CSSProperties;
   selected?: boolean;
   expanded?: boolean;
+  // A booking's id, so the way back from the chart finds the block to reopen (T007).
+  bookingId?: string;
   // The cleaning time at the end of a booking, in px from the block's top: marked
   // by a dashed line drawn behind the text, with no tint, so the text keeps its
   // contrast where the band crosses it (a short block centers its label).
@@ -154,6 +157,7 @@ export function CalendarEvent({
       )}
       style={style}
       data-event-tone={tone}
+      data-calendar-booking={bookingId}
     >
       {body}
       {band}

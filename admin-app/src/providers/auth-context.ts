@@ -9,6 +9,9 @@ export type AuthUser = {
   storeId: string | null;
 };
 
+/** The signed-in principal as one value: it changes with the login, the role or the store it is fixed to. */
+export const loginScope = (user: AuthUser) => JSON.stringify([user.email, user.role, user.staffMemberId, user.storeId]);
+
 export type AuthContextValue = {
   user: AuthUser;
   isPrivileged: boolean;
