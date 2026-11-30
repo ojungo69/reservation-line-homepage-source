@@ -595,9 +595,15 @@ export function ReservationDetailPanel({
             <Separator />
 
             <Section title="顧客情報">
-              {onOpenChart && <Button variant="outline" className="w-full" onClick={() => {
+              {onOpenChart && <Button variant="outline" className="w-full" disabled={calendarChangePending}
+                aria-describedby={calendarChangePending ? "detail-leave-reason" : undefined} onClick={() => {
                 if (hasUnsavedNotes) setDiscardDraftNext("chart"); else openChart();
               }}>カルテを開く</Button>}
+              {/* Only the new calendar passes calendarReschedule. Leaving while its change is
+                  unsettled would drop the change's key and its result check (spec 008 T007). */}
+              {calendarChangePending && (
+                <p id="detail-leave-reason" className="text-xs text-muted-foreground">保存の確認が終わるまで、カルテと次回予約は開けません。</p>
+              )}
               {reservation.phoneNormalized && (
                 <Row label="電話" value={reservation.phoneNormalized} />
               )}
@@ -797,6 +803,8 @@ export function ReservationDetailPanel({
                 <Button
                   size="sm"
                   variant="outline"
+                  disabled={calendarChangePending}
+                  aria-describedby={calendarChangePending ? "detail-leave-reason" : undefined}
                   onClick={() => {
                     // 閉じる経路と同じ確認を挟む。ここを素通りさせると、書きかけの
                     // 施術メモが reservationId の切り替えで無確認に消える。

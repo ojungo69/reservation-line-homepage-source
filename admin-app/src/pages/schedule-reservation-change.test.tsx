@@ -17,9 +17,12 @@ vi.mock("@/components/app-shell", async () => {
   return { AppShell: () => <StoreProvider><Outlet /></StoreProvider> };
 });
 
-vi.mock("@/components/shell-v2/app-shell-v2", async () => {
-  const { AppShell } = await import("@/components/app-shell");
-  return { default: AppShell };
+// Keeps the V2 shell's discard of a login's reads, which the auth switch below relies on.
+vi.mock("@/components/shell-v2/app-shell-v2", async (importOriginal) => {
+  const { Outlet } = await import("react-router");
+  const { StoreProvider } = await import("@/providers/store-provider");
+  const { LoginChangeReset } = await importOriginal<typeof import("@/components/shell-v2/app-shell-v2")>();
+  return { default: () => <StoreProvider><LoginChangeReset /><Outlet /></StoreProvider>, LoginChangeReset };
 });
 
 const DETAIL = "/api/admin/reservations/res-1";
@@ -871,7 +874,8 @@ it("詳細を閉じて開き直すと、照合を引き継がず最新の予約�
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
 });
 
-it("認証主体が変わると照合を破棄し、前の主体宛ての応答が届いても現在の予約を表示する", async () => {
+// Since T007 the new login also starts from a closed detail, on days read again with its rights (UX-26).
+it("認証主体が変わると照合を破棄して詳細を閉じ、前の主体宛ての応答が届いても現在の予約を表示する", async () => {
   let respondToCheck: ((response: Response) => void) | undefined;
   commitResponse = (check) => {
     if (!check) throw new TypeError("connection lost");
@@ -885,18 +889,36 @@ it("認証主体が変わると照合を破棄し、前の主体宛ての応答�
   adminEmail = "other-owner@example.invalid";
   reservation = { ...initialReservation, version: 10, endAt: "2026-11-23T03:30:00.000Z" };
   await act(async () => { await client.invalidateQueries({ queryKey: ["auth", "me"] }); });
-  await waitFor(() => {
-    const currentDetail = screen.getByRole("dialog", { name: "予約詳細" });
-    expect(within(currentDetail).getByText(/11:00–12:30/)).toBeTruthy();
-  });
-  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "予約詳細" })).toBeNull());
+  expect(await screen.findByText("11:00–12:30")).toBeTruthy();
 
   await act(async () => { respondToCheck?.(Response.json({ ...commitMove, replayed: true })); });
-  expect(within(detail).queryByRole("button", { name: "確認する" })).toBeNull();
-  expect(within(detail).queryByText("保存済みです")).toBeNull();
-  expect(within(detail).queryByText("予約を変更しました")).toBeNull();
-  expect(within(detail).getByText(/11:00–12:30/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "確認する" })).toBeNull();
+  expect(screen.queryByText("保存済みです")).toBeNull();
+  expect(screen.queryByText("予約を変更しました")).toBeNull();
+  expect(screen.getByText("11:00–12:30")).toBeTruthy();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, `${COMMIT}?mode=check`]);
+});
+
+it("保存できたか確かめるまでは、詳細からカルテへ移らせず、確かめた後は移れる", async () => {
+  commitResponse = (check) => {
+    if (!check) throw new TypeError("connection lost");
+    reservation = movedReservation;
+    return Response.json({ ...commitMove, replayed: true });
+  };
+  renderSchedule();
+  await changeStartTime();
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("保存できたか確認できていません")).toBeTruthy();
+  const chart = within(detail).getByRole<HTMLButtonElement>("button", {
+    name: "カルテを開く", description: "保存の確認が終わるまで、カルテと次回予約は開けません。",
+  });
+  expect(chart.disabled).toBe(true);
+
+  fireEvent.click(within(detail).getByRole("button", { name: "確認する" }));
+  expect(await within(detail).findByText("保存済みです")).toBeTruthy();
+  expect(within(detail).getByRole<HTMLButtonElement>("button", { name: "カルテを開く" }).disabled).toBe(false);
+  expect(within(detail).queryByText("保存の確認が終わるまで、カルテと次回予約は開けません。")).toBeNull();
 });
 
 it("画面を読み込み直した場合は、元の端末でも照合を引き継がない", async () => {

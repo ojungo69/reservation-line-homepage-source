@@ -286,6 +286,7 @@ export function DayList({
           {rows.map((reservation) => (
             <li
               key={reservation.id}
+              data-calendar-booking={reservation.id}
               onClickCapture={(event) => {
                 pressed.current = event.target instanceof Element ? event.target.closest("button") : null;
               }}

@@ -2,15 +2,21 @@ import { useEffect, useLayoutEffect, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { QueryClient } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHUNK_RELOAD_FLAG } from "@/components/error-boundary";
+import { createQueryWrapper, createTestQueryClient } from "@/test-utils/query-client";
 import defaultTheme from "tailwindcss/defaultTheme";
 
 const reconcile = vi.fn();
+// The signed-in admin, as the next /me read gives it (UX-26).
+const OWNER = { role: "owner", email: "owner@example.com", storeId: null as string | null };
+const STAFF = { role: "staff", email: "owner@example.com", storeId: "store-1" };
+const auth = vi.hoisted(() => ({ user: null as null | { role: string; email: string; storeId: string | null } }));
 
 vi.mock("@/hooks/use-auth", () => ({
-  useAuth: () => ({ user: { role: "owner", email: "owner@example.com", storeId: null }, isPrivileged: true }),
+  useAuth: () => ({ user: auth.user, isPrivileged: auth.user?.role !== "staff" }),
 }));
 // The real useStores and StoreProvider run; only the settings fetch is stubbed.
 vi.mock("@/hooks/use-settings", () => ({
@@ -83,18 +89,29 @@ function NavigateFromOutside() {
   );
 }
 
-const renderShell = (path = "/") =>
-  render(
-    <MemoryRouter initialEntries={[path]}>
-      <Routes>
-        <Route element={<AppShellV2 />}>
-          <Route index element={<NavigateFromOutside />} />
-          <Route path="customers" element={<p>顧客のページ</p>} />
-          <Route path="*" element={<p>見つからないページ</p>} />
-        </Route>
-      </Routes>
-    </MemoryRouter>,
-  );
+const shellTree = (path = "/") => (
+  <MemoryRouter initialEntries={[path]}>
+    <Routes>
+      <Route element={<AppShellV2 />}>
+        <Route index element={<NavigateFromOutside />} />
+        <Route path="customers" element={<p>顧客のページ</p>} />
+        <Route path="*" element={<p>見つからないページ</p>} />
+      </Route>
+    </Routes>
+  </MemoryRouter>
+);
+// The shell discards a login's cached reads when another one signs in.
+let client: QueryClient;
+const renderShell = (path = "/") => render(shellTree(path), { wrapper: createQueryWrapper(client) });
+const READS = [
+  ["reservations", "2026-11-20"], ["reservations", "pending"], ["external-blocks", "2026-11-20"],
+  ["settings"], ["customers", "search", "山田", null], ["sync-status"], ["customer-search", "山田"],
+];
+const keptReads = () => READS.filter((queryKey) => client.getQueryData(queryKey) !== undefined);
+const seedReads = () => {
+  for (const queryKey of [...READS, ["auth", "me"]]) client.setQueryData(queryKey, { ok: true });
+  expect(keptReads()).toEqual(READS);
+};
 
 // Stands in for the calendar (T005): it draws its own top bar with the shell's
 // menu button and tells the shell so, the way the calendar's bar does.
@@ -136,6 +153,7 @@ const renderOwnBar = (page: ReactElement) =>
         </Route>
       </Routes>
     </MemoryRouter>,
+    { wrapper: createQueryWrapper(client) },
   );
 
 const drawer = () => screen.queryByRole("dialog", { name: "メニュー" });
@@ -161,6 +179,8 @@ const blurClasses = (root: Element) =>
   );
 
 beforeEach(() => {
+  auth.user = OWNER;
+  client = createTestQueryClient();
   reconcile.mockClear();
   sessionStorage.clear();
   localStorage.clear();
@@ -215,6 +235,74 @@ describe("AppShellV2 の役目", () => {
     await user.click(within(navs()[0]).getByRole("link", { name: "顧客" }));
     expect(screen.getByText("顧客のページ")).toBeTruthy();
     expect(screen.getByRole("button", { name: "店舗を切り替え（現在：支店）" })).toBeTruthy();
+  });
+
+  it("ログインや役割が変わると、前のログインが選んだ店舗を残さず、そのログインの店舗から始める", async () => {
+    const user = userEvent.setup();
+    const { rerender } = renderShell();
+    await user.click(screen.getByRole("button", { name: "店舗を切り替え（現在：全店舗）" }));
+    await user.click(screen.getByRole("menuitemradio", { name: "支店" }));
+    await user.click(within(navs()[0]).getByRole("link", { name: "顧客" }));
+
+    // Staff of 本店 get no switch, so a 支店 left selected would be a dead end.
+    auth.user = STAFF;
+    rerender(shellTree());
+    expect(screen.getByText("顧客のページ")).toBeTruthy();
+    expect(screen.getByTitle("本店")).toBeTruthy();
+    expect(screen.queryByTitle("支店")).toBeNull();
+  });
+
+  // Seen on any page, so the calendar does not draw them on the way back from the chart.
+  it("ログインや役割が変わると、どの画面で気付いても、前のログインで読んだものをログインの確認のほかはすべて捨てる", () => {
+    const { rerender } = renderShell("/customers");
+    seedReads();
+
+    auth.user = STAFF;
+    rerender(shellTree("/customers"));
+    expect(screen.getByText("顧客のページ")).toBeTruthy();
+    expect(keptReads()).toEqual([]);
+    // Who is signed in is what the change was read from: it stays.
+    expect(client.getQueryData(["auth", "me"])).toEqual({ ok: true });
+  });
+
+  // The sign-in error screen unmounts the shell, and 再取得 can bring it back under another login.
+  it("外枠を出し直す間に別のログインに変わっても、前のログインで読んだものを捨てる", () => {
+    const { unmount } = renderShell("/customers");
+    seedReads();
+    unmount();
+
+    auth.user = STAFF;
+    renderShell("/customers");
+    expect(keptReads()).toEqual([]);
+    expect(client.getQueryData(["auth", "me"])).toEqual({ ok: true });
+  });
+
+  // The switch can hand the cache to the current shell, which reads under another login, and back.
+  it("今の外枠に切り替わって別のログインで読んだ後に、前と同じログインでこの外枠へ戻っても、読んだものを捨てる", () => {
+    renderShell("/customers").unmount();
+
+    auth.user = STAFF;
+    seedReads();
+    auth.user = OWNER;
+    renderShell("/customers");
+    expect(keptReads()).toEqual([]);
+    expect(client.getQueryData(["auth", "me"])).toEqual({ ok: true });
+  });
+
+  // StrictMode re-runs the mount effect on the same shell, which is no new login.
+  it("StrictMode で外枠の effect が二度走っても、捨てるのは一度だけ", () => {
+    const reset = vi.spyOn(client, "resetQueries");
+    // Above the wrapper, as in main.tsx: a StrictMode inside the newly mounted wrapper does not re-run effects.
+    render(shellTree("/customers"), { wrapper: createQueryWrapper(client), reactStrictMode: true });
+    expect(reset).toHaveBeenCalledTimes(1);
+  });
+
+  // The current shell keeps no record of whose rights they were read with.
+  it("今の外枠で読んだものは、この外枠に切り替わったときに捨てる", () => {
+    seedReads();
+    renderShell("/customers");
+    expect(keptReads()).toEqual([]);
+    expect(client.getQueryData(["auth", "me"])).toEqual({ ok: true });
   });
 
   it("ページ移動を外枠から開く", async () => {

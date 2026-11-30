@@ -3,6 +3,7 @@ import { lazy, Suspense, useCallback, useState } from "react";
 import { AppShell } from "@/components/app-shell";
 import { ProtectedRoute } from "@/components/protected-route";
 import { useAuth } from "@/hooks/use-auth";
+import { loginScope } from "@/providers/auth-context";
 
 const SchedulePage = lazy(() => import("@/pages/schedule"));
 const ScheduleV2Page = lazy(() => import("@/pages/schedule-v2"));
@@ -33,7 +34,7 @@ function PageLoading() {
 export function AppRoutes() {
   const { user, calendarV2 } = useAuth();
   const { pathname } = useLocation();
-  const scope = JSON.stringify([user.email, user.role, user.staffMemberId, user.storeId]);
+  const scope = loginScope(user);
   const [commitScope, setCommitScope] = useState<string | null>(null);
   const onCommitSessionChange = useCallback((open: boolean) => {
     setCommitScope((current) => {

@@ -1,16 +1,44 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Outlet, useLocation } from "react-router";
 import { CommandPalette } from "@/components/command-palette";
 import { CHUNK_RELOAD_FLAG } from "@/components/error-boundary";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useAdminPushReconcile } from "@/hooks/use-admin-push";
+import { useAuth } from "@/hooks/use-auth";
 import { DOCKED_QUERY, useMediaQuery } from "@/hooks/use-media-query";
+import { useStores } from "@/hooks/use-stores";
 import { useTheme } from "@/hooks/use-theme";
 import { cn } from "@/lib/utils";
+import { loginScope } from "@/providers/auth-context";
 import { StoreProvider } from "@/providers/store-provider";
 import { HeaderV2 } from "./header-v2";
 import { ShellV2Context, type ShellV2 } from "./shell-context";
 import { SidebarV2 } from "./sidebar-v2";
+
+// Another login or role, seen when /me is read again on any page (plan.md:28),
+// starts from its own store and discards what was read with the last one's rights
+// (UX-26, plan.md:54), so the calendar does not draw it on the way back from the
+// chart. The last one's store pick may be out of its reach, and staff have no
+// switch to leave it. StoreProvider is shared with the current shell, so the reset
+// lives here. An invalidation would keep the last login's rows on screen until the
+// new read lands, and for good if it fails; a reset shows 読み込み中 instead.
+export function LoginChangeReset() {
+  const { user } = useAuth();
+  const { selectStore } = useStores();
+  const queryClient = useQueryClient();
+  const login = loginScope(user);
+  // Empty on each mount: the current shell may have cached reads under another login meanwhile. StrictMode and a Suspense re-show keep it (same instance).
+  const shown = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (shown.current === login) return;
+    shown.current = login;
+    selectStore(user.storeId);
+    // Every read but /me used the last login's rights; /me is where the change was read.
+    void queryClient.resetQueries({ predicate: (query) => query.queryKey[0] !== "auth" });
+  }, [login, selectStore, user.storeId, queryClient]);
+  return null;
+}
 
 /**
  * The admin shell on the calendar switch's on side (spec 008 T004b).
@@ -144,6 +172,7 @@ export default function AppShellV2() {
 
   return (
     <StoreProvider>
+      <LoginChangeReset />
       <div className="flex h-dvh overflow-hidden bg-cal-outer text-cal-text lg:gap-3 lg:p-3">
         <a
           href="#main-content"

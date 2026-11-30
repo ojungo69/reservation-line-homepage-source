@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReservationDetail } from "@/types/api";
+import type { CalendarReschedule } from "@/hooks/use-calendar-reschedule";
 import { ApiError } from "@/lib/api-client";
 import { createQueryWrapper, createTestQueryClient } from "@/test-utils/query-client";
 
@@ -38,6 +39,8 @@ const settingsMock = vi.hoisted(() => ({
 }));
 vi.mock("@/hooks/use-settings", () => ({
   useSettings: () => settingsMock.result,
+  // The save result's Google line reads the stores; these tests show no saved change.
+  useSettingsSelect: () => ({ data: undefined }),
 }));
 
 const resourceRow = (id: string, active = true) => ({
@@ -800,5 +803,36 @@ describe("ReservationDetailPanel の器", () => {
     render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
     const dialog = screen.getByRole("dialog", { name: "予約詳細" });
     expect(dialog.className).toMatch(/(^|\s)right-0(\s|$)/);
+  });
+});
+
+// 新しい予定表（spec 008 T007）: 日時の変更が決着する前に離れると、その冪等キーと結果の照合が消える。
+describe("ReservationDetailPanel の新しい予定表で変更している間", () => {
+  const LEAVE_REASON = "保存の確認が終わるまで、カルテと次回予約は開けません。";
+  const calendarChange = (busy: boolean) => ({
+    scope: "scope-1",
+    disabled: false,
+    change: { busy, pending: false, unknown: null, notice: undefined, check: vi.fn(), close: vi.fn() } as unknown as CalendarReschedule,
+  });
+
+  it("保存の確認が終わるまで、カルテと次回予約を理由つきで止める", () => {
+    render(
+      <ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} onOpenChart={vi.fn()} onRebook={vi.fn()} calendarReschedule={calendarChange(true)} />,
+    );
+    for (const name of ["カルテを開く", "次回予約"]) {
+      expect(screen.getByRole<HTMLButtonElement>("button", { name, description: LEAVE_REASON }).disabled).toBe(true);
+    }
+  });
+
+  it("変更していなければ、カルテと次回予約はそのまま押せる", async () => {
+    const user = userEvent.setup();
+    const onOpenChart = vi.fn();
+    render(
+      <ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} onOpenChart={onOpenChart} onRebook={vi.fn()} calendarReschedule={calendarChange(false)} />,
+    );
+    expect(screen.queryByText(LEAVE_REASON)).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "次回予約" }).disabled).toBe(false);
+    await user.click(screen.getByRole("button", { name: "カルテを開く" }));
+    expect(onOpenChart).toHaveBeenCalledWith("customer-1", "reservation-1");
   });
 });

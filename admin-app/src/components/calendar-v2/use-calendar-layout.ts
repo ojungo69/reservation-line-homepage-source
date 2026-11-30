@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
-type Layout = Readonly<{ barPx: number; scrollbarPx: number; columnPx: number | null; columnsOverflow: boolean }>;
+// measured: the sizes have been read once. Until then the grid has no room for the
+// bar above it, so a place set near its end would be cut short.
+type Layout = Readonly<{ barPx: number; scrollbarPx: number; columnPx: number | null; columnsOverflow: boolean; measured: boolean }>;
 
 const SHOWN_PERIOD = '[data-period-side="0"]';
 const COLUMNS_SCROLL = "[data-calendar-columns-scroll]";
@@ -19,7 +21,7 @@ export function useCalendarLayout(columnCount: number, periodKey: string) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const columnsViewport = useRef<HTMLElement | null>(null);
   const syncColumns = useRef(() => {});
-  const [layout, setLayout] = useState<Layout>({ barPx: 0, scrollbarPx: 0, columnPx: null, columnsOverflow: false });
+  const [layout, setLayout] = useState<Layout>({ barPx: 0, scrollbarPx: 0, columnPx: null, columnsOverflow: false, measured: false });
   useLayoutEffect(() => {
     const overlay = overlayRef.current;
     const scroller = scrollerRef.current;
@@ -45,9 +47,10 @@ export function useCalendarLayout(columnCount: number, periodKey: string) {
         scrollbarPx: Math.max(0, scroller.offsetWidth - scroller.clientWidth),
         columnPx: shown?.querySelector<HTMLElement>("[data-calendar-column]")?.offsetWidth || null,
         columnsOverflow: hasOverflow(viewport),
+        measured: true,
       };
       setLayout((prev) =>
-        prev.barPx === next.barPx && prev.scrollbarPx === next.scrollbarPx && prev.columnPx === next.columnPx &&
+        prev.measured && prev.barPx === next.barPx && prev.scrollbarPx === next.scrollbarPx && prev.columnPx === next.columnPx &&
         prev.columnsOverflow === next.columnsOverflow ? prev : next,
       );
     };

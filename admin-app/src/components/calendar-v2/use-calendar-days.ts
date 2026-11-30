@@ -115,12 +115,13 @@ export function useCalendarDays(dayKeys: readonly string[], { preview = false } 
 /**
  * The shown date and the current time. A device left open on today moves on to
  * the next day after JST midnight (also after waking up); a day picked by hand
- * stays until today is picked again, as in the current calendar.
+ * stays until today is picked again, as in the current calendar. start: the day
+ * brought back from the chart, which stays the same way.
  */
-export function useCalendarDate() {
-  const [shownDate, setShownDate] = useState(() => new Date());
+export function useCalendarDate(start?: Date) {
+  const [shownDate, setShownDate] = useState(() => start ?? new Date());
   const [now, setNow] = useState(() => new Date());
-  const followToday = useRef(true);
+  const followToday = useRef(!start || formatJstDate(start) === formatJstDate(new Date()));
   const setDate = useCallback((next: Date) => {
     followToday.current = formatJstDate(next) === formatJstDate(new Date());
     setShownDate(next);
