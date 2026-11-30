@@ -106,7 +106,11 @@
 html { font-size: 16px; -webkit-text-size-adjust: 100%; }
 /* Booking page only: keep keyboard focus clear of the sticky step bar
    (WCAG 2.4.11). The legal pages' #anchors keep landing at the top. */
-html:has(.step-progress) { scroll-padding-top: 4.5rem; }
+html:has(.step-progress) {
+  scroll-padding-top: 4.5rem;
+  /* Clear of the pinned step button (#step1-next, #submit below). */
+  scroll-padding-bottom: calc(var(--mg-touch-target) + 2rem + env(safe-area-inset-bottom, 0px));
+}
 [hidden] { display: none !important; }
 /* Remove the 300ms tap delay + double-tap-zoom on interactive controls. */
 button, a, [role="radio"], [role="button"] { touch-action: manipulation; }
@@ -169,7 +173,7 @@ body {
     padding-left: env(safe-area-inset-left);
     padding-right: env(safe-area-inset-right);
   }
-  .reservation-panel { border-radius: 0; }
+  .reservation-panel { border-radius: 0; max-width: none; }
 }
 
 /* ── App header ─────────────────────────────────────────── */
@@ -274,7 +278,7 @@ h1 { font-size: 1.15rem; font-weight: 700; color: var(--color-text); line-height
    field labels in size and weight (DESIGN.md §4). */
 .group legend {
   font-size: 1rem; font-weight: 600; line-height: 1.4;
-  color: var(--color-text-secondary);
+  color: var(--color-text);
   display: block; float: none; width: 100%; margin-bottom: 0.5rem;
 }
 
@@ -284,9 +288,9 @@ label > span, .control-label { display: block; font-size: 0.78rem; color: var(--
 /* Field captions only: a field label's first child span (店舗, 日付, お名前…)
    and the menu caption. Chip, consent and hint spans come after their input
    and keep their own type. */
-label > span:first-child, .control-label { font-size: 0.875rem; font-weight: 500; margin-bottom: 0.5rem; }
+label > span:first-child, .control-label { font-size: 0.875rem; font-weight: 500; margin-bottom: 0.5rem; color: var(--color-text); }
 select, input[type="tel"], input[type="text"] {
-  width: 100%; border: 1.5px solid var(--color-border); border-radius: var(--radius-field);
+  width: 100%; border: 1.5px solid var(--color-text-secondary); border-radius: var(--radius-field);
   padding: 0.65rem 1rem; font-size: var(--mg-font-input); color: var(--color-text); background: var(--color-bg);
   min-height: var(--mg-touch-target);
   font-variant-numeric: tabular-nums;
@@ -298,7 +302,7 @@ select { padding-right: 2.75rem; }
   select:hover:not(:disabled, :focus),
   input[type="tel"]:hover:not(:disabled, :focus),
   input[type="text"]:hover:not(:disabled, :focus) {
-    border-color: var(--color-text-secondary);
+    border-color: var(--color-text);
   }
 }
 select:focus, input:focus { outline: none; border-color: var(--color-border-focus); }
@@ -344,7 +348,7 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  border: 1.5px solid var(--color-border);
+  border: 1.5px solid var(--color-text-secondary);
   background: var(--color-bg);
   align-self: center;
 }
@@ -413,7 +417,7 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .services-search {
   width: 100%; min-height: var(--mg-touch-min);
-  border: 1.5px solid var(--color-border); border-radius: var(--radius-chip);
+  border: 1.5px solid var(--color-text-secondary); border-radius: var(--radius-chip);
   background: var(--color-bg); color: var(--color-text);
   padding: 0.45rem 0.75rem;
   /* 1rem floor: iOS Safari zooms the page on focus below 16px. */
@@ -452,14 +456,14 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
 .services-trigger {
   width: 100%;
   display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
-  border: 1.5px solid var(--color-border); border-radius: var(--radius-field);
+  border: 1.5px solid var(--color-text-secondary); border-radius: var(--radius-field);
   padding: 0.65rem 1rem; min-height: var(--mg-touch-target);
   font-size: var(--mg-font-input); color: var(--color-text); background: var(--color-bg);
   text-align: left; cursor: pointer;
   transition: border-color var(--mg-motion-fast);
   -webkit-tap-highlight-color: transparent;
 }
-.services-trigger:hover:not(:disabled) { border-color: var(--color-text-secondary); }
+.services-trigger:hover:not(:disabled) { border-color: var(--color-text); }
 .services-trigger:focus-visible { outline: 2px solid var(--color-border-focus); outline-offset: 2px; }
 .services-trigger:disabled { opacity: 0.45; cursor: not-allowed; }
 .services-trigger-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -519,7 +523,7 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
 #next-date-status:empty { display: none; }
 .slot-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.5rem; }
 /* Same caption as the other field labels: it names the time picker below. */
-.slot-header > span { font-size: 0.875rem; font-weight: 500; color: var(--color-text-secondary); }
+.slot-header > span { font-size: 0.875rem; font-weight: 500; color: var(--color-text); }
 /* Round icon button, as the admin V2 icon buttons. */
 .icon-button {
   background: none; border: none; cursor: pointer; font-size: 1rem;
@@ -542,7 +546,7 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
    tabular figures so the digits line up (DESIGN.md §4). */
 .slot-button {
   border: 1.5px solid var(--color-border); border-radius: var(--radius-chip);
-  padding: 0.5rem; text-align: center; font-size: 0.875rem; font-weight: 500;
+  padding: 0.5rem 0.25rem; text-align: center; font-size: 0.875rem; font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--color-text); background: var(--color-bg); cursor: pointer;
   min-height: var(--mg-touch-min); transition: border-color var(--mg-motion-fast), background-color var(--mg-motion-fast), color var(--mg-motion-fast);
@@ -558,7 +562,7 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
    chosen-time check, painted in the control's own text colour through a
    mask. Without mask support the original glyphs (▾ ↻) stay and the chosen
    time keeps its fill only. */
-@supports ((mask-image: none) or (-webkit-mask-image: none)) {
+@supports (((mask-image: none) or (-webkit-mask-image: none)) and selector(:has(*))) {
   .services-trigger-caret,
   label:has(> select)::after,
   .icon-button::before,
@@ -695,6 +699,9 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
   color: var(--color-text);
   border: 1.5px solid var(--color-btn-outline-border);
 }
+/* Booking page only (the reservations page reuses .back-button). */
+.reservation-panel .back-button,
+.reservation-panel .auth-row button:not(:first-child) { border-color: var(--color-text-secondary); }
 .cta-btn:disabled,
 .submit-button:disabled,
 .auth-row button:disabled {
@@ -714,8 +721,26 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
 #submit {
   width: calc(100% - 2.5rem);
   margin: 0.5rem 1.25rem 1.25rem;
+  /* Pinned to the bottom of the screen so the step's action is always in reach. */
+  position: sticky;
+  bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+  z-index: 6;
+  box-shadow: var(--mg-active-glass-thick-shadow);
 }
 #submit { margin-bottom: 0; }
+/* Opaque when disabled: the form scrolls under the pinned button, and a
+   translucent one would show controls it cannot receive taps for. */
+#step1-next:disabled,
+#submit:disabled {
+  opacity: 1;
+  background: var(--color-slot-unavailable-bg);
+  border-color: var(--color-text-secondary);
+  color: var(--color-slot-unavailable-text);
+}
+/* Short viewports (landscape, 400% zoom): no room to pin. */
+@media (max-height: 30rem) {
+  #step1-next, #submit { position: static; }
+}
 
 /* Discoverability hint: tells repeat customers they can skip name/phone entry by
    logging in with LINE (the auto-skip itself happens after LINE verification). Lives
@@ -742,7 +767,7 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
 .recognized-contact {
   display: flex; flex-direction: column; gap: 0.35rem;
   padding: 0.85rem 1rem;
-  border: 1.5px solid var(--color-btn-outline-border);
+  border: 1.5px solid var(--color-text-secondary);
   border-radius: var(--radius-btn);
   background: var(--color-btn-outline-bg);
 }
@@ -1190,20 +1215,3 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
   color: var(--color-text-secondary);
   display: inline-flex; align-items: center; min-height: var(--mg-touch-min);
 }
-
-/* T016: keep the step's main action on screen; keep focus clear of it. */
-html { scroll-padding-bottom: calc(var(--mg-touch-target) + 2rem + env(safe-area-inset-bottom, 0px)); }
-#step1-next, #submit {
-  position: sticky;
-  bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
-  z-index: 6;
-  box-shadow: var(--mg-active-glass-thick-shadow);
-}
-
-/* T016: darker control outlines and labels from the existing palette. */
-select, input[type="tel"], input[type="text"], .services-trigger, .services-search,
-.back-button, .auth-row button:not(:first-child), .cta-btn--outline, .recognized-contact {
-  border-color: var(--mg-active-ink-secondary);
-}
-.chip::before { border-color: var(--mg-active-ink-secondary); }
-label > span:first-child, .control-label, .slot-header > span, .group legend { color: var(--color-text); }
