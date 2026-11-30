@@ -3307,6 +3307,13 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
     expect(scroller().scrollTop).toBe(300);
   });
 
+  it("週の表示では、ほかの日の予約の読み込みに失敗しても、描かれている予約の詳細はすぐに戻す", async () => {
+    failingDays.add("2026-11-17");
+    renderPage({ state: savedState({ dayFromWeek: false }) });
+    expect(await screen.findByText(/の予約の読み込みに失敗しました。/)).toBeTruthy();
+    await waitFor(() => expect(captured.detail?.reservationId).toBe("res-d"));
+  });
+
   it("その日の予約の読み込みに失敗すると、一覧の縦の位置と詳細は、あとで予約が届いてから戻す", async () => {
     failingDays.add("2026-11-18");
     const { client } = renderPage({ state: savedState({ view: "list", dayFromWeek: false, scrollTop: 300 }) });

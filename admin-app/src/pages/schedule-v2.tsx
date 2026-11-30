@@ -266,8 +266,12 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   // The rest comes back once the shown days' bookings (the list's height, the booking
   // drawn) and usable settings are in too: the grid has no columns without them, and
   // the list goes to the top when they arrive. After the effect above, in the same
-  // commit. A failed read waits for a later one that succeeds.
-  const restoreReady = layout.measured && settings !== null && days.every((day) => !day.loading && day.reservationsRead);
+  // commit. A failed read waits for a later one that succeeds, except on the grid when the
+  // saved booking is already drawn: another day's rows cannot move it there.
+  const savedDrawn = view !== "list" && saved !== null
+    && days.some((day) => day.reservations.some((row) => row.id === saved.reservationId));
+  const restoreReady = layout.measured && settings !== null && days.every((day) => !day.loading)
+    && (savedDrawn || days.every((day) => day.reservationsRead));
   const restorePlace = useEffectEvent(() => {
     const context = restore.current;
     restore.current = null;
