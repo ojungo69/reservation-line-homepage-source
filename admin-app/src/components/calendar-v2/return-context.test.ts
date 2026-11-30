@@ -18,6 +18,12 @@ describe("カルテから予定表へ戻るための記録", () => {
     expect(JSON.stringify(state)).not.toContain("example.invalid");
   });
 
+  it("月表示も読める。日を開いた状態（月から開いた日）も同じ", () => {
+    const month = { ...context, view: "month" } as const;
+    expect(readCalendarReturnContext(calendarReturnState(month), scope)).toEqual(month);
+    expect(readCalendarReturnContext(calendarReturnState({ ...month, dayFromWeek: false }), scope)?.view).toBe("month");
+  });
+
   it("読んだ記録には、記録の形にない値を持ち込まない", () => {
     const extra = { ...context, customerName: "鈴木", layers: { ...context.layers, phone: "09000000000" } };
     expect(readCalendarReturnContext({ calendarV2Context: extra }, scope)).toEqual(context);
@@ -38,7 +44,7 @@ describe("カルテから予定表へ戻るための記録", () => {
     { date: "0999-06-15T03:00:00.000Z" }, { date: "9999-12-31T15:00:00.000Z" },
     // They parse, but as 03-02 and 01-02.
     { date: "2026-02-30T00:00:00.000Z" }, { date: "2026-01-01T24:00:00.000Z" },
-    { view: "month" }, { view: undefined }, { layers: null }, { layers: { pending: 0, google: true } }, { layers: { pending: true } },
+    { view: "year" }, { view: undefined }, { layers: null }, { layers: { pending: 0, google: true } }, { layers: { pending: true } },
     { reservationId: "" }, { reservationId: "../settings" }, { reservationId: 'res"]' }, { reservationId: "a".repeat(129) },
     { scrollTop: -1 }, { scrollTop: Number.NaN }, { scrollLeft: Number.POSITIVE_INFINITY }, { scrollLeft: "120" }, { scrollLeft: undefined },
   ])("値の壊れた記録は読まない: %j", (invalid) => {

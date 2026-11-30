@@ -2,8 +2,8 @@ import { formatJstDate } from "@/lib/timeline";
 import type { Resource, Store } from "@/types/api";
 import { mondayWeek } from "./geometry";
 
-export type CalendarView = "list" | "day" | "week";
-type GridView = Exclude<CalendarView, "list">;
+export type CalendarView = "list" | "day" | "week" | "month";
+type GridView = "day" | "week";
 
 // Match the store columns in the original schedule.
 export const STORE_COLUMN_MIN_WIDTH_PX = 120;

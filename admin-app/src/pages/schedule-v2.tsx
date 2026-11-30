@@ -17,6 +17,8 @@ import { PX_PER_MINUTE, mondayWeek, type Span } from "@/components/calendar-v2/g
 import { CalendarGrid } from "@/components/calendar-v2/grid";
 import { dayLabel, gridTime, shortDayLabel, spanLabel, weekHeading } from "@/components/calendar-v2/labels";
 import { CalendarNotices } from "@/components/calendar-v2/notices";
+import { monthHeading, monthKeyOf, monthRange, stepMonth } from "@/components/calendar-v2/month";
+import { MonthView, MonthWeekdays } from "@/components/calendar-v2/month-view";
 import { PeriodStrip } from "@/components/calendar-v2/period-strip";
 import { calendarReturnScope, calendarReturnState, hasCalendarReturnState, readCalendarReturnContext } from "@/components/calendar-v2/return-context";
 import { CalendarLayers, CalendarLetterKeys, CreateReservationButton } from "@/components/calendar-v2/sidebar-parts";
@@ -42,6 +44,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { undoUnavailableReason, useCalendarReschedule } from "@/hooks/use-calendar-reschedule";
 import { ignoreHeldEnter } from "@/hooks/use-confirmed-submit";
 import { useExternalBlockCancel } from "@/hooks/use-external-blocks";
+import { useMonthCounts } from "@/hooks/use-month-counts";
 import { DOCKED_QUERY, NARROW_QUERY, useMediaQuery } from "@/hooks/use-media-query";
 import { usePendingReservations } from "@/hooks/use-reservations";
 import { useSettings } from "@/hooks/use-settings";
@@ -55,8 +58,10 @@ import type { ExternalBlock } from "@/types/api";
 const PENDING_ROW_CAP = 200;
 
 /** The bar's heading, the period read out when it changes (with its year), and the step of 前/次 for the view. */
-function barText(week: boolean, narrow: boolean, date: Date, dayDates: readonly Date[]) {
-  if (week) return { heading: weekHeading(dayDates), spoken: `${formatFullJstDate(dayDates[0])}から${formatFullJstDate(dayDates[6])}`, stepUnit: "週" as const, stepDays: 7 };
+function barText(view: CalendarView, narrow: boolean, date: Date, dayDates: readonly Date[]) {
+  // A month steps by calendar months (stepMonth), not by a number of days.
+  if (view === "month") return { heading: monthHeading(date), spoken: monthHeading(date), stepUnit: "月" as const, stepDays: 0 };
+  if (view === "week") return { heading: weekHeading(dayDates), spoken: `${formatFullJstDate(dayDates[0])}から${formatFullJstDate(dayDates[6])}`, stepUnit: "週" as const, stepDays: 7 };
   return { heading: narrow ? shortDayLabel(date) : dayLabel(date), spoken: formatFullJstDate(date), stepUnit: "日" as const, stepDays: 1 };
 }
 
@@ -125,25 +130,35 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   const [weekAsked, setWeekAsked] = useState(false);
   const view = effectiveView(requested, { narrow, storeId });
   const week = view === "week";
+  const month = view === "month";
   const { date, setDate, now } = useCalendarDate(saved ? new Date(saved.date) : undefined);
   const shell = useShellV2();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const dateBandRef = useRef<HTMLFieldSetElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  const periodOf = (at: Date) => (week ? mondayWeek(at) : [at]);
+  // The month reads counts (useMonthCounts), not days: it has no days of its own to read.
+  const periodOf = (at: Date) => {
+    if (month) return [];
+    return week ? mondayWeek(at) : [at];
+  };
   const dayDates = periodOf(date);
   const dayKeys = dayDates.map(formatJstDate);
-  const bar = barText(week, narrow, date, dayDates);
+  const bar = barText(view, narrow, date, dayDates);
+  const stepFrom = (at: Date, direction: -1 | 1) => (month ? stepMonth(at, direction) : addDays(at, direction * bar.stepDays));
   // The periods a swipe brings in from the sides (PeriodStrip).
-  const prevDate = addDays(date, -bar.stepDays);
-  const nextDate = addDays(date, bar.stepDays);
+  const prevDate = stepFrom(date, -1);
+  const nextDate = stepFrom(date, 1);
+  const paneKey = (at: Date) => (month ? monthKeyOf(at) : formatJstDate(periodOf(at)[0]));
   const days = useCalendarDays(dayKeys);
   const neighbourDays = useCalendarDays([prevDate, nextDate].flatMap(periodOf).map(formatJstDate), { preview: true, scope: calendarScope });
   const dayByKey = new Map([...days, ...neighbourDays].map((day) => [day.dateKey, day]));
   const settingsQuery = useSettings({ live: true });
   const settings = settingsQuery.data?.ok ? settingsQuery.data.settings : null;
   const pendingQuery = usePendingReservations();
+  const monthCounts = useMonthCounts(monthRange(date), storeId, { mode: month ? "shown" : "off", scope: calendarScope });
+  const prevMonthCounts = useMonthCounts(monthRange(prevDate), storeId, { mode: month ? "preview" : "off", scope: calendarScope });
+  const nextMonthCounts = useMonthCounts(monthRange(nextDate), storeId, { mode: month ? "preview" : "off", scope: calendarScope });
   const cancelBlockMutation = useExternalBlockCancel();
 
   const [selectedReservationId, setSelectedReservationId] = useState<string | null>(null);
@@ -154,11 +169,11 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   const [cancelBlock, setCancelBlock] = useState<ExternalBlock | null>(null);
   const [layers, setLayers] = useCalendarLayers(saved?.layers);
 
-  const columnsAt = (at: Date) => (view === "list" ? [] : buildColumns(view, at, storeId, stores));
+  const columnsAt = (at: Date) => (view === "day" || view === "week" ? buildColumns(view, at, storeId, stores) : []);
   const columns = columnsAt(date);
   const allStoresDay = view === "day" && storeId === null;
   const minColumnsWidth = allStoresDay ? columns.length * STORE_COLUMN_MIN_WIDTH_PX : undefined;
-  const periodKey = `${view}|${dayKeys[0]}|${storeId ?? "all"}`;
+  const periodKey = `${view}|${paneKey(date)}|${storeId ?? "all"}`;
   const settingsUsable = settings !== null && !settingsQuery.isError;
   const states = columns.map((column) => columnState(column, dayByKey, settings, settingsUsable));
   const storesWhere = (test: (state: (typeof states)[number]) => boolean) =>
@@ -276,7 +291,8 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     : days.find((day) => day.reservations.some((row) => row.id === saved.reservationId));
   const gridIn = savedDay ? !savedDay.loading : days.every((day) => !day.loading && day.reservationsRead);
   const daysIn = view === "list" ? days.every((day) => day.reservationsRead) : gridIn;
-  const restoreReady = layout.measured && settings !== null && daysIn;
+  // The month reads no days; its cells may grow when their counts arrive, so its place waits for them.
+  const restoreReady = layout.measured && settings !== null && daysIn && (!month || !monthCounts.loading);
   // A list row's first button is its 詳細; in the grid the booking is the button.
   const drawnBooking = (id: string) => {
     const row = shownPane()?.querySelector<HTMLElement>(`[data-calendar-booking="${id}"]`);
@@ -286,8 +302,9 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     const context = restore.current;
     restore.current = null;
     if (!context) return;
-    // The grid's place came back with the settings (above).
-    if (view === "list" && scrollerRef.current) scrollerRef.current.scrollTop = context.scrollTop;
+    // The grid's place came back with the settings (above). The list and the month
+    // have no columns, so the effect above sent them to the top; theirs comes back here.
+    if ((view === "list" || view === "month") && scrollerRef.current) scrollerRef.current.scrollTop = context.scrollTop;
     const booking = drawnBooking(context.reservationId);
     // Not drawn (another period, gone, out of reach): the detail's own fetch says why.
     openDetail(context.reservationId, booking ?? document.body);
@@ -372,7 +389,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
       calendarChange.cancel();
       return true;
     }
-    if (view !== "list" && selectedReservationId !== null) {
+    if ((view === "day" || view === "week") && selectedReservationId !== null) {
       setSelectedReservationId(null);
       return true;
     }
@@ -381,7 +398,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     calendarChange.dismiss();
     return true;
   };
-  const directEnabled = view !== "list" && !rescheduleDisabled && !sheetOpen;
+  const directEnabled = (view === "day" || view === "week") && !rescheduleDisabled && !sheetOpen;
   const direct = useDirectManipulation({
     enabled: directEnabled, scrollerRef, overlayRef, selectedId: selectedReservationId, states,
     layoutKey: `${calendarScope}|${periodKey}|${layout.barPx}|${layout.columnPx}|${layout.scrollbarPx}`,
@@ -439,6 +456,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     if (key === "t") showToday();
     else if (key === "d") onView("day");
     else if (key === "w") onView("week");
+    else if (key === "m") onView("month");
     else createByKey();
   });
 
@@ -452,7 +470,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     keepHours.current = true;
     setDate(next);
   };
-  const step = (direction: -1 | 1) => goTo(addDays(date, direction * bar.stepDays));
+  const step = (direction: -1 | 1) => goTo(stepFrom(date, direction));
   usePeriodSwipe({ scrollerRef, rootRef, dateBandRef, onStep: step, periodKey, columnsOverflow, directOwnsPointer: direct.ownsPointer });
 
   const blockHandler = isPrivileged ? onBlock : undefined;
@@ -469,6 +487,11 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     </DayHeaderRow>
   );
   const bodyAt = (at: Date, current = false) => {
+    if (month) {
+      const counts = [[monthCounts, date], [prevMonthCounts, prevDate], [nextMonthCounts, nextDate]] as const;
+      const shown = (current ? counts[0] : counts.find(([, from]) => monthKeyOf(from) === monthKeyOf(at)) ?? counts[0])[0];
+      return <MonthView month={at} counts={shown} layers={layers} todayKey={todayKey} selectedKey={formatJstDate(date)} onOpenDay={openDay} />;
+    }
     if (view === "list") {
       return <DayList day={dayByKey.get(formatJstDate(at))} storeId={storeId} layers={layers} onDetails={openDetail} />;
     }
@@ -503,12 +526,13 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     <PeriodStrip
       className={className}
       fromTop={view === "list"}
-      prev={{ key: formatJstDate(periodOf(prevDate)[0]), content: paneAt(prevDate, false) }}
-      current={{ key: dayKeys[0], content: paneAt(date, true) }}
-      next={{ key: formatJstDate(periodOf(nextDate)[0]), content: paneAt(nextDate, false) }}
+      prev={{ key: paneKey(prevDate), content: paneAt(prevDate, false) }}
+      current={{ key: paneKey(date), content: paneAt(date, true) }}
+      next={{ key: paneKey(nextDate), content: paneAt(nextDate, false) }}
     />
   );
-  const dayHeader = <DayHeader scrollbarPx={layout.scrollbarPx}>{strip(headerAt)}</DayHeader>;
+  // The weekday names stay the same from month to month, so they are not a strip.
+  const dayHeader = <DayHeader scrollbarPx={layout.scrollbarPx}>{month ? <MonthWeekdays /> : strip(headerAt)}</DayHeader>;
   const candidate = direct.candidate;
   const confirmation = calendarChange.confirmation;
   const feedbackShown = candidate === null && detailId === null && Boolean(dragError || calendarChange.notice ||
@@ -565,6 +589,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
             refetch: () => void settingsQuery.refetch(),
           }}
           weekNeedsStore={weekAsked && requested === "week" && !narrow && storeId === null && stores.length > 1}
+          month={month ? monthCounts : undefined}
           onRetried={() => headingRef.current?.focus()}
         />
       </div>

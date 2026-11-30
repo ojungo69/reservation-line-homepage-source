@@ -7,7 +7,7 @@ const STORAGE_KEY = "admin-calendar-view";
 function savedView(): CalendarView | null {
   try {
     const value = localStorage.getItem(STORAGE_KEY);
-    return value === "list" || value === "day" || value === "week" ? value : null;
+    return value === "list" || value === "day" || value === "week" || value === "month" ? value : null;
   } catch {
     return null;
   }

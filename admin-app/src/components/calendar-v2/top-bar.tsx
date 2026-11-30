@@ -1,9 +1,10 @@
 import { useLayoutEffect, useState, type ReactNode, type Ref } from "react";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Menu, Search } from "lucide-react";
 import { MiniCalendar } from "@/components/schedule/mini-calendar";
-import { PRESSABLE } from "@/components/shell-v2/pressable";
+import { MENU_ITEM_FOCUS, PRESSABLE } from "@/components/shell-v2/pressable";
 import { useShellV2 } from "@/components/shell-v2/shell-context";
 import { StoreSwitchV2 } from "@/components/shell-v2/store-switch-v2";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import type { CalendarView } from "./columns";
@@ -15,6 +16,7 @@ const VIEWS: Array<{ view: CalendarView; label: string }> = [
   { view: "list", label: "一覧" },
   { view: "day", label: "日" },
   { view: "week", label: "週" },
+  { view: "month", label: "月" },
 ];
 
 /**
@@ -61,7 +63,7 @@ export function CalendarTopBar({
   onView: (view: CalendarView) => void;
   onToday: () => void;
   onStep: (direction: -1 | 1) => void;
-  stepUnit: "日" | "週";
+  stepUnit: "日" | "週" | "月";
   pendingCount: number | null;
   // The pending list hit its row limit, so the count is a floor.
   pendingCapped: boolean;
@@ -80,6 +82,8 @@ export function CalendarTopBar({
     return () => setOwnTopBar(false);
   }, [setOwnTopBar]);
 
+  const shownViews = VIEWS.filter((entry) => weekShown || entry.view !== "week");
+  const currentLabel = VIEWS.find((entry) => entry.view === view)?.label;
   return (
     <div className="glass-thick pointer-events-auto text-cal-text">
       <div className="flex min-h-15 flex-wrap items-center gap-1 px-2 py-1.5">
@@ -166,9 +170,11 @@ export function CalendarTopBar({
         >
           {pendingLabel}
         </button>
-        <fieldset className="flex rounded-full bg-cal-detail p-0.5">
+        {/* Under 26rem (a small phone) the three views, the store and the pending button do not fit two
+            rows (measured at 320px in Chromium), so the views are one menu there. */}
+        <fieldset className="flex rounded-full bg-cal-detail p-0.5 max-[26rem]:hidden">
           <legend className="sr-only">表示</legend>
-          {VIEWS.filter((entry) => weekShown || entry.view !== "week").map((entry) => {
+          {shownViews.map((entry) => {
             const chosen = view === entry.view;
             return (
               <button
@@ -189,6 +195,32 @@ export function CalendarTopBar({
             );
           })}
         </fieldset>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label={`表示を切り替え（現在：${currentLabel}）`}
+              className={cn("flex min-h-11 items-center gap-1 rounded-full bg-cal-detail px-3 text-sm min-[26rem]:hidden", PRESSABLE)}
+            >
+              {currentLabel}
+              <ChevronDown className="size-4 shrink-0" aria-hidden="true" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {shownViews.map((entry) => (
+              <DropdownMenuItem
+                key={entry.view}
+                role="menuitemradio"
+                aria-checked={view === entry.view}
+                onSelect={() => onView(entry.view)}
+                className={cn(MENU_ITEM_FOCUS, "min-h-11", view === entry.view && "font-medium")}
+              >
+                <Check className={cn("size-4", view !== entry.view && "invisible")} aria-hidden="true" />
+                {entry.label}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
       {dayHeader}
     </div>

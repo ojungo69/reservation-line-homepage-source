@@ -3190,6 +3190,21 @@ describe("ScheduleV2Page の表示の保存（T006）", () => {
     expect((await screen.findByRole("button", { name: "日" })).getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("月表示も端末に覚え、狭い画面と全店舗でも月のまま（週のように日表示へ替えない）", async () => {
+    const user = userEvent.setup();
+    const first = renderPage();
+    await user.click(await screen.findByRole("button", { name: "月" }));
+    expect(localStorage.getItem("admin-calendar-view")).toBe("month");
+    first.unmount();
+    storeState.selected = null;
+    storeState.stores = STORES;
+    narrow = true;
+    renderPage();
+    expect((await screen.findByRole("button", { name: "月" })).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByRole("button", { name: "週" })).toBeNull();
+    expect(heading()).toBe("2026年11月");
+  });
+
   it("保存が使えない端末でも、既定の表示で開いて切り替えられる", async () => {
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
       throw new Error("blocked");
@@ -3246,6 +3261,19 @@ describe("ScheduleV2Page の表示の保存（T006）", () => {
     expect(localStorage.getItem("admin-calendar-view")).toBe("week");
   });
 
+  it("月の日の枠から日を開いても、保存した月は変えない。店舗を選び直すと月に戻る", async () => {
+    localStorage.setItem("admin-calendar-view", "month");
+    storeState.stores = STORES;
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: /^11月18日（水）、/ }));
+    expect(heading()).toBe("11月18日（水）");
+    expect(localStorage.getItem("admin-calendar-view")).toBe("month");
+    storeState.selected = "s2";
+    act(() => refreshPage());
+    expect(screen.getByRole("button", { name: "月" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("週の見出しから日を開いても、保存した表示は変えない", async () => {
     const user = userEvent.setup();
     renderPage();
@@ -3287,9 +3315,9 @@ describe("ScheduleV2Page の文字キー（T006、INT-12-09〜20）", () => {
     expect(lettersBox(shell).checked).toBe(true);
     expect(localStorage.getItem("admin-calendar-letter-keys")).toBe("on");
     const listed = within(keysGroup(shell)).getAllByRole("term").map((term) => term.textContent);
-    expect(listed).toEqual(["T", "D", "W", "C", "Esc"]);
+    expect(listed).toEqual(["T", "D", "W", "M", "C", "Esc"]);
     expect(within(keysGroup(shell)).getAllByRole("definition").map((line) => line.textContent)).toEqual([
-      "今日", "日表示", "週表示", "予約を追加", "閉じる・取り消し・選択の解除（オフでも使えます）",
+      "今日", "日表示", "週表示", "月表示", "予約を追加", "閉じる・取り消し・選択の解除（オフでも使えます）",
     ]);
     press("d");
     expect(pressed("日")).toBe("true");
@@ -3346,6 +3374,14 @@ describe("ScheduleV2Page の文字キー（T006、INT-12-09〜20）", () => {
     expect(pressed("週")).toBe("true");
     expect(localStorage.getItem("admin-calendar-view")).toBe("week");
     expect(screen.getByRole("button", { name: "11月20日（金）の日表示を開く" })).toBeTruthy();
+    // M is the 月 button: the month that holds the shown day, saved on the device (T014).
+    press("M");
+    expect(pressed("月")).toBe("true");
+    expect(heading()).toBe("2026年11月");
+    expect(localStorage.getItem("admin-calendar-view")).toBe("month");
+    // 今日 stays in the month.
+    press("t");
+    expect(pressed("月")).toBe("true");
   });
 
   it("全店舗では W でも、週のボタンと同じく日表示のまま店舗を選ぶよう案内する（INT-12-18、INT-02-03）", async () => {

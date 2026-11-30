@@ -205,6 +205,14 @@ export type ReservationsResponse = {
   reservations: Reservation[];
 };
 
+// GET /api/admin/reservations/month-counts (spec 008 API-32): per-JST-day counts, no customer fields.
+export type MonthCountsResponse = {
+  ok: true;
+  from: string;
+  to: string;
+  days: Array<{ date: string; count: number; byStatus: Record<string, number> }>;
+};
+
 export type PendingReservationsResponse = {
   ok: true;
   reservations: Array<{
