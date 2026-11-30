@@ -199,6 +199,24 @@ describe("予約を探すボタン", () => {
     expect(searches).toHaveLength(0);
   });
 
+  // INT-12-11: the Escape that ends an IME conversion (isComposing, or keyCode 229 when the
+  // conversion ended just before that keydown) is the field's, not the sheet's close.
+  it.each([
+    ["変換中", { isComposing: true }],
+    ["変換を終えた直後", { keyCode: 229 }],
+  ] as const)("%sの Esc では検索の画面を閉じない", async (_name, ime) => {
+    const user = userEvent.setup();
+    renderPage();
+    await ready();
+    await user.click(opener());
+    await waitFor(() => expect(document.activeElement).toBe(field()));
+    fireEvent.keyDown(field() as HTMLElement, { key: "Escape", ...ime });
+    expect(sheet()).toBeTruthy();
+    // An Escape outside a conversion still closes it.
+    fireEvent.keyDown(field() as HTMLElement, { key: "Escape" });
+    await waitFor(() => expect(sheet()).toBeNull());
+  });
+
   it("開いている間は予約の詳細を開かず、閉じた後は前の検索語を覚えている", async () => {
     const user = userEvent.setup();
     renderPage();

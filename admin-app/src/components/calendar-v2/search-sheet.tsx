@@ -89,6 +89,11 @@ export function ReservationSearchSheet({
         side="right"
         className="w-full sm:max-w-md"
         aria-describedby="calendar-search-hint"
+        // INT-12-11: the Escape that ends an IME conversion is the field's, not the sheet's
+        // close (keyCode 229 when the conversion ended just before that keydown; MDN).
+        onEscapeKeyDown={(event) => {
+          if (event.isComposing || event.keyCode === 229) event.preventDefault();
+        }}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           fieldRef.current?.focus();
