@@ -365,6 +365,22 @@ describe("Minimo HTTP boundary", () => {
       .getSchedule("2026-10-01")).rejects.toMatchObject({ code: "challenge", status: 503 });
   });
 
+  it("reports a server error whose page cannot be read (too large, not UTF-8) as server_error, but keeps an oversized 200 a hold", async () => {
+    const options = (fetchImpl: typeof fetch) => ({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=test", fetchImpl });
+    const big = (async () => new Response("x", { status: 503, headers: { "content-length": "2000000" } })) as typeof fetch;
+    const streamed = (async () => new Response("x".repeat(1_048_577), { status: 503 })) as typeof fetch;
+    const latin = (async () => new Response(new Uint8Array([0x83, 0x81, 0x83, 0x93]), { status: 503 })) as typeof fetch;
+    for (const fetchImpl of [big, streamed, latin]) {
+      await expect(testClient(options(fetchImpl)).getSchedule("2026-10-01")).rejects.toMatchObject({ code: "server_error", status: 503 });
+    }
+    // The login page has the smaller limit, and the same rule.
+    await expect(testClient({ account: { ...account, intervalMinutes: 30 }, fetchImpl: (async () =>
+      new Response("x".repeat(262_145), { status: 502 })) as typeof fetch }).getSchedule("2026-10-01"))
+      .rejects.toMatchObject({ code: "server_error", status: 502 });
+    await expect(testClient(options((async () => new Response("x", { status: 200, headers: { "content-length": "2000000" } })) as typeof fetch))
+      .getSchedule("2026-10-01")).rejects.toMatchObject({ code: "body_too_large" });
+  });
+
   it("rejects expired write and read-back deadlines before any login or HTTP dispatch", async () => {
     let calls = 0;
     for (const cookie of [undefined, "minimo_salontool=cached"]) {

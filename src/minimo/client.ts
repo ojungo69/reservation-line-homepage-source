@@ -251,7 +251,12 @@ export class MinimoClient {
       if (deadlineMs !== undefined && this.now() >= deadlineMs) throw new MinimoClientError("aborted", 0);
       response = await this.fetchImpl(`${origin}${path}`, { ...init, redirect: "manual", signal });
       this.validateStatus(response, init.method, login);
-      const text = await boundedText(response, login ? 262_144 : 1_048_576, signal);
+      const status = response.status;
+      const text = await boundedText(response, login ? 262_144 : 1_048_576, signal).catch((error: unknown) => {
+        // An error page too large or not UTF-8 cannot be searched for a challenge, but it is still a plain server error.
+        const unreadable = error instanceof TypeError || (error instanceof MinimoClientError && error.code === "body_too_large");
+        throw status >= 500 && !signal.aborted && unreadable ? new MinimoClientError("server_error", status) : error;
+      });
       signal.throwIfAborted();
       if (deadlineMs !== undefined && this.now() >= deadlineMs) throw new MinimoClientError("aborted", response.status);
       validateChallenge(response, text, login);
