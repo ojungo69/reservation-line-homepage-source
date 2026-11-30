@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { eventLines } from "./event";
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { eventLines, rootFontScale } from "./event";
 
 const base = { title: "山田 花子", start: "10:00", range: "10:00–11:00", detail: "カット" } as const;
 const booking = { ...base, marker: null };
@@ -66,5 +67,28 @@ describe("eventLines", () => {
         expect(new Set(parts).size).toBe(parts.length);
       }
     }
+  });
+});
+
+describe("text size", () => {
+  afterEach(() => {
+    document.documentElement.style.fontSize = "";
+    vi.restoreAllMocks();
+  });
+
+  it("is 1 at a 16px root and where the size cannot be read", () => {
+    document.documentElement.style.fontSize = "16px";
+    expect(rootFontScale()).toBe(1);
+    vi.spyOn(window, "getComputedStyle").mockReturnValue({ fontSize: "" } as CSSStyleDeclaration);
+    expect(rootFontScale()).toBe(1);
+  });
+
+  it("scales with a larger root, so a 24px root shows fewer lines in the same box", () => {
+    document.documentElement.style.fontSize = "24px";
+    const scale = rootFontScale();
+    expect(scale).toBe(1.5);
+    expect(texts({ ...booking, heightPx: 54, widthPx: 140 })).toHaveLength(3);
+    expect(texts({ ...booking, heightPx: 54, widthPx: 140, scale })).toEqual(["山田 花子", "10:00–11:00"]);
+    expect(eventLines({ ...booking, heightPx: 40, widthPx: 140, scale }).inline).toBe(true);
   });
 });

@@ -127,7 +127,7 @@ export function CalendarTopBar({
               <ChevronRight className="size-5" aria-hidden="true" />
             </button>
             <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
-              <h1 ref={headingRef} tabIndex={-1} className="min-w-0 outline-hidden">
+              <h1 ref={headingRef} tabIndex={-1} data-calendar-period-heading="" className="min-w-0 outline-hidden">
                 <PopoverTrigger asChild>
                   <button
                     type="button"
