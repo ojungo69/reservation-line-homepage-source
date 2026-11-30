@@ -99,6 +99,8 @@ export function usePeriodSwipe({
     // The last input's sideways px when a push right after it counts it: kept from
     // the browser, or kept by its gesture without moving a period with it.
     let wheelLastPx = 0;
+    // The last input moved a period: a push right after it is the same flick.
+    let wheelLastStepped = false;
     const newWheelGesture = () => {
       wheelOwner = null;
       wheelSum = 0;
@@ -387,6 +389,7 @@ export function usePeriodSwipe({
       if (direction === 0) return;
       wheelDone = true;
       wheelLastPx = 0;
+      wheelLastStepped = true;
       step(direction);
       enter(direction);
       // The gap counts from when the page is free again: a slow render must not let it expire before the momentum behind it.
@@ -406,12 +409,16 @@ export function usePeriodSwipe({
       const dy = wheelPx(event.deltaY, event.deltaMode, scroller.clientHeight);
       const moved = wheelMotion(wheelMoved, Math.hypot(dx, dy), event.timeStamp);
       wheelMoved = moved.motion;
+      const lastStepped = wheelLastStepped;
+      wheelLastStepped = false;
       if (moved.push) {
         newWheelGesture();
         // A push is its second fast input. The first went to the gesture before,
         // whose sum the push drops: it counts here unless it was not accepted or
-        // moved a period itself.
+        // moved a period itself, in which case this flick is done: one flick
+        // moves one period.
         wheelSum = wheelLastPx;
+        wheelDone = lastStepped;
       }
       wheelLastPx = 0;
       const target = event.target;

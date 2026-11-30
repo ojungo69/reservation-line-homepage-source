@@ -2923,6 +2923,17 @@ describe("ScheduleV2Page の横スクロール（T006）", () => {
     expect(heading()).toBe("11月21日（土）");
   });
 
+  it("前の操作の日付を動かした入力の次に新しい操作と分かったら、その操作は動かし済みとして 1 回のフリックで 2 日動かさない（INT-05-03）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    const gentle: WheelSample[] = [16, 14, 11, 9, 7, 5, 4, 3, 2, 1.5, 1].map((dx, i) => [i * 16, dx, 0]);
+    // The first input (8) completes the gentle flick's 80px; the push after it must not move again.
+    const next: WheelSample[] = [8, 25, 25, 30, 5].map((dx, i) => [176 + i * 16, dx, 0]);
+    replay(gentle, next);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
   it("指で帯を動かしている間に受け付けなかった入力は、新しい操作の量に数えない（INT-04-06）", async () => {
     const user = userEvent.setup();
     renderPage();
