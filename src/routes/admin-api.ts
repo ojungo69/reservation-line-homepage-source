@@ -5,6 +5,7 @@ import type { AppEnvironment } from "./types";
 import { readLineQuotaStatus } from "../line/quota";
 import {
   ADMIN_PRIVATE_HEADERS,
+  FILTER_ID_RE,
   FORBIDDEN_BODY,
   MISSING_DB_BODY,
   SEARCH_LIMIT,
@@ -34,6 +35,7 @@ import {
   statusForAdminCreateCustomerResult
 } from "./shared";
 import { isAdminCalendarV2Enabled, isWorkflowEnabled } from "../runtime-config";
+import { countAdminReservationsByDay } from "../admin/reservation-month-counts";
 import { authenticateAdmin } from "../admin/access";
 import { adminWriteGuard, adminWriteWasRevoked } from "../admin/write-authorization";
 import {
@@ -949,6 +951,30 @@ adminApiRoutes.get("/reservations/search", async (c) => {
     200,
     ADMIN_PRIVATE_HEADERS
   );
+});
+
+// 4b. GET /reservations/month-counts — per-JST-day counts for the V2 month view (specs/008 API-32).
+// Registered BEFORE /:id. Read-only; staff are pinned to the DB-matched admin's store.
+adminApiRoutes.get("/reservations/month-counts", async (c) => {
+  const gate = await authenticateAdminWithDb(c, ADMIN_PRIVATE_HEADERS);
+  if (!gate.ok) return gate.response;
+  if (!staffHasStore(gate.admin)) return c.json(FORBIDDEN_BODY, 403, ADMIN_PRIVATE_HEADERS);
+  if (!isAdminCalendarV2Enabled(c.env)) {
+    return c.json({ ok: false, reason: "feature_disabled" }, 404, ADMIN_PRIVATE_HEADERS);
+  }
+
+  const queryStoreId = c.req.query("storeId");
+  if (queryStoreId !== undefined && !FILTER_ID_RE.test(queryStoreId)) {
+    return c.json({ ok: false, reason: "invalid_filter" }, 400, ADMIN_PRIVATE_HEADERS);
+  }
+  const result = await countAdminReservationsByDay({
+    db: gate.db,
+    from: c.req.query("from") ?? null,
+    to: c.req.query("to") ?? null,
+    // Staff never take the store from the request (same as the period read).
+    storeId: gate.admin.role === "staff" ? gate.admin.store_id : (queryStoreId ?? null)
+  });
+  return c.json(result, result.ok ? 200 : 400, ADMIN_PRIVATE_HEADERS);
 });
 
 // 5. GET /reservations/export.csv — CSV export with allowServiceToken: true

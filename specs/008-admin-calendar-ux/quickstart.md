@@ -37,7 +37,7 @@
 
 ## 4. 予約変更を確認する
 
-[予約変更契約](contracts/reservation-interactions.md)のAPI-01〜API-31を実行し、次の結果を個別に記録する。
+[予約変更契約](contracts/reservation-interactions.md)のAPI-01〜API-32を実行し、次の結果を個別に記録する。
 
 | ケース | 合格条件 |
 |---|---|
