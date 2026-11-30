@@ -15,6 +15,8 @@ Historical implementation and live verification are not re-scored here. These ta
 - [X] P011 Run current-base unit/Worker/type/Knip/build checks; correct the historical migration fixture's future-migration selection.
 - [ ] P012 Independently review the latest-base integration, fixture and closure-migration delta before release preparation is accepted.
 - [X] P013 Rebase onto normal application base `5563c4f`, which adds application migration `0061_reservation_change_operations.sql`; renumber the Minimo migrations to 0062–0064 with their temporary tables, fixtures and documents, keep both sides of every shared file and re-run the current-base checks.
+- [X] P014 Compare the client with the salon tool's publicly served login page and script (no login, no API request; see validation.md "Provider contract from public files"). Accept a schedule POST answering 200 with no body or JSON as well as 204, so a status the public files suggest no longer holds every store; the read-back still decides whether the write applied.
+- [ ] P015 Before preview on real accounts, confirm from a logged-in session, read-only and reduced to key paths, types and status values (no customer values): the login POST's redirect and session cookie, whether `staffs[].staff_id`, the reservation list's `staff_id` and the schedule's `rima_user_id` are the same id, the schedule GET shape and slot format, the reservation list's paging and `exclude_statuses` filter, the detail shape, the status numbers and `new_menu_entity.time_required`, and the schedule POST's success status.
 
 Private adoption, migration-guard/runtime-script updates and all remote activation steps remain outside this task list and require the operator's deployment workflow and explicit rollout authority.
 

@@ -234,7 +234,9 @@ export class MinimoClient {
     if (response.redirected) throw new MinimoClientError("redirect", response.status);
     if (response.status >= 300 && response.status < 400) validateLoginRedirect(response, method, login);
     else if (response.status === 401) throw new MinimoClientError("auth_failed", 401);
-    else if (response.status !== (method === "POST" && !login ? 204 : 200)) {
+    // A schedule POST may answer 204, or 200 as the salon tool's other writes do; postSchedule checks the
+    // 200 body, and the day's read-back, not the status, decides whether the write applied.
+    else if (response.status !== 200 && !(response.status === 204 && method === "POST" && !login)) {
       throw new MinimoClientError(login ? "auth_failed" : "invalid_response", response.status);
     }
   }
@@ -403,7 +405,11 @@ export class MinimoClient {
       const body = JSON.stringify({ date: schedule.date, entries });
       if (new TextEncoder().encode(body).length > 1_048_576) throw new MinimoClientError("body_too_large", 0);
       await this.verifyAccount(deadlineMs);
-      await this.scheduleRequest(schedulePath, "POST", body, deadlineMs);
+      const { text } = await this.scheduleRequest(schedulePath, "POST", body, deadlineMs);
+      // A 200 must carry no body or JSON: anything else is not this API's answer.
+      if (text.trim()) {
+        try { JSON.parse(text); } catch { throw new MinimoClientError("invalid_response", 200); }
+      }
     } catch (error) { this.fail(error); }
   }
 }

@@ -99,3 +99,23 @@ The base adds application migration `0061_reservation_change_operations.sql`. Th
 | `git diff --check` | Passed |
 
 The feature delta against `5563c4f` still changes 48 files. This rebase includes no push, PR update, CI/Sonar run, remote migration or deployment. Independent review (P012) remains pending.
+
+## Provider contract from public files
+
+Date: 2026-11-30 (Asia/Tokyo). Six unauthenticated GET requests, at least 1.5 seconds apart, fetched only the salon tool's public login page (twice), its `login.js`, two stylesheets and the salon-tool terms page. No cookie was kept or sent, no redirect was followed, and no login, form submission, `/api/` request, reCAPTCHA interaction or browser session took place. The served `login.js` was rebuilt on 2026-11-30, after this client was written. The schedule, reservation-list and reservation-detail code is in a logged-in bundle that the login page does not reference, so those contracts remain unverified.
+
+| Client expectation | Public files | Result |
+| --- | --- | --- |
+| GET then urlencoded POST `/salontool/login` with `salon_id`, `password`, hidden `csrf_token` | One form with exactly those fields; a new 40-hex token per anonymous session; submit adds nothing | Match |
+| No CAPTCHA to solve; stop with `challenge` otherwise | Only the empty, hidden badge placeholder the client strips; no reCAPTCHA script | Match (server-side enforcement after failures is not visible) |
+| API headers `Accept: application/json`, `X-From`, no CSRF header | Both app request layers send `Accept` and `X-From` (the current page URL); no CSRF or `X-Requested-With` header | Match |
+| `GET /api/v1/salontool/accounts` and `current_account.salon_id` | Same path; the app keeps `current_account` and `other_accounts` and can switch salons | Match |
+| `GET /api/v1/salontool/staffs` and `staffs[].staff_id` | Same path and key | Match |
+| A 401 on a read means an expired session | The app sends the browser to the login page on any API 401 | Match |
+| CSRF fallback from a `minimo` cookie of the form `base64(JSON).signature` | The anonymous `minimo` cookie is a 1434-character base64url value without a dot or JSON, expiring after one hour | Mismatch, no effect while the page carries the token |
+| Login answers 302/303 to `/salontool/home` and sets `minimo_salontool` | Not visible without logging in | Unknown |
+| `staff_id`, the schedule's `rima_user_id` and the configured id are one value | The public script never mentions `rima_user_id`; staff link to a separate embedded account record | Unknown, and every inbound pass fails if they differ |
+| Schedule GET/POST shape, reservation list paging and `exclude_statuses`, detail shape, status numbers, `new_menu_entity.time_required` | Not in the public script | Unknown |
+| Schedule POST answers 204 | The app's other writes all read a JSON body from a 200 | Unknown; the client now also accepts 200 with no body or JSON (P014) |
+
+The salon-tool terms (revised 2022-10-03) do not name automated access or the internal API. They forbid burdening the servers or disrupting the tool, bar letting a third party manage the tool without a separate agreement, and let the operator restrict or suspend an account at its discretion without explanation. They state no request quota or approval process for a custom client. P015 lists the read-only checks that remain before any preview on real accounts.

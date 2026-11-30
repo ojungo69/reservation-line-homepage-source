@@ -457,6 +457,19 @@ describe("Minimo HTTP boundary", () => {
       .rejects.toMatchObject({ code: "invalid_response", status: 200 });
   });
 
+  it("counts a schedule POST as sent on 204 or on a 200 with no body or JSON, leaving the outcome to the read-back", async () => {
+    // The salon tool's other writes answer 200 with JSON; the status of this one has not been observed.
+    for (const response of [new Response(null, { status: 204 }), new Response(null, { status: 200 }), Response.json({ ok: true })]) {
+      const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=test",
+        fetchImpl: (async () => response) as typeof fetch });
+      await expect(client.postSchedule(parseMinimoSchedule(rawSchedule(), "2026-10-01"))).resolves.toBeUndefined();
+    }
+    // A read still has to answer 200: a 204 to a GET is not this API.
+    const noContent = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=test",
+      fetchImpl: (async () => new Response(null, { status: 204 })) as typeof fetch });
+    await expect(noContent.getSchedule("2026-10-01")).rejects.toMatchObject({ code: "invalid_response", status: 204 });
+  });
+
   it("bounds streamed and declared response sizes and cancels rejected bodies", async () => {
     for (const declared of [true, false]) {
       let cancelled = false;
