@@ -198,6 +198,9 @@ describe("wheelMotion（INT-13-06）", () => {
     expect(wheelMotion(at240, 2, 8.4).motion.speed).toBeCloseTo(1 / (FRAME_MS / 4));
     // Inputs with no time between them count as a quarter frame apart.
     expect(wheelMotion({ ...at60, gaps: [] }, 3, 0).motion.speed).toBeCloseTo(3 / (FRAME_MS / 4));
+    // So does one stamped before the last (a script's event among the browser's): a
+    // pace that is not a number would hide every push until the gesture ends.
+    expect(wheelMotion({ ...at60, at: 10 }, 3, 5).motion.speed).toBeCloseTo(3 / (FRAME_MS / 4));
   });
 
   it("120Hz の慣性で、まとめて届いた 2 回分の入力が続いても、新しい操作にしない", () => {

@@ -417,15 +417,6 @@ export function usePeriodSwipe({
       const sideways = Math.abs(event.deltaX) > Math.abs(event.deltaY);
       wheelOwner ??= sideways && takesPeriod() ? "period" : "native";
       if (overField) return;
-      // A sideways flick started in the momentum of the browser's own gesture (a
-      // vertical scroll) is not a push for its first inputs. Kept from the browser
-      // until it is, so the rest of the flick stays cancelable: the browser sends
-      // every input after an uncanceled first one as uncancelable (INT-05-07).
-      if (wheelOwner === "native" && sideways && moved.motion.slowest !== Infinity && event.cancelable && takesPeriod()) {
-        event.preventDefault();
-        wheelLastPx = dx;
-        return;
-      }
       if (hasDirectPointer()) {
         wheelDone = true;
         if (event.cancelable) event.preventDefault();
@@ -440,6 +431,15 @@ export function usePeriodSwipe({
       // scroll through the landing if a trackpad user notices.
       if (flight || gesture?.offset) {
         if (event.cancelable) event.preventDefault();
+        return;
+      }
+      // A sideways flick started in the momentum of the browser's own gesture (a
+      // vertical scroll) is not a push for its first inputs. Kept from the browser
+      // until it is, so the rest of the flick stays cancelable: the browser sends
+      // every input after an uncanceled first one as uncancelable (INT-05-07).
+      if (wheelOwner === "native" && sideways && moved.motion.slowest !== Infinity && event.cancelable && takesPeriod()) {
+        event.preventDefault();
+        wheelLastPx = dx;
         return;
       }
       onPeriodWheel(event, dx);

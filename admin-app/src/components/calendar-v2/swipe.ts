@@ -135,10 +135,15 @@ export type WheelMotion = Readonly<{ at: number; speed: number; fading: number; 
 // shortcut: made for 60, 120 and 240Hz with timestamps within about 1.2ms of their
 // frame. More wobble, or about 1ms of it at rates in between (75, 90, 144, 165Hz),
 // can hide the momentum, so a quick next flick may not move, and at 165Hz a flick
-// rarely moves twice. Estimate the interval from the gaps if a real Mac shows it.
+// rarely moves twice. Merged inputs need no wobble: a merged pair reads at 2/3 of
+// the pace at 90Hz, which can hide the momentum, and at twice the pace at 165Hz,
+// where two pairs merged in a row in a slow fade usually move a flick twice. The
+// shortest gap cannot tell 165Hz from 120Hz with a stamp 2ms early. Estimate the
+// interval from the gaps if a real Mac shows it.
 const RECENT_GAPS = 8;
 const paceOf = (px: number, gap: number, gaps: readonly number[]) => {
-  const interval = FRAME_MS / 2 ** Math.min(2, Math.max(0, Math.round(Math.log2(FRAME_MS / Math.min(...gaps)))));
+  // A gap below 0 (an input stamped before the last: a script's event among the browser's) counts as 0.
+  const interval = FRAME_MS / 2 ** Math.min(2, Math.max(0, Math.round(Math.log2(FRAME_MS / Math.max(0, Math.min(...gaps))))));
   return px / (Math.max(1, Math.round(gap / interval)) * interval);
 };
 
