@@ -55,12 +55,17 @@ import { lineFriendStatusLabel } from "@/lib/line-friend-label";
 import { LinkLineFromCardDialog } from "@/components/customers/link-line-from-card-dialog";
 import { DetailRow as Row } from "@/components/ui/detail-row";
 import { PendingConfirmDialog } from "@/components/ui/pending-confirm-dialog";
+import { cn } from "@/lib/utils";
+import { V2_CAUTION, V2_CAUTION_BADGE, V2_INPUT, V2_NEUTRAL_BADGE, V2_PRIMARY, V2_TEXT, v2StatusBadge, type ReservationLook } from "@/components/schedule/reservation-look";
+import { V2_CHART_CARD, V2_CHART_TAB, V2_LINK, V2_OUTLINE } from "./chart-look";
 
 type Props = {
   customerId: string | null;
   onClose: () => void;
   originReservationId?: string | null;
   returnToSchedule?: boolean;
+  // Only the new calendar passes it (spec 008 T015b): the chart keeps its fields and behaviour.
+  look?: ReservationLook;
 };
 
 const CONSENT_TYPE_LABELS: Record<string, string> = {
@@ -116,7 +121,9 @@ function CustomerAdminActions({
   onArchive,
   onUnarchive,
   onDelete,
+  v2,
 }: Readonly<{
+  v2: boolean;
   active: boolean;
   hasLineIdentity: boolean;
   archived: boolean;
@@ -128,12 +135,13 @@ function CustomerAdminActions({
   onDelete: () => void;
 }>) {
   const { isPrivileged: privileged } = useAuth();
+  const outline = v2 ? V2_OUTLINE : undefined;
   const blockToggle = active ? (
     <Button variant="destructive" size="sm" onClick={onBlock}>
       ブロック
     </Button>
   ) : (
-    <Button variant="outline" size="sm" onClick={onUnblock}>
+    <Button variant="outline" className={outline} size="sm" onClick={onUnblock}>
       ブロック解除
     </Button>
   );
@@ -141,16 +149,16 @@ function CustomerAdminActions({
     <div className="flex flex-wrap gap-2">
       {!archived && blockToggle}
       {privileged && active && !hasLineIdentity && !archived && (
-        <Button variant="outline" size="sm" onClick={onLinkLine}>
+        <Button variant="outline" className={outline} size="sm" onClick={onLinkLine}>
           LINEと紐付け
         </Button>
       )}
       {archived ? (
-        <Button variant="outline" size="sm" onClick={onUnarchive}>
+        <Button variant="outline" className={outline} size="sm" onClick={onUnarchive}>
           復元
         </Button>
       ) : (
-        <Button variant="outline" size="sm" onClick={onArchive}>
+        <Button variant="outline" className={outline} size="sm" onClick={onArchive}>
           アーカイブ
         </Button>
       )}
@@ -163,8 +171,14 @@ function CustomerAdminActions({
   );
 }
 
-export function CustomerDetailPanel({ customerId, onClose, originReservationId = null, returnToSchedule = false }: Readonly<Props>) {
+export function CustomerDetailPanel({ customerId, onClose, originReservationId = null, returnToSchedule = false, look }: Readonly<Props>) {
   const { isPrivileged } = useAuth();
+  const v2 = look === "calendar-v2";
+  const primary = v2 ? V2_PRIMARY : undefined;
+  const outline = v2 ? V2_OUTLINE : undefined;
+  const card = v2 ? V2_CHART_CARD : "rounded-lg border bg-card p-4 sm:p-5";
+  const link = v2 ? V2_LINK : "text-primary";
+  const input = v2 ? V2_INPUT : undefined;
   const navigate = useNavigate();
   const detailQuery = useCustomerDetail(customerId);
   const { data, isPending, isError } = detailQuery;
@@ -755,7 +769,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                     <div className="space-y-1">
                       <Label className="text-xs">名前</Label>
                       <Input
-                        value={profileForm.displayName}
+                        className={input} value={profileForm.displayName}
                         onChange={(e) => setProfileForm((f) => ({ ...f, displayName: e.target.value }))}
                         maxLength={120}
                         aria-label="名前"
@@ -764,7 +778,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                     <div className="space-y-1">
                       <Label className="text-xs">フリガナ</Label>
                       <Input
-                        value={profileForm.displayNameKana}
+                        className={input} value={profileForm.displayNameKana}
                         onChange={(e) => setProfileForm((f) => ({ ...f, displayNameKana: e.target.value }))}
                         maxLength={120}
                         aria-label="フリガナ"
@@ -773,7 +787,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                     <div className="space-y-1">
                       <Label className="text-xs">電話番号</Label>
                       <Input
-                        type="tel"
+                        className={input} type="tel"
                         value={profileForm.phone}
                         onChange={(e) => setProfileForm((f) => ({ ...f, phone: e.target.value }))}
                         placeholder="例: 090-1234-5678"
@@ -785,7 +799,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                     <div className="flex gap-2">
                       <Button
                         size="sm"
-                        onClick={saveProfile}
+                        className={primary} onClick={saveProfile}
                         disabled={profileMutation.isPending || !profileForm.displayName.trim()}
                       >
                         {profileMutation.isPending ? "保存中..." : "保存"}
@@ -793,6 +807,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                       <Button
                         size="sm"
                         variant="outline"
+                        className={outline}
                         onClick={() => setEditingProfile(false)}
                         disabled={profileMutation.isPending}
                       >
@@ -824,9 +839,9 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
       {!isArchived && <Button size="sm" variant="ghost" onClick={startEditReferrer}>紹介者を編集</Button>}
     </div> : referrerAddButton;
     return (
-                <aside className="min-w-0 space-y-5 rounded-lg border bg-card p-4 sm:p-5">
+                <aside className={cn("min-w-0 space-y-5", card)}>
                   <Section title="注意事項">
-                    {customer.allergyNotes ? <p className="flex gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+                    {customer.allergyNotes ? <p className={v2 ? `flex gap-2 text-sm ${V2_CAUTION}` : "flex gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950"}>
                       <TriangleAlert className="size-5 shrink-0" aria-hidden="true" /><span className="whitespace-pre-wrap break-words">{customer.allergyNotes}</span>
                     </p> : <p className="text-sm text-muted-foreground">登録された注意事項はありません</p>}
                   </Section>
@@ -835,7 +850,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                 {editingMemo ? (
                   <div className="space-y-2">
                     <Textarea
-                      aria-label="顧客メモ"
+                      className={input} aria-label="顧客メモ"
                       value={memoValue}
                       onChange={(e) => setMemoValue(e.target.value)}
                       rows={4}
@@ -848,12 +863,13 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                       onResume={(latest) => { setMemoBaseline(latest); setMemoConflict(false); }}
                     />}
                     <div className="flex gap-2">
-                      <Button size="sm" onClick={saveMemo} disabled={memoMutation.isPending || memoConflict}>
+                      <Button size="sm" className={primary} onClick={saveMemo} disabled={memoMutation.isPending || memoConflict}>
                         {memoMutation.isPending ? "保存中..." : "保存"}
                       </Button>
                       <Button
                         size="sm"
                         variant="outline"
+                        className={outline}
                         onClick={() => setEditingMemo(false)}
                         disabled={memoMutation.isPending}
                       >
@@ -892,7 +908,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
               {customer.referrerName !== undefined && <>
                 <Section title="紹介者">
                   {editingReferrer ? <div className="space-y-2">
-                    <Input aria-label="紹介者名" value={referrerValue} maxLength={120}
+                    <Input className={input} aria-label="紹介者名" value={referrerValue} maxLength={120}
                       disabled={referrerMutation.isPending} onChange={(event) => setReferrerValue(event.target.value)} />
                     <p className="text-xs text-muted-foreground">紹介でご来店のお客様のみ。空欄で保存すると紹介者を解除します。</p>
                     {referrerConflict && <ChartConflictNotice
@@ -900,10 +916,10 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                       onResume={(latest) => { setReferrerBaseline(latest); setReferrerConflict(false); }}
                     />}
                     <div className="flex gap-2">
-                      <Button size="sm" onClick={saveReferrer} disabled={referrerMutation.isPending || referrerConflict}>
+                      <Button size="sm" className={primary} onClick={saveReferrer} disabled={referrerMutation.isPending || referrerConflict}>
                         {referrerMutation.isPending ? "保存中..." : "保存"}
                       </Button>
-                      <Button size="sm" variant="outline" disabled={referrerMutation.isPending} onClick={() => setEditingReferrer(false)}>キャンセル</Button>
+                      <Button size="sm" variant="outline" className={outline} disabled={referrerMutation.isPending} onClick={() => setEditingReferrer(false)}>キャンセル</Button>
                     </div>
                   </div> : referrerSummary}
                 </Section>
@@ -911,14 +927,14 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
               </>}
 
                   <Section title="次の予約">
-                    {customer.nextReservation ? <div className={`space-y-2 rounded-lg border p-3 ${statusColor(customer.nextReservation.status)}`}>
+                    {customer.nextReservation ? <div className={`space-y-2 rounded-lg border p-3 ${v2 ? "border-cal-outline" : statusColor(customer.nextReservation.status)}`}>
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="font-semibold">{formatFullJstDate(new Date(customer.nextReservation.startAt))} {formatTime(customer.nextReservation.startAt)}</p>
-                        <Badge variant="outline">{statusLabel(customer.nextReservation.status)}</Badge>
+                        <Badge variant="outline" className={v2 ? v2StatusBadge(customer.nextReservation.status) : undefined}>{statusLabel(customer.nextReservation.status)}</Badge>
                       </div>
                       <p className="break-words font-medium">{chartServiceName(customer.nextReservation.serviceName, customer.nextReservation.serviceNameSource)}</p>
                       <p className="text-sm">{customer.nextReservation.storeName}</p>
-                      <Button size="sm" variant="ghost" className="px-0 text-primary underline underline-offset-4" onClick={() => setSelectedReservationId(customer.nextReservation!.id)}>予約詳細を見る →</Button>
+                      <Button size="sm" variant="ghost" className={`px-0 ${link} underline underline-offset-4`} onClick={() => setSelectedReservationId(customer.nextReservation!.id)}>予約詳細を見る →</Button>
                     </div> : <p className="text-sm text-muted-foreground">{customer.nextReservation === undefined ? "次の予約を確認できません。予約履歴をご確認ください。" : "次の予約はありません"}</p>}
                   </Section>
                 </aside>
@@ -935,7 +951,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                         <div className="space-y-1">
                           <Label htmlFor={visitedAtId} className="text-xs">来店日</Label>
                           <Input
-                            id={visitedAtId}
+                            className={input} id={visitedAtId}
                             type="date"
                             max={todayKey}
                             value={visitForm.visitedAt}
@@ -963,7 +979,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                         <div className="space-y-1">
                           <Label htmlFor={visitNotesId} className="text-xs">施術メモ（任意）</Label>
                           <Textarea
-                            id={visitNotesId}
+                            className={input} id={visitNotesId}
                             value={visitForm.notes}
                             onChange={(e) => setVisitForm((f) => ({ ...f, notes: e.target.value }))}
                             rows={2}
@@ -974,7 +990,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                         <div className="flex gap-2">
                           <Button
                             size="sm"
-                            onClick={submitVisit}
+                            className={primary} onClick={submitVisit}
                             disabled={addVisitMutation.isPending || !visitForm.storeId || !visitForm.visitedAt}
                           >
                             {addVisitMutation.isPending ? "追加中..." : "追加"}
@@ -982,6 +998,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                           <Button
                             size="sm"
                             variant="outline"
+                            className={outline}
                             onClick={() => setVisitForm((f) => ({ ...f, open: false }))}
                             disabled={addVisitMutation.isPending}
                           >
@@ -1020,9 +1037,9 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                         <p className="text-xs text-muted-foreground">予約の予定と状態です。実際の来店は「来店・施術記録」で確認できます。</p>
                         {reservations.length === 0 && <p className="text-sm text-muted-foreground">予約記録なし</p>}
                         <p className="text-xs text-muted-foreground">登録日時は、このシステムに予約を登録した日時です。</p>
-                        {reservations.map((reservation) => <ChartReservationCard key={reservation.id} reservation={reservation} onSelect={setSelectedReservationId} />)}
+                        {reservations.map((reservation) => <ChartReservationCard key={reservation.id} reservation={reservation} onSelect={setSelectedReservationId} v2={v2} />)}
                         {reservationPage.error && <p className="text-sm text-destructive" role="alert">続きの予約履歴を読み込めませんでした。もう一度お試しください。</p>}
-                        {reservationPage.nextOffset !== null && <Button variant="outline" className="w-full" disabled={reservationPage.pending} onClick={loadMoreReservations}>
+                        {reservationPage.nextOffset !== null && <Button variant="outline" className={cn("w-full", outline)} disabled={reservationPage.pending} onClick={loadMoreReservations}>
                           {reservationPage.pending ? "予約履歴を読み込み中" : "過去の予約をさらに読み込む"}
                         </Button>}
                         {customer.reservationsNextOffset === undefined && <p className="text-xs text-muted-foreground">すべての予約履歴を確認できません。画面を更新してお試しください。</p>}
@@ -1068,7 +1085,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                   <Button
                     size="sm"
                     variant="outline"
-                    className="w-full"
+                    className={cn("w-full", outline)}
                     onClick={loadMoreConsents}
                     disabled={consentPage.pending}
                   >
@@ -1083,13 +1100,13 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
 
   return (
     <>
-      {!!customerId && <section aria-label="顧客カルテ" className="min-w-0">
+      {!!customerId && <section aria-label="顧客カルテ" data-look={look} className={cn("min-w-0", v2 && V2_TEXT)}>
         <div>
           <div className="mb-5 flex flex-wrap items-center gap-3">
-            <Button variant="outline" onClick={() => { if (hasUnsavedDraft()) setDiscardDraftNext("close"); else closePanel(); }}>
+            <Button variant="outline" className={outline} onClick={() => { if (hasUnsavedDraft()) setDiscardDraftNext("close"); else closePanel(); }}>
               <ArrowLeft aria-hidden="true" /> 顧客一覧に戻る
             </Button>
-            {originReservationId && <Button variant="outline" onClick={() => {
+            {originReservationId && <Button variant="outline" className={outline} onClick={() => {
               if (!returnToSchedule) setSelectedReservationId(originReservationId);
               else if (hasUnsavedDraft()) setDiscardDraftNext("schedule");
               else navigate(-1);
@@ -1104,15 +1121,15 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
             <div className="space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2">
-                  <h1 className="break-words text-3xl font-bold tracking-tight sm:text-4xl">{customer.displayName}</h1>
+                  <h1 className={cn("break-words text-3xl font-bold tracking-tight sm:text-4xl", v2 && "font-semibold")}>{customer.displayName}</h1>
                   {customer.displayNameKana && <p className="text-muted-foreground">{customer.displayNameKana}</p>}
-                  {customer.lineIdentities.length > 0 && <Badge className="border-emerald-200 bg-emerald-50 text-emerald-700" variant="outline">LINE連携済み</Badge>}
-                  {customer.blockStatus === "blocked" && <Badge variant="destructive">ブロック中</Badge>}
-                  {isArchived && <Badge variant="outline">アーカイブ済み</Badge>}
+                  {customer.lineIdentities.length > 0 && <Badge className={v2 ? V2_NEUTRAL_BADGE : "border-emerald-200 bg-emerald-50 text-emerald-700"} variant="outline">LINE連携済み</Badge>}
+                  {customer.blockStatus === "blocked" && <Badge variant={v2 ? "outline" : "destructive"} className={v2 ? V2_CAUTION_BADGE : undefined}>ブロック中</Badge>}
+                  {isArchived && <Badge variant="outline" className={v2 ? V2_NEUTRAL_BADGE : undefined}>アーカイブ済み</Badge>}
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {!isArchived && <Button variant="outline" onClick={startEditProfile}>基本情報を編集</Button>}
-                  {customer.blockStatus !== "blocked" && !isArchived && <Button onClick={handleQuickBook}>＋ 予約を追加</Button>}
+                  {!isArchived && <Button variant="outline" className={outline} onClick={startEditProfile}>基本情報を編集</Button>}
+                  {customer.blockStatus !== "blocked" && !isArchived && <Button className={primary} onClick={handleQuickBook}>＋ 予約を追加</Button>}
                 </div>
               </div>
               <div className="flex flex-wrap gap-x-6 gap-y-3 text-sm sm:text-base">
@@ -1120,15 +1137,15 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                 <span className="flex items-center gap-2"><CalendarDays className="size-5 text-muted-foreground" aria-hidden="true" />最終来店 <strong>{chartLastVisitLabel(customer.lastVisitAt)}</strong></span>
                 {customer.phoneNormalized && <span className="flex items-center gap-2"><Phone className="size-5 text-muted-foreground" aria-hidden="true" />電話 <strong>{customer.phoneNormalized}</strong></span>}
               </div>
-              {editingProfile && <div className="rounded-lg border bg-card p-4 sm:p-5">{renderProfileSection()}</div>}
+              {editingProfile && <div className={card}>{renderProfileSection()}</div>}
               <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(260px,1fr)_minmax(0,2fr)]">
                 {renderChartSummary()}
-                <div className="min-w-0 rounded-lg border bg-card p-4 sm:p-5">
+                <div className={cn("min-w-0", card)}>
                   <h2 className="mb-3 text-xl font-bold">履歴</h2>
                   <Tabs value={historyTab} onValueChange={setHistoryTab}>
                     <TabsList className="mb-3 grid w-full max-w-sm grid-cols-2 border bg-transparent p-0">
-                      <TabsTrigger value="visits" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">来店・施術記録</TabsTrigger>
-                      <TabsTrigger value="reservations" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">予約履歴</TabsTrigger>
+                      <TabsTrigger value="visits" className={v2 ? V2_CHART_TAB : "data-[state=active]:bg-primary data-[state=active]:text-primary-foreground"}>来店・施術記録</TabsTrigger>
+                      <TabsTrigger value="reservations" className={v2 ? V2_CHART_TAB : "data-[state=active]:bg-primary data-[state=active]:text-primary-foreground"}>予約履歴</TabsTrigger>
                     </TabsList>
                     <TabsContent value="visits">
               <Section title={`来店履歴 (${customer.validVisitCount}件)`}>
@@ -1140,7 +1157,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                   <details
                     key={visit.id}
                     open={index === 0 || editingNoteId === visit.id || editingDateId === visit.id}
-                    className={`group space-y-3 rounded-lg border p-4${
+                    className={`group space-y-3 rounded-lg border p-4${v2 ? " border-cal-grid" : ""}${
                       visit.status === "voided" ? " border-dashed text-muted-foreground opacity-60" : ""
                     }`}
                   >
@@ -1148,7 +1165,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-3">
                           <time dateTime={visit.visitedAt} className="font-semibold">{formatFullJstDate(new Date(visit.visitedAt))}</time>
-                          <Badge variant="outline" className={visit.status === "valid" ? statusColor("completed") : ""}>{visit.status === "valid" ? "来店済み" : visitStatusLabel(visit.status)}</Badge>
+                          <Badge variant="outline" className={v2 ? V2_NEUTRAL_BADGE : (visit.status === "valid" ? statusColor("completed") : "")}>{visit.status === "valid" ? "来店済み" : visitStatusLabel(visit.status)}</Badge>
                         </div>
                         <ChevronDown className="size-4 shrink-0 group-open:rotate-180" aria-hidden="true" />
                       </div>
@@ -1166,11 +1183,11 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                             aria-label="来店日"
                             value={dateValue}
                             onChange={(e) => setDateValue(e.target.value)}
-                            className="w-auto"
+                            className={cn("w-auto", input)}
                           />
                           <Button
                             size="sm"
-                            onClick={saveDate}
+                            className={primary} onClick={saveDate}
                             disabled={updateVisitMutation.isPending || !dateValue}
                           >
                             {updateVisitMutation.isPending ? "保存中..." : "保存"}
@@ -1178,6 +1195,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                           <Button
                             size="sm"
                             variant="outline"
+                            className={outline}
                             onClick={() => setEditingDateId(null)}
                             disabled={updateVisitMutation.isPending}
                           >
@@ -1189,7 +1207,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                     {editingNoteId === visit.id && visit.status === "valid" ? (
                       <div className="space-y-1">
                         <Textarea
-                          aria-label="施術メモ"
+                          className={input} aria-label="施術メモ"
                           value={noteValue}
                           onChange={(e) => setNoteValue(e.target.value)}
                           rows={3}
@@ -1213,12 +1231,13 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                           onResume={(latest) => { setNoteBaseline(latest); setNotesConflict(false); }}
                         />}
                         <div className="flex gap-2">
-                          <Button size="sm" onClick={saveNotes} disabled={notesMutation.isPending || notesConflict}>
+                          <Button size="sm" className={primary} onClick={saveNotes} disabled={notesMutation.isPending || notesConflict}>
                             {notesMutation.isPending ? "保存中..." : "保存"}
                           </Button>
                           <Button
                             size="sm"
                             variant="outline"
+                            className={outline}
                             onClick={() => setEditingNoteId(null)}
                             disabled={notesMutation.isPending}
                           >
@@ -1290,7 +1309,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                         </Button>
                       </div>
                     )}
-                    {visit.reservationId && <Button size="sm" variant="ghost" className="px-0 text-primary underline underline-offset-4" onClick={() => setSelectedReservationId(visit.reservationId)}>予約詳細を見る →</Button>}
+                    {visit.reservationId && <Button size="sm" variant="ghost" className={`px-0 ${link} underline underline-offset-4`} onClick={() => setSelectedReservationId(visit.reservationId)}>予約詳細を見る →</Button>}
                     </div>
                   </details>
                 ))}
@@ -1300,7 +1319,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                   <Button
                     size="sm"
                     variant="outline"
-                    className="w-full"
+                    className={cn("w-full", outline)}
                     onClick={loadMoreVisits}
                     disabled={visitsPageMutation.isPending}
                   >
@@ -1316,7 +1335,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                   </Tabs>
                 </div>
               </div>
-              <div className="space-y-4 rounded-lg border bg-card p-4 sm:p-5">
+              <div className={cn("space-y-4", card)}>
                 {!editingProfile && renderProfileSection()}
                 <Separator />
                 {renderConsentHistory()}
@@ -1340,7 +1359,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
                         </span>
                         <div className="flex items-center gap-2">
                           <span className="text-muted-foreground">既存{entry.existingCount}件</span>
-                          <Badge variant={entry.stage === "hard" ? "destructive" : "outline"}>
+                          <Badge variant={!v2 && entry.stage === "hard" ? "destructive" : "outline"} className={v2 ? (entry.stage === "hard" ? V2_CAUTION_BADGE : V2_NEUTRAL_BADGE) : undefined}>
                             {entry.stage === "hard" ? "変更不可" : "警告"}
                           </Badge>
                         </div>
@@ -1352,6 +1371,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
               )}
 
               <CustomerAdminActions
+                v2={v2}
                 active={customer.blockStatus === "active"}
                 hasLineIdentity={customer.lineIdentities.length > 0}
                 archived={isArchived}
@@ -1533,18 +1553,19 @@ function isManualVisit(visit: CustomerDetail["visits"][number]) {
 }
 
 
-function ChartReservationCard({ reservation, onSelect }: Readonly<{ reservation: Reservation; onSelect: (id: string) => void }>) {
+function ChartReservationCard({ reservation, onSelect, v2 }: Readonly<{ reservation: Reservation; onSelect: (id: string) => void; v2: boolean }>) {
   const createdAt = reservation.createdAt && Number.isFinite(Date.parse(reservation.createdAt)) ? reservation.createdAt : null;
+  const link = v2 ? V2_LINK : "text-primary";
   const origin = reservationOriginLabel(reservation.reservationOrigin ?? null) ??
     (["admin", "phone_admin"].includes(reservation.source) ? "経路未記録" : null);
   return (
-    <div className="space-y-2 rounded-lg border p-4">
+    <div className={cn("space-y-2 rounded-lg border p-4", v2 && "border-cal-grid")}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <p className="text-xs text-muted-foreground">来店予定</p>
           <time dateTime={reservation.startAt} className="font-semibold">{formatFullJstDate(new Date(reservation.startAt))} {formatTime(reservation.startAt)}</time>
         </div>
-        <Badge variant="outline">{statusLabel(reservation.status)}</Badge>
+        <Badge variant="outline" className={v2 ? v2StatusBadge(reservation.status) : undefined}>{statusLabel(reservation.status)}</Badge>
       </div>
       <p className="break-words font-medium">{chartServiceName(reservation.serviceName, reservation.serviceNameSource)}</p>
       <p className="text-xs text-muted-foreground">{reservation.storeName}</p>
@@ -1554,8 +1575,8 @@ function ChartReservationCard({ reservation, onSelect }: Readonly<{ reservation:
         <dt>受付経路</dt>
         <dd>{reservationSourceLabel(reservation.source)}{origin && ` · ${origin}`}</dd>
       </dl>
-      {reservation.cancellationFeeUnpaidAt && <Badge variant="destructive">キャンセル料未納</Badge>}
-      <Button size="sm" variant="ghost" className="px-0 text-primary underline underline-offset-4" onClick={() => onSelect(reservation.id)}>予約詳細を見る →</Button>
+      {reservation.cancellationFeeUnpaidAt && <Badge variant={v2 ? "outline" : "destructive"} className={v2 ? V2_CAUTION_BADGE : undefined}>キャンセル料未納</Badge>}
+      <Button size="sm" variant="ghost" className={`px-0 ${link} underline underline-offset-4`} onClick={() => onSelect(reservation.id)}>予約詳細を見る →</Button>
     </div>
   );
 }
