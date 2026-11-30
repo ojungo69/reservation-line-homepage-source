@@ -252,10 +252,9 @@ async function processDay(context: StoreContext, date: string): Promise<void> {
     const code = safeError(error);
     if (error instanceof MinimoClientError || !safeCodes.has(code) || code === "minimo_lease_lost") throw error;
     context.result.error = code;
-    if (context.mode === "apply") {
-      await recordSyncConflict(context.db, context.lease, code, date, context.now());
-      if (code === "minimo_remote_changed") await blockDay(context, date);
-    }
+    // A change seen only by the re-read before a write is not yet a divergence: the next sweep plans from the verified
+    // baseline again, and blocks the day then if its open slots really changed while it owns closures.
+    if (context.mode === "apply") await recordSyncConflict(context.db, context.lease, code, date, context.now());
   }
 }
 

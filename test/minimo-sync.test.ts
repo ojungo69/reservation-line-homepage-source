@@ -272,6 +272,42 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
+  it("keeps a day verified when only a Minimo reservation changes between its two reads, and writes it on the next run", async () => {
+    const f = fixture("apply");
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+    const db = f.db as unknown as D1Database;
+    const day = "2026-09-29";
+    const dayState = () => f.db.sqlite.prepare("SELECT status, owned_json FROM minimo_schedule_state WHERE date = ?").get(day);
+    await runMinimoSync({ ...f, db });
+    expect(dayState()).toEqual({ status: "verified", owned_json: JSON.stringify({ "artist-kyoto": [`${day}T04:00:00.000Z`] }) });
+    // A local booking takes 16:00 JST. Between outbound's two reads of the day, Minimo lists one more (cancelled)
+    // reservation there; its open slots do not change.
+    f.db.sqlite.prepare(`INSERT INTO external_blocks (id, store_id, resource_id, source, start_at, end_at, status)
+      VALUES ('later-kyoto', 'kyoto', ?, 'admin_block', '${day}T07:00:00.000Z', '${day}T08:00:00.000Z', 'active')`)
+      .run(f.accounts[0].staff[0].resourceId);
+    let outbound = false;
+    let reads = 0;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const response = await f.fetchImpl(input, init);
+      if (url.pathname.endsWith("/recruitment/menus")) outbound = true;
+      if (!outbound || init?.method === "POST" || !url.pathname.endsWith("/schedule") || url.searchParams.get("date") !== day
+        || ++reads !== 2) return response;
+      const body = await response.json() as { entries: { reservation: unknown[] }[] };
+      body.entries[0].reservation.push({ reservation_id: "other-booking", status: 12 });
+      return Response.json(body);
+    };
+    f.advance(31 * 60_000);
+    expect((await runMinimoSync({ ...f, db, fetchImpl })).stores[0]).toMatchObject({ error: "minimo_remote_changed", closed: 0 });
+    expect(dayState()).toMatchObject({ status: "verified" });
+    // The next run plans from the same verified baseline again, writes the closure and owns it.
+    f.advance(31 * 60_000);
+    expect((await runMinimoSync({ ...f, db })).stores[0]).toMatchObject({ outcome: "complete", closed: 1 });
+    expect(dayState()).toEqual({ status: "verified",
+      owned_json: JSON.stringify({ "artist-kyoto": [`${day}T04:00:00.000Z`, `${day}T07:00:00.000Z`] }) });
+    f.db.sqlite.close();
+  });
+
   it("ends the sweep at a changed day whose POST and read-back no longer fit before the store deadline", async () => {
     const f = fixture("apply");
     f.booking("10:00", 1, false);
