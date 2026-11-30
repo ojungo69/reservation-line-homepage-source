@@ -22,7 +22,7 @@
 
 **Project Type**: web-service（Worker）と SPA（`admin-app/`）
 
-**Performance Goals**: 照会 1 回につき D1 の読み 1〜3 回（作成の判定と同じ）。確認画面を開いてから 1 秒以内に結果の行になる（SC-004）。
+**Performance Goals**: 照会 1 回につき D1 の読み 1〜3 回（作成の判定と同じ。作成が受け付けない形の番号では、顧客の行を読まない）。確認画面を開いてから 1 秒以内に結果の行になる（SC-004）。
 
 **Constraints**: 電話番号は本文だけで送る。ログ・監査・エラー報告に電話番号・要約値・名前を出さない。照会は何も書き込まない。照会の失敗・遅延で作成を止めない。作成の判定の写しを作らない。
 
@@ -74,6 +74,8 @@ src/sentry-path-templates.ts             # 静的な経路を customers の :id 
 docs/admin-authz-matrix.md               # 認可の表に 1 行
 test/admin-customer-phone-match.test.ts  # 新しい試験（HTTP、作成との一致、書き込みなし）
 admin-app/src/types/api.ts               # 応答の型
+admin-app/src/lib/api-client.ts          # api.post に signal と read（読むだけの POST）を渡せるようにする
+admin-app/src/lib/api-client.test.ts
 admin-app/src/hooks/use-customers.ts     # useCustomerPhoneMatch
 admin-app/src/hooks/use-customers.test.tsx
 admin-app/src/components/schedule/reservation-create-panel.tsx       # 確認画面

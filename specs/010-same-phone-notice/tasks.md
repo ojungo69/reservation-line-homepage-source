@@ -25,6 +25,7 @@
 
 - [X] T001 依存を入れた作業ツリーで、今のコードのまま `npm run test:unit`（`package.json`）と `npm run admin:test`（`admin-app/package.json`）を一度通し、もともと落ちる試験が無いことを記録する（以後の赤が、この変更で書いた試験か、この変更が壊したものだけになるように）
   - 2026-11-30: 全体の実行で、マシンの負荷による時間の試験が 2 件落ちた（`test/logging.test.ts` の「handles very long strings without runaway CPU」が 130ms > 100ms、`admin-app` の `customer-detail-panel.test.tsx` の 1 件が 5 秒の時間切れ）。どちらもファイル単独の再実行で緑（97 件・66 件）。この変更と無関係。ほかは root 4426 件・admin 1655 件が緑。
+  - 2026-11-30（verify-tasks）: WEAK。過去の実行の記録で、後から確かめ直せない（phantom ではない）。今のコードでの全体の実行は T027。
 
 ---
 
@@ -121,9 +122,30 @@
 
 ---
 
+## Phase 6: レビューとチェックリストの指摘への対応（2026-11-30）
+
+**Purpose**: 4 つのレビュー（OCR・code-review・CodeRabbit・ponytail）でコードと照らして確かめた指摘、セキュリティのチェックリストの未達 4 件（CHK005・CHK008・CHK016・CHK023）、verify-tasks の結果に対応する。間違いと判定された指摘と、spec のとおりの振る舞いへの指摘は直さない。
+
+- [X] T021 [US2] 照会中に確認画面を閉じたら照会を取り消し、同じ番号で開き直したら照会し直す。`admin-app/src/lib/api-client.ts` の `api.post` が `{ signal, read }` を受け取り、`useCustomerPhoneMatch` は TanStack Query の `signal` と `read: true` を渡す。読むだけの POST なので、読み込みの 15 秒の時間切れにし、届かなかった応答を「結果が分からない書き込み」（`ApiOutcomeUnknownError`）にしない。
+  - 2026-11-30: 試験を先に書き、赤を見た。`api-client.test.ts` の「gives a read-only POST the caller's signal and the read deadline, without the unknown-outcome wrap」は、呼び出し側の signal が無視されて待ちのまま。`use-customers.test.tsx` の「照会中に閉じると照会を止め、同じ番号で開き直すと照会し直す」は、閉じても照会がキャッシュに残る。「電話番号は本文だけで送り、宛先は固定の経路にする」は、`{ signal, read: true }` の引数が無い。変更の後はどれも緑。
+- [X] T022 [US2] 確認画面を開いている間は照会し直さない（フックの `staleTime: Infinity`）。確認画面は、開いた時点の答えを出す（spec の Edge Cases と Assumptions）。
+  - 2026-11-30: `use-customers.test.tsx` の「開いている間は、通信が戻っても照会し直さない」は、変更の前は通信が戻ったときに 2 回目の照会をした（赤）。変更の後は 1 回だけ（緑）。これで、開いている間の照会し直しが失敗して、前の一致の名前が残る道も無くなった（OCR の指摘で、レビューでは確かめきれなかったもの）。
+- [X] T023 [US3] 作成が受け付けない形の電話番号では、お客様を探す前に `400 invalid_request` を返す（`src/admin/reservation-create.ts` の `previewNewCustomerByPhone`）。答えは変わらない。作成はこの確かめを冪等の再送の判定の後に行うので、`resolveNewCustomerByPhone` の中には入れない。
+  - 2026-11-30: `test/admin-customer-phone-match.test.ts` の「作成が受け付けない形の番号では、お客様の行を読まない」は、変更の前は `customers` を読んだ（赤）。変更の後は緑。
+- [X] T024 [US1] 試験の表に「staff・自店舗のアーカイブ済みのお客様と、他店舗の有効なお客様」を足す。照会と作成の一致を、`findOwnStoreCustomerByPhoneHash` のアーカイブの条件だけが守る場合（FR-002・SC-001）。
+  - 2026-11-30: 今のコードで緑。その条件を一時的に外すと、照会がアーカイブ済みのお客様の名前を答えて赤になることを確かめ、元に戻した。
+- [X] T025 [US3] 「照会は何も書き込まず、電話番号・要約値・名前を出力しない」で確かめる値に、入力した形の電話番号と、3 つの番号すべての要約値を足す（FR-013・SC-005）。
+  - 2026-11-30: 今のコードで緑。経路で入力の電話番号を一時的に出力すると、前の値の一覧の試験は緑のまま、新しい一覧の試験は赤になることを確かめ、元に戻した。
+- [X] T026 文書を直す。spec.md の Clarifications 3（店舗スタッフの顧客一覧の監査との関係。CHK023）、Edge Cases（照会と確定の間の役割・店舗・所属の変化。CHK005）、SC-005（要約値・名前と確かめ方。CHK008）。data-model.md と research.md R2（照会に含めない判定。メニューを含む。CHK016）。research.md R7・contracts・plan.md・quickstart.md を T021〜T023 の振る舞いに合わせる。`checklists/security.md` の 4 件に印と証拠を付ける。
+- [X] T027 CI と同じ確認を通し直す（T019 と同じ一式）。
+  - 2026-11-30: T021〜T025 の後のコードで、`test:unit`（194 ファイル 4453 件）・`test:worker`（5 ファイル 35 件）・`typecheck`・`knip`・`admin:test`（110 ファイル 1669 件）・`admin:typecheck`・`admin:build`・`git diff --check` が、負荷による時間切れなしに 1 回で通った。build の出力は git の対象外。`git diff --name-only origin/main` に `public/` と `src/line/` は無い（FR-016）。
+
+---
+
 ## Dependencies & Execution Order
 
-- Phase 1 → Phase 2 → Phase 3 → Phase 4 → Phase 5。
+- Phase 1 → Phase 2 → Phase 3 → Phase 4 → Phase 5 → Phase 6。
+- Phase 6 の中: T021〜T025 は試験を先に書く。T026 はその後、T027 は最後。
 - Phase 2 の中: T002 → T003（赤）→ T004 → T005 → T008。T006・T007 は T005 と並べてよい。
 - Phase 3 の中: T009・T010（赤）→ T011 → T012 → T013 → T014。
 - Phase 4 の中: T015・T016（赤）→ T017 → T018。

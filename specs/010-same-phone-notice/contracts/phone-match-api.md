@@ -34,4 +34,4 @@
 
 - 予約・顧客・監査・冪等の記録を書き込まない。
 - 電話番号・要約値・名前をログに書かない。
-- 答えは作成と同じ判定（`resolveNewCustomerByPhone`・`isBookingBlocked`・`isAcceptedPhoneForWrite`）から出す。
+- 答えは作成と同じ判定（`resolveNewCustomerByPhone`・`isBookingBlocked`・`isAcceptedPhoneForWrite`）から出す。作成が受け付けない形の番号は、お客様を探す前に `invalid_request` にする。

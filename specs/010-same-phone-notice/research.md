@@ -13,10 +13,11 @@
 - **Decision**: `src/admin/reservation-create.ts` の中で次のように整え、作成と照会の両方から使う。
   - `resolveNewCustomerByPhone(db, phone, admin)`: 引数を予約の要求から電話番号の文字列に変える。施錠に使う `phoneHash` の導出（見つかった行の値、無ければ入力の番号の値）も中に移す。電話番号の読み替え・要約値・`phone_hash` での選び方（ブロック中を先、有効を先、古い順、統合元を除く）・アーカイブ済みの扱い・staff の自店舗の判定は、今のまま 1 か所。
   - `isBookingBlocked(db, existingCustomer, phoneHash)`: 作成の 2 つのブロックの判定（見つかった行がブロック中、または同じ番号のどれかの行がブロック中）を 1 つの関数にまとめる。作成では今の位置（冪等の再送の判定の後）で呼び、どちらも今と同じ `customer_blocked` を返す。
-  - 受け付けない番号: 作成と同じ `isAcceptedPhoneForWrite` を呼ぶ。
-  - 新しい `previewNewCustomerByPhone(db, admin, phone)`: 上の 3 つを通し、作成がそのお客様を使うときだけ表示名を返す。
+  - 受け付けない番号: 作成と同じ `isAcceptedPhoneForWrite` を呼ぶ。照会では、お客様を探す前に確かめる（打ち間違いの番号で顧客の行を読まない）。作成はこれを冪等の再送の判定の後に確かめるので、`resolveNewCustomerByPhone` の中には入れない。
+  - 新しい `previewNewCustomerByPhone(db, admin, phone)`: 電話番号の形（`isAcceptedPhoneForWrite` まで）を確かめてから、`resolveNewCustomerByPhone` と `isBookingBlocked` を通し、作成がそのお客様を使うときだけ表示名を返す。
+  - 照会に含めない判定（作成だけが行う）は [data-model.md](./data-model.md) の「照会の答え」の規則にまとめる。
 - **Rationale**: 規則の写しを作らない（FR-002）。照会の答えが作成の結果と違う状態を、構造で起きないようにする。
-- **Alternatives considered**: 照会用に SQL を書き直す（写しになるので不採用）。`createAdminReservation` を試しの指定で途中まで走らせる（冪等・店舗・営業時間などの関係ない判定で答えが変わり、書き込みの経路に読むだけの分岐が入るので不採用）。
+- **Alternatives considered**: 照会用に SQL を書き直す（写しになるので不採用）。`createAdminReservation` を試しの指定で途中まで走らせる（冪等の再送・店舗・メニュー・担当の枠・時刻・営業時間のような、お客様と関係ない判定で答えが変わり、書き込みの経路に読むだけの分岐が入るので不採用）。
 
 ## R3. 認可と範囲
 
@@ -40,8 +41,8 @@
 
 ## R7. 画面の照会
 
-- **Decision**: `useCustomerPhoneMatch(phone)` を `admin-app/src/hooks/use-customers.ts` に置く。TanStack Query の `useQuery` で、キーは `["customer-phone-match", phone]`、`enabled` は電話番号があるときだけ、`retry: false`、`gcTime: 0`（閉じた後に答えを残さないので、開くたびに照会し直す。`staleTime` は既定のままでよい）。作成パネルは、確認画面が「新規のお客様」の送る内容を持っている間だけ、その電話番号を渡す。画面の「照会中」は `isPending`（確かめた答えがまだ無い。通信が止まって待っている間を含む）、「失敗」は `isError` で決める。
-- **Rationale**: 答えはキーの電話番号と必ず対になるので、閉じて番号を直したときに前の答えを出さない（FR-008）。`gcTime: 0` で、閉じた後に答えを残さない。キーを `customers`・`reservations` の外に置き、ほかの操作の取り直しで照会し直さない。`useQuery` の失敗は、全体のトーストを出さない（`useMutation` は、`onError` の無いものに全体のトーストを出す）。
+- **Decision**: `useCustomerPhoneMatch(phone)` を `admin-app/src/hooks/use-customers.ts` に置く。TanStack Query の `useQuery` で、キーは `["customer-phone-match", phone]`、`enabled` は電話番号があるときだけ、`retry: false`、`gcTime: 0`（閉じた後に答えを残さないので、開くたびに照会し直す）、`staleTime: Infinity`（開いている間は照会し直さない）。照会は TanStack Query の `signal` を付け、読むだけの `POST` として送る（`api.post` の `{ signal, read: true }`）。作成パネルは、確認画面が「新規のお客様」の送る内容を持っている間だけ、その電話番号を渡す。画面の「照会中」は `isPending`（確かめた答えがまだ無い。通信が止まって待っている間を含む）、「失敗」は `isError` で決める。
+- **Rationale**: 答えはキーの電話番号と必ず対になるので、閉じて番号を直したときに前の答えを出さない（FR-008）。`gcTime: 0` で、閉じた後に答えを残さない。`signal` を使うので、照会中に閉じると照会を取り消す（使わないと、閉じても照会が残り、同じ番号で開き直した確認画面が前の照会の終わりを待つ）。`staleTime: Infinity` で、通信が戻ったときなどにも照会し直さず、確認画面は開いた時点の答えを出す（spec の Edge Cases と Assumptions。既定の `staleTime` のままだと、開いて 30 秒を過ぎた後の再接続で照会し直す）。`read: true` は、照会そのものが何も書き込まない（FR-013）ので、書き込み用の 30 秒の時間切れと「結果が分からない」の扱いをやめ、読み込みの 15 秒の時間切れにする。キーを `customers`・`reservations` の外に置き、ほかの操作の取り直しで照会し直さない。`useQuery` の失敗は、全体のトーストを出さない（`useMutation` は、`onError` の無いものに全体のトーストを出す）。
 - **Alternatives considered**: `useMutation`（全体のトーストを止める指定と、閉じたときの取り消しが要り、古い答えを手で捨てることになるので不採用）。`useEffect` で直接呼ぶ（キーが与える対応づけを自分で書くことになるので不採用）。
 
 ## R8. 読み上げ
