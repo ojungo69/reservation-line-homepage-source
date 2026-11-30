@@ -35,10 +35,11 @@ import { ReservationCreatePanel } from "@/components/schedule/reservation-create
 import { CalendarRescheduleFeedback, ReservationDetailPanel } from "@/components/schedule/reservation-detail-panel";
 import { PRESSABLE } from "@/components/shell-v2/pressable";
 import { useShellV2 } from "@/components/shell-v2/shell-context";
+import { Button } from "@/components/ui/button";
 import { PendingConfirmDialog } from "@/components/ui/pending-confirm-dialog";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useAuth } from "@/hooks/use-auth";
-import { useCalendarReschedule } from "@/hooks/use-calendar-reschedule";
+import { undoUnavailableReason, useCalendarReschedule } from "@/hooks/use-calendar-reschedule";
 import { ignoreHeldEnter } from "@/hooks/use-confirmed-submit";
 import { useExternalBlockCancel } from "@/hooks/use-external-blocks";
 import { DOCKED_QUERY, NARROW_QUERY, useMediaQuery } from "@/hooks/use-media-query";
@@ -276,15 +277,18 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   const gridIn = savedDay ? !savedDay.loading : days.every((day) => !day.loading && day.reservationsRead);
   const daysIn = view === "list" ? days.every((day) => day.reservationsRead) : gridIn;
   const restoreReady = layout.measured && settings !== null && daysIn;
+  // A list row's first button is its 詳細; in the grid the booking is the button.
+  const drawnBooking = (id: string) => {
+    const row = shownPane()?.querySelector<HTMLElement>(`[data-calendar-booking="${id}"]`);
+    return row?.querySelector("button") ?? row ?? null;
+  };
   const restorePlace = useEffectEvent(() => {
     const context = restore.current;
     restore.current = null;
     if (!context) return;
     // The grid's place came back with the settings (above).
     if (view === "list" && scrollerRef.current) scrollerRef.current.scrollTop = context.scrollTop;
-    // A list row's first button is its 詳細; in the grid the booking is the button.
-    const row = shownPane()?.querySelector<HTMLElement>(`[data-calendar-booking="${context.reservationId}"]`);
-    const booking = row?.querySelector("button") ?? row ?? null;
+    const booking = drawnBooking(context.reservationId);
     // Not drawn (another period, gone, out of reach): the detail's own fetch says why.
     openDetail(context.reservationId, booking ?? document.body);
     // Closing it then goes to the heading, which names the period (INT-12-03).
@@ -509,6 +513,18 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   const confirmation = calendarChange.confirmation;
   const feedbackShown = candidate === null && detailId === null && Boolean(dragError || calendarChange.notice ||
     rescheduleUnavailableAt === meRevision() || (calendarChange.pending && !confirmation));
+  // The notice over the grid is the toast INT-09-15 names: its 変更を戻す shows with a saved change's
+  // notice, and goes with it. The detail keeps its own. The day's list may know a later version.
+  const { undoable } = calendarChange;
+  const undoReason = undoable && undoUnavailableReason(
+    undoable, days.flatMap((day) => day.reservations).find((row) => row.id === undoable.reservation.id)?.version,
+  );
+  // As a drop of the booking it names: a detail for a result not known yet opens beside it, and focus
+  // goes back to it (INT-12-03), as the pressed button leaves with its notice; else to the heading.
+  const undoFromBar = (id: string) => {
+    prepareDetail(id, drawnBooking(id) ?? headingRef.current ?? document.body);
+    calendarChange.undo(true);
+  };
 
   return (
     <div ref={rootRef} className="relative h-full overflow-hidden bg-cal-surface text-cal-text">
@@ -575,6 +591,15 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
       >
         {feedbackShown && dragError && <output className="block text-sm">{dragError}</output>}
         <CalendarRescheduleFeedback change={calendarChange} disabled={feedbackShown && rescheduleDisabled} live />
+        {/* Outside the live region; the only part of the bar that takes presses. */}
+        {feedbackShown && calendarChange.notice?.saved && undoable && (undoReason
+          ? <p className="text-sm">{undoReason}</p>
+          : (
+            <Button size="sm" variant="outline" className="pointer-events-auto mt-2" disabled={rescheduleDisabled}
+              onKeyDown={ignoreHeldEnter} onClick={() => undoFromBar(undoable.reservation.id)}>
+              変更を戻す
+            </Button>
+          ))}
         {feedbackShown && calendarChange.pending && !confirmation && <output className="block text-sm">変更できるか確認しています…</output>}
       </div>
 
@@ -672,9 +697,9 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
       <PendingConfirmDialog
         open={confirmation !== undefined}
         pending={calendarChange.pending}
-        title="予約の変更を確認"
+        title={confirmation?.undo ? "変更を戻す" : "予約の変更を確認"}
         description={confirmation && <ChangeSummary {...confirmation.summary} />}
-        confirmLabel="変更を保存"
+        confirmLabel={confirmation?.undo ? "変更を戻す" : "変更を保存"}
         pendingLabel="保存中…"
         material="surface"
         onKeyDown={ignoreHeldEnter}

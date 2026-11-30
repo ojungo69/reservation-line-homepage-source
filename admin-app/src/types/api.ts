@@ -90,7 +90,8 @@ export type ReservationDetail = Reservation & {
 
 export type CalendarRescheduleIntent =
   | { kind: "move"; startAt: string }
-  | { kind: "resize"; treatmentMinutes: number };
+  | { kind: "resize"; treatmentMinutes: number }
+  | { kind: "undo"; inverseOfOperationId: string };
 
 export type CalendarReschedulePreviewRequest = {
   contractVersion: "calendar-interactions-v1";

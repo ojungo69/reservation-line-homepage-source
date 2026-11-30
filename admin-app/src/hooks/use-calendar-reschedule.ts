@@ -33,6 +33,7 @@ const REJECTION_STATUS: Readonly<Record<string, number>> = {
   customer_time_conflict: 409,
   idempotency_conflict: 409,
   operation_not_applied: 409,
+  undo_not_available: 409,
   rate_limited: 429,
 };
 const FAILURE_MESSAGES: Readonly<Record<string, string>> = {
@@ -60,7 +61,23 @@ const EDITABLE_REJECTIONS = new Set([
   "slot_unavailable", "customer_time_conflict", "outside_business_hours", "store_closed", "invalid_time", "invalid_request",
 ]);
 
-function rejectionText(error: unknown, reason: string | undefined) {
+// An Undo turned down (contract §8.3–4): why the saved change cannot be put back, and what can be done instead.
+const UNDO_VERSION_MOVED = "この後に予約が変更されたため、変更を戻せません。最新の予約をご確認ください。";
+const CHOOSE_AGAIN = "必要な場合は「開始時刻を変更」「長さを変更」から選び直してください。";
+const UNDO_REJECTIONS: Readonly<Record<string, string>> = {
+  // The server compares the version before it reads the original operation (validateRescheduleProposal).
+  version_conflict: UNDO_VERSION_MOVED,
+  undo_not_available: UNDO_VERSION_MOVED,
+  slot_unavailable: `元の時間にほかの予定が入ったため、変更を戻せません。${CHOOSE_AGAIN}`,
+  customer_time_conflict: `元の時間にほかの予定が入ったため、変更を戻せません。${CHOOSE_AGAIN}`,
+  invalid_time: `元の開始時刻を過ぎたため、変更を戻せません。${CHOOSE_AGAIN}`,
+  outside_business_hours: `元の時間が営業時間外か休業のため、変更を戻せません。${CHOOSE_AGAIN}`,
+  store_closed: `元の時間が営業時間外か休業のため、変更を戻せません。${CHOOSE_AGAIN}`,
+  invalid_transition: "予約の状態が変わったため、変更を戻せません。最新の予約をご確認ください。",
+};
+
+function rejectionText(error: unknown, reason: string | undefined, undo = false) {
+  if (undo && reason && UNDO_REJECTIONS[reason]) return UNDO_REJECTIONS[reason];
   if (!reason) return "日時を変更できませんでした。時間をおいて再度お試しください。";
   const next = NEXT_STEPS[reason];
   return FAILURE_MESSAGES[reason] ?? (next ? `${errorMessage(reason)}。${next}` : actionErrorMessage(error));
@@ -80,12 +97,24 @@ type SavedChange = ChangeEffects & Readonly<{
   changedSince: boolean;
 }>;
 type Notice = Readonly<{ text: string; error?: boolean; saved?: SavedChange }>;
+/** The last change this screen saw saved, which 変更を戻す puts back (INT-09-14, contract §8). */
+type Undoable = Readonly<{
+  // The booking at the version that change applied: the Undo's expected version (contract §8.3).
+  reservation: Reservation & Readonly<{ version: number }>;
+  operationId: string;
+  // It queued a LINE notice, which putting it back does not take back (contract §7).
+  notified: boolean;
+  // Why it cannot be put back, once a save or the server said so (INT-09-17, INT-09-18).
+  blocked?: string;
+}>;
 type ChangeRequestContext = Readonly<{
   // A drop's commit session ends with its final result; a form's stays until its detail closes.
   fromGrid: boolean;
   // The form waiting behind the confirmation; the commit's result closes it.
   onCloseEditor?: () => void;
   stale?: boolean;
+  // The saved change this request puts back.
+  undo?: Undoable;
 }>;
 type Confirmation = ChangeRequestContext & Readonly<{
   reservation: Reservation;
@@ -152,7 +181,8 @@ async function commitRequest(
   if (intent.kind === "move" && preview.intent.kind === "move" && typeof intent.startAt === "string" &&
       Date.parse(intent.startAt) === Date.parse(preview.intent.startAt)) {
     normalized = { kind: "move", startAt: intent.startAt };
-  } else if (intent.kind === "resize" && preview.intent.kind === "resize" && intent.treatmentMinutes === preview.intent.treatmentMinutes) {
+  } else if ((intent.kind === "resize" && preview.intent.kind === "resize" && intent.treatmentMinutes === preview.intent.treatmentMinutes) ||
+      (intent.kind === "undo" && preview.intent.kind === "undo" && intent.inverseOfOperationId === preview.intent.inverseOfOperationId)) {
     normalized = preview.intent;
   } else {
     throw new Error("Invalid reschedule preview intent");
@@ -219,6 +249,7 @@ function confirmationOf(
       storeName: reservation.storeName, resourceName: reservation.resourceName,
       before: previewWindow(value.before), after: previewWindow(value.after),
       notification, status: value.status, stale: context.stale,
+      ...(context.undo && { undo: { notified: context.undo.notified } }),
     },
   };
 }
@@ -239,6 +270,28 @@ function savedChange(value: unknown, currentVersion: number, storeId: string): S
   };
 }
 
+// Strictly, unlike the lines above: an Undo needs the operation and the version it applied, one past
+// the version it was sent with (contract §4). Without them nothing is offered.
+function undoableOf(value: unknown, { body, confirmation }: Operation, saved: SavedChange): Undoable | undefined {
+  const version = body.expectedVersion + 1;
+  if (!isRecord(value) || typeof value.operationId !== "string" || !isRecord(value.change) || value.change.appliedVersion !== version) return;
+  return {
+    reservation: { ...confirmation.reservation, version },
+    operationId: value.operationId,
+    notified: saved.notification?.kind === "time_changed",
+    ...(saved.changedSince && { blocked: UNDO_VERSION_MOVED }),
+  };
+}
+
+/**
+ * Why 変更を戻す is not offered for the last saved change, given the booking's version as the detail
+ * or the day's list has it now (INT-09-17). A smaller version is a read from before the save: the
+ * server has the last word then (INT-09-18).
+ */
+export function undoUnavailableReason(undoable: Undoable, version: number | undefined) {
+  return undoable.blocked ?? (version !== undefined && version > undoable.reservation.version ? UNDO_VERSION_MOVED : undefined);
+}
+
 function hasVersion(version: number | undefined): version is number {
   return typeof version === "number" && Number.isSafeInteger(version) && version >= 1;
 }
@@ -257,9 +310,12 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
     stateRef.current = next;
     setState(next);
   }, []);
+  // Kept apart from the notice: closing the notice (Esc, another period) leaves 変更を戻す in the detail (INT-09-15).
+  const [undoable, setUndoable] = useState<Undoable>();
 
   useLayoutEffect(() => {
     if (stateRef.current !== IDLE) transition(IDLE);
+    setUndoable(undefined);
     const session = { sentCommit: false };
     scopeSession.current = session;
     return () => {
@@ -285,7 +341,7 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
   };
 
   /** Whether the form that asked may stay open to choose again. */
-  const reject = (error: unknown, reason: string | undefined, stale = false) => {
+  const reject = (error: unknown, reason: string | undefined, { stale, undo }: Partial<ChangeRequestContext> = {}) => {
     if (reason) refreshReservations();
     if (reason === "feature_disabled" || reason === "unsupported_contract") {
       calendar.onUnavailable();
@@ -293,8 +349,15 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
       transition(stale ? { kind: "idle", notice: STALE_NOT_SAVED } : IDLE);
       return false;
     }
-    transition({ kind: "idle", notice: { text: rejectionText(error, reason), error: true } });
-    return reason !== undefined && EDITABLE_REJECTIONS.has(reason);
+    const text = rejectionText(error, reason, undo !== undefined);
+    // A reason the server gave stands: the Undo is not offered again, its reason is (INT-09-18).
+    // Only a busy server or a lapsed login may let the same Undo through later.
+    if (undo && reason && reason !== "rate_limited" && reason !== "login_required") {
+      setUndoable((current) => (current === undo ? { ...current, blocked: text } : current));
+    }
+    transition({ kind: "idle", notice: { text, error: true } });
+    // An Undo has no form to choose again in.
+    return !undo && reason !== undefined && EDITABLE_REJECTIONS.has(reason);
   };
 
   // A first commit turned down as stale saved nothing; said so when it is not checked again
@@ -311,9 +374,16 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
     onCommitSessionChange?.(false);
   };
 
+  // An Undo whose result was never known may have put the change back already: that change is
+  // not offered again, nor is another Undo stacked on it (INT-09-20).
+  const dropUnknownUndo = (operation: Operation) => {
+    if (operation.body.intent.kind === "undo") setUndoable(undefined);
+  };
+
   const expire = (operation: Operation) => {
     if (!scopeSession.current || operationOf(stateRef.current) !== operation) return;
     refreshReservations();
+    dropUnknownUndo(operation);
     transition({ kind: "idle", notice: { text: "保存結果の確認期限が過ぎました。最新の予約情報をご確認ください。" } });
     operation.confirmation.onCloseEditor?.();
     if (operation.confirmation.fromGrid) releaseCommitSession();
@@ -349,7 +419,8 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
       transition(IDLE);
       return "stale";
     }
-    if (!check && reason) return reject(error, reason) ? "edit" : undefined;
+    // Not stale: a re-check's own save turned down is like any other (T012).
+    if (!check && reason) return reject(error, reason, { undo: operation.confirmation.undo }) ? "edit" : undefined;
     if (reason === "feature_disabled" || (!reason && error instanceof ApiError && error.status === 404)) {
       calendar.onUnavailable();
       refreshReservations();
@@ -381,8 +452,12 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
       );
       refreshReservations();
       // The check settles an earlier press: that save is the one reported (INT-09-12).
-      const text = check ? "保存済みです" : "予約を変更しました";
-      transition({ kind: "idle", notice: { text, saved: savedChange(response, latest.version, operation.confirmation.reservation.storeId) } });
+      let text = check ? "保存済みです" : "予約を変更しました";
+      if (!check && body.intent.kind === "undo") text = "変更を戻しました";
+      const saved = savedChange(response, latest.version, operation.confirmation.reservation.storeId);
+      transition({ kind: "idle", notice: { text, saved } });
+      // Every save this screen confirms, an Undo's too, is the one 変更を戻す puts back next (INT-09-14).
+      setUndoable(undoableOf(response, operation, saved));
     } catch (error) {
       if (!canUseResult()) return;
       followUp = handleCommitFailure(operation, check, error);
@@ -398,7 +473,7 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
       confirmation.onCloseEditor?.();
       return;
     }
-    const { reservation, body, fromGrid, onCloseEditor } = confirmation;
+    const { reservation, body, fromGrid, onCloseEditor, undo } = confirmation;
     const operation = { id: reservation.id, body, sentAt: performance.now(), confirmation };
     if (!session.sentCommit) {
       session.sentCommit = true;
@@ -409,7 +484,7 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
     if (scopeSession.current !== session) return;
     // Contract §5: the same change at the same version is checked again and confirmed anew,
     // with a new key; the form stays open behind that confirmation.
-    if (followUp === "stale") await request({ ...reservation, version: body.expectedVersion }, body.intent, { fromGrid, onCloseEditor, stale: true });
+    if (followUp === "stale") await request({ ...reservation, version: body.expectedVersion }, body.intent, { fromGrid, onCloseEditor, undo, stale: true });
     else if (followUp !== "edit") onCloseEditor?.();
   };
 
@@ -456,9 +531,9 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
   };
 
   /** Whether the form that asked may stay open to choose again. */
-  const handlePreviewFailure = (error: unknown, stale?: boolean) => {
+  const handlePreviewFailure = (error: unknown, context: ChangeRequestContext) => {
     const reason = failureReason(error) ?? (error instanceof ApiError && error.status === 404 ? "unsupported_contract" : undefined);
-    return reject(error, reason, stale);
+    return reject(error, reason, context);
   };
 
   const request = async (reservation: Reservation, intent: CalendarRescheduleIntent, context: ChangeRequestContext) => {
@@ -491,7 +566,7 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
       transition({ kind: "confirming", confirmation: confirmationOf(prepared, reservation, context) });
       confirming = true;
     } catch (error) {
-      if (current()) chooseAgain = handlePreviewFailure(error, stale);
+      if (current()) chooseAgain = handlePreviewFailure(error, context);
     } finally {
       // A form stays open behind its confirmation (the commit's result closes it), and to choose
       // again after a turn-down it can fix.
@@ -522,6 +597,14 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
       request(reservation, intent, { fromGrid: false, onCloseEditor }),
     previewDrop: (reservation: Reservation, intent: CalendarRescheduleIntent) =>
       request(reservation, intent, { fromGrid: true }),
+    undoable,
+    // 変更を戻す (contract §8): a new change at the version the saved one applied, with a new key; never
+    // a time put together here. fromGrid: from the bar over the grid, whose commit session ends as a drop's.
+    // onCloseEditor: the detail it was pressed in, told when the Undo ends there.
+    undo: (fromGrid: boolean, onCloseEditor?: () => void) => {
+      if (!undoable || undoable.blocked) return;
+      void request(undoable.reservation, { kind: "undo", inverseOfOperationId: undoable.operationId }, { fromGrid, onCloseEditor, undo: undoable });
+    },
     confirm: () => {
       const current = stateRef.current;
       if (current.kind === "confirming") void startCommit(current.confirmation);
@@ -535,6 +618,8 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
         : current.kind === "confirming" && periodChanged && current.confirmation.fromGrid && current.confirmation.stale;
       if (staleDrop) endStale();
       else if (current.kind === "confirming" || (current.kind === "previewing" && current.direct)) transition(IDLE);
+      // No form waits behind an Undo's confirmation: closing it ends the Undo.
+      if (current.kind === "confirming" && current.confirmation.undo) current.confirmation.onCloseEditor?.();
     },
     // Drops an idle notice: what it reported has left the screen, or a new change starts.
     dismiss: () => {
@@ -543,9 +628,13 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
     },
     check,
     close: () => {
-      if (stateRef.current.kind === "committing") return;
-      if (stateRef.current.kind === "unknown") refreshReservations();
-      if (stateRef.current !== IDLE) transition(IDLE);
+      const current = stateRef.current;
+      if (current.kind === "committing") return;
+      if (current.kind === "unknown") {
+        refreshReservations();
+        dropUnknownUndo(current.operation);
+      }
+      if (current !== IDLE) transition(IDLE);
       releaseCommitSession();
     },
     busy: state.kind !== "idle",

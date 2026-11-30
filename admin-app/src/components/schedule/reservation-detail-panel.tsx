@@ -22,7 +22,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { useReservationDetail, useReservationAction, useUpdateTreatmentNotes, useReservationCancellationFee } from "@/hooks/use-reservations";
-import { canChangeReservationTime, type CalendarReschedule } from "@/hooks/use-calendar-reschedule";
+import { canChangeReservationTime, undoUnavailableReason, type CalendarReschedule } from "@/hooks/use-calendar-reschedule";
 import { ignoreHeldEnter } from "@/hooks/use-confirmed-submit";
 import { ReservationRescheduleDialog } from "./reservation-reschedule-dialog";
 import { ReservationDurationDialog } from "./reservation-duration-dialog";
@@ -316,6 +316,8 @@ export function ReservationDetailPanel({
   // The detail a form opened on: the new calendar checks the change against its version.
   const [rescheduleTarget, setRescheduleTarget] = useState<ReservationDetail | null>(null);
   const [durationTarget, setDurationTarget] = useState<ReservationDetail | null>(null);
+  // 変更を戻す pressed here and not over yet: like a form, it gives focus back when it ends.
+  const [undoing, setUndoing] = useState(false);
   const formOpener = useRef<HTMLButtonElement | null>(null);
   // Found at open, while the opener is in it: an opener removed later has no detail around it.
   const formDetail = useRef<HTMLElement | null>(null);
@@ -342,6 +344,7 @@ export function ReservationDetailPanel({
   useEffect(() => {
     setRescheduleTarget(null);
     setDurationTarget(null);
+    setUndoing(false);
     setConfirm(null);
     setApprovalFailure("");
     setRejectReason("");
@@ -359,7 +362,7 @@ export function ReservationDetailPanel({
   // The refetch after a save disables that button for a moment, so this waits for the refetch;
   // when changes stay unavailable (a result unknown, the switch off) or the booking can no longer
   // change (its buttons are gone), the detail takes focus.
-  const formOpen = rescheduleTarget !== null || durationTarget !== null;
+  const formOpen = rescheduleTarget !== null || durationTarget !== null || undoing;
   const onNewCalendar = calendarReschedule !== undefined;
   useEffect(() => {
     if (formOpen) {
@@ -393,6 +396,10 @@ export function ReservationDetailPanel({
     calendarReschedule.disabled || calendarChangePending || isFetching || reservationQuery.isError ||
     !reservation || !Number.isSafeInteger(reservation.version) || reservation.version < 1
   );
+  // The new calendar's last saved change, when it is this booking's. It goes by the version that change
+  // applied, so the refetch after a save does not hold it back (INT-09-17).
+  const undoable = calendarChange?.undoable?.reservation.id === reservation?.id ? calendarChange?.undoable : undefined;
+  const undoReason = undoable && undoUnavailableReason(undoable, reservation?.version);
   const showResourceRow = useShowResourceRow(reservation);
   const approvalReason = reservation?.status === "pending_approval" ? "" : "承認待ちではないため、承認できません。";
   // 詳細APIは期限と予約自身の友だち状態を返していない。lineFriendStatus は
@@ -803,6 +810,25 @@ export function ReservationDetailPanel({
                   長さを変更
                 </Button>
               )}
+              {/* Here as well as over the grid, so a notice closed or gone does not take it away (INT-09-15). */}
+              {undoable && (undoReason
+                // Not twice: just after the Undo was turned down, its notice above says the same.
+                ? undoReason !== calendarChange?.notice?.text && <p className="basis-full text-sm">{undoReason}</p>
+                : (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={isActioning || calendarChangePending || calendarReschedule?.disabled}
+                    onKeyDown={ignoreHeldEnter}
+                    onClick={(event) => {
+                      openForm(event.currentTarget);
+                      setUndoing(true);
+                      calendarChange?.undo(false, () => setUndoing(false));
+                    }}
+                  >
+                    変更を戻す
+                  </Button>
+                ))}
               {rebookShown && (
                 <Button
                   size="sm"
