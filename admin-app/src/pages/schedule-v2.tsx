@@ -117,9 +117,10 @@ export default function ScheduleV2Page(props: Readonly<{ onCommitSessionChange?:
   // Pressed, keyed or scrolled during the wait: the staff moved on, so the way back is not used.
   const [dropped, setDropped] = useState(false);
   // The store list comes with the settings. One cached from before is read again first: its list may be out of date.
-  const listFailed = settingsQuery.isError && !settingsQuery.data?.ok;
-  const listPending = !settingsQuery.isError && (!settingsQuery.data?.ok || settingsQuery.isFetching);
-  const offered = isPrivileged && (target === null || (!listPending && stores.some((store) => store.id === target)));
+  // A failed read fails the restore even over an older cached list: that list cannot say the store is still offered.
+  const listFailed = settingsQuery.isError;
+  const listPending = !listFailed && (!settingsQuery.data?.ok || settingsQuery.isFetching);
+  const offered = isPrivileged && (target === null || (!listPending && !listFailed && stores.some((store) => store.id === target)));
   // A failed read is not a list without the store: it waits for a retry or for the staff to go on.
   const settled = target === selectedStoreId || !isPrivileged || (!listPending && !listFailed && !offered);
   if (restoring && settled) setRestoring(false);

@@ -4180,6 +4180,18 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
       expect(captured.detail?.reservationId).toBeNull();
     });
 
+    // A failed refresh keeps the old list in the cache with isError: it cannot confirm the store is still offered.
+    it("前に読んだ一覧があっても、読み直しに失敗したら古い一覧では選ばず、読み直しを待つ", async () => {
+      storeState.stores = STORES.slice(0, 2);
+      storeState.selected = "s1";
+      settingsFail = true;
+      const client = createTestQueryClient();
+      client.setQueryData(["settings"], { ok: true, settings: settings() }, { updatedAt: Date.now() - 60_000 });
+      renderPage({ state: at("s2", { view: "day" }), client });
+      expect(await screen.findByText("店舗の一覧を読み込めませんでした。")).toBeTruthy();
+      expect(storeState.selectCalls).toEqual([]);
+    });
+
     it("その店舗が一覧にもうなければ、何も選ばず、今日から始めて詳細を開かない", async () => {
       renderPage({ state: at("s9", { view: "day" }) });
       await eventButton(/^山田 花子、/);
