@@ -30,7 +30,7 @@ const safeCodes = new Set(["minimo_remote_changed", "minimo_staff_missing", "min
   "minimo_duration_exceeds_mapping", "minimo_catalogue_changed", "minimo_reservation_unresolved",
   "minimo_resource_invalid", "minimo_invalid_state", "minimo_local_changed", "minimo_lease_lost",
   "minimo_write_review_required", "minimo_inbound_conflict", "minimo_write_unverified",
-  "minimo_unknown_reservation_status"]);
+  "minimo_unknown_reservation_status", "minimo_catalogue_too_large"]);
 
 function safeError(error: unknown): string {
   if (error instanceof MinimoClientError) return error.code;
@@ -117,6 +117,8 @@ async function initializeState(
       sweep_error = CASE WHEN config_hash = excluded.config_hash AND sweep_mode = excluded.sweep_mode THEN sweep_error ELSE NULL END,
       next_inbound_id = CASE WHEN config_hash = excluded.config_hash AND sweep_mode = excluded.sweep_mode
         THEN next_inbound_id ELSE NULL END,
+      inbound_pass_json = CASE WHEN config_hash = excluded.config_hash AND sweep_mode = excluded.sweep_mode
+        THEN inbound_pass_json ELSE NULL END,
       inbound_sweep_error = CASE WHEN config_hash = excluded.config_hash AND sweep_mode = excluded.sweep_mode
         THEN inbound_sweep_error ELSE NULL END,
       next_inbound_at = CASE WHEN config_hash = excluded.config_hash AND sweep_mode = excluded.sweep_mode
@@ -314,11 +316,13 @@ async function finishInbound(context: StoreContext, partial: boolean): Promise<v
   if (!partial && result.error) result.outcome = "attention";
   await fencedBatch(db, lease, [db.prepare(`UPDATE minimo_sync_state SET next_inbound_at = ?, inbound_error = ?,
     next_inbound_id = CASE WHEN ? THEN next_inbound_id ELSE NULL END,
+    inbound_pass_json = CASE WHEN ? THEN inbound_pass_json ELSE NULL END,
     inbound_sweep_error = CASE WHEN ? THEN inbound_sweep_error ELSE NULL END,
     last_inbound_success_at = CASE WHEN ? THEN ? ELSE last_inbound_success_at END,
     last_inbound_preview_at = CASE WHEN ? THEN ? ELSE last_inbound_preview_at END,
     consecutive_failures = CASE WHEN last_error IS NULL THEN 0 ELSE consecutive_failures END WHERE store_id = ?`)
-    .bind(ISO(now() + (partial ? 5 : account.inboundIntervalMinutes ?? 10) * 60_000), result.error ?? null, partial ? 1 : 0, partial ? 1 : 0,
+    .bind(ISO(now() + (partial ? 5 : account.inboundIntervalMinutes ?? 10) * 60_000), result.error ?? null, partial ? 1 : 0,
+      partial ? 1 : 0, partial ? 1 : 0,
       !partial && mode === "apply" ? 1 : 0, ISO(now()), !partial && mode === "preview" ? 1 : 0,
       ISO(now()), account.storeId)], now());
 }
@@ -355,7 +359,8 @@ async function runStore(input: RunStoreInput): Promise<MinimoStoreResult> {
     if (phase === "inbound") {
       const continuing = state?.config_hash === configHash && state.sweep_mode === input.mode;
       const { partial, ...inbound } = await pollMinimoInbound({ ...context,
-        cursor: continuing ? state.next_inbound_id : null, sweepError: continuing ? state.inbound_sweep_error : null });
+        cursor: continuing ? state.next_inbound_id : null, sweepError: continuing ? state.inbound_sweep_error : null,
+        pass: continuing ? state.inbound_pass_json : null });
       Object.assign(result, inbound);
       await finishInbound(context, partial);
     } else await runOutbound(context, state, windowDays);

@@ -8,7 +8,7 @@ import { fencedBatch, type StoreLease } from "./state";
 type PollContext = {
   db: D1Database; account: MinimoAccount; client: MinimoClient; lease: StoreLease;
   mode: "preview" | "apply"; now: () => number; deadline: number;
-  cursor: string | null; sweepError: string | null;
+  cursor: string | null; sweepError: string | null; pass: string | null;
 };
 
 /** Absence is usable only after a complete, stable, bounded catalogue read. */
@@ -16,6 +16,9 @@ async function readCatalogue(context: PollContext): Promise<Map<string, MinimoRe
   const first = await context.client.getReservationPage(1, context.deadline);
   const indexed = new Map(first.reservations.map(row => [row.id, row]));
   for (let page = 2; page <= first.maxPage; page += 1) {
+    // Pages are at least a second apart. Pages that cannot all be read before the segment's last five seconds would
+    // time out on every pass and wait behind the provider cooldown, so the catalogue reports its own error instead.
+    if (context.now() + (first.maxPage - page + 1) * 1000 + 5000 >= context.deadline) throw new Error("minimo_catalogue_too_large");
     const next = await context.client.getReservationPage(page, context.deadline);
     if (next.maxPage !== first.maxPage || next.total !== first.total) throw new Error("minimo_catalogue_changed");
     for (const row of next.reservations) {
@@ -31,6 +34,32 @@ async function readCatalogue(context: PollContext): Promise<Map<string, MinimoRe
 
 type Retained = { id: string; staffId: string; status: string };
 type PollResult = InboundResult & { error?: string; partial: boolean };
+/** A pass's work item: a catalogue row, or null for a retained booking the catalogue did not list. */
+type PassEntry = { id: string; row: MinimoReservationIndex | null };
+
+// A pass whose saved entries waited longer than this (a hold, or sync switched off) starts again from a fresh catalogue.
+const PASS_MAX_WAIT_MS = 60 * 60_000;
+
+/** The saved pass from the cursor on, or null when it is missing, unreadable or waited too long. */
+function resumePass(context: PollContext): PassEntry[] | null {
+  if (!context.cursor) return null;
+  try {
+    const saved = JSON.parse(context.pass ?? "null") as { savedAt: string; entries: PassEntry[] };
+    if (!(context.now() - Date.parse(saved.savedAt) <= PASS_MAX_WAIT_MS)) return null;
+    const start = saved.entries.findIndex((entry) => entry.id === context.cursor);
+    return start < 0 ? null : saved.entries.slice(start);
+  } catch {
+    return null;
+  }
+}
+
+async function startPass(context: PollContext, retained: Map<string, Retained>): Promise<PassEntry[]> {
+  const indexed = await readCatalogue(context);
+  const mapped = new Set(context.account.staff.map(staff => staff.rimaUserId));
+  const ids = [...new Set([...indexed.values()].filter(row => mapped.has(row.staffId)).map(row => row.id)
+    .concat([...retained.values()].filter(row => row.status === "active").map(row => row.id)))].sort((a, b) => a.localeCompare(b));
+  return ids.map(id => ({ id, row: indexed.get(id) ?? null }));
+}
 
 async function reservationSnapshot(context: PollContext, row: MinimoReservationIndex,
   days: Map<string, MinimoSchedule>): Promise<MinimoReservation | null> {
@@ -51,6 +80,8 @@ async function reservationSnapshot(context: PollContext, row: MinimoReservationI
 async function applyIndexed(context: PollContext, row: MinimoReservationIndex | undefined,
   retained: Retained | undefined, days: Map<string, MinimoSchedule>): Promise<InboundResult & { error?: string }> {
   const result: InboundResult & { error?: string } = { imported: 0, updated: 0, cancelled: 0, conflicts: 0 };
+  // A saved entry whose block ended since its pass began has nothing left to check.
+  if (!retained && !row) return result;
   if (!retained && row) {
     retained = await context.db.prepare(`SELECT minimo_reservation_id AS id, minimo_staff_id AS staffId, status
       FROM external_blocks WHERE store_id = ? AND source = 'minimo' AND minimo_reservation_id = ? AND status = 'cancelled'`)
@@ -76,39 +107,43 @@ async function applyIndexed(context: PollContext, row: MinimoReservationIndex | 
   return result;
 }
 
-async function saveCursor(context: PollContext, cursor: string | null, error: string | undefined): Promise<void> {
+/** With `pass`, also saves those entries and the time they were saved; without, the saved pass stays. */
+async function saveCursor(context: PollContext, cursor: string | null, error: string | undefined,
+  pass: PassEntry[] | null = null): Promise<void> {
+  const saved = pass && JSON.stringify({ savedAt: new Date(context.now()).toISOString(), entries: pass });
   await fencedBatch(context.db, context.lease, [context.db.prepare(`UPDATE minimo_sync_state
-    SET next_inbound_id = ?, inbound_sweep_error = ? WHERE store_id = ?`)
-    .bind(cursor, error ?? null, context.account.storeId)], context.now());
+    SET next_inbound_id = ?, inbound_sweep_error = ?, inbound_pass_json = COALESCE(?, inbound_pass_json) WHERE store_id = ?`)
+    .bind(cursor, error ?? null, saved, context.account.storeId)], context.now());
 }
 
 export async function pollMinimoInbound(context: PollContext): Promise<PollResult> {
   const { account, client, db, now, deadline } = context;
   const staffIds = await client.getStaffIds(deadline);
   if (account.staff.some(staff => !staffIds.includes(staff.rimaUserId))) throw new Error("minimo_staff_missing");
-  const indexed = await readCatalogue(context);
   const retainedRows = await db.prepare(`SELECT minimo_reservation_id AS id, minimo_staff_id AS staffId, status
     FROM external_blocks WHERE store_id = ? AND source = 'minimo' AND end_at > ?`)
     .bind(account.storeId, new Date(now()).toISOString()).all<Retained>();
   const retained = new Map(retainedRows.results.map(row => [row.id, row]));
-  const mapped = new Set(account.staff.map(staff => staff.rimaUserId));
-  const ids = [...new Set([...indexed.values()].filter(row => mapped.has(row.staffId)).map(row => row.id)
-    .concat(retainedRows.results.filter(row => row.status === "active").map(row => row.id)))].sort((a, b) => a.localeCompare(b));
+  // A pass reads the catalogue once and later segments resume from its saved entries, so the pass checks one
+  // snapshot; a booking added meanwhile waits for the next pass.
+  const resumed = resumePass(context);
+  const entries = resumed ?? await startPass(context, retained);
   const result: PollResult = { imported: 0, updated: 0, cancelled: 0, conflicts: 0, partial: false,
-    error: context.cursor ? context.sweepError ?? undefined : undefined };
+    error: resumed ? context.sweepError ?? undefined : undefined };
   const days = new Map<string, MinimoSchedule>();
-  for (const [index, id] of ids.entries()) {
-    // Resume with the same comparison used to order opaque reservation IDs.
-    if (context.cursor && id.localeCompare(context.cursor) < 0) continue;
+  let unsaved: PassEntry[] | null = resumed ? null : entries;
+  for (const [index, entry] of entries.entries()) {
     if (now() + 5000 >= deadline) {
-      await saveCursor(context, id, result.error);
+      // What remains is saved again with this time, so a pass that keeps making progress never counts as waiting.
+      await saveCursor(context, entry.id, result.error, entries.slice(index));
       return { ...result, partial: true };
     }
-    await saveCursor(context, id, result.error);
-    const applied = await applyIndexed(context, indexed.get(id), retained.get(id), days);
+    await saveCursor(context, entry.id, result.error, unsaved);
+    unsaved = null;
+    const applied = await applyIndexed(context, entry.row ?? undefined, retained.get(entry.id), days);
     for (const key of ["imported", "updated", "cancelled", "conflicts"] as const) result[key] += applied[key];
     result.error = applied.error ?? result.error;
-    await saveCursor(context, ids[index + 1] ?? null, result.error);
+    await saveCursor(context, entries[index + 1]?.id ?? null, result.error);
   }
   return result;
 }

@@ -219,6 +219,9 @@ CREATE TABLE minimo_sync_state (
   last_inbound_preview_at TEXT,
   inbound_error TEXT,
   next_inbound_id TEXT,
+  -- The running inbound pass's catalogue entries (reservation and stylist IDs, status and time; no customer data),
+  -- saved once per pass so that later segments resume from the same snapshot.
+  inbound_pass_json TEXT,
   inbound_sweep_error TEXT,
   rate_limited_until TEXT
 );

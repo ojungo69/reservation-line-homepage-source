@@ -14,6 +14,31 @@ const index = (id: string, date = "2026-09-29", status = 1) => ({ reservation_id
 const page = (current: number, reservations: unknown[], total = 2) => Response.json({ reservations,
   _page: { current_page: current, entities: total, entities_by_page: 1, max_page: 2 } });
 
+const october = (count: number, id: (n: number) => string, day = (n: number) => n) => Array.from({ length: count }, (_, n) =>
+  index(id(n), new Date(Date.parse("2026-10-01T00:00:00Z") + day(n) * 86_400_000).toISOString().slice(0, 10)));
+
+/** Each request takes a second. The catalogue lists `rows` (which a test may change) and each day lists its rows. */
+function paced(f: ReturnType<typeof fixture>, rows: ReturnType<typeof index>[]) {
+  const reads = { lists: 0, days: [] as string[] };
+  const fetchImpl: typeof fetch = async (input, init) => {
+    f.advance(1000);
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/reservations")) {
+      reads.lists += 1;
+      return Response.json({ reservations: rows,
+        _page: { current_page: 1, entities: rows.length, entities_by_page: 100, max_page: rows.length ? 1 : 0 } });
+    }
+    if (url.pathname.endsWith("/schedule") && init?.method === "GET") {
+      const date = url.searchParams.get("date")!;
+      reads.days.push(date);
+      return Response.json({ entries: [{ staff: { rima_user_id: "artist-kyoto" }, schedule: [],
+        reservation: rows.filter((row) => row.visit_datetime.startsWith(date)).map((row) => ({ ...row, new_menu_entity: { time_required: 60 } })) }] });
+    }
+    return f.fetchImpl(input, init);
+  };
+  return { fetchImpl, reads };
+}
+
 /** Kyoto with a second mapped stylist; `booking` says which stylist holds the fixture's 10:00 booking and in which status. */
 function twoStylists() {
   const f = fixture();
@@ -323,6 +348,66 @@ describe("Minimo catalogue reconciliation", () => {
     expect(f.sqlite.prepare("SELECT next_inbound_id,last_inbound_success_at FROM minimo_sync_state").get())
       .toMatchObject({ next_inbound_id: null, last_inbound_success_at: expect.any(String) });
     expect(f.sqlite.prepare("SELECT COUNT(*) AS n FROM external_blocks WHERE source='minimo'").get()).toEqual({ n: 40 });
+    f.sqlite.close();
+  });
+
+  it("reads the catalogue once per pass and resumes later segments from its saved entries", async () => {
+    const f = fixture();
+    const { fetchImpl, reads } = paced(f, october(40, (n) => `c-${String(n).padStart(2, "0")}`));
+    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ outcome: "partial" });
+    expect(reads.lists).toBe(1);
+    f.advance(10 * 60_000);
+    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ outcome: "complete" });
+    expect(reads.lists).toBe(1);
+    expect(f.sqlite.prepare("SELECT COUNT(*) AS n FROM external_blocks WHERE source = 'minimo'").get()).toEqual({ n: 40 });
+    expect(f.sqlite.prepare("SELECT next_inbound_id, inbound_pass_json FROM minimo_sync_state").get())
+      .toEqual({ next_inbound_id: null, inbound_pass_json: null });
+    f.sqlite.close();
+  });
+
+  it("leaves a booking added during a pass to the next pass, which reads a fresh catalogue", async () => {
+    const f = fixture();
+    const rows = october(40, (n) => `c-${String(n).padStart(2, "0")}`);
+    const { fetchImpl } = paced(f, rows);
+    await runMinimoSync({ ...f, fetchImpl });
+    // It sorts before every saved entry; the running pass keeps checking the snapshot it started with.
+    rows.unshift(index("a-added", "2026-10-01"));
+    const added = () => f.sqlite.prepare("SELECT COUNT(*) AS n FROM external_blocks WHERE minimo_reservation_id = 'a-added'").get();
+    f.advance(10 * 60_000);
+    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ outcome: "complete" });
+    expect(added()).toEqual({ n: 0 });
+    f.advance(11 * 60_000);
+    await runMinimoSync({ ...f, fetchImpl });
+    expect(added()).toEqual({ n: 1 });
+    f.sqlite.close();
+  });
+
+  it("starts a new pass from a fresh catalogue when its saved entries have waited more than an hour", async () => {
+    const f = fixture();
+    const { fetchImpl, reads } = paced(f, october(40, (n) => `c-${String(n).padStart(2, "0")}`));
+    await runMinimoSync({ ...f, fetchImpl });
+    f.advance(61 * 60_000);
+    await runMinimoSync({ ...f, fetchImpl });
+    expect(reads.lists).toBe(2);
+    f.sqlite.close();
+  });
+
+  it("fails a catalogue too large to page within one segment with its own error, not a timeout behind the provider cooldown", async () => {
+    const f = fixture();
+    let lists = 0;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      f.advance(1000);
+      const url = new URL(String(input));
+      if (!url.pathname.endsWith("/reservations")) return f.fetchImpl(input, init);
+      lists += 1;
+      const current = Number(url.searchParams.get("page"));
+      return Response.json({ reservations: [index(`p-${String(current).padStart(2, "0")}`)],
+        _page: { current_page: current, entities: 31, entities_by_page: 1, max_page: 31 } });
+    };
+    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ outcome: "failed", error: "minimo_catalogue_too_large" });
+    expect(lists).toBe(1);
+    expect(f.sqlite.prepare("SELECT next_attempt_at, inbound_error FROM minimo_sync_state").get())
+      .toEqual({ next_attempt_at: "2026-09-29T00:00:00.000Z", inbound_error: "minimo_catalogue_too_large" });
     f.sqlite.close();
   });
 
