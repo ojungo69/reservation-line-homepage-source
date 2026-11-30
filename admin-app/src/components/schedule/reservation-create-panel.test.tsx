@@ -287,7 +287,7 @@ describe("ReservationCreatePanel", () => {
     expect(screen.queryByRole("alertdialog", { name: "予約の入力を取り消しますか？" })).toBeNull();
   });
 
-  it.each(["キャンセル", "Close", "Escape", "オーバーレイ"])("書きかけの予約は %s で閉じる前に確認し、編集に戻れる", async (dismissal) => {
+  it.each(["キャンセル", "閉じる", "Escape", "オーバーレイ"])("書きかけの予約は %s で閉じる前に確認し、編集に戻れる", async (dismissal) => {
     const user = userEvent.setup();
     const onClose = vi.fn();
     render(
@@ -317,7 +317,7 @@ describe("ReservationCreatePanel", () => {
     expect(createReservation).not.toHaveBeenCalled();
   });
 
-  it.each(["キャンセル", "Close", "Escape", "オーバーレイ"])("未入力の予約は %s で確認せず閉じる", async (dismissal) => {
+  it.each(["キャンセル", "閉じる", "Escape", "オーバーレイ"])("未入力の予約は %s で確認せず閉じる", async (dismissal) => {
     const user = userEvent.setup();
     const onClose = vi.fn();
     render(

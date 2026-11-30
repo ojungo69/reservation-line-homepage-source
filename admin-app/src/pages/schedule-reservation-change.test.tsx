@@ -512,7 +512,7 @@ it("タッチではカードを動かしても変更せず、選択した予約�
   pointer("pointerUp", booking, 250, 280, "touch");
   fireEvent.click(booking, { detail: 1 });
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
-  fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
+  fireEvent.click(within(detail).getByRole("button", { name: "閉じる" }));
   const move = await screen.findByRole("button", { name: "予約を移動" });
   expect(screen.getByRole("button", { name: "施術終了時刻を変更" })).toBeTruthy();
   dragTouch(booking, 280, 280);
@@ -536,7 +536,7 @@ it("選んだ予約の移動と施術終了時刻変更のハンドルは、ア�
   pointer("pointerUp", booking, 250, 280, "touch");
   fireEvent.click(booking, { detail: 1 });
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
-  fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
+  fireEvent.click(within(detail).getByRole("button", { name: "閉じる" }));
 
   const move = await screen.findByRole("button", { name: "予約を移動" });
   const resize = screen.getByRole("button", { name: "施術終了時刻を変更" });
@@ -554,7 +554,7 @@ it("指がハンドルの中のアイコンに当たっていても、捕捉を�
   pointer("pointerUp", booking, 250, 280, "touch");
   fireEvent.click(booking, { detail: 1 });
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
-  fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
+  fireEvent.click(within(detail).getByRole("button", { name: "閉じる" }));
   const move = await screen.findByRole("button", { name: "予約を移動" });
   const icon = move.querySelector("svg");
   if (!icon) throw new Error("the move handle has no icon");
@@ -756,7 +756,7 @@ it.each(["checked_in", "completed"])("%s の予約は詳細から閉じても掴
   const { booking, scroller } = await openTimeGrid();
   fireEvent.click(booking);
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
-  fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
+  fireEvent.click(within(detail).getByRole("button", { name: "閉じる" }));
 
   expect(booking.querySelector("[data-calendar-resize-grip]")).toBeNull();
   expect(screen.queryByRole("button", { name: "予約を移動" })).toBeNull();
@@ -1009,7 +1009,7 @@ it("詳細を閉じて開き直すと、照合を引き継がず最新の予約�
   expect(await screen.findByRole("button", { name: "確認する" })).toBeTruthy();
   const detail = screen.getByRole("dialog", { name: "予約詳細" });
   reservation = movedReservation;
-  fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
+  fireEvent.click(within(detail).getByRole("button", { name: "閉じる" }));
 
   const reopen = await screen.findByRole("button", { name: "詳細" });
   expect(await screen.findByText("11:35–12:35")).toBeTruthy();
@@ -2090,7 +2090,7 @@ it("フォームで保存した変更は、詳細を閉じて開き直しても�
   await changeStartTime();
   const saved = await screen.findByRole("dialog", { name: "予約詳細" });
   expect(await within(saved).findByText("予約を変更しました")).toBeTruthy();
-  fireEvent.click(within(saved).getByRole("button", { name: "Close" }));
+  fireEvent.click(within(saved).getByRole("button", { name: "閉じる" }));
   fireEvent.click(await screen.findByRole("button", { name: "詳細" }));
 
   const confirm = await undoFromDetail();
@@ -2375,7 +2375,7 @@ it.each([
   expect(posts().map(([url]) => url)).toEqual(stage === "preview" ? [PREVIEW, COMMIT, PREVIEW] : [PREVIEW, COMMIT, PREVIEW, COMMIT]);
 
   // The reason stays with the detail, opened again.
-  fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
+  fireEvent.click(within(detail).getByRole("button", { name: "閉じる" }));
   fireEvent.click(await screen.findByRole("button", { name: "詳細" }));
   const reopened = await screen.findByRole("dialog", { name: "予約詳細" });
   expect(await within(reopened).findByText(text)).toBeTruthy();
@@ -2424,7 +2424,7 @@ it.each(["閉じた", "24時間が過ぎた"])("戻す保存の結果が分か�
   expect(await within(detail).findByText("保存できたか確認できていません")).toBeTruthy();
 
   if (end === "閉じた") {
-    fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
+    fireEvent.click(within(detail).getByRole("button", { name: "閉じる" }));
     fireEvent.click(await screen.findByRole("button", { name: "詳細" }));
   } else {
     clock.mockReturnValue(86_400_100);
