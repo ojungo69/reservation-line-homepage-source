@@ -268,8 +268,26 @@ Undoの入口は画面仕様に従う。現在の版と業務制約が一致す�
 | API-29 | 新契約の操作受付・結果判定はサーバーの時刻や記録時刻に依存しない。24時間を超えて届いた照合でも主DBの行から正しい結果を返す。対象予約が存在する限り操作行と結果列を保持し、予約を物理削除したときだけ連動して操作行が消える。画面は最初のcommit送信からの経過を `performance.now()` で測り、24時間の直前まで「確認する」を受け付け、ちょうど24時間で最新の予約の確認へ切り替える |
 | API-30 | 元の要求をキー確保前で止め、停止中に「確認する」と `feature_disabled` を返す。その後に元が適用された場合は手動照合でreplayする。未適用のまま再有効化した場合は次の手動照合で `not_applied` を確定できる。停止中の `idempotency_in_progress` と `idempotency_conflict` も検証し、照合が結果を変えないことを確認する |
 | API-31 | 停止を知った後の「確認する」も同じ入力で照合だけを送り、新しい保存や旧APIを呼ばない。停止中に判定できなければ結果不明のまま最新予約を表示し、閉じるまでは画面を差し替えない。画面の照合期間が終わったとき、開き直したとき、認証主体が変わったときは最新予約だけを取得し、照合を復元しない。自動の再確認・再保存・巻戻しは行わない |
+| API-32 | 月表示の件数API（第11章）は読み取り専用で、予約・ロック・履歴・通知と同期のジョブ・冪等記録を書かない。応答の鍵は `ok`・`from`・`to`・`days` だけ、各日の鍵は `date`・`count`・`byStatus` だけで、顧客・電話・メニュー・メモ・店舗名・外部ブロックを含めない。日の区切りは日本時間で、予約の `start_at` の日に数える。件数は日表示・週表示と同じ（キャンセル・却下・来店なし・期限切れを除く）。staff は DB で照合した現在の `staff_members.store_id` の店舗だけ（要求の店舗は使わない）。店舗に紐付かない staff は 403。owner と system_admin は店舗の指定がなければ見られる店舗の合計。成功にも失敗にも `ADMIN_PRIVATE_HEADERS`。新しい予定表の切り替えがオフ（本番を含む）のときは `feature_disabled`（404）を返し、集計しない |
 
 既存の回帰確認先は `test/admin-reschedule-reservation.test.ts`、`test/admin-available-slots.test.ts`、`test/admin-create-reservation.test.ts`、`admin-app/src/hooks/use-reservations.test.tsx`、`admin-app/src/lib/reschedule-idempotency.test.ts`、`admin-app/src/components/schedule/reservation-duration-dialog.test.tsx`、`admin-app/src/pages/schedule.test.tsx`。新URIの入力検証、二つのclientによる競合、replayと権限変更、実入力のスクロール・drag競合には追加の検証が必要となる。
+
+## 11. 月表示の件数API
+
+`GET /api/admin/reservations/month-counts`（API-32）。月表示の各日の枠に、予約の件数と承認待ちの件数を出すための読み取り専用の経路である。予約の一覧は返さない。静的な兄弟の経路なので、`/api/admin/reservations/:id` より前に登録する。
+
+| 項目 | 内容 |
+| --- | --- |
+| 入力 | クエリ `from`・`to`（日本時間の `YYYY-MM-DD`、両端を含む）。任意で `storeId`。月表示の6週×月曜始まりの格子に合わせ、期間は最大42日 |
+| 認証 | 他の管理APIと同じ（Cloudflare Access、DB で照合した管理者、回数制限）。staff は DB で照合した現在の `staff_members.store_id` の店舗に固定し、`storeId` が付いていても使わない（`GET /reservations/search` と同じ）。店舗に紐付かない staff は 403 `forbidden`。owner・system_admin は `storeId` があればその店舗、なければ見られる店舗の合計 |
+| 切り替え | `ADMIN_CALENDAR_V2_ENABLED` がオフ、または本番のときは、認証の後に 404 `feature_disabled` を返し、予約の表を読まない |
+| 成功（200） | `{ "ok": true, "from", "to", "days": [{ "date", "count", "byStatus" }] }`。`days` は `from` から `to` まで、日ごとに1件（予約がない日は `count: 0`、`byStatus: {}`）。`byStatus` は件数が1以上の状態だけを `pending_approval`・`confirmed`・`checked_in`・`completed` の名前で持つ（`checked_in` は日表示と同じく、来店済みの `confirmed`） |
+| 数える予約 | 日表示・週表示が描く予約と同じ。`cancelled_by_admin`・`cancelled_by_customer`・`rejected`・`no_show`・`expired` を除く。外部ブロックは数えない。日は予約の `start_at` を日本時間に直した日 |
+| エラー | 400 `invalid_date`（日付の形・存在しない日）、400 `invalid_range`（`from` が `to` より後）、400 `range_too_large`（42日を超える）、400 `invalid_filter`（`storeId` の形）、401 認証gateの既存reason、403 `forbidden`、404 `feature_disabled`、429 `rate_limited`、500 `missing_database` |
+| ヘッダー | 成功にも上のすべてのエラーにも `ADMIN_PRIVATE_HEADERS` |
+| 期限切れの承認待ち | 他の `/api/admin/reservations` 配下の読み取りと同じく、リクエストの前に期限切れの承認待ちを掃除する（`shouldExpireBeforeFetch`） |
+
+月表示の件数は予約だけを数える。外部ブロックは数えない（オーナー判断、2026-11-30）。
 
 ## 参照した現行実装
 
