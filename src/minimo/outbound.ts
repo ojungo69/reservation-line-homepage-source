@@ -9,7 +9,7 @@ export type AvailabilityInputs = {
 };
 export type ScheduleOwnership = { snapshot: MinimoSchedule; owned: Record<string, string[]> };
 
-function availabilityKey(schedule: MinimoSchedule): string {
+export function availabilityKey(schedule: MinimoSchedule): string {
   return JSON.stringify(schedule.entries.map((entry) => ({
     staffId: entry.staffId, openSlots: [...entry.openSlots].sort((a, b) => a.localeCompare(b))
   })).sort((a, b) => a.staffId.localeCompare(b.staffId)));

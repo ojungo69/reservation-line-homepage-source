@@ -145,6 +145,20 @@ describe("Minimo operator recovery", () => {
     f.db.sqlite.close();
   });
 
+  it("verifies a pending day by its open slots when only a Minimo reservation changed", async () => {
+    const { f, input } = await fixture();
+    f.db.sqlite.exec("UPDATE minimo_schedule_state SET status = 'pending'");
+    const owned = f.db.sqlite.prepare("SELECT owned_json FROM minimo_schedule_state").get();
+    // The day's booking moves to negotiation: its reservation changes, the open slots do not.
+    f.booking("10:00", 3);
+    f.advance(31 * 60_000);
+    const day = (await status(input)).stores[0].days[0];
+    expect(await recoverAdminMinimoSync({ ...input, request: { action: "reconcile", storeId: "kyoto", date: day.date,
+      expectedToken: day.token, confirm: true } })).toMatchObject({ ok: true });
+    expect(f.db.sqlite.prepare("SELECT status, owned_json FROM minimo_schedule_state").get()).toEqual({ status: "verified", ...owned });
+    f.db.sqlite.close();
+  });
+
   it("requires explicit ownership relinquishment for divergence and retains every remote closure", async () => {
     const { f, input } = await fixture();
     f.db.sqlite.exec("UPDATE minimo_schedule_state SET status = 'blocked'");

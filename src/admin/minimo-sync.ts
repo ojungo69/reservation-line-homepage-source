@@ -4,7 +4,7 @@ import { sha256Hex } from "../crypto-utils";
 import { parseDateJstToUtcIso } from "../date-parse";
 import { minimoConnectionHash, parseMinimoConfig, type MinimoAccount } from "../minimo/config";
 import { MinimoClient, MinimoClientError, type MinimoRequestPacer } from "../minimo/client";
-import { scheduleKey } from "../minimo/outbound";
+import { availabilityKey } from "../minimo/outbound";
 import { openSession, sealSession } from "../minimo/session";
 import { claimStoreLease, fencedBatch, leaseFence, recordMinimoFailure, releaseStoreLease,
   type StoreLease, type SyncState } from "../minimo/state";
@@ -149,7 +149,8 @@ async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryR
   state.next_attempt_at = nextAttemptAt;
   try {
     const observed = await readRecoverySchedule(context, row, account, config.sessionKey);
-    const matches = (json: string | null) => json !== null && scheduleKey(observed) === scheduleKey(JSON.parse(json));
+    // Open slots per staff member decide, as for the planner's baseline; reservations may change on their own.
+    const matches = (json: string | null) => json !== null && availabilityKey(observed) === availabilityKey(JSON.parse(json));
     let next: [status: string, snapshot: string, owned: string];
     if (request.discardOwnership) next = ["verified", JSON.stringify(observed), "{}"];
     // The pending write landed. A close-only one owns nothing, so its day stays blocked on the reviewed baseline.
