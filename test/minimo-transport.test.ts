@@ -54,6 +54,8 @@ describe("Minimo configuration", () => {
       enabled([{ ...account, intervalMinutes: 9 }]),
       enabled([{ ...account, intervalMinutes: null }]),
       enabled([{ ...account, inboundIntervalMinutes: 9 }]),
+      // Outbound needs an inbound pass completed within the last 20 minutes, so a longer interval would throttle it.
+      enabled([{ ...account, inboundIntervalMinutes: 21 }]),
       enabled([{ ...account, inboundIntervalMinutes: 1441 }]),
       enabled([{ ...account, inboundIntervalMinutes: null }])
     ]) {

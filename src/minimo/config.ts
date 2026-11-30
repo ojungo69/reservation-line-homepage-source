@@ -65,8 +65,9 @@ export function parseMinimoConfig(env: {
     if (typeof intervalMinutes !== "number" || !Number.isInteger(intervalMinutes)
       || intervalMinutes < 10 || intervalMinutes > 1440) invalid();
     const inboundIntervalMinutes = row.inboundIntervalMinutes === undefined ? 10 : row.inboundIntervalMinutes;
+    // Outbound runs only within 20 minutes of a complete inbound pass, so a longer inbound interval would throttle it.
     if (typeof inboundIntervalMinutes !== "number" || !Number.isInteger(inboundIntervalMinutes)
-      || inboundIntervalMinutes < 10 || inboundIntervalMinutes > 1440) invalid();
+      || inboundIntervalMinutes < 10 || inboundIntervalMinutes > 20) invalid();
     if (!Array.isArray(row.staff) || row.staff.length < 1 || row.staff.length > 20) invalid();
     const seenStaff = new Set<string>();
     const staff = row.staff.map((value): MinimoStaffMapping => {
