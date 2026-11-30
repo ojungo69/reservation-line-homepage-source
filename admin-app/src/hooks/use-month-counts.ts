@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "@/lib/api-client";
 import type { MonthCountsResponse } from "@/types/api";
@@ -39,6 +39,24 @@ export function useMonthCounts(
   useEffect(() => {
     if (mode === "preview") void client.prefetchQuery(monthCountsQuery({ from, to }, storeId));
   }, [client, mode, from, to, storeId, scope]);
+  // A month coming into view (as use-calendar-days.ts does for days): a read ahead still on its
+  // way may have been sent before a saved change, and its late answer would undo the change's
+  // invalidation. It is dropped before the observer subscribes, and the month is read again even
+  // when its cache looks fresh. A read the observer starts itself is joined, not repeated.
+  const shownKey = mode === "shown" ? options.queryKey.join("|") : null;
+  const shownBefore = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (shownKey !== null && shownKey !== shownBefore.current) {
+      void client.cancelQueries({ queryKey: monthCountsQuery({ from, to }, storeId).queryKey, exact: true });
+    }
+  }, [client, shownKey, from, to, storeId]);
+  useEffect(() => {
+    const comingIntoView = shownKey !== null && shownKey !== shownBefore.current;
+    shownBefore.current = shownKey;
+    if (comingIntoView) {
+      void client.invalidateQueries({ queryKey: monthCountsQuery({ from, to }, storeId).queryKey, exact: true }, { cancelRefetch: false });
+    }
+  }, [client, shownKey, from, to, storeId]);
   return {
     byDate: new Map((query.data?.days ?? []).map((day) => [day.date, day])),
     loading: query.isPending,

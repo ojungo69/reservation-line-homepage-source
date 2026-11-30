@@ -349,19 +349,20 @@ describe("日の枠を押す", () => {
 });
 
 describe("月の件数の読み込み", () => {
-  it("月ごとに 42 日の範囲を 1 回読み、前の月と次の月を 1 回ずつ先に読む（店舗を付ける）", async () => {
+  it("月ごとに 42 日の範囲を読み、前の月と次の月を 1 回ずつ先に読み、移った月は読み直す（店舗を付ける）", async () => {
     const user = userEvent.setup();
     renderPage();
     await showsMonth();
     await waitFor(() => expect(monthRequests).toHaveLength(3));
     expect([...monthRequests].sort()).toEqual([`${DEC}|s1`, `${NOV}|s1`, `${OCT}|s1`].sort());
-    // A step makes the next month the shown one (already read) and reads only the new next one.
+    // A step makes the next month the shown one: read again as it comes into view (its read
+    // ahead may predate a saved change), and only the new next month is read ahead.
     await user.click(screen.getByRole("button", { name: "次の月" }));
     await showsMonth("2026年12月");
-    await waitFor(() => expect(monthRequests).toHaveLength(4));
-    expect(monthRequests[3]).toBe("2026-12-28..2027-02-07|s1");
+    await waitFor(() => expect(monthRequests).toHaveLength(5));
+    expect(monthRequests.slice(3).sort()).toEqual([`${DEC}|s1`, "2026-12-28..2027-02-07|s1"].sort());
     await quiet();
-    expect(monthRequests).toHaveLength(4);
+    expect(monthRequests).toHaveLength(5);
   });
 
   it("全店舗では店舗を付けず合計を出す。店舗を選ぶよう促さない", async () => {
@@ -421,6 +422,24 @@ describe("月の件数の読み込み", () => {
     const stale = await within(shownBody()).findByRole("button", { name: /^11月18日（水）、予約3件、承認待ち1件、最新ではありません$/ });
     expect(stale.hasAttribute("data-stale")).toBe(true);
     expect((await screen.findByRole("alert")).textContent).toContain("前回の件数を表示しています");
+  });
+
+  // A read ahead sent before a saved change and answered after it would undo the change's
+  // invalidation; the month coming into view reads again instead of trusting it (as the days do).
+  it("先読みの途中で予約が変わったら、その月に移ったときに読み直し、変わる前の件数を出さない", async () => {
+    const user = userEvent.setup();
+    holdFrom = new Set(["2026-11-30"]);
+    const { client } = renderPage();
+    await showsMonth();
+    await within(shownBody()).findByRole("button", { name: /^11月18日（水）、予約3件/ });
+    await waitFor(() => expect(held.has("2026-11-30")).toBe(true));
+    await act(() => client.invalidateQueries({ queryKey: ["reservations"] }));
+    await act(async () => held.get("2026-11-30")?.());
+    holdFrom = new Set();
+    counts = { ...counts, "2026-12-10": { count: 2, byStatus: { confirmed: 2 } } };
+    await user.click(screen.getByRole("button", { name: "次の月" }));
+    await showsMonth("2026年12月");
+    expect(await within(shownBody()).findByRole("button", { name: /^12月10日（木）、予約2件/ })).toBeTruthy();
   });
 
   it("切り替えがオフ（404 feature_disabled）のときは、月表示が使えないと言い、日表示へ誘う", async () => {
