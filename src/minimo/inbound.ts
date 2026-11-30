@@ -6,6 +6,7 @@ import { fencedBatch, recordSyncConflict, type StoreLease } from "./state";
 
 type ImportedBlock = {
   id: string; resource_id: string; minimo_staff_id: string; start_at: string; end_at: string; status: string;
+  locks: number; interval_locks: number;
 };
 export type InboundResult = { imported: number; updated: number; cancelled: number; conflicts: number };
 type ImportContext = {
@@ -31,21 +32,25 @@ function googleJob(db: D1Database, blockId: string, action: "upsert" | "delete",
     VALUES (?, ?, 'external_block', ?, ?, 'queued', ?)`).bind(id, `minimo:${blockId}:${id}`, blockId, action, nowIso);
 }
 
-function createLocks(db: D1Database, storeId: string, resourceId: string, blockId: string, slots: string[]): D1PreparedStatement[] {
+/** With skipTaken, a slot another owner holds is left out instead of failing the batch. */
+function createLocks(db: D1Database, storeId: string, resourceId: string, blockId: string, slots: string[],
+  skipTaken = false): D1PreparedStatement[] {
   const statements: D1PreparedStatement[] = [];
   // D1 allows 100 bound parameters per statement; fifteen rows use 75.
   for (let offset = 0; offset < slots.length; offset += 15) {
     const chunk = slots.slice(offset, offset + 15);
-    statements.push(db.prepare(`INSERT INTO slot_locks
+    const ids = chunk.map(() => crypto.randomUUID());
+    statements.push(db.prepare(`INSERT ${skipTaken ? "OR IGNORE " : ""}INTO slot_locks
       (id, store_id, resource_id, slot_at, owner_id, owner_type, lock_status)
       VALUES ${chunk.map(() => "(?, ?, ?, ?, ?, 'external_block', 'confirmed')").join(",")}`)
-      .bind(...chunk.flatMap((slot) => [crypto.randomUUID(), storeId, resourceId, slot, blockId])));
+      .bind(...chunk.flatMap((slot, index) => [ids[index], storeId, resourceId, slot, blockId])),
+    // Only the rows this statement inserted get a history entry.
+    db.prepare(`INSERT INTO slot_lock_history
+      (id, slot_lock_id, store_id, resource_id, new_slot_at, new_owner_id, action, actor_type, actor_id, reason)
+      SELECT lower(hex(randomblob(16))), id, store_id, resource_id, slot_at, owner_id,
+        'created', 'system', 'minimo_sync', 'minimo_sync'
+      FROM slot_locks WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids));
   }
-  statements.push(db.prepare(`INSERT INTO slot_lock_history
-    (id, slot_lock_id, store_id, resource_id, new_slot_at, new_owner_id, action, actor_type, actor_id, reason)
-    SELECT lower(hex(randomblob(16))), id, store_id, resource_id, slot_at, owner_id,
-      'created', 'system', 'minimo_sync', 'minimo_sync'
-    FROM slot_locks WHERE owner_type = 'external_block' AND owner_id = ?`).bind(blockId));
   return statements;
 }
 
@@ -66,31 +71,55 @@ async function cancelImport(context: ImportContext, existing: ImportedBlock | nu
   return "cancelled";
 }
 
+function blockWrite(db: D1Database, storeId: string, reservation: MinimoReservation, existing: ImportedBlock | null,
+  blockId: string, resourceId: string, nowIso: string): D1PreparedStatement {
+  return existing
+    ? db.prepare(`UPDATE external_blocks SET start_at = ?, end_at = ?, status = 'active', updated_at = ?
+        WHERE id = ? AND store_id = ? AND source = 'minimo'`)
+      .bind(reservation.startAt, reservation.endAt, nowIso, blockId, storeId)
+    : db.prepare(`INSERT INTO external_blocks
+        (id, store_id, resource_id, source, title_snapshot, start_at, end_at, status,
+         minimo_reservation_id, minimo_staff_id, created_by, updated_at)
+        VALUES (?, ?, ?, 'minimo', 'minimo予約', ?, ?, 'active', ?, ?, 'minimo_sync', ?)`)
+      .bind(blockId, storeId, resourceId, reservation.startAt, reservation.endAt, reservation.id, reservation.staffId, nowIso);
+}
+
+/**
+ * A slot conflict still locks the free part of the booking's interval, so less of it stays bookable locally. An active
+ * block keeps its interval and locks until the whole new one is free; a new or cancelled block takes the new interval.
+ */
+async function conflictImport(
+  context: ImportContext, reservation: MinimoReservation, existing: ImportedBlock | null,
+  resourceId: string, slots: string[], nowIso: string
+): Promise<"conflicts"> {
+  const { db, account, lease, now } = context;
+  if (context.mode === "apply") {
+    const blockId = existing?.id ?? crypto.randomUUID();
+    await fencedBatch(db, lease, [
+      ...(existing?.status === "active" ? [] : [blockWrite(db, account.storeId, reservation, existing, blockId, resourceId, nowIso),
+        googleJob(db, blockId, "upsert", nowIso)]),
+      ...createLocks(db, account.storeId, resourceId, blockId, slots, true)
+    ], now());
+  }
+  return recordConflict(context, "slot_conflict", reservation.id);
+}
+
 async function writeImport(
   context: ImportContext, reservation: MinimoReservation, existing: ImportedBlock | null,
   resourceId: string, slots: string[], nowIso: string
 ): Promise<keyof InboundResult> {
   const { db, account, lease, now } = context;
   const blockId = existing?.id ?? crypto.randomUUID();
-  const write = existing
-    ? db.prepare(`UPDATE external_blocks SET start_at = ?, end_at = ?, status = 'active', updated_at = ?
-        WHERE id = ? AND store_id = ? AND source = 'minimo'`)
-      .bind(reservation.startAt, reservation.endAt, nowIso, blockId, account.storeId)
-    : db.prepare(`INSERT INTO external_blocks
-        (id, store_id, resource_id, source, title_snapshot, start_at, end_at, status,
-         minimo_reservation_id, minimo_staff_id, created_by, updated_at)
-        VALUES (?, ?, ?, 'minimo', 'minimo予約', ?, ?, 'active', ?, ?, 'minimo_sync', ?)`)
-      .bind(blockId, account.storeId, resourceId, reservation.startAt, reservation.endAt,
-        reservation.id, reservation.staffId, nowIso);
   try {
     await fencedBatch(db, lease, [
-      ...(existing ? releaseBlockLocks(db, blockId) : []), write,
+      ...(existing ? releaseBlockLocks(db, blockId) : []),
+      blockWrite(db, account.storeId, reservation, existing, blockId, resourceId, nowIso),
       ...createLocks(db, account.storeId, resourceId, blockId, slots),
       googleJob(db, blockId, "upsert", nowIso)
     ], now());
   } catch (error) {
     if (classifyReservationWriteError(error) !== "slot_unavailable") throw error;
-    return recordConflict(context, "slot_conflict", reservation.id);
+    return conflictImport(context, reservation, existing, resourceId, slots, nowIso);
   }
   return existing ? "updated" : "imported";
 }
@@ -101,7 +130,10 @@ async function applyReservation(context: ImportContext, reservation: MinimoReser
   if (reservation.status !== "confirmed" && reservation.status !== "cancelled") return null;
   const mapping = account.staff.find((staff) => staff.rimaUserId === reservation.staffId);
   if (!mapping) return null;
-  const existing = await db.prepare(`SELECT id, resource_id, minimo_staff_id, start_at, end_at, status
+  const existing = await db.prepare(`SELECT id, resource_id, minimo_staff_id, start_at, end_at, status,
+      (SELECT COUNT(*) FROM slot_locks WHERE owner_type = 'external_block' AND owner_id = external_blocks.id) AS locks,
+      (SELECT COUNT(*) FROM slot_locks WHERE owner_type = 'external_block' AND owner_id = external_blocks.id
+        AND slot_at >= external_blocks.start_at AND slot_at < external_blocks.end_at) AS interval_locks
     FROM external_blocks WHERE store_id = ? AND source = 'minimo' AND minimo_reservation_id = ?`)
     .bind(account.storeId, reservation.id).first<ImportedBlock>();
   if (existing && (existing.resource_id !== mapping.resourceId || existing.minimo_staff_id !== reservation.staffId)) {
@@ -114,7 +146,9 @@ async function applyReservation(context: ImportContext, reservation: MinimoReser
     { maxDurationMs: 720 * 60_000 }
   ) : undefined;
   if (!slots?.length) throw new Error("minimo_invalid_reservation");
-  if (existing?.status === "active" && existing.start_at === reservation.startAt && existing.end_at === reservation.endAt) return null;
+  // Unchanged only while the block holds exactly this interval's locks; a partial set left by a conflict tries again.
+  if (existing?.status === "active" && existing.start_at === reservation.startAt && existing.end_at === reservation.endAt
+    && existing.locks === slots.length && existing.interval_locks === slots.length) return null;
   // A booking the operator re-entered locally before its first import (origin 'minimo', covering it on the mapped
   // resource with its own locks) already occupies its time. An imported block cannot move onto such a reservation,
   // and a partial overlap may be a different booking, so both stay conflicts.
@@ -134,7 +168,7 @@ async function applyReservation(context: ImportContext, reservation: MinimoReser
       AND NOT (owner_type = 'external_block' AND owner_id = ?) LIMIT 1`)
     .bind(account.storeId, mapping.resourceId, reservation.startAt, reservation.endAt, existing?.id ?? "")
     .first<{ id: string }>();
-  if (conflict) return recordConflict(context, "slot_conflict", reservation.id);
+  if (conflict) return conflictImport(context, reservation, existing, mapping.resourceId, slots, nowIso);
   if (mode === "preview") return existing ? "updated" : "imported";
   return writeImport(context, reservation, existing, mapping.resourceId, slots, nowIso);
 }

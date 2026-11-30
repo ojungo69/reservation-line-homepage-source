@@ -19,6 +19,6 @@ Status: local source port; production activation deferred. This preserves the ex
 
 ## Acceptance
 
-Synthetic four-store replays/moves/cancellations produce no cross-store data, duplicate imports or partial locks. Missing data and races preserve occupancy. Preview produces no business writes or schedule POSTs. Tests cover stale leases, identity changes, 401/403/429, malformed/challenge responses, stalled bodies, uncertain writes, bounded convergence, recovery authorization and populated migration preservation. Native D1/workerd tests check transaction and transport behavior separately from external-service claims.
+Synthetic four-store replays/moves/cancellations produce no cross-store data, duplicate imports or partial locks, except that a slot conflict locks the free part of a booking's interval until the whole interval is free. Missing data and races preserve occupancy. Preview produces no business writes or schedule POSTs. Tests cover stale leases, identity changes, 401/403/429, malformed/challenge responses, stalled bodies, uncertain writes, bounded convergence, recovery authorization and populated migration preservation. Native D1/workerd tests check transaction and transport behavior separately from external-service claims.
 
 The implementation remains unofficial. Successful requests or tests do not establish provider permission, request quota, long-term compatibility, zero account-suspension risk, or safety against concurrent human edits.

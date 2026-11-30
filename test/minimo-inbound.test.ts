@@ -36,6 +36,47 @@ describe("Minimo imported bookings", () => {
     db.sqlite.close();
   });
 
+  it("locks the free part of a partly occupied interval and completes the block once that interval is free", async () => {
+    const db = createMigratedSqliteD1();
+    const { id: resourceId } = db.sqlite.prepare("SELECT id FROM store_resources WHERE store_id = 'osaka' AND active = 1 LIMIT 1")
+      .get() as { id: string };
+    const account = { storeId: "osaka", salonId: "salon-osaka", password: "synthetic", intervalMinutes: 30,
+      staff: [{ rimaUserId: "artist", resourceId, maxDurationMinutes: 90 }] };
+    const lease = (await claimStoreLease(db as unknown as D1Database, "osaka", [resourceId], now))!;
+    const apply = (startAt: string, endAt: string) => applyInboundDay(db as unknown as D1Database, account,
+      { date: "2026-09-29", entries: [{ staffId: "artist", openSlots: [], reservations: [{ ...booking, startAt, endAt }] }] },
+      lease, "apply", () => now);
+    const foreign = (slot: string) => db.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type,
+      owner_id, lock_status) VALUES (?, 'osaka', ?, ?, 'admin_hold', 'foreign', 'confirmed')`).run(`foreign-${slot}`, resourceId, slot);
+    const block = () => db.sqlite.prepare("SELECT start_at, end_at, status FROM external_blocks WHERE source = 'minimo'").get();
+    const locks = () => (db.sqlite.prepare("SELECT slot_at FROM slot_locks WHERE owner_type = 'external_block' ORDER BY slot_at")
+      .all() as { slot_at: string }[]).map((row) => row.slot_at);
+    const created = () => db.sqlite.prepare("SELECT COUNT(*) AS n FROM slot_lock_history WHERE action = 'created'").get();
+    const first = { start: booking.startAt, end: booking.endAt, status: "active" };
+    // A first import over a foreign lock at 10:30 JST still locks the other 17 of its 18 slots.
+    foreign("2026-09-29T01:30:00.000Z");
+    expect(await apply(booking.startAt, booking.endAt)).toMatchObject({ imported: 0, conflicts: 1 });
+    expect(block()).toEqual({ start_at: first.start, end_at: first.end, status: first.status });
+    expect(locks()).toHaveLength(17);
+    expect(created()).toEqual({ n: 17 });
+    // The conflict stays visible on the next pass instead of passing as an unchanged import.
+    expect(await apply(booking.startAt, booking.endAt)).toMatchObject({ conflicts: 1 });
+    expect(created()).toEqual({ n: 17 });
+    db.sqlite.exec("DELETE FROM slot_locks WHERE owner_id = 'foreign'");
+    expect(await apply(booking.startAt, booking.endAt)).toMatchObject({ updated: 1, conflicts: 0 });
+    expect(locks()).toHaveLength(18);
+    // A move onto a partly occupied interval keeps the old interval and locks, and adds the free new slots.
+    foreign("2026-09-29T03:30:00.000Z");
+    expect(await apply("2026-09-29T03:00:00.000Z", "2026-09-29T04:30:00.000Z")).toMatchObject({ updated: 0, conflicts: 1 });
+    expect(block()).toEqual({ start_at: first.start, end_at: first.end, status: first.status });
+    expect(locks()).toHaveLength(18 + 17);
+    // Moving back releases the extra locks instead of keeping them as an unchanged import.
+    expect(await apply(booking.startAt, booking.endAt)).toMatchObject({ updated: 1, conflicts: 0 });
+    expect(locks()).toEqual(locks().filter((slot) => slot >= first.start && slot < first.end));
+    expect(locks()).toHaveLength(18);
+    db.sqlite.close();
+  });
+
   it("never imports a negotiating or treated reservation even when its time is readable", async () => {
     const db = createMigratedSqliteD1();
     const { id: resourceId } = db.sqlite.prepare("SELECT id FROM store_resources WHERE store_id = 'osaka' AND active = 1 LIMIT 1")
