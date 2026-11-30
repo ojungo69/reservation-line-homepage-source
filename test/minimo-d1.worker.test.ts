@@ -64,14 +64,7 @@ it("atomically preserves paired closures, references and both cancellation direc
     for (const table of tables) expect((await db.prepare(`SELECT * FROM ${table} ORDER BY id`).all()).results).toEqual(before.get(table));
   }
 
-  await applyD1Migrations(db, migrations.filter(item => item.name < "0063"));
-  await db.prepare(`INSERT INTO minimo_sync_state (store_id,config_hash,next_attempt_at,next_date,last_error)
-    VALUES ('kyoto','hash','2030-01-01','2026-10-20','challenge')`).run();
   await applyD1Migrations(db, migrations);
-  expect(await db.prepare("SELECT next_attempt_at,next_date,sweep_mode,paused_reason FROM minimo_sync_state").first())
-    .toEqual({ next_attempt_at: "2030-01-01", next_date: null, sweep_mode: null, paused_reason: "challenge" });
-  expect(await db.prepare("SELECT next_outbound_at,next_inbound_at,next_inbound_id,rate_limited_until FROM minimo_sync_state").first())
-    .toEqual({ next_outbound_at: "2030-01-01", next_inbound_at: "1970-01-01T00:00:00.000Z", next_inbound_id: null, rate_limited_until: null });
   for (const table of tables.filter(table => table !== "d1_migrations")) {
     expect((await db.prepare(`SELECT * FROM ${table} ORDER BY id`).all()).results).toEqual(table === "external_blocks"
       ? before.get(table)!.map(row => ({ ...row, minimo_reservation_id: null, minimo_staff_id: null })) : before.get(table));

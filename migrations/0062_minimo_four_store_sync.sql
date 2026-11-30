@@ -205,7 +205,22 @@ CREATE TABLE minimo_sync_state (
   last_attempt_at TEXT,
   last_success_at TEXT,
   last_error TEXT,
-  consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0)
+  consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0),
+  -- Preview progress and durable provider restrictions stay apart from per-attempt diagnostics.
+  sweep_mode TEXT CHECK (sweep_mode IN ('preview', 'apply')),
+  sweep_error TEXT,
+  last_preview_at TEXT,
+  paused_reason TEXT,
+  -- Inbound and outbound keep their own progress and share one non-bypassable provider cooldown (next_attempt_at).
+  next_inbound_at TEXT NOT NULL DEFAULT '1970-01-01T00:00:00.000Z',
+  next_outbound_at TEXT NOT NULL DEFAULT '1970-01-01T00:00:00.000Z',
+  last_inbound_attempt_at TEXT,
+  last_inbound_success_at TEXT,
+  last_inbound_preview_at TEXT,
+  inbound_error TEXT,
+  next_inbound_id TEXT,
+  inbound_sweep_error TEXT,
+  rate_limited_until TEXT
 );
 
 CREATE TABLE minimo_schedule_state (

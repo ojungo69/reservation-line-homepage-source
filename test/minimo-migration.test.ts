@@ -74,8 +74,6 @@ describe("0062 Minimo migration from populated pre-Minimo data", () => {
       WHERE tbl_name IN ('external_blocks','store_closures') AND type IN ('index','trigger') ORDER BY name`).all();
     const foreignKeys = sqlite.prepare("PRAGMA foreign_key_list(store_closures)").all();
     migrate();
-    sqlite.exec(readFileSync(join(process.cwd(), "migrations/0063_minimo_recovery_state.sql"), "utf8"));
-    sqlite.exec(readFileSync(join(process.cwd(), "migrations/0064_minimo_phase_state.sql"), "utf8"));
     for (const table of tables) {
       expect(sqlite.prepare(`SELECT * FROM ${table} ORDER BY id`).all()).toEqual(table === "external_blocks"
         ? before[table].map(row => ({ ...row, minimo_reservation_id: null, minimo_staff_id: null })) : before[table]);
@@ -108,46 +106,6 @@ describe("0062 Minimo migration from populated pre-Minimo data", () => {
     expect(sqlite.prepare("SELECT name FROM sqlite_schema WHERE name LIKE '_0062_%'").all()).toEqual([]);
   });
 
-  it("upgrades existing sync state without shortening cooldown or changing owned slots and imports", () => {
-    migrate();
-    insertMinimo("existing-minimo");
-    sqlite.exec(`INSERT INTO minimo_sync_state (store_id,config_hash,next_attempt_at,next_date,last_success_at,last_error)
-      VALUES ('kyoto','hash','2030-01-01','2026-10-20','2026-09-29','forbidden');
-      INSERT INTO minimo_schedule_state (store_id,date,snapshot_json,owned_json,status,updated_at)
-      VALUES ('kyoto','2026-10-20','{}','{}','pending','2026-09-29')`);
-    const imports = sqlite.prepare("SELECT * FROM external_blocks ORDER BY id").all();
-    const owned = sqlite.prepare("SELECT * FROM minimo_schedule_state").all();
-    sqlite.exec(readFileSync(join(process.cwd(), "migrations/0063_minimo_recovery_state.sql"), "utf8"));
-    expect(sqlite.prepare("SELECT next_attempt_at,next_date,last_success_at,sweep_mode,sweep_error,last_preview_at,paused_reason FROM minimo_sync_state").get())
-      .toEqual({ next_attempt_at: "2030-01-01", next_date: null, last_success_at: null,
-        sweep_mode: null, sweep_error: null, last_preview_at: null, paused_reason: "forbidden" });
-    expect(sqlite.prepare("SELECT * FROM external_blocks ORDER BY id").all()).toEqual(imports);
-    expect(sqlite.prepare("SELECT * FROM minimo_schedule_state").all()).toEqual(owned);
-    expect(sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
-  });
-
-  it("separates phase cadence while preserving failures, rate limits and established health in 0064", () => {
-    migrate();
-    sqlite.exec(readFileSync(join(process.cwd(), "migrations/0063_minimo_recovery_state.sql"), "utf8"));
-    sqlite.exec(`INSERT INTO minimo_sync_state
-      (store_id,config_hash,next_attempt_at,last_success_at,last_error,consecutive_failures,sweep_mode,next_date)
-      VALUES ('kyoto','hash','2030-01-01','2026-09-29',NULL,0,'apply','2026-10-01'),
-      ('osaka','hash','2030-01-02','2026-09-29','rate_limited',1,'apply','2026-10-01'),
-      ('nagoya','hash','2030-01-03','2026-09-29','forbidden',1,'apply','2026-10-01')`);
-    sqlite.exec(readFileSync(join(process.cwd(), "migrations/0064_minimo_phase_state.sql"), "utf8"));
-    expect(sqlite.prepare(`SELECT store_id,next_attempt_at,next_outbound_at,rate_limited_until,
-      next_inbound_at,next_inbound_id,last_success_at,next_date FROM minimo_sync_state ORDER BY store_id`).all())
-      .toEqual([
-        { store_id: "kyoto", next_attempt_at: "1970-01-01T00:00:00.000Z", next_outbound_at: "2030-01-01", rate_limited_until: null,
-          next_inbound_at: "1970-01-01T00:00:00.000Z", next_inbound_id: null, last_success_at: "2026-09-29", next_date: "2026-10-01" },
-        { store_id: "nagoya", next_attempt_at: "2030-01-03", next_outbound_at: "2030-01-03", rate_limited_until: null,
-          next_inbound_at: "1970-01-01T00:00:00.000Z", next_inbound_id: null, last_success_at: "2026-09-29", next_date: "2026-10-01" },
-        { store_id: "osaka", next_attempt_at: "2030-01-02", next_outbound_at: "2030-01-02", rate_limited_until: "2030-01-02",
-          next_inbound_at: "1970-01-01T00:00:00.000Z", next_inbound_id: null, last_success_at: "2026-09-29", next_date: "2026-10-01" }
-      ]);
-    expect(sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
-  });
-
   it("preserves legacy blocks, both Google references, locks, indexes and store guards", () => {
     const blocks = sqlite.prepare("SELECT * FROM external_blocks ORDER BY id").all();
     const events = sqlite.prepare("SELECT * FROM google_calendar_events ORDER BY id").all();
@@ -172,19 +130,25 @@ describe("0062 Minimo migration from populated pre-Minimo data", () => {
   });
 
   it("persists store-scoped sync and schedule state and cascades an isolated store deletion", () => {
+    // 0062 alone creates the whole sync state the runtime writes, including mode and phase health.
     migrate();
     sqlite.exec(`
       INSERT INTO stores (id,name) VALUES ('state_only','State only');
-      INSERT INTO minimo_sync_state (store_id,config_hash,session_ciphertext,session_expires_at,next_attempt_at,next_date,last_attempt_at,last_success_at,last_error)
-      VALUES ('state_only','connection_hash','encrypted_session','2030-01-01','2029-12-31','2030-01-02','2029-12-30','2029-12-29','safe_reason');
+      INSERT INTO minimo_sync_state (store_id,config_hash,session_ciphertext,session_expires_at,next_attempt_at,next_date,last_attempt_at,last_success_at,last_error,sweep_mode)
+      VALUES ('state_only','connection_hash','encrypted_session','2030-01-01','2029-12-31','2030-01-02','2029-12-30','2029-12-29','safe_reason','apply');
       INSERT INTO minimo_schedule_state (store_id,date,snapshot_json,owned_json,status,updated_at)
       VALUES ('state_only','2030-01-02','[]','[]','verified','2029-12-30');
     `);
     expect(sqlite.prepare("SELECT * FROM minimo_sync_state").get()).toEqual({
       store_id: "state_only", config_hash: "connection_hash", staff_json: null, session_ciphertext: "encrypted_session",
       session_expires_at: "2030-01-01", next_attempt_at: "2029-12-31", next_date: "2030-01-02",
-      last_attempt_at: "2029-12-30", last_success_at: "2029-12-29", last_error: "safe_reason", consecutive_failures: 0
+      last_attempt_at: "2029-12-30", last_success_at: "2029-12-29", last_error: "safe_reason", consecutive_failures: 0,
+      sweep_mode: "apply", sweep_error: null, last_preview_at: null, paused_reason: null,
+      next_inbound_at: "1970-01-01T00:00:00.000Z", next_outbound_at: "1970-01-01T00:00:00.000Z",
+      last_inbound_attempt_at: null, last_inbound_success_at: null, last_inbound_preview_at: null, inbound_error: null,
+      next_inbound_id: null, inbound_sweep_error: null, rate_limited_until: null
     });
+    expect(() => sqlite.exec("UPDATE minimo_sync_state SET sweep_mode = 'unknown'")).toThrow(/CHECK constraint/);
     expect(sqlite.prepare("SELECT * FROM minimo_schedule_state").get()).toEqual({
       store_id: "state_only", date: "2030-01-02", snapshot_json: "[]", owned_json: "[]", status: "verified", updated_at: "2029-12-30",
       pending_snapshot_json: null, pending_owned_json: null

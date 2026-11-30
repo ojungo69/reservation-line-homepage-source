@@ -2,7 +2,7 @@
 
 Date: 2026-11-17 (Asia/Tokyo); rebased 2026-11-30. Current base: `5563c4fd50ddf01c97ea8922587f9de415319b62`. Earlier checkpoints below used `3cd583d8106c1d49a5795dc43f934c9e300526fd` and then `d0fe863572c3a1320f3f863eb1eafb84d2a9d5c6`; the latest-base results are recorded at the end.
 
-Local verification and both independent review axes passed for the initial port. The closure-preserving migration delta uses Minimo 0062–0064 after application migrations 0059, 0060 and 0061. It is now integrated on the current normal application base, with fresh verification complete and independent review pending. Earlier reviews cover only the earlier packet. All provider calls in local tests are synthetic. No production DB migration, secret synchronization, provider availability write or booking mutation is part of this port.
+Local verification and both independent review axes passed for the initial port. The closure-preserving migration delta uses Minimo 0062 (0062–0064 until P017 folded the last two into it) after application migrations 0059, 0060 and 0061. It is now integrated on the current normal application base, with fresh verification complete and independent review pending. Earlier reviews cover only the earlier packet. All provider calls in local tests are synthetic. No production DB migration, secret synchronization, provider availability write or booking mutation is part of this port.
 
 Initial compatibility checks using the existing local dependency installation passed 423 focused tests across 17 files and 5 native D1/workerd tests across 2 files. Generated Worker types resolved the fresh-worktree type declarations, and typecheck passed. These initial checks used an older installed Wrangler than the committed lock; final checks below used clean root and admin `npm ci --ignore-scripts` installations.
 
@@ -39,7 +39,7 @@ These combined checks do not replace a future fixed-SHA full CI run after integr
 
 ## Closure-pairing compatibility follow-up
 
-Migration numbers in this section and the next are the then-current ones: Minimo 0061–0063 here are 0062–0064 since the rebase onto `5563c4f`.
+Migration numbers in this section and the next are the then-current ones: Minimo 0061–0063 here are 0062–0064 since the rebase onto `5563c4f`, and one file, 0062, since P017.
 
 The later application prerequisite `0060_all_day_closure_block_link.sql` has SHA-256 `d4c0c60c5dc30edd3ae4e9d340d16a6ec339416e4ed12d92f89987dd97d2ae96` and is copied unchanged. The Minimo migrations then became 0061–0063. Existing 0001–0058, Google 0059 and closure 0060 bytes are unchanged. Runtime code remains unchanged; 0061 and its tests are a new migration delta requiring independent review.
 
