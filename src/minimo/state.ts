@@ -12,6 +12,7 @@ export type SyncState = {
   last_inbound_success_at: string | null; last_inbound_preview_at: string | null;
   inbound_error: string | null; rate_limited_until: string | null;
   next_inbound_id: string | null; inbound_pass_json: string | null; inbound_sweep_error: string | null;
+  outbound_stalls: number;
 };
 export type ScheduleState = { snapshot_json: string; owned_json: string; status: "verified" | "pending" | "blocked" };
 

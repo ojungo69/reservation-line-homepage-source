@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { getAdminMinimoStatus } from "../src/admin/minimo-sync";
 import { runMinimoSync } from "../src/minimo/sync";
 import { claimStoreLease } from "../src/minimo/state";
 import { createMinimoFixture as fixture } from "./helpers/minimo";
@@ -331,6 +332,41 @@ describe("Minimo four-store synchronization", () => {
     const resumed = await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
     expect(resumed.stores[0]).toMatchObject({ outcome: "complete", closed: 1 });
     expect(kyotoPosts()).toBe(1);
+    f.db.sqlite.close();
+  });
+
+  it("reports an outbound sweep that stalls twice in a row at a day it has no time to write", async () => {
+    const f = fixture("apply");
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+    f.booking("10:00", 1, false);
+    const db = f.db as unknown as D1Database;
+    let reads = 0;
+    // A slow menu read (75 s) and re-read of the changed day (85 s) leave 20 of the store's 180 seconds, less than
+    // the 25 its POST and read-back need; the store lease, renewed in between, stays valid.
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const response = await f.fetchImpl(input, init);
+      if (url.pathname.endsWith("/recruitment/menus")) f.advance(75_000);
+      if (init?.method !== "POST" && url.pathname.endsWith("/schedule") && url.searchParams.get("date") === "2026-09-29"
+        && ++reads === 2) f.advance(85_000);
+      return response;
+    };
+    const kyoto = () => f.db.sqlite.prepare("SELECT outbound_stalls, last_error FROM minimo_sync_state WHERE store_id = 'kyoto'").get();
+    expect((await runMinimoSync({ ...f, fetchImpl, db })).stores[0]).toMatchObject({ storeId: "kyoto", outcome: "partial", dates: 0 });
+    expect(kyoto()).toEqual({ outbound_stalls: 1, last_error: null });
+    // One stalled run waits silently for the next; the second in a row is reported and shows in the operator status.
+    f.advance(10 * 60_000);
+    reads = 0;
+    expect((await runMinimoSync({ ...f, fetchImpl, db })).stores[0])
+      .toMatchObject({ outcome: "partial", dates: 0, error: "minimo_outbound_stalled" });
+    expect(kyoto()).toEqual({ outbound_stalls: 2, last_error: "minimo_outbound_stalled" });
+    const status = await getAdminMinimoStatus({ db, env: f.env, now: f.now,
+      admin: { id: "operator", email: "operator@example.test", role: "system_admin", staff_member_id: null, store_id: null } });
+    expect(status.ok && status.stores.find((store) => store.storeId === "kyoto")).toMatchObject({ outboundStalls: 2 });
+    // A run with the time to write the day clears both.
+    f.advance(10 * 60_000);
+    expect((await runMinimoSync({ ...f, db })).stores[0]).toMatchObject({ outcome: "complete", closed: 1 });
+    expect(kyoto()).toEqual({ outbound_stalls: 0, last_error: null });
     f.db.sqlite.close();
   });
 

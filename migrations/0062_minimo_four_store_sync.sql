@@ -223,7 +223,9 @@ CREATE TABLE minimo_sync_state (
   -- saved once per pass so that later segments resume from the same snapshot.
   inbound_pass_json TEXT,
   inbound_sweep_error TEXT,
-  rate_limited_until TEXT
+  rate_limited_until TEXT,
+  -- Consecutive outbound runs that ended partial without completing a date (the store's time fell short).
+  outbound_stalls INTEGER NOT NULL DEFAULT 0 CHECK (outbound_stalls >= 0)
 );
 
 CREATE TABLE minimo_schedule_state (

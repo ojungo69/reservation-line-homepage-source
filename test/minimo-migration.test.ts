@@ -146,7 +146,7 @@ describe("0062 Minimo migration from populated pre-Minimo data", () => {
       sweep_mode: "apply", sweep_error: null, last_preview_at: null, paused_reason: null,
       next_inbound_at: "1970-01-01T00:00:00.000Z", next_outbound_at: "1970-01-01T00:00:00.000Z",
       last_inbound_attempt_at: null, last_inbound_success_at: null, last_inbound_preview_at: null, inbound_error: null,
-      next_inbound_id: null, inbound_pass_json: null, inbound_sweep_error: null, rate_limited_until: null
+      next_inbound_id: null, inbound_pass_json: null, inbound_sweep_error: null, rate_limited_until: null, outbound_stalls: 0
     });
     expect(() => sqlite.exec("UPDATE minimo_sync_state SET sweep_mode = 'unknown'")).toThrow(/CHECK constraint/);
     expect(sqlite.prepare("SELECT * FROM minimo_schedule_state").get()).toEqual({

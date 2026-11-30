@@ -65,6 +65,7 @@ export async function getAdminMinimoStatus(input: { db: D1Database; admin: Admin
       lastInboundAttemptAt: row.last_inbound_attempt_at, lastInboundSuccessAt: row.last_inbound_success_at,
       lastInboundPreviewAt: row.last_inbound_preview_at, inboundError: row.inbound_error,
       rateLimitedUntil: row.rate_limited_until, inboundPending: row.next_inbound_id !== null, inboundSweepError: row.inbound_sweep_error,
+      outboundStalls: row.outbound_stalls,
       days: await Promise.all(days.results.slice(0, 400).filter((day) => day.store_id === row.store_id)
         .map(async (day) => ({ date: day.date, status: day.status, token: await dayToken(day, row.config_hash) })))
     }))) };

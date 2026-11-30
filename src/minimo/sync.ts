@@ -282,18 +282,22 @@ async function runSweep(context: StoreContext, dates: string[], cursor: string |
   context.result.outcome = context.result.error ? "attention" : "complete";
 }
 
-async function finishStore(context: StoreContext): Promise<void> {
+/** `stalls` is the store's count of earlier outbound runs in a row that ended partial without completing a date. */
+async function finishStore(context: StoreContext, stalls: number): Promise<void> {
   const partial = context.result.outcome === "partial";
+  // One such run waits for the next; a second in a row means the store's time keeps falling short, so it is reported.
+  const stalled = partial && context.result.dates === 0;
+  if (stalled && stalls > 0) context.result.error = "minimo_outbound_stalled";
   const delay = partial ? 5 * 60_000 : context.account.intervalMinutes * 60_000;
   await fencedBatch(context.db, context.lease, [context.db.prepare(`UPDATE minimo_sync_state SET
     next_outbound_at = ?, next_date = CASE WHEN ? THEN next_date ELSE NULL END,
     last_success_at = CASE WHEN ? THEN ? ELSE last_success_at END,
-    last_preview_at = CASE WHEN ? THEN ? ELSE last_preview_at END, last_error = ?,
+    last_preview_at = CASE WHEN ? THEN ? ELSE last_preview_at END, last_error = ?, outbound_stalls = ?,
     consecutive_failures = CASE WHEN inbound_error IS NULL THEN 0 ELSE consecutive_failures END
     WHERE store_id = ?`).bind(ISO(context.now() + delay), partial ? 1 : 0,
       context.result.outcome === "complete" && context.mode === "apply" ? 1 : 0, ISO(context.now()),
       context.result.outcome === "complete" && context.mode === "preview" ? 1 : 0, ISO(context.now()),
-      context.result.error ?? null, context.account.storeId)], context.now());
+      context.result.error ?? null, stalled ? stalls + 1 : 0, context.account.storeId)], context.now());
 }
 
 async function cachedSession(
@@ -331,18 +335,19 @@ async function finishInbound(context: StoreContext, partial: boolean): Promise<v
 }
 
 async function runOutbound(context: StoreContext, state: SyncState | undefined, windowDays: number): Promise<void> {
+  const stalls = state?.outbound_stalls ?? 0;
   for (const staff of context.account.staff) {
     // A read cut off by the store's own time would count as a provider failure; end the run as partial instead.
     if (context.now() + 10_000 >= Math.min(context.deadline, context.lease.expiresAt)) {
       context.result.outcome = "partial";
-      await finishStore(context);
+      await finishStore(context, stalls);
       return;
     }
     const durations = await context.client.getBookableMenuDurations(staff.rimaUserId, Math.min(context.deadline, context.lease.expiresAt));
     if (durations.some(duration => duration > staff.maxDurationMinutes)) {
       context.result.error = "minimo_duration_exceeds_mapping";
       context.result.outcome = "attention";
-      await finishStore(context);
+      await finishStore(context, stalls);
       return;
     }
   }
@@ -350,7 +355,7 @@ async function runOutbound(context: StoreContext, state: SyncState | undefined, 
   const cursor = state?.config_hash === context.configHash && state.sweep_mode === context.mode ? state.next_date : null;
   if (cursor && state?.sweep_error) context.result.error = state.sweep_error;
   await runSweep(context, dates, cursor);
-  await finishStore(context);
+  await finishStore(context, stalls);
 }
 
 async function runStore(input: RunStoreInput): Promise<MinimoStoreResult> {
