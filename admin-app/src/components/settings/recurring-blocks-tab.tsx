@@ -12,6 +12,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useRecurringPreview, useRecurringCommit } from "@/hooks/use-recurring-blocks";
+import { useFieldGoneFocus } from "@/hooks/use-field-gone-focus";
 import { useResourceList } from "@/hooks/use-resources";
 import { NO_RESOURCE_SETTINGS_NOTICE, resolveStoreResources, type StoreResources } from "@/lib/store-resources";
 import { WEEKDAYS, toggleWeekday } from "@/lib/timeline";
@@ -80,6 +81,7 @@ export function RecurringBlocksTab({ selectedStoreId }: Readonly<Props>) {
   // 欄で選んだ枠が止まって 1 つだけ残ったときは、黙って置き換えず選び直してもらう。
   const resources = resolveStoreResources(isLoaded ? resourceList : undefined, selectedStoreId, chosenResourceId, true);
   const resourceId = resources.resourceId;
+  const resourceFocus = useFieldGoneFocus(resources.kind === "multiple", () => document.getElementById("recurring-title"));
 
   const toggleDay = (day: number) => {
     setSelectedDays((prev) => toggleWeekday(prev, day));
@@ -261,7 +263,7 @@ export function RecurringBlocksTab({ selectedStoreId }: Readonly<Props>) {
           <div className="space-y-2">
             <Label htmlFor="recurring-resource">リソース</Label>
             <Select value={resourceId} onValueChange={setChosenResourceId}>
-              <SelectTrigger id="recurring-resource" {...invalidFieldProps(previewInvalid, "resourceId", "recurring-preview-hint")}><SelectValue placeholder="リソースを選択" /></SelectTrigger>
+              <SelectTrigger id="recurring-resource" {...resourceFocus} {...invalidFieldProps(previewInvalid, "resourceId", "recurring-preview-hint")}><SelectValue placeholder="リソースを選択" /></SelectTrigger>
               <SelectContent>
                 {resources.resources.map((r) => (
                   <SelectItem key={r.id} value={r.id}>{r.name}</SelectItem>

@@ -1,4 +1,4 @@
-import { Fragment, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { Fragment, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { GripHorizontal, MoveVertical, X } from "lucide-react";
 import { canChangeReservationTime } from "@/hooks/use-calendar-reschedule";
 import { displayServiceName } from "@/lib/service-pricing";
@@ -6,7 +6,7 @@ import { formatTime, statusLabel } from "@/lib/timeline";
 import { cn } from "@/lib/utils";
 import type { ExternalBlock, Reservation } from "@/types/api";
 import type { CalendarColumn } from "./columns";
-import { CalendarEvent, eventLines, type EventTone } from "./event";
+import { CalendarEvent, eventLines, rootFontScale, type EventTone } from "./event";
 import { CLEANING_MINUTES, DAY_MINUTES, MIN_EVENT_PX, SLOT_MINUTES, clipToDay, drawnSpan, layoutLanes, type Span } from "./geometry";
 import { useCalendarScale } from "./density";
 import { gridTime, spanLabel } from "./labels";
@@ -158,12 +158,27 @@ export function CalendarColumnView({
 }: ColumnProps) {
   const { pxPerMinute } = useCalendarScale();
   const dayPx = DAY_MINUTES * pxPerMinute;
+  const scale = rootFontScale();
   const minEventMinutes = MIN_EVENT_PX / pxPerMinute;
   // Roving tab stop: the slot last focused keeps Tab, so Shift+Tab leaves the grid
   // instead of jumping back to the opening time.
   const [tabMinute, setTabMinute] = useState<number | null>(null);
   const tabStop =
     tabMinute !== null && slots.includes(tabMinute) ? tabMinute : (slots.find((minute) => minute >= entryMinute) ?? slots[0]);
+  // A settings refetch (a closure, new hours) can remove the slot that has focus;
+  // the browser then drops focus to the page body, so move it to the closest slot.
+  const focusedSlot = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const lost = focusedSlot.current;
+    if (lost === null || slots.includes(lost) || (document.activeElement && document.activeElement !== document.body)) return;
+    const nearest = slots.reduce<number | undefined>((best, next) => (best === undefined || Math.abs(next - lost) < Math.abs(best - lost) ? next : best), undefined);
+    focusedSlot.current = null;
+    const target =
+      nearest === undefined
+        ? document.querySelector<HTMLElement>("[data-calendar-period-heading]")
+        : document.querySelector<HTMLElement>(`[data-calendar-column="${column.key}"] [data-slot-minutes="${nearest}"]`);
+    target?.focus();
+  }, [slots, column.key]);
   const placed = layoutLanes(items.map((item) => ({ item, ...drawnSpan(item.span, minEventMinutes) })));
   const candidate = direct?.candidate?.column.key === column.key ? direct.candidate : null;
   return (
@@ -200,7 +215,19 @@ export function CalendarColumnView({
           }`}
           onClick={(event) => onSlot(column, minute, event.currentTarget)}
           onPointerDown={direct ? (event) => direct.start(event, { kind: "range", column }) : undefined}
-          onFocus={() => setTabMinute(minute)}
+          onFocus={() => {
+            focusedSlot.current = minute;
+            setTabMinute(minute);
+          }}
+          // A tick later: some browsers fire blur as a focused slot is removed, before the
+          // layout effect above looks at it. A focus that moved on has set a newer minute,
+          // and a slot focused again within the tick keeps its mark.
+          onBlur={(event) => {
+            const slot = event.currentTarget;
+            setTimeout(() => {
+              if (focusedSlot.current === minute && document.activeElement !== slot) focusedSlot.current = null;
+            }, 0);
+          }}
           onKeyDown={moveSlotFocus}
           // The slot stays under the bookings, so a focused one never takes their
           // clicks; only its ring is drawn above them, on a layer clicks pass through.
@@ -247,6 +274,7 @@ export function CalendarColumnView({
           start: shown.start,
           range: shown.range,
           detail: shown.detail,
+          scale,
         });
         // At its true time: a short booking drawn taller keeps its band where the
         // cleaning is, with the extra height below it.

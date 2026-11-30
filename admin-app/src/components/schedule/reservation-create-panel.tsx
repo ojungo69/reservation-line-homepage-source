@@ -1,4 +1,5 @@
-import { useState, useMemo, useEffect, useRef } from "react";
+import { useFieldGoneFocus } from "@/hooks/use-field-gone-focus";
+import { useState, useMemo, useEffect, useRef, type RefObject } from "react";
 import { Field } from "@/components/ui/field";
 import { CustomerSearchHints } from "@/components/customers/customer-search-hints";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
@@ -468,11 +469,13 @@ function ReservationConfirmationDialog({
   resourceName,
   date,
   time,
+  returnFocusRef,
   onClose,
   onConfirm,
 }: Readonly<{
   open: boolean;
   pending: boolean;
+  returnFocusRef: RefObject<HTMLElement | null>;
   customerName: string;
   customerNotice: CustomerNotice | null;
   storeName: string;
@@ -528,6 +531,7 @@ function ReservationConfirmationDialog({
       confirmLabel="この内容で予約"
       pendingLabel="作成中..."
       cancelLabel="戻る"
+      returnFocusRef={returnFocusRef}
       onOpenChange={onClose}
       onConfirm={onConfirm}
     />
@@ -677,6 +681,7 @@ export function ReservationCreatePanel({
   const [discardOpen, setDiscardOpen] = useState(false);
   // 確認ダイアログ。検証済み payload を保持し、null でない間ダイアログを開く。
   const [pendingPayload, setPendingPayload] = useState<CreateReservationPayload | null>(null);
+  const submitRef = useRef<HTMLButtonElement>(null);
   // 確認画面が新規のお客様の送る内容を持つ間だけ、その電話番号を照会する（specs/010）。
   const phoneMatch = useCustomerPhoneMatch(pendingPayload?.customer?.phone ?? null);
 
@@ -698,6 +703,7 @@ export function ReservationCreatePanel({
 
   // 店舗と枠は利用者の選択（state）を書き換えず、描画のたびに導く。
   const target = resolveCreateTarget(settings, storeId, resourceId, resourceChosen);
+  const resourceFocus = useFieldGoneFocus(target.resources.kind === "multiple", () => document.getElementById("rcp-date"));
 
   const storeServices = useMemo(
     () => settings?.services.filter((s) => s.active && s.storeId === target.storeId) ?? [],
@@ -914,7 +920,7 @@ export function ReservationCreatePanel({
             {target.resources.kind === "multiple" && (
               <Field id="rcp-resource" label="リソース">
                 <Select value={target.resources.resourceId} onValueChange={(value) => { setResourceId(value); setResourceChosen(true); }}>
-                  <SelectTrigger id="rcp-resource"><SelectValue placeholder="リソースを選択" /></SelectTrigger>
+                  <SelectTrigger id="rcp-resource" {...resourceFocus}><SelectValue placeholder="リソースを選択" /></SelectTrigger>
                   <SelectContent>
                     {target.resources.resources.map((r) => (
                       <SelectItem key={r.id} value={r.id}>{r.name}</SelectItem>
@@ -1021,7 +1027,7 @@ export function ReservationCreatePanel({
             <Button variant="outline" className="flex-1" onClick={requestClose} disabled={isPending}>
               キャンセル
             </Button>
-            <Button className="flex-1" onClick={handleSubmit} disabled={isPending || target.saveBlocked}>
+            <Button ref={submitRef} className="flex-1" onClick={handleSubmit} disabled={isPending || target.saveBlocked}>
               {isPending ? "作成中..." : "予約作成"}
             </Button>
           </div>
@@ -1037,6 +1043,7 @@ export function ReservationCreatePanel({
             resourceName={confirmationResourceName(target.resources, pendingPayload?.resourceId, settings?.resources ?? [])}
             date={date}
             time={time}
+            returnFocusRef={submitRef}
             onClose={() => setPendingPayload(null)}
             onConfirm={handleConfirm}
           />

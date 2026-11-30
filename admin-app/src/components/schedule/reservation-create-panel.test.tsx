@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -495,6 +495,33 @@ async function submitAndConfirm(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("button", { name: "この内容で予約" }));
 }
 
+describe("ReservationCreatePanel の確認を閉じたあとのフォーカス", () => {
+  it("確認を「戻る」で閉じると、フォーカスは開いた「予約作成」のボタンへ戻る", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    // A press that does not focus the button (Safari, touch) leaves nothing for the dialog to restore.
+    fireEvent.click(screen.getByRole("button", { name: "予約作成" }));
+    await user.click(screen.getByRole("button", { name: "戻る" }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "予約作成" })));
+  });
+});
+
+describe("ReservationCreatePanel のリソースの欄が消えたあとのフォーカス", () => {
+  it("残った唯一の枠をキーボードで選んで欄が消えても、フォーカスは次の入力欄（日付）へ移る", async () => {
+    settingsState.current = settingsState.fixtures.twoResources;
+    const [resourceA, resourceB] = settingsState.fixtures.twoResources.resources;
+    const user = userEvent.setup();
+    const { rerender, props } = renderPanel({ defaultResourceId: "resource-1b" });
+    settingsState.current = { ...settingsState.fixtures.twoResources, resources: [resourceA, { ...resourceB, active: false }] };
+    rerender(<ReservationCreatePanel {...props} />);
+    const field = screen.getByRole("combobox", { name: "リソース" });
+    field.focus();
+    await user.keyboard("担");
+    expect(screen.queryByRole("combobox", { name: "リソース" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("日付")));
+  });
+});
+
 describe("ReservationCreatePanel のリソース・店舗・予約経路の自動決定", () => {
   it("FR-001: 枠が 1 つの店舗ではリソースの欄を出さず、その枠で送る", async () => {
     const user = userEvent.setup();
@@ -782,7 +809,8 @@ describe("ReservationCreatePanel のリソース・店舗・予約経路の自�
     if (how === "dropdown") await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1100)); });
     // 残った唯一の枠を選ぶと、枠が 1 つの店舗と同じ扱いに戻って欄は消える。
     screen.getByRole("combobox", { name: "リソース" }).focus();
-    await user.keyboard("担当A");
+    // 1 字で選べる。欄が消えるとフォーカスが日付へ移るので、続きの文字がそこへ入らないようにする。
+    await user.keyboard("担");
     expect(screen.queryByRole("combobox", { name: "リソース" })).toBeNull();
     await submitAndConfirm(user);
     expect(createReservation).toHaveBeenCalledWith(

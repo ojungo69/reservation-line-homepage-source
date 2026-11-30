@@ -20,6 +20,18 @@ const NARROW_PX = 72;
 // A one-row block shows its start time (or a marked block its name) only from
 // this width: below it, both would be cut to a character.
 const INLINE_TIME_PX = 100;
+const BASE_FONT_PX = 16;
+
+/**
+ * How much larger than 16px the browser's text size is, which scales every rem
+ * line height and text width the thresholds above stand for. 1 where the style
+ * cannot be read (jsdom, no document) or reads as nothing sensible.
+ */
+export function rootFontScale(): number {
+  if (typeof document === "undefined") return 1;
+  const px = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+  return Number.isFinite(px) && px > 0 ? px / BASE_FONT_PX : 1;
+}
 
 // One row: the marker and, when wide enough, the name; else the start time and
 // the name.
@@ -42,6 +54,7 @@ export function eventLines({
   start,
   range,
   detail,
+  scale = 1,
 }: Readonly<{
   marker: string | null;
   heightPx: number;
@@ -50,19 +63,21 @@ export function eventLines({
   start: string;
   range: string;
   detail: string;
+  // rootFontScale(): the thresholds are for 16px text.
+  scale?: number;
 }>): { inline: boolean; lines: EventLine[] } {
-  const narrow = widthPx !== null && widthPx < NARROW_PX;
-  if (heightPx < ONE_ROW_PX) {
-    return { inline: true, lines: oneRowLines(marker, title, start, widthPx === null || widthPx >= INLINE_TIME_PX) };
+  const narrow = widthPx !== null && widthPx < NARROW_PX * scale;
+  if (heightPx < ONE_ROW_PX * scale) {
+    return { inline: true, lines: oneRowLines(marker, title, start, widthPx === null || widthPx >= INLINE_TIME_PX * scale) };
   }
   let head: EventLine[] = [{ part: "title", text: title, strong: true, wrap: narrow }];
   if (marker) {
-    head = heightPx < TIGHT_PX
+    head = heightPx < TIGHT_PX * scale
       ? [{ part: "title", text: `${marker}・${title}`, strong: true }]
       : [{ part: "marker", text: marker, wrap: narrow }, ...head];
   }
   const time: EventLine[] = marker && narrow ? [] : [{ part: "time", text: narrow ? start : range }];
-  const fitsMore = heightPx >= (head.length + time.length + 1) * LINE_PX + EDGE_PX;
+  const fitsMore = heightPx >= ((head.length + time.length + 1) * LINE_PX + EDGE_PX) * scale;
   const more: EventLine[] = fitsMore && !narrow && detail ? [{ part: "detail", text: detail }] : [];
   return { inline: false, lines: [...head, ...time, ...more] };
 }
