@@ -12,11 +12,12 @@ import {
 const customerState = vi.hoisted(() => ({
   params: new URLSearchParams(),
   setParams: vi.fn(),
+  fromSchedule: false,
 }));
 
 vi.mock("react-router", () => ({
   useSearchParams: () => [customerState.params, customerState.setParams],
-  useLocation: () => ({ state: null }),
+  useLocation: () => ({ state: customerState.fromSchedule ? { fromSchedule: true } : null }),
 }));
 
 const authState = vi.hoisted(() => ({ isPrivileged: true, storeId: null as string | null, calendarV2: false }));
@@ -106,8 +107,19 @@ vi.mock("@/hooks/use-customers", () => ({
 }));
 
 vi.mock("@/components/customers/customer-detail-panel", () => ({
-  CustomerDetailPanel: ({ customerId, look }: { customerId: string | null; look?: string }) =>
-    customerId ? <p data-look={look}>顧客詳細: {customerId}</p> : null,
+  CustomerDetailPanel: ({ customerId, look, originReservationId, returnToSchedule, onSwitchCustomer }: {
+    customerId: string | null;
+    look?: string;
+    originReservationId?: string | null;
+    returnToSchedule?: boolean;
+    onSwitchCustomer?: (customerId: string, reservationId: string) => void;
+  }) =>
+    customerId ? (
+      <>
+        <p data-look={look} data-origin={originReservationId ?? ""} data-return={String(returnToSchedule)}>顧客詳細: {customerId}</p>
+        <button type="button" onClick={() => onSwitchCustomer?.("customer-9", "res-9")}>今日の予約を押す</button>
+      </>
+    ) : null,
 }));
 
 vi.mock("@/components/customers/add-customer-dialog", () => ({
@@ -117,6 +129,7 @@ vi.mock("@/components/customers/add-customer-dialog", () => ({
 afterEach(() => {
   customerState.params = new URLSearchParams();
   customerState.setParams.mockClear();
+  customerState.fromSchedule = false;
   authState.isPrivileged = true;
   authState.storeId = null;
   authState.calendarV2 = false;
@@ -486,5 +499,20 @@ describe("CustomersPage", () => {
     authState.calendarV2 = true;
     render(<CustomersPage />);
     expect(screen.getByText("顧客詳細: customer_42").getAttribute("data-look")).toBe("calendar-v2");
+  });
+
+  it("今日の予約から切り替えると、顧客と起点が変わり、予定表へ戻る道は外れる（予約詳細に戻るはその場で開く）", () => {
+    customerState.params = new URLSearchParams("customerId=customer_42&reservationId=res_1");
+    customerState.fromSchedule = true;
+    render(<CustomersPage />);
+    const shown = () => screen.getByText(/顧客詳細:/);
+    expect(shown().getAttribute("data-origin")).toBe("res_1");
+    expect(shown().getAttribute("data-return")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "今日の予約を押す" }));
+
+    expect(shown().textContent).toContain("customer-9");
+    expect(shown().getAttribute("data-origin")).toBe("res-9");
+    expect(shown().getAttribute("data-return")).toBe("false");
   });
 });
