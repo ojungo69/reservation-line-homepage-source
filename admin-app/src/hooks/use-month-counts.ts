@@ -47,16 +47,14 @@ export function useMonthCounts(
   const shownBefore = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (shownKey !== null && shownKey !== shownBefore.current) {
-      void client.cancelQueries({ queryKey: monthCountsQuery({ from, to }, storeId).queryKey, exact: true });
+      void client.cancelQueries({ queryKey: options.queryKey, exact: true });
     }
-  }, [client, shownKey, from, to, storeId]);
+  }, [client, shownKey]);
   useEffect(() => {
     const comingIntoView = shownKey !== null && shownKey !== shownBefore.current;
     shownBefore.current = shownKey;
-    if (comingIntoView) {
-      void client.invalidateQueries({ queryKey: monthCountsQuery({ from, to }, storeId).queryKey, exact: true }, { cancelRefetch: false });
-    }
-  }, [client, shownKey, from, to, storeId]);
+    if (comingIntoView) void client.invalidateQueries({ queryKey: options.queryKey, exact: true }, { cancelRefetch: false });
+  }, [client, shownKey]);
   return {
     byDate: new Map((query.data?.days ?? []).map((day) => [day.date, day])),
     loading: query.isPending,
