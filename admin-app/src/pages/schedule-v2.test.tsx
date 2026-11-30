@@ -194,6 +194,9 @@ function respond(url: string) {
       ],
     });
   }
+  if (parsed.pathname === "/api/admin/reservations/month-counts") {
+    return Promise.resolve({ ok: true, from: parsed.searchParams.get("from") ?? "", to: parsed.searchParams.get("to") ?? "", days: [] });
+  }
   return Promise.reject(new Error(`unexpected request ${url}`));
 }
 

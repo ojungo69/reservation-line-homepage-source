@@ -1,11 +1,12 @@
 import { QueryClient, MutationCache } from "@tanstack/react-query";
 import { showErrorToast } from "./error-messages";
+import { retryUnlessNotFound } from "./query-retry";
 
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 30_000,
-      retry: 1,
+      retry: retryUnlessNotFound,
       refetchOnWindowFocus: false,
     },
   },
