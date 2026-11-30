@@ -585,8 +585,11 @@ describe("useCustomerPhoneMatch", () => {
     const { result } = renderHook(() => useCustomerPhoneMatch(PHONE), {
       wrapper: createWrapper(createClient()),
     });
+    // 確認画面の「照会中」は、確かめた答えがまだ無い isPending で決める。
+    expect(result.current.isPending).toBe(true);
 
     await waitFor(() => expect(result.current.data).toBe(answer));
+    expect(result.current.isPending).toBe(false);
     expect(mocks.api.post.mock.calls).toEqual([["/api/admin/customers/phone-match", { phone: PHONE }]]);
     expect(mocks.api.get).not.toHaveBeenCalled();
   });
@@ -604,6 +607,7 @@ describe("useCustomerPhoneMatch", () => {
     });
 
     await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.isPending).toBe(false);
     expect(mocks.toast.error).not.toHaveBeenCalled();
     expect(mocks.showErrorToast).not.toHaveBeenCalled();
   });

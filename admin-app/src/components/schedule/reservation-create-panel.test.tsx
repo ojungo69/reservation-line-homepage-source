@@ -868,10 +868,20 @@ describe("ReservationCreatePanel の同じ電話番号のお知らせ", () => {
     return description;
   }
 
+  // 照会の答えに関わらず、送るのは確認画面を開いたときに組み立てた、新規のお客様の今の要求そのもの。
   function expectTypedCustomerSent() {
     expect(createReservation).toHaveBeenCalledTimes(1);
     const [payload] = createReservation.mock.calls[0];
-    expect(payload.customer).toEqual({ displayName: TYPED, phone: PHONE });
+    expect(payload).toEqual({
+      idempotencyKey: expect.any(String),
+      storeId: "store-1",
+      serviceIds: ["service-1"],
+      serviceId: "service-1",
+      resourceId: "resource-1",
+      startAt: "2026-07-24T10:00:00+09:00",
+      origin: "walk_in",
+      customer: { displayName: TYPED, phone: PHONE },
+    });
     expect(payload).not.toHaveProperty("customerId");
   }
 
