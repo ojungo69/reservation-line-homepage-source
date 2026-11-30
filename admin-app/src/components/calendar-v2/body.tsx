@@ -291,7 +291,7 @@ export function DayList({
                 pressed.current = event.target instanceof Element ? event.target.closest("button") : null;
               }}
             >
-              <ReservationListCard reservation={reservation} onDetails={(id) => onDetails(id, pressed.current ?? document.body)} />
+              <ReservationListCard look="calendar-v2" reservation={reservation} onDetails={(id) => onDetails(id, pressed.current ?? document.body)} />
             </li>
           ))}
         </ul>

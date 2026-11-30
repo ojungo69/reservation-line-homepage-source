@@ -793,6 +793,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
         reservationId={detailId}
         calendarReschedule={{ scope: calendarScope, disabled: rescheduleDisabled, change: calendarChange }}
         layout={detailLayout}
+        look="calendar-v2"
         anchor={detailAnchor}
         onClose={() => {
           calendarChange.close();
