@@ -169,3 +169,35 @@ The unshipped 0062 migration gains `minimo_sync_state.staff_json` and `minimo_sc
 | `git diff --check` | Passed |
 
 Node 24.22.3 with the installed dependencies. This stage includes no push, PR update, CI/Sonar run, remote migration, remote Wrangler command or deployment. The scale findings (catalogue reuse across segments, a day-ordered cursor, IDs added behind the cursor, staff moves of imports) and the low findings remain for the next stage. Independent review of these fixes is pending.
+
+## Remaining review fixes against 7729a22
+
+Date: 2026-11-30 (Asia/Tokyo). Branch `minimo-rebase-20261130`, continuing from `1bebfa1`. These fix the remaining confirmed findings of the same review (P017): the scale findings and the low ones. Each fix has its own commit. Its new or changed test failed against the code before the fix, for the reason shown, and passes after the smallest change. Two changes keep behavior and have no failing test before them; the table says what pins them instead. All provider calls in these tests are synthetic; no request went to any Minimo host.
+
+| Fix | Commit | Before the fix |
+| --- | --- | --- |
+| Fold 0063 and 0064 into 0062 | `55ded97` | 0062 alone gave no `sweep_mode` column. The two upgrade tests and the native D1 back-fill step covered a state no database can reach (all three files arrive together) and are removed |
+| Cap `inboundIntervalMinutes` at 20 | `47076ed` | 21 minutes was accepted, although outbound runs only within 20 minutes of a complete inbound pass |
+| One supported store ID set | `a2c3f42` | No behavior change (the two lists were identical). A drift test checks that recovery accepts every configured store; it failed only because no shared set existed |
+| Status lists unresolved days from today | `35160eb` | 400 stale past days pushed the current pending day past the 400-row cap, so it got no reconcile token |
+| CSRF token only from the login page | `39a23a5` | A `base64(JSON).signature` cookie supplied the token and the login POST was sent. The session-cookie test now carries the token in the page |
+| Cached session cookie checked by `validateCookie` | `9a38d1f` | No behavior change (the rules were identical). The constructor test now checks the `MinimoClientError` `invalid_session` contract; the literal fix without the `try`/`catch` fails it with `Invalid Minimo session` |
+| Outbound time only for stores that will run | `be65282` | The only due store, sorted first, got a quarter of the time and ended partial after 3 of 31 days |
+| Local errors keep the provider cooldown | `4759003` | A catalogue race or a day missing a mapped stylist moved `next_attempt_at` 30 minutes ahead and counted a failure, so inbound waited |
+| Cron fails only for a failed store | `9708a06` | A partial sweep with `minimo_write_review_required` and a paused provider rejected the tick. The old test pinned that rejection and now expects a Sentry event; a failed store still rejects |
+| Follow a booking moved to another mapped stylist | `fcb1117` | A same-time move stayed `minimo_reservation_unresolved` on the old resource, a move onto taken time reported no conflict, and a cancellation naming the other stylist released nothing. Unmapped stylists and a same-stylist resource remap still refuse (guards) |
+| Read the catalogue once per inbound pass | `00a5183` | The resumed segment read the catalogue again, and a 31-page catalogue timed out as `aborted` behind the provider cooldown. Guards show that a booking added during a pass waits for the next pass and that entries saved over an hour ago restart the pass; the hour guard fails when the bound is removed |
+| Work through a pass in day order | `8bdbf81` | 60 bookings on 30 days read 60 day schedules; now at most 31 |
+
+The unshipped 0062 now creates every `minimo_sync_state` column directly, including the new `inbound_pass_json`, and no longer has follow-up migrations. The retained-booking order by block start has no dedicated test.
+
+| Check | Result |
+| --- | --- |
+| `npx vitest run test/minimo- test/admin-minimo-sync.test.ts test/admin-external-blocks.test.ts test/admin-sync-recovery-atomic-external-block.test.ts test/sentry-hookup-scheduled.test.ts test/all-day-linked-cancellation.test.ts` | 15 files / 288 tests passed (272 before P017; two removed upgrade tests and 18 added) |
+| `npm run test:worker` | 7 files / 40 tests passed |
+| `npm run typecheck` | Passed |
+| `npm run knip` | Passed; existing configuration hints retained |
+| `npm run test:unit` | 204 files / 4620 tests passed |
+| `git diff --check` | Passed |
+
+Node 24.22.3 with the installed dependencies. This stage includes no push, PR update, CI/Sonar run, remote migration, remote Wrangler command or deployment. Independent review of P016 and P017 is pending.
