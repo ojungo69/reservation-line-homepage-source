@@ -158,7 +158,8 @@ describe("wheelMotion（INT-13-06）", () => {
   });
 
   it("慣性の中でも、0.3px/ms に届かない入力は新しい操作にしない", () => {
-    expect(pushes([...fade(2, 0, 6), [96, 4.7], [112, 4.9]])).not.toContain(true);
+    // 16ms apart, 4.7px is 0.29px/ms: well above the glide, but not a flick.
+    expect(pushes([...fade(2, 0, 6), [96, 4.5], [112, 4.7]])).not.toContain(true);
   });
 
   it("忙しいページがまとめて遅れて届けた慣性は、コマの数で割るのでペースが変わらず、同じ操作", () => {
@@ -178,11 +179,23 @@ describe("wheelMotion（INT-13-06）", () => {
     expect(pushes([...fade(16, 0, 6), [96, 30], [112, 60], [128, 90], [144, 120]]).slice(-3)).toEqual([true, false, false]);
   });
 
-  it("時刻の進まない入力や 1 コマより短い間の入力は 1 コマとみなし、長い間はコマの数で数える", () => {
-    const previous = { at: 5, speed: 1, fading: 0, slowest: Infinity, rising: 0 };
-    expect(wheelMotion(previous, 3, 5).motion.speed).toBeCloseTo(3 / FRAME_MS);
-    expect(wheelMotion(previous, 3, 13).motion.speed).toBeCloseTo(3 / FRAME_MS);
-    expect(wheelMotion(previous, 6, 5 + 2 * FRAME_MS).motion.speed).toBeCloseTo(3 / FRAME_MS);
+  it("入力の間隔は、そのジェスチャーの直近の最短の間（4ms〜1 コマ）で数え、まとめて届いた入力も 1 回分と同じペースにする", () => {
+    const at60 = { at: 0, speed: 1, fading: 0, slowest: Infinity, rising: 0, gaps: [16.7, 16.7, 16.7] };
+    expect(wheelMotion(at60, 6, 16.7).motion.speed).toBeCloseTo(6 / 16.7);
+    expect(wheelMotion(at60, 12, 33.4).motion.speed).toBeCloseTo(6 / 16.7);
+    const at120 = { ...at60, gaps: [8.3, 8.3, 8.3] };
+    expect(wheelMotion(at120, 3, 8.3).motion.speed).toBeCloseTo(3 / 8.3);
+    expect(wheelMotion(at120, 6, 16.6).motion.speed).toBeCloseTo(3 / 8.3);
+    // Inputs with no time between them count as 4ms apart.
+    expect(wheelMotion({ ...at60, gaps: [] }, 3, 0).motion.speed).toBeCloseTo(3 / 4);
+  });
+
+  it("120Hz の慣性で、まとめて届いた 2 回分の入力が続いても、新しい操作にしない", () => {
+    // 8.3ms inputs keeping 95% each, then a busy page merges pairs of them twice in a row.
+    const inputs: Array<[number, number]> = Array.from({ length: 12 }, (_, i) => [i * 8.3, 14 * 0.95 ** i]);
+    const next = (i: number) => 14 * 0.95 ** i;
+    inputs.push([13 * 8.3, next(12) + next(13)], [15 * 8.3, next(14) + next(15)], [16 * 8.3, next(16)]);
+    expect(pushes(inputs)).not.toContain(true);
   });
 });
 

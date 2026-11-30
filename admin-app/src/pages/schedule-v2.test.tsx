@@ -2791,18 +2791,19 @@ const trackpadFlick = (at: number, sign = 1, axis: "x" | "y" = "x"): WheelSample
 // and no real time between them, as quick input gives no 250ms gap. Touching the
 // trackpad again stops the last flick's momentum. As Chrome and Safari do, input
 // after a flick's uncanceled first one comes uncancelable.
-const replay = (...each: WheelSample[][]) => {
-  each.forEach((samples, i) => {
+// Returns, per flick, whether each input was left to the browser (not prevented).
+const replay = (...each: WheelSample[][]) =>
+  each.map((samples, i) => {
     let cancelable = true;
-    samples
+    return samples
       .filter(([at]) => i === each.length - 1 || at < each[i + 1][0][0])
-      .forEach(([at, dx, dy], n) => {
+      .map(([at, dx, dy], n) => {
         vi.setSystemTime(NOW.getTime() + at);
-        const canceled = !wheel(dx, dy, { cancelable });
-        if (n === 0) cancelable = canceled;
+        const left = wheel(dx, dy, { cancelable });
+        if (n === 0) cancelable = !left;
+        return left;
       });
   });
-};
 
 describe("ScheduleV2Page の横スクロール（T006）", () => {
   it("入力欄から始まった横 wheel は、本文に移っても入力が途切れるまで日付を送らない", async () => {
@@ -2869,8 +2870,29 @@ describe("ScheduleV2Page の横スクロール（T006）", () => {
     renderPage();
     await user.click(await screen.findByRole("button", { name: "日" }));
     // The vertical flick's first input is left to the browser, so the rest of it comes uncancelable.
-    replay(trackpadFlick(0, 1, "y"), trackpadFlick(400));
+    const [vertical] = replay(trackpadFlick(0, 1, "y"), trackpadFlick(400));
+    expect(vertical.every(Boolean)).toBe(true);
     expect(heading()).toBe("11月21日（土）");
+  });
+
+  it("縦のスクロールの慣性の中で始めた次の縦のフリックは、ブラウザに渡す（INT-05-01）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    const [, second] = replay(trackpadFlick(0, 1, "y"), trackpadFlick(400, 1, "y"));
+    expect(second.every(Boolean)).toBe(true);
+    expect(heading()).toBe("11月20日（金）");
+  });
+
+  it("店舗の列があふれた日は、慣性の中で始めた横のフリックも列の横スクロールとしてブラウザに渡す（INT-03-06）", async () => {
+    storeState.selected = null;
+    storeState.stores = STORES;
+    renderPage();
+    await eventButton(/^駅前 次郎、/);
+    Object.defineProperties(storeColumnsViewport(), { clientWidth: { value: 280 }, scrollWidth: { value: 360 } });
+    const [first, second] = replay(trackpadFlick(0), trackpadFlick(400));
+    expect([...first, ...second].every(Boolean)).toBe(true);
+    expect(heading()).toBe("11月20日（金）");
   });
 
   it("逆向きの入力は打ち消し合い、行の単位の入力は px に直して数える", async () => {

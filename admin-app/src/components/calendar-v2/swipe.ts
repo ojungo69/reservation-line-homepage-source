@@ -17,8 +17,9 @@ const SPRING_MAX_MS = 1000;
 const WHEEL_STEP_PX = 80;
 // DOM_DELTA_LINE: a line taken as one 16px line of text.
 const LINE_PX = 16;
-// INT-13-06: momentum keeps 50–98% of its speed from one input to the next; four
-// such inputs in a row are momentum. A push in it is 1.5 times its slowest speed.
+// INT-13-06: momentum keeps 50–98% of its pace from one input to the next; four
+// such inputs in a row are momentum. A push in it is two inputs in a row faster
+// than 1.5 times its slowest pace, the second at least 0.3px/ms.
 const MOMENTUM_INPUTS = 4;
 const FADE_MIN = 0.5;
 const FADE_MAX = 0.98;
@@ -124,12 +125,19 @@ export function wheelPx(delta: number, deltaMode: number, pagePx: number): numbe
 }
 
 /** A wheel gesture's last input: when, how fast (px/ms), and what its momentum showed. */
-export type WheelMotion = Readonly<{ at: number; speed: number; fading: number; slowest: number; rising: number }>;
+export type WheelMotion = Readonly<{ at: number; speed: number; fading: number; slowest: number; rising: number; gaps: readonly number[] }>;
 
-// px/ms over the whole frames an input spans: momentum comes once a frame, so the
-// 1-2ms jitter of its timestamps does not count, and input that a busy page merged
-// or delivered late keeps the pace of the frames it covers.
-const paceOf = (px: number, gap: number) => px / (Math.max(1, Math.round(gap / FRAME_MS)) * FRAME_MS);
+// The gesture's input interval: the shortest of its last eight gaps, held between
+// 4ms (240Hz) and one 60Hz frame. Pace is px/ms over the whole intervals an input
+// spans, so timestamp jitter does not count, and an input that came late or that a
+// busy page merged with others keeps the pace of the inputs it carries, at 60Hz and
+// 120Hz alike.
+const RECENT_GAPS = 8;
+const MIN_INTERVAL_MS = 4;
+const paceOf = (px: number, gap: number, gaps: readonly number[]) => {
+  const interval = Math.min(FRAME_MS, Math.max(MIN_INTERVAL_MS, Math.min(...gaps)));
+  return px / (Math.max(1, Math.round(gap / interval)) * interval);
+};
 
 /**
  * Tells a new push from the momentum of the last one in wheel input without a
@@ -139,24 +147,26 @@ const paceOf = (px: number, gap: number) => px / (Math.max(1, Math.round(gap / F
  * at least a flick's 0.3px/ms, are a finger on the trackpad again. They start a
  * new gesture, so flicks in quick succession each move a period. The browser
  * does not say when a finger lifts, so a finger held down that slows for four
- * inputs and then speeds up starts one too. Pace is taken over whole frames
- * (paceOf), and the slowest pace is the higher of two inputs in a row: a late
- * frame or the gap as a finger lifts does not make a flick move twice.
+ * inputs and then speeds up starts one too. Pace counts the gesture's own input
+ * interval (paceOf), and the slowest pace is the higher of two inputs in a row:
+ * a late input, merged inputs or the gap as a finger lifts do not make a flick
+ * move twice.
  */
 export function wheelMotion(previous: WheelMotion | null, px: number, at: number): { motion: WheelMotion; push: boolean } {
-  if (!previous) return { motion: { at, speed: px / FRAME_MS, fading: 0, slowest: Infinity, rising: 0 }, push: false };
-  const speed = paceOf(px, at - previous.at);
+  if (!previous) return { motion: { at, speed: px / FRAME_MS, fading: 0, slowest: Infinity, rising: 0, gaps: [] }, push: false };
+  const gaps = [...previous.gaps, at - previous.at].slice(-RECENT_GAPS);
+  const speed = paceOf(px, at - previous.at, gaps);
   const momentum = previous.slowest !== Infinity;
   const rising = momentum && speed > PUSH_SPEEDUP * previous.slowest ? previous.rising + 1 : 0;
   if (rising >= 2 && speed >= FLICK_PX_PER_MS) {
-    return { motion: { at, speed, fading: 0, slowest: Infinity, rising: 0 }, push: true };
+    return { motion: { at, speed, fading: 0, slowest: Infinity, rising: 0, gaps }, push: true };
   }
   const ratio = speed / previous.speed;
   const fading = ratio >= FADE_MIN && ratio <= FADE_MAX ? previous.fading + 1 : 0;
   // One slow input (a late frame) does not set the slowest pace: the higher of two in a row does.
   const pace = Math.max(speed, previous.speed);
   const slowest = momentum ? Math.min(previous.slowest, pace) : fading >= MOMENTUM_INPUTS ? pace : Infinity;
-  return { motion: { at, speed, fading, slowest, rising }, push: false };
+  return { motion: { at, speed, fading, slowest, rising, gaps }, push: false };
 }
 
 /**

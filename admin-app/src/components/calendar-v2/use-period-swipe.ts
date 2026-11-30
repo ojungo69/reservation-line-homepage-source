@@ -96,6 +96,8 @@ export function usePeriodSwipe({
     let wheelDone = false;
     let wheelTimer = 0;
     let wheelMoved: WheelMotion | null = null;
+    // The last input's sideways amount in px.
+    let wheelLastPx = 0;
     const newWheelGesture = () => {
       wheelOwner = null;
       wheelSum = 0;
@@ -380,8 +382,9 @@ export function usePeriodSwipe({
     };
     // INT-05: a gesture is wheel input without a 250ms gap, momentum included,
     // until a finger pushes again during the momentum (wheelMotion, INT-13-06).
-    // The first input fixes who handles it (INT-03-08). Only sideways input in
-    // a fitting body can move a period, once its signed sum reaches 80px.
+    // The first input fixes who handles it (INT-03-08). Only sideways input on
+    // the band, or in a fitting body, can move a period, once its signed sum
+    // reaches 80px.
     const onWheel = (event: WheelEvent) => {
       // INT-05-04: ctrl + wheel is the trackpad's pinch zoom.
       if (event.ctrlKey) return;
@@ -397,20 +400,26 @@ export function usePeriodSwipe({
         event.timeStamp,
       );
       wheelMoved = moved.motion;
-      if (moved.push) newWheelGesture();
+      if (moved.push) {
+        newWheelGesture();
+        // A push is its second fast input: the first went to the gesture before.
+        wheelSum = wheelLastPx;
+      }
+      wheelLastPx = wheelPx(event.deltaX, event.deltaMode, scroller.clientWidth);
       const target = event.target;
       const overField = target instanceof Element && target.closest(FIELDS) !== null;
-      // INT-03-07: the header's band moves periods even while the body's columns overflow.
+      // INT-03-07: the header's band moves periods even while the body's columns
+      // overflow. Read lazily: the body's overflow is a layout read.
       const onBand = event.currentTarget === dateBand;
-      const takesPeriod = !overField && (onBand || !bodyHasOverflow());
+      const takesPeriod = () => !overField && (onBand || !bodyHasOverflow());
       const sideways = Math.abs(event.deltaX) > Math.abs(event.deltaY);
-      wheelOwner ??= takesPeriod && sideways ? "period" : "native";
+      wheelOwner ??= sideways && takesPeriod() ? "period" : "native";
       if (overField) return;
       // A sideways flick started in the momentum of the browser's own gesture (a
       // vertical scroll) is not a push for its first inputs. Kept from the browser
       // until it is, so the rest of the flick stays cancelable: the browser sends
       // every input after an uncanceled first one as uncancelable (INT-05-07).
-      if (wheelOwner === "native" && takesPeriod && sideways && moved.motion.slowest !== Infinity && event.cancelable) {
+      if (wheelOwner === "native" && sideways && moved.motion.slowest !== Infinity && event.cancelable && takesPeriod()) {
         event.preventDefault();
         return;
       }
