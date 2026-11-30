@@ -14,14 +14,20 @@ type ImportContext = {
   mode: "preview" | "apply"; now: () => number;
 };
 
-function releaseBlockLocks(db: D1Database, blockId: string): D1PreparedStatement[] {
+type KeptInterval = { resourceId: string; startAt: string; endAt: string };
+
+/** Releases the block's locks, except those inside any `kept` interval on its resource. */
+function releaseBlockLocks(db: D1Database, blockId: string, kept: KeptInterval[] = []): D1PreparedStatement[] {
+  const where = ["owner_type = 'external_block' AND owner_id = ?",
+    ...kept.map(() => "NOT (resource_id = ? AND slot_at >= ? AND slot_at < ?)")].join(" AND ");
+  const values = [blockId, ...kept.flatMap((interval) => [interval.resourceId, interval.startAt, interval.endAt])];
   return [
     db.prepare(`INSERT INTO slot_lock_history
       (id, slot_lock_id, store_id, resource_id, old_slot_at, old_owner_id, action, actor_type, actor_id, reason)
       SELECT lower(hex(randomblob(16))), id, store_id, resource_id, slot_at, owner_id,
         'released', 'system', 'minimo_sync', 'minimo_sync'
-      FROM slot_locks WHERE owner_type = 'external_block' AND owner_id = ?`).bind(blockId),
-    db.prepare("DELETE FROM slot_locks WHERE owner_type = 'external_block' AND owner_id = ?").bind(blockId)
+      FROM slot_locks WHERE ${where}`).bind(...values),
+    db.prepare(`DELETE FROM slot_locks WHERE ${where}`).bind(...values)
   ];
 }
 
@@ -86,7 +92,8 @@ function blockWrite(db: D1Database, storeId: string, reservation: MinimoReservat
 
 /**
  * A slot conflict still locks the free part of the booking's interval, so less of it stays bookable locally. An active
- * block keeps its interval and locks until the whole new one is free; a new or cancelled block takes the new interval.
+ * block keeps its interval and locks until the whole new one is free, and drops the locks of any earlier proposed
+ * interval; a new or cancelled block takes the new interval.
  */
 async function conflictImport(
   context: ImportContext, reservation: MinimoReservation, existing: ImportedBlock | null,
@@ -96,7 +103,10 @@ async function conflictImport(
   if (context.mode === "apply") {
     const blockId = existing?.id ?? crypto.randomUUID();
     await fencedBatch(db, lease, [
-      ...(existing?.status === "active" ? [] : [blockWrite(db, account.storeId, reservation, existing, blockId, resourceId, nowIso),
+      ...(existing?.status === "active" ? releaseBlockLocks(db, blockId, [
+        { resourceId: existing.resource_id, startAt: existing.start_at, endAt: existing.end_at },
+        { resourceId, startAt: reservation.startAt!, endAt: reservation.endAt! }
+      ]) : [blockWrite(db, account.storeId, reservation, existing, blockId, resourceId, nowIso),
         googleJob(db, blockId, "upsert", nowIso)]),
       ...createLocks(db, account.storeId, resourceId, blockId, slots, true)
     ], now());

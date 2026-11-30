@@ -77,6 +77,34 @@ describe("Minimo imported bookings", () => {
     db.sqlite.close();
   });
 
+  it("releases an earlier conflicted destination when Minimo moves the booking again onto taken time", async () => {
+    const db = createMigratedSqliteD1();
+    const { id: resourceId } = db.sqlite.prepare("SELECT id FROM store_resources WHERE store_id = 'osaka' AND active = 1 LIMIT 1")
+      .get() as { id: string };
+    const account = { storeId: "osaka", salonId: "salon-osaka", password: "synthetic", intervalMinutes: 30,
+      staff: [{ rimaUserId: "artist", resourceId, maxDurationMinutes: 90 }] };
+    const lease = (await claimStoreLease(db as unknown as D1Database, "osaka", [resourceId], now))!;
+    const apply = (startAt: string, endAt: string) => applyInboundDay(db as unknown as D1Database, account,
+      { date: "2026-09-29", entries: [{ staffId: "artist", openSlots: [], reservations: [{ ...booking, startAt, endAt }] }] },
+      lease, "apply", () => now);
+    const foreign = (slot: string) => db.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type,
+      owner_id, lock_status) VALUES (?, 'osaka', ?, ?, 'admin_hold', 'foreign', 'confirmed')`).run(`foreign-${slot}`, resourceId, slot);
+    const locks = () => (db.sqlite.prepare("SELECT slot_at FROM slot_locks WHERE owner_type = 'external_block' ORDER BY slot_at")
+      .all() as { slot_at: string }[]).map((row) => row.slot_at);
+    expect(await apply(booking.startAt, booking.endAt)).toMatchObject({ imported: 1 });
+    // Minimo moves the 10:00 JST booking to 12:00, where 12:30 is taken, and then to 15:00, where 15:30 is taken.
+    foreign("2026-09-29T03:30:00.000Z");
+    foreign("2026-09-29T06:30:00.000Z");
+    expect(await apply("2026-09-29T03:00:00.000Z", "2026-09-29T04:30:00.000Z")).toMatchObject({ conflicts: 1 });
+    expect(locks()).toHaveLength(18 + 17);
+    expect(await apply("2026-09-29T06:00:00.000Z", "2026-09-29T07:30:00.000Z")).toMatchObject({ conflicts: 1 });
+    // The 12:00 time Minimo no longer shows is released with history; the stored interval and the free part of 15:00 stay.
+    expect(locks().filter((slot) => slot >= "2026-09-29T03:00" && slot < "2026-09-29T04:30")).toEqual([]);
+    expect(locks()).toHaveLength(18 + 17);
+    expect(db.sqlite.prepare("SELECT COUNT(*) AS n FROM slot_lock_history WHERE action = 'released'").get()).toEqual({ n: 17 });
+    db.sqlite.close();
+  });
+
   it("refuses to move an import when only the configured resource of its stylist changed", async () => {
     const db = createMigratedSqliteD1();
     db.sqlite.exec(`INSERT INTO store_resources (id, store_id, name, resource_type)
