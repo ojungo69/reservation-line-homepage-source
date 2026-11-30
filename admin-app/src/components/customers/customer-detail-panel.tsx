@@ -468,10 +468,11 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
   };
 
   // The dialog stays mounted while it fades out; keep its wording from the last open kind so it does not flip.
+  // Kept as state adjusted during render (React's "information from previous renders"), not a ref read or written in render.
   const discardKind = typeof discardDraftNext === "object" ? discardDraftNext?.kind : discardDraftNext;
-  const discardKindRef = useRef(discardKind);
-  if (discardKind) discardKindRef.current = discardKind;
-  const discardIsSwitch = discardKindRef.current === "switch";
+  const [lastDiscardKind, setLastDiscardKind] = useState(discardKind);
+  if (discardKind && discardKind !== lastDiscardKind) setLastDiscardKind(discardKind);
+  const discardIsSwitch = (discardKind ?? lastDiscardKind) === "switch";
 
   const closePanel = () => {
     setDiscardDraftNext(null);
