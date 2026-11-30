@@ -1,4 +1,4 @@
-import { render } from "@testing-library/react";
+import { fireEvent, render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { CalendarColumn } from "./columns";
 import { CalendarColumnView } from "./column";
@@ -75,5 +75,15 @@ describe("empty slot focus when the slot goes away", () => {
       </>,
     );
     expect(document.activeElement).toBe(container.querySelector("button"));
+  });
+
+  it("still recovers when the browser fires blur as the focused slot is removed", () => {
+    const { container, rerender } = render(<Column slots={[540, 570, 600]} />);
+    const focused = slot(container, 600);
+    focused?.focus();
+    // Chrome has fired blur on removal; React's onBlur runs before the layout effect.
+    fireEvent.blur(focused as HTMLElement);
+    rerender(<Column slots={[540, 570]} />);
+    expect(document.activeElement).toBe(slot(container, 570));
   });
 });

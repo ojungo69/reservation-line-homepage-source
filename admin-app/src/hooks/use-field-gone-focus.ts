@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, type FocusEvent } from "react";
 
 /**
  * Keeps focus on the page when a field that has it disappears (a resource choice
@@ -8,6 +8,7 @@ import { useLayoutEffect, useRef } from "react";
  */
 export function useFieldGoneFocus(present: boolean, next: () => HTMLElement | null) {
   const focused = useRef(false);
+  const clearTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const nextRef = useRef(next);
   nextRef.current = next;
   useLayoutEffect(() => {
@@ -20,10 +21,18 @@ export function useFieldGoneFocus(present: boolean, next: () => HTMLElement | nu
   }, [present]);
   return {
     onFocus: () => {
+      clearTimeout(clearTimer.current);
       focused.current = true;
     },
-    onBlur: () => {
-      focused.current = false;
+    onBlur: (event: FocusEvent) => {
+      // Focus going into the control's own open menu (a portalled listbox) still counts.
+      const to = event.relatedTarget;
+      if (to instanceof Element && to.closest('[role="listbox"]')) return;
+      // Some browsers fire blur as a focused element is removed, before the layout effect
+      // above looks at it; clearing a tick later keeps that case recoverable.
+      clearTimer.current = setTimeout(() => {
+        focused.current = false;
+      }, 0);
     },
   };
 }
