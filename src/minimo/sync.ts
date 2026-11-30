@@ -287,7 +287,7 @@ async function finishStore(context: StoreContext, stalls: number): Promise<void>
   const partial = context.result.outcome === "partial";
   // One such run waits for the next; a second in a row means the store's time keeps falling short, so it is reported.
   const stalled = partial && context.result.dates === 0;
-  if (stalled && stalls > 0) context.result.error = "minimo_outbound_stalled";
+  if (stalled && stalls > 0 && !context.result.error) context.result.error = "minimo_outbound_stalled";
   const delay = partial ? 5 * 60_000 : context.account.intervalMinutes * 60_000;
   await fencedBatch(context.db, context.lease, [context.db.prepare(`UPDATE minimo_sync_state SET
     next_outbound_at = ?, next_date = CASE WHEN ? THEN next_date ELSE NULL END,

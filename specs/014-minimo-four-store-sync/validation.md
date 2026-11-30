@@ -247,3 +247,11 @@ Uncertain findings:
 | `git diff --check a54cf23..HEAD` | Passed |
 
 These checks ran at `c1e2be4`; the record commits change only documentation. Node 24.22.3 with the installed dependencies. This stage includes no push, PR update, CI/Sonar run, remote migration, remote Wrangler command or deployment. Independent review of P016–P018 is pending.
+
+## Review fixes against a54cf23
+
+Delta review of `a54cf23..HEAD` (OCR, ponytail) confirmed two findings, fixed test-first (P019).
+
+- A 5xx page over the read limit (1 MiB; 256 KiB on login) or not UTF-8 threw `body_too_large` or `invalid_response`, both holds, before the `server_error` classification. `request()` now maps a failed read of a 5xx body (not an abort or timeout) to `server_error`. An oversized 200 and an outgoing oversized body keep `body_too_large`. A page that cannot be read cannot be searched for challenge markup; only the `cf-mitigated` header still catches such a challenge. Transport test added.
+- The stall code replaced a carried `sweep_error` in `last_error`. It now applies only when the run has no error; `outbound_stalls` still counts. Sync test extended. Not changed: a thrown run does not reset `outbound_stalls`, so stall, failure, stall counts as consecutive (the failure is reported separately).
+- Refuted and not changed: editing unshipped migration 0062 (no database has applied it), and `reviewCodes` being a subset of `safeCodes`.
