@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
 import { createTestQueryClient } from "@/test-utils/query-client";
 import { monthCountsQuery } from "./use-month-counts";
 
@@ -21,5 +22,13 @@ describe("monthCountsQuery", () => {
     expect(sent?.aborted).toBe(false);
     await client.cancelQueries({ queryKey: options.queryKey, exact: true });
     expect(sent?.aborted).toBe(true);
+  });
+
+  it("a 404 is not retried, however the read is started", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ error: "feature_disabled" }), { status: 404, headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: 1 } } });
+    await client.prefetchQuery(monthCountsQuery({ from: "2026-11-30", to: "2026-12-27" }, null));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
