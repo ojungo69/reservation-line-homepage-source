@@ -81,7 +81,7 @@ function dropAt(gesture: Gesture, column: CalendarColumn, pointerMinute: number)
 export type CalendarDirectManipulation = ReturnType<typeof useDirectManipulation>;
 
 export function useDirectManipulation({
-  scrollerRef, overlayRef, enabled, layoutKey, states, selectedId, onSelect, onRange, onChange, onInvalid,
+  scrollerRef, overlayRef, enabled, layoutKey, states, selectedId, onSelect, onRange, onChange, onInvalid, onEscape,
 }: Readonly<{
   scrollerRef: RefObject<HTMLElement | null>;
   overlayRef: RefObject<HTMLElement | null>;
@@ -93,6 +93,8 @@ export function useDirectManipulation({
   onRange: (column: CalendarColumn, span: Span, from: HTMLElement) => void;
   onChange: (reservation: Reservation, intent: CalendarRescheduleIntent, from: HTMLElement) => void;
   onInvalid: (message: string) => void;
+  // An Escape with no drag or handles to end, for the page's own displays; true when it used it.
+  onEscape: () => boolean;
 }>) {
   const active = useRef<Gesture | null>(null);
   const ignoreDown = useRef<PointerEvent | null>(null);
@@ -101,6 +103,7 @@ export function useDirectManipulation({
 
   const selectReservation = useEffectEvent(onSelect);
   const reportInvalid = useEffectEvent(onInvalid);
+  const escapeRest = useEffectEvent(onEscape);
   const isSelected = useEffectEvent(() => enabled && selectedId !== null);
   const stateFor = useEffectEvent((key: string | undefined) => states.find(({ column }) => column.key === key));
   const sourceReady = useEffectEvent((source: Source) => {
@@ -291,16 +294,18 @@ export function useDirectManipulation({
       event.preventDefault();
       event.stopPropagation();
     };
+    // A held Esc acts once: its repeats would run the next step (INT-12-22). A checkbox or radio has
+    // no Escape of its own, so the sidebar's switches leave it to the page, as they leave the letter keys.
     const onEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-          (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable], [role=dialog], [role=alertdialog]"))) return;
+      if (event.key !== "Escape" || event.repeat || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+          (event.target instanceof Element && event.target.closest("input:not([type=checkbox], [type=radio]), textarea, select, [contenteditable], [role=dialog], [role=alertdialog]"))) return;
       if (active.current) {
         cancel();
       } else if (isSelected()) {
         const target = document.activeElement?.closest("[data-calendar-selection]")?.previousElementSibling;
         if (target instanceof HTMLElement) target.focus();
         selectReservation(null);
-      } else {
+      } else if (!escapeRest()) {
         return;
       }
       event.preventDefault();

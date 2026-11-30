@@ -334,6 +334,151 @@ it("ドラッグ中のEscで候補を消し、離してもpreviewを送らない
   expect(posts()).toHaveLength(0);
 });
 
+const MOVED_HALF_HOUR = "2026-11-23T02:30:00.000Z";
+const afterHalfHour = { startAt: MOVED_HALF_HOUR, endAt: "2026-11-23T03:30:00.000Z", treatmentEndAt: "2026-11-23T03:25:00.000Z", occupancyMinutes: 60, treatmentMinutes: 55 };
+const previewHalfHour = () => Response.json({ ...previewMove, version: 4, intent: { kind: "move", startAt: MOVED_HALF_HOUR }, after: afterHalfHour });
+const commitHalfHour = () => Response.json({
+  ...commitMove, change: { beforeVersion: 4, appliedVersion: 5, before, after: afterHalfHour },
+  reservation: { ...commitMove.reservation, version: 5, startAt: MOVED_HALF_HOUR, endAt: afterHalfHour.endAt },
+});
+
+/** Drags the booking half an hour down, as the drop tests below do. */
+function dropHalfHourDown(booking: Element) {
+  pointer("pointerDown", booking, 250);
+  pointer("pointerMove", booking, 274);
+  pointer("pointerUp", booking, 274);
+}
+
+it("ドラッグした変更を確かめている間の Esc で確かめを止め、後から届いた結果でも確認を開かない（INT-10-09、INT-12-22）", async () => {
+  let release: (() => void) | undefined;
+  previewResponse = () => new Promise<Response>((resolve) => {
+    release = () => resolve(previewHalfHour());
+  });
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  // Esc needs no letter-key switch, and it is off here (spec.md).
+  expect(localStorage.getItem("admin-calendar-letter-keys")).toBeNull();
+  dropHalfHourDown(booking);
+  expect(await screen.findByText("変更できるか確認しています…")).toBeTruthy();
+  await waitFor(() => expect(release).toBeTypeOf("function"));
+
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(screen.queryByText("変更できるか確認しています…")).toBeNull();
+  await act(async () => release?.());
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW]);
+});
+
+it("ドラッグの最初の commit が preview_stale で、確かめ直す間に Esc を押したら、保存されていないと示す（INT-09-11）", async () => {
+  let release: (() => void) | undefined;
+  let previews = 0;
+  previewResponse = () => (++previews === 1
+    ? previewHalfHour()
+    : new Promise<Response>((resolve) => { release = () => resolve(previewHalfHour()); }));
+  commitResponse = () => Response.json({ ok: false, reason: "preview_stale" }, { status: 409 });
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  dropHalfHourDown(booking);
+  await confirmChange();
+  await waitFor(() => expect(release).toBeTypeOf("function"));
+
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(await screen.findByText(NOT_SAVED)).toBeTruthy();
+  await act(async () => release?.());
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
+});
+
+it("保存の後の Esc は、まず予約の選択を解除し、次に予定表の上の保存の結果を閉じる（INT-12-22）", async () => {
+  previewResponse = previewHalfHour;
+  commitResponse = commitHalfHour;
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  const region = document.querySelector<HTMLElement>('[data-calendar-feedback] [aria-live="polite"]');
+  dropHalfHourDown(booking);
+  await confirmChange();
+  await waitFor(() => expect(region?.textContent).toContain("予約を変更しました"));
+  const saved = screen.getByRole("button", { name: new RegExp(`^${CUSTOMER}、`) });
+  expect(saved.getAttribute("aria-current")).toBe("true");
+
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(saved.getAttribute("aria-current")).toBeNull();
+  expect(region?.textContent).toContain("予約を変更しました");
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(region?.textContent).toBe("");
+  expect(region?.closest("[data-calendar-feedback]")?.classList.contains("sr-only")).toBe(true);
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
+});
+
+it("押し続けた Esc は 1 回分だけ働き、選択の解除に続けて保存の結果まで閉じない（INT-12-22）", async () => {
+  previewResponse = previewHalfHour;
+  commitResponse = commitHalfHour;
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  const region = document.querySelector<HTMLElement>('[data-calendar-feedback] [aria-live="polite"]');
+  dropHalfHourDown(booking);
+  await confirmChange();
+  await waitFor(() => expect(region?.textContent).toContain("予約を変更しました"));
+  const saved = screen.getByRole("button", { name: new RegExp(`^${CUSTOMER}、`) });
+
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  fireEvent.keyDown(document.body, { key: "Escape", repeat: true });
+  expect(saved.getAttribute("aria-current")).toBeNull();
+  expect(region?.textContent).toContain("予約を変更しました");
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(region?.textContent).toBe("");
+});
+
+it("ドラッグの注意は、予定表の上から Esc で閉じる（INT-12-22）", async () => {
+  renderSchedule();
+  const { column } = await openTimeGrid();
+  const slot = within(column).getByRole("button", { name: /10:45 本店に予約を追加/ });
+  pointer("pointerDown", slot, 228);
+  pointer("pointerMove", slot, 264);
+  pointer("pointerUp", slot, 264);
+  expect(screen.getByText(/選択した範囲を予約できません/)).toBeTruthy();
+
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(screen.queryByText(/選択した範囲を予約できません/)).toBeNull();
+});
+
+it("日時を変更できなくなった後も、選んだままの予約は Esc で選択を解除し、変更できない知らせは残す（INT-12-22）", async () => {
+  previewResponse = () => Response.json({ ok: false, reason: "feature_disabled" }, { status: 404 });
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  dropHalfHourDown(booking);
+  expect(await screen.findByText("現在、予約の日時を変更できません。")).toBeTruthy();
+  expect(booking.getAttribute("aria-current")).toBe("true");
+
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(booking.getAttribute("aria-current")).toBeNull();
+  // Not a passing message: it says how the calendar is now.
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(screen.getByText("現在、予約の日時を変更できません。")).toBeTruthy();
+});
+
+it("保存を送っている間の Esc では確認を閉じず、送った変更を取り消したことにしない（INT-12-22）", async () => {
+  previewResponse = previewHalfHour;
+  let answer: (() => void) | undefined;
+  commitResponse = () => new Promise<Response>((resolve) => {
+    answer = () => resolve(commitHalfHour());
+  });
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  dropHalfHourDown(booking);
+  await confirmChange();
+  await waitFor(() => expect(answer).toBeTypeOf("function"));
+
+  const confirm = screen.getByRole("alertdialog", { name: "予約の変更を確認" });
+  fireEvent.keyDown(confirm, { key: "Escape" });
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(screen.getByRole("alertdialog", { name: "予約の変更を確認" })).toBe(confirm);
+  expect(booking.getAttribute("aria-current")).toBe("true");
+  await act(async () => answer?.());
+  expect(await screen.findByText("予約を変更しました")).toBeTruthy();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
+});
+
 it("予約を動かしてから元の時刻に戻して離すと何も送らない", async () => {
   renderSchedule();
   const { booking, scroller } = await openTimeGrid();
