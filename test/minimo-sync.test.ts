@@ -200,6 +200,33 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
+  it("verifies a schedule POST answered with 200 and JSON through the read-back", async () => {
+    const f = fixture("apply");
+    f.answerPosts("200");
+    const first = await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
+    for (const store of first.stores) expect(store).toMatchObject({ outcome: "complete", closed: 1 });
+    expect(first.stores.every((store) => store.error === undefined || store.error === null)).toBe(true);
+    expect((f.db.sqlite.prepare("SELECT COUNT(*) AS n FROM minimo_schedule_state WHERE status = 'pending'").get() as { n: number }).n).toBe(0);
+    expect((f.db.sqlite.prepare("SELECT COUNT(*) AS n FROM minimo_schedule_state WHERE status = 'verified'").get() as { n: number }).n).toBeGreaterThan(0);
+    f.db.sqlite.close();
+  });
+
+  it("keeps a day pending for review, without holding the other stores, when a 200 POST did not apply", async () => {
+    const f = fixture("apply");
+    f.answerPosts("200-not-applied");
+    const first = await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
+    // Every store wrote, saw the read-back differ and kept going: no restriction holds the others.
+    expect(first.stores).toHaveLength(4);
+    for (const store of first.stores) expect(store.error).toBe("minimo_write_unverified");
+    expect((f.db.sqlite.prepare("SELECT COUNT(*) AS n FROM minimo_schedule_state WHERE status = 'pending'").get() as { n: number }).n).toBeGreaterThan(0);
+    const posts = f.requests.filter((request) => request.path.includes("/api/") && request.method === "POST").length;
+    expect(posts).toBe(4);
+    f.advance(61 * 60_000);
+    await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
+    expect(f.requests.filter((request) => request.path.includes("/api/") && request.method === "POST")).toHaveLength(posts);
+    f.db.sqlite.close();
+  });
+
   it("retains uncertain writes and never automatically retries their schedule POST", async () => {
     const f = fixture("apply");
     f.uncertain();

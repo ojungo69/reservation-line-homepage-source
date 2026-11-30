@@ -24,6 +24,8 @@ export function createMinimoFixture(mode: "preview" | "apply") {
   let throttle = false;
   let throttleChallenge = false;
   let uncertainPost = false;
+  // The salon tool's other writes answer 200 with JSON; a 200 that did not apply shows only in the read-back.
+  let postAnswer: "204" | "200" | "200-not-applied" = "204";
   let retryAfter = "3600";
   let bookingTime = "10:00";
   let bookingStatus = 1;
@@ -66,8 +68,9 @@ export function createMinimoFixture(mode: "preview" | "apply") {
     if (method === "POST") {
       const body = JSON.parse(String(init?.body)) as { date: string; entries: { rima_user_id: string; quick_reservation: string[] }[] };
       expect(body.entries[0].rima_user_id).toBe(account.staff[0].rimaUserId);
-      remote.set(`${salon}:${body.date}`, body.entries[0].quick_reservation);
-      return new Response(null, { status: uncertainPost ? 500 : 204 });
+      if (postAnswer !== "200-not-applied") remote.set(`${salon}:${body.date}`, body.entries[0].quick_reservation);
+      if (uncertainPost) return new Response(null, { status: 500 });
+      return postAnswer === "204" ? new Response(null, { status: 204 }) : Response.json({ result: "ok" });
     }
     const date = url.searchParams.get("date")!;
     return Response.json({ entries: [{ staff: { rima_user_id: account.staff[0].rimaUserId },
@@ -81,5 +84,6 @@ export function createMinimoFixture(mode: "preview" | "apply") {
     now: () => clock, advance: (ms: number) => { clock += ms; },
     throttle: (delay = "3600", challenge = false) => { throttle = true; retryAfter = delay; throttleChallenge = challenge; },
     uncertain: () => { uncertainPost = true; },
+    answerPosts: (answer: "204" | "200" | "200-not-applied") => { postAnswer = answer; },
     booking: (time: string, status = 1, present = true) => { bookingTime = time; bookingStatus = status; bookingPresent = present; } };
 }

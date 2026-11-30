@@ -119,3 +119,22 @@ Date: 2026-11-30 (Asia/Tokyo). Six unauthenticated GET requests, at least 1.5 se
 | Schedule POST answers 204 | The app's other writes all read a JSON body from a 200 | Unknown; the client now also accepts 200 with no body or JSON (P014) |
 
 The salon-tool terms (revised 2022-10-03) do not name automated access or the internal API. They forbid burdening the servers or disrupting the tool, bar letting a third party manage the tool without a separate agreement, and let the operator restrict or suspend an account at its discretion without explanation. They state no request quota or approval process for a custom client. P015 lists the read-only checks that remain before any preview on real accounts.
+
+## Provider contract from a logged-in session
+
+Date: 2026-11-30 (Asia/Tokyo), with the operator's permission from the provider. The operator was already logged in to the salon tool in their own browser; no credential was entered or handled. About ten read-only GET requests, at least 1.2 seconds apart, ran inside that page with its own headers. Responses were reduced in the page to key names, value types, date patterns and status counts before leaving it; no customer value, name, id or date left the page. No POST was sent.
+
+| Client expectation | Logged-in responses | Result |
+| --- | --- | --- |
+| `GET /accounts`: `current_account.salon_id` | 200; `current_account` {`name`, `salon_id`}, plus `other_accounts` (this login reaches three salons) | Match |
+| `GET /staffs`: `staffs[].staff_id` | 200; a 64-character string id; `embed=true` adds `_embed` keyed by `staff_id` | Match |
+| The schedule's `staff.rima_user_id` equals the staff id | `entries[].staff.rima_user_id` is the same 64-character value as `staffs[].staff_id` (1 of 1) | Match |
+| Schedule `GET /schedule?date=`: `entries[]` {`staff`, `schedule`, `reservation`}, open slots as JST `YYYY-MM-DD HH:MM[:SS]` | 200; `entries[]` with exactly those keys; slots `YYYY-MM-DD HH:MM:SS` | Match |
+| A day's reservation: `reservation_id`, `status`, `visit_datetime`, `new_menu_entity.time_required` equal to the top-level `time_required` | All present; `reservation_id` is a number (the client accepts non-negative integers); both durations 45 for the confirmed booking checked | Match |
+| Reservation list paging: `_page` {`current_page`, `max_page`, `entities`, `entities_by_page`}, `count=100`, `exclude_statuses=0,3,10,11,12` honoured | 200; those keys (plus `type`); `entities_by_page` 100; the filter returns 1 row against 43 unfiltered (statuses 1, 10 and 12) | Match |
+| List rows `reservation_id`, `staff_id`, `status`, `visit_datetime` | Present with those types; `staff_id` matches the staff list | Match |
+| Detail `GET /reservations/{id}?embed=true`: `reservation` {`reservation_id`, `staff_id`, `status`, `visit_datetime`} | 200; those keys | Match |
+| Status numbers: 1 and 2 confirmed, 10 treated, 11 and 12 cancelled | 1, 10 and 12 seen; the confirmed booking is 1 in both the list and the day's schedule | Match for 1, 10, 12; 0, 2, 3 and 11 not seen |
+| Menus `GET /staffs/{id}/recruitment/menus`: `is_open`, `is_enable`, `time_required` | 200; all three present; durations 15, 30 and 45 | Match |
+| Login answers 302/303 to `/salontool/home` and sets `minimo_salontool` | The session cookies are HttpOnly, so the page cannot read their names | Unknown; the first preview run fails closed if either differs |
+| Schedule POST status | Not sent | Unknown; 204 or 200 accepted (P014), the read-back decides |
