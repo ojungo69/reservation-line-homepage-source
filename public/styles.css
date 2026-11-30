@@ -1190,3 +1190,20 @@ select:disabled { opacity: 0.45; cursor: not-allowed; }
   color: var(--color-text-secondary);
   display: inline-flex; align-items: center; min-height: var(--mg-touch-min);
 }
+
+/* T016: keep the step's main action on screen; keep focus clear of it. */
+html { scroll-padding-bottom: calc(var(--mg-touch-target) + 2rem + env(safe-area-inset-bottom, 0px)); }
+#step1-next, #submit {
+  position: sticky;
+  bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+  z-index: 6;
+  box-shadow: var(--mg-active-glass-thick-shadow);
+}
+
+/* T016: darker control outlines and labels from the existing palette. */
+select, input[type="tel"], input[type="text"], .services-trigger, .services-search,
+.back-button, .auth-row button:not(:first-child), .cta-btn--outline, .recognized-contact {
+  border-color: var(--mg-active-ink-secondary);
+}
+.chip::before { border-color: var(--mg-active-ink-secondary); }
+label > span:first-child, .control-label, .slot-header > span, .group legend { color: var(--color-text); }
