@@ -115,6 +115,20 @@ async function applyReservation(context: ImportContext, reservation: MinimoReser
   ) : undefined;
   if (!slots?.length) throw new Error("minimo_invalid_reservation");
   if (existing?.status === "active" && existing.start_at === reservation.startAt && existing.end_at === reservation.endAt) return null;
+  // A booking the operator re-entered locally before its first import (origin 'minimo', covering it on the mapped
+  // resource with its own locks) already occupies its time. An imported block cannot move onto such a reservation,
+  // and a partial overlap may be a different booking, so both stay conflicts.
+  const mirror = existing?.status === "active" ? null : await db.prepare(`SELECT id FROM reservations
+    WHERE store_id = ? AND resource_id = ? AND status = 'confirmed' AND reservation_origin = 'minimo'
+      AND start_at <= ? AND end_at >= ? AND (SELECT COUNT(*) FROM slot_locks WHERE store_id = reservations.store_id
+        AND resource_id = reservations.resource_id AND owner_type = 'reservation' AND owner_id = reservations.id
+        AND slot_at >= ? AND slot_at < ?) = ? LIMIT 1`)
+    .bind(account.storeId, mapping.resourceId, reservation.startAt, reservation.endAt,
+      reservation.startAt, reservation.endAt, slots.length).first();
+  if (mirror) {
+    if (mode === "apply") await recordSyncConflict(db, context.lease, "mirror_covered", reservation.id, now());
+    return null;
+  }
   const conflict = await db.prepare(`SELECT id FROM slot_locks
     WHERE store_id = ? AND resource_id = ? AND slot_at >= ? AND slot_at < ?
       AND NOT (owner_type = 'external_block' AND owner_id = ?) LIMIT 1`)

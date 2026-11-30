@@ -14,7 +14,7 @@ Keep `MINIMO_SYNC_MODE=off` during installation. Use the operator's own secret/d
 
 ## Import and availability behavior
 
-The inbound phase completes a bounded active-reservation catalogue before using absence. Confirmed statuses 1/2 must match a daily snapshot's reservation ID, staff and start time, with an exact validated duration. It creates or updates `external_blocks(source='minimo')`, five-minute slot locks and the existing Google export jobs atomically. Customer records are not created. Conflicts retain occupied time.
+The inbound phase completes a bounded active-reservation catalogue before using absence. Confirmed statuses 1/2 must match a daily snapshot's reservation ID, staff and start time, with an exact validated duration. It creates or updates `external_blocks(source='minimo')`, five-minute slot locks and the existing Google export jobs atomically. Customer records are not created. Conflicts retain occupied time. A booking an operator re-entered locally before its first import is a mirror, not a conflict: a confirmed reservation with origin `minimo` that covers the booking on the mapped resource with its own slot locks. Its audit row has the reason `mirror_covered`, and the inbound error stays clear. A partial overlap, or an imported block moving onto such a reservation, stays a conflict.
 
 Missing retained reservations are read by ID. Only explicit detail cancellation 11/12 releases their blocks and locks; disappearance, 404, unknown status or inconsistent snapshots do not. Cancelled tombstones require fresh detail before reactivation. Ended appointments are not newly imported; ongoing appointments and future bookings beyond the outbound window remain discoverable.
 

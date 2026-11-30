@@ -309,6 +309,37 @@ describe("Minimo catalogue reconciliation", () => {
     f.sqlite.close();
   });
 
+  it.each([
+    { kind: "covering", end: "02:30", locked: true, imported: 0, conflicts: 0, reason: "mirror_covered" },
+    { kind: "partly overlapping", end: "02:00", locked: true, imported: 0, conflicts: 1, reason: "slot_conflict" },
+    // Local availability reads only slot locks, so a reservation row without them must not stand in for the import.
+    { kind: "lock-less covering", end: "02:30", locked: false, imported: 1, conflicts: 0, reason: null }
+  ])("treats a $kind local Minimo-origin reservation as a mirror only when it covers the booking", async ({ end, locked, imported, conflicts, reason }) => {
+    const f = fixture();
+    const resourceId = f.accounts[0].staff[0].resourceId;
+    // The fixture's Minimo booking runs 10:00-11:30 JST; an operator re-entered it locally as origin 'minimo'.
+    const startAt = Date.parse("2026-09-29T01:00:00.000Z");
+    const endAt = Date.parse(`2026-09-29T${end}:00.000Z`);
+    f.sqlite.exec("INSERT INTO customers (id, display_name) VALUES ('mirror-customer', 'mirror')");
+    f.sqlite.prepare(`INSERT INTO reservations (id, store_id, service_id, customer_id, resource_id, source, status,
+      start_at, end_at, duration_minutes, idempotency_key, reservation_origin) VALUES ('mirror', 'kyoto', 'service_kyoto_default_60',
+      'mirror-customer', ?, 'admin', 'confirmed', ?, ?, ?, 'mirror-key', 'minimo')`)
+      .run(resourceId, new Date(startAt).toISOString(), new Date(endAt).toISOString(), (endAt - startAt) / 60_000);
+    for (let at = startAt; locked && at < endAt; at += 300_000) {
+      f.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+        VALUES (?, 'kyoto', ?, ?, 'reservation', 'mirror', 'confirmed')`).run(`mirror-${at}`, resourceId, new Date(at).toISOString());
+    }
+    expect((await runMinimoSync(f)).stores[0]).toMatchObject({ imported, conflicts });
+    expect(f.sqlite.prepare("SELECT inbound_error FROM minimo_sync_state").get())
+      .toEqual({ inbound_error: conflicts ? "minimo_inbound_conflict" : null });
+    expect(f.sqlite.prepare("SELECT json_extract(metadata_json, '$.reason') AS reason FROM audit_logs WHERE action = 'minimo_sync_conflict'").all())
+      .toEqual(reason ? [{ reason }] : []);
+    if (reason === "mirror_covered") {
+      expect(f.sqlite.prepare("SELECT COUNT(*) AS n FROM external_blocks WHERE source = 'minimo'").get()).toEqual({ n: 0 });
+    }
+    f.sqlite.close();
+  });
+
   it("keeps outbound errors and pending writes when a later inbound poll succeeds", async () => {
     const f = fixture();
     await runMinimoSync(f);
