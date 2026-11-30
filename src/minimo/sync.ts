@@ -7,7 +7,7 @@ import { loadAvailabilityInputs, planOutboundDay, scheduleKey, type ScheduleOwne
 import type { MinimoSchedule } from "./schedule";
 import { openSession, sealSession } from "./session";
 import { claimStoreLease, fencedBatch, recordSyncConflict, releaseStoreLease, renewStoreLease, recordMinimoFailure,
-  MINIMO_RESTRICTION_CODES, type SyncState, type ScheduleState, type StoreLease } from "./state";
+  recordMinimoLocalFailure, MINIMO_RESTRICTION_CODES, type SyncState, type ScheduleState, type StoreLease } from "./state";
 
 type SyncEnvironment = Parameters<typeof parseMinimoConfig>[0];
 export type MinimoStoreResult = InboundResult & {
@@ -364,8 +364,9 @@ async function runStore(input: RunStoreInput): Promise<MinimoStoreResult> {
     result.outcome = "failed";
     result.error = safeError(error);
     try {
-      await recordMinimoFailure({ db, lease, account, state, nowMs: now(), phase,
-        error: error instanceof MinimoClientError ? error : new MinimoClientError(result.error, 0) });
+      // Only a provider error takes the shared cooldown; a local one retries its phase after that phase's interval.
+      if (error instanceof MinimoClientError) await recordMinimoFailure({ db, lease, account, state, nowMs: now(), phase, error });
+      else await recordMinimoLocalFailure({ db, lease, account, code: result.error, nowMs: now(), phase });
     } catch { /* Lost ownership cannot overwrite the replacement worker's health or session. */ }
   } finally {
     await releaseStoreLease(db, lease, now());

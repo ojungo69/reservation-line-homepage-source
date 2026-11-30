@@ -77,6 +77,46 @@ describe("Minimo catalogue reconciliation", () => {
     f.sqlite.close();
   });
 
+  it("retries inbound at its own interval after a catalogue race, without the provider cooldown", async () => {
+    const f = fixture();
+    await runMinimoSync(f);
+    f.advance(11 * 60_000);
+    const changing: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/reservations")) {
+        return url.searchParams.get("page") === "1" ? page(1, [index("other")]) : page(2, [], 1);
+      }
+      return f.fetchImpl(input, init);
+    };
+    expect((await runMinimoSync({ ...f, fetchImpl: changing })).stores[0]).toMatchObject({ outcome: "failed", error: "minimo_catalogue_changed" });
+    expect(f.sqlite.prepare("SELECT next_attempt_at, consecutive_failures, inbound_error FROM minimo_sync_state").get())
+      .toEqual({ next_attempt_at: "2026-09-29T00:00:00.000Z", consecutive_failures: 0, inbound_error: "minimo_catalogue_changed" });
+    f.advance(11 * 60_000);
+    await runMinimoSync(f);
+    expect(f.sqlite.prepare("SELECT last_inbound_success_at, inbound_error FROM minimo_sync_state").get())
+      .toEqual({ last_inbound_success_at: new Date(f.now()).toISOString(), inbound_error: null });
+    f.sqlite.close();
+  });
+
+  it("keeps inbound on its cadence while an outbound day lacks a mapped staff member", async () => {
+    const f = fixture();
+    const missing: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/schedule") && url.searchParams.get("date") === "2026-09-30") {
+        return Response.json({ entries: [] });
+      }
+      return f.fetchImpl(input, init);
+    };
+    expect((await runMinimoSync({ ...f, fetchImpl: missing })).stores[0]).toMatchObject({ outcome: "failed", error: "minimo_staff_missing" });
+    expect(f.sqlite.prepare("SELECT next_attempt_at, next_outbound_at, consecutive_failures, last_error FROM minimo_sync_state").get())
+      .toEqual({ next_attempt_at: "2026-09-29T00:00:00.000Z", next_outbound_at: new Date(f.now() + 30 * 60_000).toISOString(),
+        consecutive_failures: 0, last_error: "minimo_staff_missing" });
+    f.advance(11 * 60_000);
+    f.booking("11:00");
+    expect((await runMinimoSync({ ...f, fetchImpl: missing })).stores[0]).toMatchObject({ updated: 1 });
+    f.sqlite.close();
+  });
+
   it.each([11, 12])("does not resurrect detail cancellation %i from a stale daily schedule", async status => {
     const f = fixture();
     await runMinimoSync(f);
