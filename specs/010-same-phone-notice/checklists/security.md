@@ -10,45 +10,49 @@
 
 ## 認可と範囲
 
-- [ ] CHK001 照会を使える役割（owner・system_admin・staff）と、それぞれの答えの範囲が、作成の範囲と同じだと明記されているか？ [Completeness, Spec §FR-011]
-- [ ] CHK002 店舗に紐付いていない staff を断ることが、隣の顧客の経路と同じ応答として決まっているか？ [Clarity, Spec §FR-011, contracts/phone-match-api.md]
-- [ ] CHK003 staff の店舗を本文から受け取らず、認証から決めることが要件として書かれているか？ [Completeness, contracts/phone-match-api.md]
-- [ ] CHK004 owner の「統合されていない全てのお客様」と staff の「自店舗に所属するお客様」が、認可の表の既存の店舗スコープを指していて、新しい定義を作っていないか？ [Consistency, Spec §FR-011]
+- [X] CHK001 照会を使える役割（owner・system_admin・staff）と、それぞれの答えの範囲が、作成の範囲と同じだと明記されているか？ [Completeness, Spec §FR-011]
+- [X] CHK002 店舗に紐付いていない staff を断ることが、隣の顧客の経路と同じ応答として決まっているか？ [Clarity, Spec §FR-011, contracts/phone-match-api.md]
+- [X] CHK003 staff の店舗を本文から受け取らず、認証から決めることが要件として書かれているか？ [Completeness, contracts/phone-match-api.md]
+- [X] CHK004 owner の「統合されていない全てのお客様」と staff の「自店舗に所属するお客様」が、認可の表の既存の店舗スコープを指していて、新しい定義を作っていないか？ [Consistency, Spec §FR-011]
 - [ ] CHK005 照会と確定の間に役割や所属が変わった場合の扱い（作成が書き込みの時点で確かめ直す）が書かれているか？ [Coverage, Spec §Edge Cases]
+  - 未達: spec.md:89 は役割の変化だけで、所属（staff の店舗、お客様の自店舗への所属）の変化が無い。コードは書き込みの時点で照合し直す（src/admin/write-authorization.ts:6-13、src/admin/reservation-create.ts:561-574）。
 
 ## 個人情報の扱い
 
-- [ ] CHK006 応答に含めてよい項目が表示名の 1 つに限られ、含めない項目（ID・カナ・電話番号・ブロックの有無）が列挙されているか？ [Clarity, Spec §FR-012, Spec §Key Entities]
-- [ ] CHK007 電話番号を宛先に入れないことが、送る側（URL・クエリに入れない）と受け取る側（クエリを読まない）の両方で書かれているか？ [Completeness, Spec §FR-010, contracts/phone-match-api.md]
+- [X] CHK006 応答に含めてよい項目が表示名の 1 つに限られ、含めない項目（ID・カナ・電話番号・ブロックの有無）が列挙されているか？ [Clarity, Spec §FR-012, Spec §Key Entities]
+- [X] CHK007 電話番号を宛先に入れないことが、送る側（URL・クエリに入れない）と受け取る側（クエリを読まない）の両方で書かれているか？ [Completeness, Spec §FR-010, contracts/phone-match-api.md]
 - [ ] CHK008 ログ・監査・エラー報告に残さない値（電話番号・要約値・名前）が列挙され、その確かめ方が成功の基準にあるか？ [Measurability, Spec §FR-013, Spec §SC-005]
-- [ ] CHK009 照会が書き込まない記録（予約・顧客・監査・冪等）が明記され、共通の仕組みが書く記録（回数の制限の記録など）との区別が書かれているか？ [Clarity, Spec §FR-013, Gap]
-- [ ] CHK010 画面側で答えを持っておく期間（確認画面を閉じたら捨てる）が要件として書かれているか？ [Completeness, Spec §FR-008, contracts/ui-confirmation.md]
-- [ ] CHK011 手で確かめる手順が、架空のお客様だけを使い、記録や画面の写しに電話番号・名前を残さないと書いているか？ [Completeness, quickstart.md]
+  - 未達: 3 つの値は FR-013（spec.md:107）にあるが、成功の基準 SC-005（spec.md:125）は電話番号だけで、要約値と名前の確かめ方が無い（US3 の 5 と test/admin-customer-phone-match.test.ts:322 にはある）。
+- [X] CHK009 照会が書き込まない記録（予約・顧客・監査・冪等）が明記され、共通の仕組みが書く記録（回数の制限の記録など）との区別が書かれているか？ [Clarity, Spec §FR-013, Gap]
+- [X] CHK010 画面側で答えを持っておく期間（確認画面を閉じたら捨てる）が要件として書かれているか？ [Completeness, Spec §FR-008, contracts/ui-confirmation.md]
+- [X] CHK011 手で確かめる手順が、架空のお客様だけを使い、記録や画面の写しに電話番号・名前を残さないと書いているか？ [Completeness, quickstart.md]
 
 ## ブロックと該当なしを見分けられないこと
 
-- [ ] CHK012 ブロック中・該当なし・アーカイブ済み・他店舗の答えが、本文と状態コードの両方で同じだと明記されているか？ [Clarity, Spec §FR-004, contracts/phone-match-api.md]
-- [ ] CHK013 確認画面の表示も上の 4 つで同じで、ブロック中のときに偽になる文（新しいお客様として登録する、など）を出さないと書かれているか？ [Consistency, Spec §FR-004, research.md R9]
-- [ ] CHK014 同じ番号にブロック中の行と有効な行があるときの扱いが書かれているか？ [Edge Case, Spec §Edge Cases]
+- [X] CHK012 ブロック中・該当なし・アーカイブ済み・他店舗の答えが、本文と状態コードの両方で同じだと明記されているか？ [Clarity, Spec §FR-004, contracts/phone-match-api.md]
+- [X] CHK013 確認画面の表示も上の 4 つで同じで、ブロック中のときに偽になる文（新しいお客様として登録する、など）を出さないと書かれているか？ [Consistency, Spec §FR-004, research.md R9]
+- [X] CHK014 同じ番号にブロック中の行と有効な行があるときの扱いが書かれているか？ [Edge Case, Spec §Edge Cases]
 
 ## 作成との一致
 
-- [ ] CHK015 照会が作成と同じ判定の 1 つの実装を使う（写しを作らない）ことと、それを試験で固定することが書かれているか？ [Completeness, Spec §FR-002, Spec §SC-001]
+- [X] CHK015 照会が作成と同じ判定の 1 つの実装を使う（写しを作らない）ことと、それを試験で固定することが書かれているか？ [Completeness, Spec §FR-002, Spec §SC-001]
 - [ ] CHK016 作成の結果を決める判定のうち、照会に含めるもの（電話番号の受け付け・選び方・アーカイブ・店舗・ブロック）と含めないもの（冪等の再送・店舗とメニューと営業時間）が区別して書かれているか？ [Clarity, research.md R2, data-model.md]
-- [ ] CHK017 作成が受け付けない形の電話番号に、照会が一致を答えないことが書かれているか？ [Edge Case, Spec §FR-004, Spec §Edge Cases]
-- [ ] CHK018 照会から確定までの間にお客様の状態が変わったとき、作成の規則が優先すると書かれているか？ [Assumption, Spec §Assumptions]
+  - 未達: 含めない判定は research.md:19 に「冪等・店舗・営業時間など」とあるだけで、メニューの名前が無い（含める判定は research.md:14-16 と data-model.md:13-18 にある）。
+- [X] CHK017 作成が受け付けない形の電話番号に、照会が一致を答えないことが書かれているか？ [Edge Case, Spec §FR-004, Spec §Edge Cases]
+- [X] CHK018 照会から確定までの間にお客様の状態が変わったとき、作成の規則が優先すると書かれているか？ [Assumption, Spec §Assumptions]
 
 ## 回数の制限と失敗
 
-- [ ] CHK019 照会が入る回数の制限（既存の管理画面の送信の制限）と、その数値が書かれているか？ [Clarity, Spec §FR-014, research.md R4]
-- [ ] CHK020 回数の制限・権限・時間切れ・通信の失敗のどれでも、画面が一致を言わず、作成を止めないことが書かれているか？ [Coverage, Spec §FR-005, Spec §FR-014]
-- [ ] CHK021 照会の失敗の知らせ方（トーストを出さず、確認画面の行で伝える）が、作成の失敗の知らせ方（今のまま）と区別して書かれているか？ [Consistency, Spec §FR-005, contracts/ui-confirmation.md]
+- [X] CHK019 照会が入る回数の制限（既存の管理画面の送信の制限）と、その数値が書かれているか？ [Clarity, Spec §FR-014, research.md R4]
+- [X] CHK020 回数の制限・権限・時間切れ・通信の失敗のどれでも、画面が一致を言わず、作成を止めないことが書かれているか？ [Coverage, Spec §FR-005, Spec §FR-014]
+- [X] CHK021 照会の失敗の知らせ方（トーストを出さず、確認画面の行で伝える）が、作成の失敗の知らせ方（今のまま）と区別して書かれているか？ [Consistency, Spec §FR-005, contracts/ui-confirmation.md]
 
 ## 依存と前提
 
-- [ ] CHK022 他サイトからの送信を断る、管理 API の既存の共通の確認に依存することが書かれているか？ [Dependency, contracts/phone-match-api.md]
+- [X] CHK022 他サイトからの送信を断る、管理 API の既存の共通の確認に依存することが書かれているか？ [Dependency, contracts/phone-match-api.md]
 - [ ] CHK023 監査の記録を残さない理由（今でも見られる範囲を超えない）が、既存の監査の方針（staff の顧客一覧の監査）と食い違わないと説明されているか？ [Consistency, Spec §Clarifications]
-- [ ] CHK024 公開リポジトリの文書が、本番の値や攻撃の手順を含まず、要件だけを書いているか？ [Assumption, constitution III]
+  - 未達: spec.md:19 は監査しない顧客検索とだけ比べ、staff の顧客一覧の監査（src/admin/customers.ts:281-288、src/routes/admin-api.ts:1304）に触れず、食い違わない理由を書いていない。
+- [X] CHK024 公開リポジトリの文書が、本番の値や攻撃の手順を含まず、要件だけを書いているか？ [Assumption, constitution III]
 
 ## Notes
 
