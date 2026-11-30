@@ -9,6 +9,9 @@ const noOp = vi.fn();
 
 vi.mock("react-router", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ isPrivileged: true }) }));
+vi.mock("@/hooks/use-reservations", () => ({
+  useReservations: () => ({ data: { ok: true, reservations: [] }, isPending: false, isError: false, refetch: vi.fn() }),
+}));
 vi.mock("@/hooks/use-stores", () => ({ useStores: () => ({ stores: [{ id: "store-1", name: "新宿店" }] }) }));
 vi.mock("@/hooks/use-customers", () => ({
   useCustomerDetail: () => ({ data: { ok: true, customer }, isPending: false, isError: false, refetch: vi.fn() }),

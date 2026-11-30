@@ -58,6 +58,7 @@ import { PendingConfirmDialog } from "@/components/ui/pending-confirm-dialog";
 import { cn } from "@/lib/utils";
 import { V2_CAUTION, V2_CAUTION_BADGE, V2_INPUT, V2_NEUTRAL_BADGE, V2_PRIMARY, V2_TEXT, v2StatusBadge, type ReservationLook } from "@/components/schedule/reservation-look";
 import { V2_CHART_CARD, V2_CHART_TAB, V2_LINK, V2_OUTLINE } from "./chart-look";
+import { TodayReservations } from "./today-reservations";
 
 type Props = {
   customerId: string | null;
@@ -66,7 +67,20 @@ type Props = {
   returnToSchedule?: boolean;
   // Only the new calendar passes it (spec 008 T015b): the chart keeps its fields and behaviour.
   look?: ReservationLook;
+  // Pressing another item of the today column (spec 008 T015c); the page swaps the open customer and origin.
+  onSwitchCustomer?: (customerId: string, reservationId: string) => void;
 };
+
+// The chart with the today column on its left from lg up. Without a column it adds nothing.
+function ChartShell({ today, children }: Readonly<{ today: React.ReactNode; children: React.ReactNode }>) {
+  if (!today) return <>{children}</>;
+  return (
+    <div className="lg:flex lg:items-start lg:gap-5">
+      {today}
+      <div className="min-w-0 flex-1">{children}</div>
+    </div>
+  );
+}
 
 const CONSENT_TYPE_LABELS: Record<string, string> = {
   notice: "予約前確認事項",
@@ -171,7 +185,7 @@ function CustomerAdminActions({
   );
 }
 
-export function CustomerDetailPanel({ customerId, onClose, originReservationId = null, returnToSchedule = false, look }: Readonly<Props>) {
+export function CustomerDetailPanel({ customerId, onClose, originReservationId = null, returnToSchedule = false, look, onSwitchCustomer }: Readonly<Props>) {
   const { isPrivileged } = useAuth();
   const v2 = look === "calendar-v2";
   const primary = v2 ? V2_PRIMARY : undefined;
@@ -230,7 +244,8 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
   const [clearNoteVisitId, setClearNoteVisitId] = useState<string | null>(null);
   // 下書きを持ったまま Esc / 一覧へ戻る操作でカルテを閉じようとしたとき。
   // 破棄確認のあとに何をするか。閉じる以外に「次回予約へ移動する」があるので真偽値では足りない。
-  const [discardDraftNext, setDiscardDraftNext] = useState<"close" | "quickBook" | "schedule" | null>(null);
+  const [discardDraftNext, setDiscardDraftNext] = useState<"close" | "quickBook" | "schedule" | "switch" | null>(null);
+  const [pendingSwitch, setPendingSwitch] = useState<{ customerId: string; reservationId: string } | null>(null);
   // 来店日のインライン編集 (手動 visit のみ)。idempotencyKey は編集開始時に採番。
   const [editingDateId, setEditingDateId] = useState<string | null>(null);
   const [dateValue, setDateValue] = useState("");
@@ -444,6 +459,20 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
     (editingNoteId !== null && noteValue !== (noteBaseline ?? "")) ||
     (editingDateId !== null && dateValue !== dateBaseline) ||
     (visitForm.open && (visitForm.notes !== "" || visitForm.storeId !== "" || visitForm.visitedAt !== todayKey));
+
+  // Another customer's reservation from the today column: the unsaved-draft guard comes first.
+  // The same customer's other reservation loses nothing, so it switches the origin at once.
+  const switchTo = (nextCustomerId: string, reservationId: string) => {
+    if (nextCustomerId !== customerId && hasUnsavedDraft()) {
+      setPendingSwitch({ customerId: nextCustomerId, reservationId });
+      setDiscardDraftNext("switch");
+    } else onSwitchCustomer?.(nextCustomerId, reservationId);
+  };
+
+  // The dialog stays mounted while it fades out; keep its wording from the last open kind so it does not flip.
+  const discardKindRef = useRef(discardDraftNext);
+  if (discardDraftNext !== null) discardKindRef.current = discardDraftNext;
+  const discardIsSwitch = discardKindRef.current === "switch";
 
   const closePanel = () => {
     setDiscardDraftNext(null);
@@ -1101,7 +1130,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
 
   return (
     <>
-      {!!customerId && <section aria-label="顧客カルテ" data-look={look} className={cn("min-w-0", v2 && V2_TEXT)}>
+      {!!customerId && <ChartShell today={v2 && onSwitchCustomer ? <TodayReservations customerId={customerId} reservationId={originReservationId} onSelect={switchTo} /> : null}><section aria-label="顧客カルテ" data-look={look} className={cn("min-w-0", v2 && V2_TEXT)}>
         <div>
           <div className="mb-5 flex flex-wrap items-center gap-3">
             <Button variant="outline" className={outline} onClick={() => { if (hasUnsavedDraft()) setDiscardDraftNext("close"); else closePanel(); }}>
@@ -1390,7 +1419,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
             </div>
           )}
         </div>
-      </section>}
+      </section></ChartShell>}
       <ReservationDetailPanel look={look} onOpenChart={() => setSelectedReservationId(null)} reservationId={selectedReservationId} onClose={() => setSelectedReservationId(null)} />
 
       <PendingConfirmDialog
@@ -1472,12 +1501,12 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
         open={discardDraftNext !== null}
         pending={false}
         title="書きかけの入力があります"
-        description="保存していない内容は失われます。閉じてよろしいですか？"
-        confirmLabel="破棄して閉じる"
+        description={discardIsSwitch ? "保存していない内容は失われます。切り替えてよろしいですか？" : "保存していない内容は失われます。閉じてよろしいですか？"}
+        confirmLabel={discardIsSwitch ? "破棄して切り替える" : "破棄して閉じる"}
         cancelLabel="編集に戻る"
         destructive
         onOpenChange={() => setDiscardDraftNext(null)}
-        onConfirm={{ close: closePanel, quickBook, schedule: () => navigate(-1) }[discardDraftNext ?? "close"]}
+        onConfirm={{ close: closePanel, quickBook, schedule: () => navigate(-1), switch: () => { setDiscardDraftNext(null); if (pendingSwitch) onSwitchCustomer?.(pendingSwitch.customerId, pendingSwitch.reservationId); } }[discardDraftNext ?? "close"]}
       />
 
       <PendingConfirmDialog

@@ -75,7 +75,7 @@ const PAGE_SIZE = 200;
 
 export default function CustomersPage() {
   const location = useLocation();
-  const [fromSchedule] = useState(() => location.state?.fromSchedule === true);
+  const [fromSchedule, setFromSchedule] = useState(() => location.state?.fromSchedule === true);
   const { isPrivileged, user, calendarV2 } = useAuth();
   // 店舗に紐付いていない staff アカウントはサーバー側で全部 403 になる
   // (createAdminCustomer / staffMayActOnCustomer とも store_id 無しで fail-closed)。
@@ -295,6 +295,8 @@ export default function CustomersPage() {
         originReservationId={originReservationId}
         returnToSchedule={fromSchedule}
         look={calendarV2 ? "calendar-v2" : undefined}
+        // Today column: open that reservation's customer; 予約詳細に戻る then opens it in place (no history entry).
+        onSwitchCustomer={(customerId, reservationId) => { setSelectedCustomerId(customerId); setOriginReservationId(reservationId); setFromSchedule(false); }}
         onClose={() => { setSelectedCustomerId(null); setOriginReservationId(null); }}
       />
 
