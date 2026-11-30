@@ -254,6 +254,7 @@ type RunStoreInput = {
   deadline: number; signal: AbortSignal; phase: Phase;
 };
 
+// A complete pass records its time even with a per-booking error, which stays visible in inbound_error.
 async function finishInbound(context: StoreContext, partial: boolean): Promise<void> {
   const { db, lease, result, account, mode, now } = context;
   result.outcome = partial ? "partial" : "complete";
@@ -265,7 +266,7 @@ async function finishInbound(context: StoreContext, partial: boolean): Promise<v
     last_inbound_preview_at = CASE WHEN ? THEN ? ELSE last_inbound_preview_at END,
     consecutive_failures = CASE WHEN last_error IS NULL THEN 0 ELSE consecutive_failures END WHERE store_id = ?`)
     .bind(ISO(now() + (partial ? 5 : account.inboundIntervalMinutes ?? 10) * 60_000), result.error ?? null, partial ? 1 : 0, partial ? 1 : 0,
-      !partial && !result.error && mode === "apply" ? 1 : 0, ISO(now()), !partial && !result.error && mode === "preview" ? 1 : 0,
+      !partial && mode === "apply" ? 1 : 0, ISO(now()), !partial && mode === "preview" ? 1 : 0,
       ISO(now()), account.storeId)], now());
 }
 
@@ -336,7 +337,9 @@ function skipReason(state: SyncState | undefined, phase: Phase, mode: string, no
   if (state.sweep_mode !== mode) return phase === "outbound" ? "inbound_not_ready" : null;
   if (phase === "outbound") {
     const inboundAt = mode === "apply" ? state.last_inbound_success_at : state.last_inbound_preview_at;
-    if (state.inbound_error || !inboundAt || nowMs - Date.parse(inboundAt) > 20 * 60_000) return "inbound_not_ready";
+    // A thrown or unfinished pass leaves its attempt newer than the last complete pass; only then does its error hold outbound.
+    const unfinished = Date.parse(state.last_inbound_attempt_at ?? "") > Date.parse(inboundAt ?? "");
+    if ((state.inbound_error && unfinished) || !inboundAt || nowMs - Date.parse(inboundAt) > 20 * 60_000) return "inbound_not_ready";
   }
   const due = phase === "inbound" ? state.next_inbound_at : state.next_outbound_at;
   return Date.parse(due) > nowMs ? "not_due" : null;

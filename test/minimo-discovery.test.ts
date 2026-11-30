@@ -253,6 +253,62 @@ describe("Minimo catalogue reconciliation", () => {
     f.sqlite.close();
   });
 
+  it("keeps closing another date's local bookings while one inbound conflict persists, and keeps the conflict visible", async () => {
+    const f = fixture();
+    const resourceId = f.accounts[0].staff[0].resourceId;
+    // A foreign lock inside the Minimo booking's time makes every inbound pass report the same conflict.
+    f.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+      VALUES ('foreign-lock', 'kyoto', ?, '2026-09-29T01:30:00.000Z', 'admin_hold', 'foreign', 'confirmed')`).run(resourceId);
+    const block = (id: string, start: string, end: string) => f.sqlite.prepare(`INSERT INTO external_blocks
+      (id, store_id, resource_id, source, start_at, end_at, status) VALUES (?, 'kyoto', ?, 'admin_block', ?, ?, 'active')`)
+      .run(id, resourceId, `2026-09-30T${start}:00.000Z`, `2026-09-30T${end}:00.000Z`);
+    const posted: string[][] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      if (init?.method === "POST" && new URL(String(input)).pathname.endsWith("/schedule")) {
+        const body = JSON.parse(String(init.body)) as { date: string; entries: { quick_reservation: string[] }[] };
+        if (body.date === "2026-09-30") posted.push(body.entries[0].quick_reservation);
+      }
+      return f.fetchImpl(input, init);
+    };
+    block("local-next-day", "05:00", "06:00");
+    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ conflicts: 1, error: "minimo_inbound_conflict" });
+    block("later-next-day", "07:00", "08:00");
+    f.advance(31 * 60_000);
+    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ conflicts: 1, error: "minimo_inbound_conflict" });
+    expect(posted).toEqual([["2026-09-30 16:00:00"], []]);
+    expect(f.sqlite.prepare("SELECT inbound_error FROM minimo_sync_state").get()).toEqual({ inbound_error: "minimo_inbound_conflict" });
+    f.sqlite.close();
+  });
+
+  it("still holds outbound while an unfinished inbound pass carries an error", async () => {
+    const f = fixture();
+    await runMinimoSync(f);
+    // A complete inbound pass ten minutes before outbound is due again keeps the inbound time fresh.
+    f.advance(21 * 60_000);
+    await runMinimoSync(f);
+    f.advance(10 * 60_000);
+    const rows = Array.from({ length: 40 }, (_, n) => index(`c-${String(n).padStart(2, "0")}`,
+      new Date(Date.parse("2026-10-01T00:00:00Z") + n * 86_400_000).toISOString().slice(0, 10)));
+    f.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+      VALUES ('foreign-lock', 'kyoto', ?, '2026-10-01T01:30:00.000Z', 'admin_hold', 'foreign', 'confirmed')`)
+      .run(f.accounts[0].staff[0].resourceId);
+    let outbound = false;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      f.advance(1000);
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/recruitment/menus")) outbound = true;
+      if (url.pathname.endsWith("/reservations")) return Response.json({ reservations: rows,
+        _page: { current_page: 1, entities: rows.length, entities_by_page: 100, max_page: 1 } });
+      const row = rows.find(item => item.visit_datetime.startsWith(url.searchParams.get("date") ?? "-"));
+      if (url.pathname.endsWith("/schedule") && row) return Response.json({ entries: [{ staff: { rima_user_id: "artist-kyoto" },
+        schedule: [], reservation: [{ ...row, new_menu_entity: { time_required: 60 } }] }] });
+      return f.fetchImpl(input, init);
+    };
+    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ outcome: "partial", error: "minimo_inbound_conflict" });
+    expect(outbound).toBe(false);
+    f.sqlite.close();
+  });
+
   it("keeps outbound errors and pending writes when a later inbound poll succeeds", async () => {
     const f = fixture();
     await runMinimoSync(f);
