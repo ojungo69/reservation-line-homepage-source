@@ -911,14 +911,14 @@ it("保存できたか確かめるまでは、詳細からカルテへ移らせ�
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
   expect(await within(detail).findByText("保存できたか確認できていません")).toBeTruthy();
   const chart = within(detail).getByRole<HTMLButtonElement>("button", {
-    name: "カルテを開く", description: "保存の確認が終わるまで、カルテと次回予約は開けません。",
+    name: "カルテを開く", description: "保存の確認が終わるまで、カルテは開けません。",
   });
   expect(chart.disabled).toBe(true);
 
   fireEvent.click(within(detail).getByRole("button", { name: "確認する" }));
   expect(await within(detail).findByText("保存済みです")).toBeTruthy();
   expect(within(detail).getByRole<HTMLButtonElement>("button", { name: "カルテを開く" }).disabled).toBe(false);
-  expect(within(detail).queryByText("保存の確認が終わるまで、カルテと次回予約は開けません。")).toBeNull();
+  expect(within(detail).queryByText("保存の確認が終わるまで、カルテは開けません。")).toBeNull();
 });
 
 it("画面を読み込み直した場合は、元の端末でも照合を引き継がない", async () => {

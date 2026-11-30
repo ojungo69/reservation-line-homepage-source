@@ -809,19 +809,57 @@ describe("ReservationDetailPanel の器", () => {
 // 新しい予定表（spec 008 T007）: 日時の変更が決着する前に離れると、その冪等キーと結果の照合が消える。
 describe("ReservationDetailPanel の新しい予定表で変更している間", () => {
   const LEAVE_REASON = "保存の確認が終わるまで、カルテと次回予約は開けません。";
+  const CHART_REASON = "保存の確認が終わるまで、カルテは開けません。";
   const calendarChange = (busy: boolean) => ({
     scope: "scope-1",
     disabled: false,
     change: { busy, pending: false, unknown: null, notice: undefined, check: vi.fn(), close: vi.fn() } as unknown as CalendarReschedule,
   });
+  const panel = (calendarReschedule?: ReturnType<typeof calendarChange>) => (
+    <ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} onOpenChart={vi.fn()} onRebook={vi.fn()} calendarReschedule={calendarReschedule} />
+  );
 
   it("保存の確認が終わるまで、カルテと次回予約を理由つきで止める", () => {
-    render(
-      <ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} onOpenChart={vi.fn()} onRebook={vi.fn()} calendarReschedule={calendarChange(true)} />,
-    );
+    render(panel(calendarChange(true)));
     for (const name of ["カルテを開く", "次回予約"]) {
       expect(screen.getByRole<HTMLButtonElement>("button", { name, description: LEAVE_REASON }).disabled).toBe(true);
     }
+  });
+
+  // The booking being changed is one whose time can change, which has no 次回予約.
+  it("次回予約が出ない予約では、理由にカルテだけを挙げる", () => {
+    reservation = { ...reservation, status: "confirmed" };
+    render(panel(calendarChange(true)));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "カルテを開く", description: CHART_REASON }).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "次回予約" })).toBeNull();
+  });
+
+  // A live region mounted with its text is missed by assistive tech (FormHint).
+  it("理由は変更を始める前からある読み上げの領域に出し、今の予定表・予約一覧・カルテの詳細には置かない", () => {
+    const other = render(panel());
+    expect(document.getElementById("detail-leave-reason")).toBeNull();
+    other.unmount();
+
+    const { rerender } = render(panel(calendarChange(false)));
+    const hint = document.getElementById("detail-leave-reason");
+    expect(hint?.getAttribute("role")).toBe("status");
+    expect(hint?.textContent).toBe("");
+    rerender(panel(calendarChange(true)));
+    expect(document.getElementById("detail-leave-reason")).toBe(hint);
+    expect(hint?.textContent).toBe(LEAVE_REASON);
+  });
+
+  // Back from the chart, the Enter held on its 予約詳細に戻る repeats on the detail brought back.
+  it.each([
+    ["カルテを開く", "onOpenChart"],
+    ["次回予約", "onRebook"],
+  ] as const)("「%s」で Enter を押し続けても、一度しか開かない (INT-12-14)", async (name, handler) => {
+    const user = userEvent.setup();
+    const handlers = { onOpenChart: vi.fn(), onRebook: vi.fn() };
+    render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} {...handlers} calendarReschedule={calendarChange(false)} />);
+    screen.getByRole("button", { name }).focus();
+    await user.keyboard("{Enter>4/}");
+    expect(handlers[handler]).toHaveBeenCalledTimes(1);
   });
 
   it("変更していなければ、カルテと次回予約はそのまま押せる", async () => {

@@ -56,11 +56,9 @@ export function readCalendarReturnContext(raw: unknown, scope: string): Calendar
   const layers = (typeof saved.layers === "object" && saved.layers !== null ? saved.layers : {}) as Record<string, unknown>;
   if (
     saved.scope !== scope ||
-    // Only the form toISOString() writes for years 0-9999: a date at the edge of
-    // the Date range parses too, but the calendar's arithmetic on it is an Invalid
-    // Date, and the date picker throws on that.
+    // Only the form toISOString() writes, in 2000-2999, so the period and both neighbours keep four-digit JST day keys (formatJstDate does not pad; the API takes no other).
     // The round trip turns away dates the engine rolls over to another day (02-30, T24:00).
-    typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString() !== date ||
+    typeof date !== "string" || !/^2\d{3}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString() !== date ||
     (view !== "list" && view !== "day" && view !== "week") ||
     typeof dayFromWeek !== "boolean" ||
     typeof layers.pending !== "boolean" || typeof layers.google !== "boolean" ||

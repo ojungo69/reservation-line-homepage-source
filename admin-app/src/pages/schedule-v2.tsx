@@ -22,7 +22,7 @@ import { calendarReturnScope, calendarReturnState, hasCalendarReturnState, readC
 import { CalendarLayers, CreateReservationButton } from "@/components/calendar-v2/sidebar-parts";
 import { CalendarTopBar, DayHeader, DayHeaderRow } from "@/components/calendar-v2/top-bar";
 import { useCalendarDate, useCalendarDays } from "@/components/calendar-v2/use-calendar-days";
-import { useCalendarLayout } from "@/components/calendar-v2/use-calendar-layout";
+import { SHOWN_PERIOD, useCalendarLayout } from "@/components/calendar-v2/use-calendar-layout";
 import { stableAnchor } from "@/components/calendar-v2/stable-anchor";
 import { useCalendarLayers } from "@/components/calendar-v2/use-calendar-layers";
 import { useCalendarView } from "@/components/calendar-v2/use-calendar-view";
@@ -137,7 +137,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   const prevDate = addDays(date, -bar.stepDays);
   const nextDate = addDays(date, bar.stepDays);
   const days = useCalendarDays(dayKeys);
-  const neighbourDays = useCalendarDays([prevDate, nextDate].flatMap(periodOf).map(formatJstDate), { preview: true });
+  const neighbourDays = useCalendarDays([prevDate, nextDate].flatMap(periodOf).map(formatJstDate), { preview: true, scope: calendarScope });
   const dayByKey = new Map([...days, ...neighbourDays].map((day) => [day.dateKey, day]));
   const settingsQuery = useSettings({ live: true });
   const settings = settingsQuery.data?.ok ? settingsQuery.data.settings : null;
@@ -161,7 +161,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   const states = columns.map((column) => columnState(column, dayByKey, settings, settingsUsable));
   const storesWhere = (test: (state: (typeof states)[number]) => boolean) =>
     [...new Set(states.filter(test).map((state) => state.column.storeName))];
-  const { overlayRef, scrollerRef, layout, columnsOverflow } = useCalendarLayout(columns.length, periodKey);
+  const { overlayRef, scrollerRef, columnsViewport, layout, columnsOverflow } = useCalendarLayout(columns.length, periodKey);
   const detailId = detailReservationId ?? calendarChange.unknown?.operation.id ?? null;
   const clearDrop = useEffectEvent(() => {
     // An open detail keeps its form, confirmation and result; a drop and a result over the grid were
@@ -218,12 +218,8 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   // and a lone store's week shows only then, which is no move.
   const restore = useRef(saved);
   const restoreFor = useRef<string | null>(null);
-  // StrictMode runs this again on mount: that run must not move a place brought
-  // back from the chart to the opening time.
-  const scrolledFor = useRef<string | null>(null);
   // The shown period's pane: its neighbours in the strip are previews (PeriodStrip).
-  const shownPane = () => scrollerRef.current?.querySelector<HTMLElement>('[data-period-side="0"]') ?? null;
-  const columnsScroller = () => shownPane()?.querySelector<HTMLElement>("[data-calendar-columns-scroll]") ?? null;
+  const shownPane = () => scrollerRef.current?.querySelector<HTMLElement>(SHOWN_PERIOD) ?? null;
   // A place put back while the bar is taller than measured (it grew with the day
   // headers the settings brought): the grid's padding for it comes a render later,
   // and the browser cut the place short meanwhile, so it is set again then. Before
@@ -235,8 +231,6 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     if (top !== null && scrollerRef.current) scrollerRef.current.scrollTop = top;
   }, [layout.barPx]);
   useLayoutEffect(() => {
-    if (scrolledFor.current === scrollKey) return;
-    scrolledFor.current = scrollKey;
     if (settings) restoreFor.current ??= periodKey;
     if (restoreFor.current !== null && periodKey !== restoreFor.current) restore.current = null;
     const keep = keepHours.current && gridOpen.current;
@@ -255,8 +249,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     if (restore.current) {
       scroller.scrollTop = restore.current.scrollTop;
       if (overlayRef.current && overlayRef.current.offsetHeight !== layout.barPx) restoredTop.current = restore.current.scrollTop;
-      const columnsScroll = columnsScroller();
-      if (columnsScroll) columnsScroll.scrollLeft = restore.current.scrollLeft;
+      if (columnsViewport.current) columnsViewport.current.scrollLeft = restore.current.scrollLeft;
       return;
     }
     // A closed day has no opening, so it does not pull the start back to 09:00.
@@ -270,11 +263,11 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     keepHours.current = false;
   });
 
-  // The rest comes back once the shown days are in too: the list has its height
-  // and the booking is drawn. After the effect above, in the same commit. A grid
-  // also waits for settings it can draw: without them it has no columns and its
-  // place is not back, so a failed read waits for a later one that succeeds.
-  const restoreReady = layout.measured && !settingsQuery.isPending && (view === "list" || settings !== null) && days.every((day) => !day.loading);
+  // The rest comes back once the shown days' bookings (the list's height, the booking
+  // drawn) and usable settings are in too: the grid has no columns without them, and
+  // the list goes to the top when they arrive. After the effect above, in the same
+  // commit. A failed read waits for a later one that succeeds.
+  const restoreReady = layout.measured && settings !== null && days.every((day) => !day.loading && day.reservationsRead);
   const restorePlace = useEffectEvent(() => {
     const context = restore.current;
     restore.current = null;
@@ -595,7 +588,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
           navigate(".", { replace: true, state: calendarReturnState({
             scope: returnScope, date: date.toISOString(), view: chosenView, dayFromWeek, layers, reservationId,
             scrollTop: scrollerRef.current?.scrollTop ?? 0,
-            scrollLeft: columnsScroller()?.scrollLeft ?? 0,
+            scrollLeft: columnsViewport.current?.scrollLeft ?? 0,
           }) });
           navigate(`/customers?customerId=${encodeURIComponent(customerId)}&reservationId=${encodeURIComponent(reservationId)}`, {
             state: { fromSchedule: true },

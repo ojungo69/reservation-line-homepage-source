@@ -4,7 +4,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 // bar above it, so a place set near its end would be cut short.
 type Layout = Readonly<{ barPx: number; scrollbarPx: number; columnPx: number | null; columnsOverflow: boolean; measured: boolean }>;
 
-const SHOWN_PERIOD = '[data-period-side="0"]';
+export const SHOWN_PERIOD = '[data-period-side="0"]';
 const COLUMNS_SCROLL = "[data-calendar-columns-scroll]";
 
 function hasOverflow(viewport: HTMLElement | null) {
@@ -68,5 +68,5 @@ export function useCalendarLayout(columnCount: number, periodKey: string) {
   useLayoutEffect(() => {
     syncColumns.current();
   }, [columnCount, periodKey, layout.scrollbarPx]);
-  return { overlayRef, scrollerRef, layout, columnsOverflow: () => hasOverflow(columnsViewport.current) };
+  return { overlayRef, scrollerRef, columnsViewport, layout, columnsOverflow: () => hasOverflow(columnsViewport.current) };
 }

@@ -34,6 +34,8 @@ describe("カルテから予定表へ戻るための記録", () => {
     { scope: undefined }, { date: "not a date" }, { date: 1_763_434_800_000 }, { dayFromWeek: "true" },
     // In the Date range, but past what the calendar's date arithmetic can hold.
     { date: "+275760-09-13T00:00:00.000Z" }, { date: "-271821-04-20T00:00:00.000Z" },
+    // Their JST day keys lose the four-digit year (999-06-15, 10000-01-01), which the API turns away.
+    { date: "0999-06-15T03:00:00.000Z" }, { date: "9999-12-31T15:00:00.000Z" },
     // They parse, but as 03-02 and 01-02.
     { date: "2026-02-30T00:00:00.000Z" }, { date: "2026-01-01T24:00:00.000Z" },
     { view: "month" }, { view: undefined }, { layers: null }, { layers: { pending: 0, google: true } }, { layers: { pending: true } },
