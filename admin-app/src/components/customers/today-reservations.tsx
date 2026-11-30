@@ -1,4 +1,5 @@
-import { useId, useState } from "react";
+import { ChevronDown } from "lucide-react";
+import { useEffect, useId, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useReservations } from "@/hooks/use-reservations";
@@ -15,8 +16,27 @@ type Props = {
   onSelect: (customerId: string, reservationId: string) => void;
 };
 
+const DAY_MS = 86_400_000;
+const JST_OFFSET_MS = 9 * 3_600_000;
+
+// Re-reads the clock at the next JST midnight and when the tab comes back, so a chart left open overnight moves to the new day.
+function useNow() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const arm = () => {
+      timer = setTimeout(() => { setNow(new Date()); arm(); }, DAY_MS - ((Date.now() + JST_OFFSET_MS) % DAY_MS) + 1000);
+    };
+    const onVisible = () => { if (!document.hidden) setNow(new Date()); };
+    arm();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", onVisible); };
+  }, []);
+  return now;
+}
+
 export function TodayReservations({ customerId, reservationId, onSelect }: Readonly<Props>) {
-  const now = new Date();
+  const now = useNow();
   const { data, isPending, isError, refetch } = useReservations(formatJstDate(now));
   const { selectedStoreId } = useStores();
   const [open, setOpen] = useState(false);
@@ -43,6 +63,7 @@ export function TodayReservations({ customerId, reservationId, onSelect }: Reado
       <ul className="space-y-1">
         {items.map((r) => {
           const current = r.id === currentId;
+          const badge = v2StatusBadge(r.status);
           const content = (
             <>
               <span className="flex items-baseline gap-2">
@@ -53,7 +74,7 @@ export function TodayReservations({ customerId, reservationId, onSelect }: Reado
                 <span className={current ? undefined : "text-cal-text-secondary"}>{r.serviceName}</span>
                 {showStore && <span className={current ? undefined : "text-cal-text-secondary"}>{r.storeName}</span>}
                 {r.status !== "confirmed" && (
-                  <Badge variant="outline" className={current && v2StatusBadge(r.status) === V2_NEUTRAL_BADGE ? "border-cal-outline bg-cal-surface text-cal-text" : v2StatusBadge(r.status)}>
+                  <Badge variant="outline" className={current && badge === V2_NEUTRAL_BADGE ? "border-cal-outline bg-cal-surface text-cal-text" : badge}>
                     {statusLabel(r.status)}
                   </Badge>
                 )}
@@ -64,7 +85,7 @@ export function TodayReservations({ customerId, reservationId, onSelect }: Reado
           return (
             <li key={r.id}>
               {r.customerId ? (
-                <button type="button" aria-current={current ? "true" : undefined} className={cn(cls, "min-h-11 hover:bg-cal-selected/10")} onClick={() => { if (!current) onSelect(r.customerId, r.id); }}>
+                <button type="button" aria-current={current ? "true" : undefined} className={cn(cls, "min-h-11 hover:bg-cal-selected/10")} onClick={() => { if (!current) { setOpen(false); onSelect(r.customerId, r.id); } }}>
                   {content}
                 </button>
               ) : <div className={cls}>{content}</div>}
@@ -79,6 +100,7 @@ export function TodayReservations({ customerId, reservationId, onSelect }: Reado
     <aside aria-label="今日の予約" data-testid="today-reservations" className="mb-4 min-w-0 text-cal-text lg:sticky lg:top-4 lg:mb-0 lg:max-h-[calc(100dvh-2rem)] lg:w-64 lg:shrink-0 lg:overflow-y-auto">
       <Button type="button" variant="outline" className="min-h-11 w-full justify-between border-cal-outline lg:hidden" aria-expanded={open} aria-controls={panelId} onClick={() => setOpen((v) => !v)}>
         {isPending || isError ? "今日の予約" : `今日の予約（${items.length}件）`}
+        <ChevronDown aria-hidden="true" className={cn("size-4 shrink-0", open && "rotate-180")} />
       </Button>
       <div id={panelId} className={cn("mt-2 rounded-[24px] border border-cal-grid bg-cal-surface p-3 lg:mt-0 lg:block", open ? "block" : "hidden")}>
         <h2 className="text-base font-semibold">今日の予約</h2>

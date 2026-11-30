@@ -469,6 +469,11 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
     } else onSwitchCustomer?.(nextCustomerId, reservationId);
   };
 
+  // The dialog stays mounted while it fades out; keep its wording from the last open kind so it does not flip.
+  const discardKindRef = useRef(discardDraftNext);
+  if (discardDraftNext !== null) discardKindRef.current = discardDraftNext;
+  const discardIsSwitch = discardKindRef.current === "switch";
+
   const closePanel = () => {
     setDiscardDraftNext(null);
     onClose();
@@ -1496,8 +1501,8 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
         open={discardDraftNext !== null}
         pending={false}
         title="書きかけの入力があります"
-        description={discardDraftNext === "switch" ? "保存していない内容は失われます。切り替えてよろしいですか？" : "保存していない内容は失われます。閉じてよろしいですか？"}
-        confirmLabel={discardDraftNext === "switch" ? "破棄して切り替える" : "破棄して閉じる"}
+        description={discardIsSwitch ? "保存していない内容は失われます。切り替えてよろしいですか？" : "保存していない内容は失われます。閉じてよろしいですか？"}
+        confirmLabel={discardIsSwitch ? "破棄して切り替える" : "破棄して閉じる"}
         cancelLabel="編集に戻る"
         destructive
         onOpenChange={() => setDiscardDraftNext(null)}
