@@ -3,6 +3,7 @@ import type { MinimoAccount } from "./config";
 import { formatMinimoDateTimeJst, MinimoDurationMismatch, parseMinimoIdentifier, parseMinimoSchedule, type MinimoSchedule } from "./schedule";
 import { parseMinimoBookableMenuDurations, parseMinimoReservationDetail, parseMinimoReservationPage, parseMinimoStaffIds,
   type MinimoReservationIndex, type MinimoReservationPage } from "./reservations";
+import { validateCookie } from "./session";
 
 const origin = "https://minimodel.jp";
 const loginPath = "/salontool/login";
@@ -175,18 +176,12 @@ export class MinimoClient {
     this.signal = options.signal;
     this.pace = options.pace ?? createMinimoRequestPacer();
     if (options.cookie !== undefined) {
-      if (!options.cookie || options.cookie.length > 4096) throw new MinimoClientError("invalid_session", 0);
+      // The session cache's own rules; invalid_session keeps a bad cookie a provider hold, not a plain retry.
+      try { validateCookie(options.cookie); } catch { throw new MinimoClientError("invalid_session", 0); }
       for (const part of options.cookie.split("; ")) {
         const equals = part.indexOf("=");
-        const name = part.slice(0, equals);
-        const value = part.slice(equals + 1);
-        if (equals < 1 || !cookieName.test(name) || name.length > 128 || !value
-          || !cookieValue.test(value) || this.cookies.has(name) || this.cookies.size >= 20) {
-          throw new MinimoClientError("invalid_session", 0);
-        }
-        this.cookies.set(name, value);
+        this.cookies.set(part.slice(0, equals), part.slice(equals + 1));
       }
-      if (!this.sessionCookie) throw new MinimoClientError("invalid_session", 0);
     }
   }
 

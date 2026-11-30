@@ -522,9 +522,11 @@ describe("Minimo HTTP boundary", () => {
   });
 
   it("rejects invalid session headers and sanitizes fetch exceptions", async () => {
-    for (const cookie of ["minimo=csrf-only", "minimo_salontool=\r\nInjected: secret", "minimo_salontool=a; minimo_salontool=b"]) {
+    for (const cookie of ["minimo=csrf-only", "minimo_salontool=\r\nInjected: secret", "minimo_salontool=a; minimo_salontool=b",
+      "minimo_salontool=", `minimo_salontool=a; ${Array.from({ length: 20 }, (_, n) => `extra${n}=b`).join("; ")}`,
+      `minimo_salontool=a; ${"n".repeat(129)}=b`]) {
       expect(() => testClient({ account: { ...account, intervalMinutes: 30 }, cookie }))
-        .toThrow("invalid_session");
+        .toThrow(expect.objectContaining({ name: "MinimoClientError", code: "invalid_session" }));
     }
     const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=test",
       fetchImpl: (async () => { throw new Error("password=secret cookie=secret"); }) as typeof fetch });

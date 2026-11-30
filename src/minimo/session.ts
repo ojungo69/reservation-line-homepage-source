@@ -3,7 +3,7 @@ const encoder = new TextEncoder();
 const cookieName = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const cookieValue = /^[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]+$/;
 
-function validateCookie(cookie: string): void {
+export function validateCookie(cookie: string): void {
   if (typeof cookie !== "string" || !cookie || cookie.length > 4096) invalid();
   const names = new Set<string>();
   for (const part of cookie.split("; ")) {
