@@ -17,6 +17,12 @@ const SPRING_MAX_MS = 1000;
 const WHEEL_STEP_PX = 80;
 // DOM_DELTA_LINE: a line taken as one 16px line of text.
 const LINE_PX = 16;
+// INT-13-06: momentum keeps 50–98% of its speed from one input to the next; four
+// such inputs in a row are momentum. A push in it is 1.5 times its slowest speed.
+const MOMENTUM_INPUTS = 4;
+const FADE_MIN = 0.5;
+const FADE_MAX = 0.98;
+const PUSH_SPEEDUP = 1.5;
 
 /** One frame of a 60 Hz display, the step of a glide's keyframes. */
 export const FRAME_MS = 1000 / 60;
@@ -110,11 +116,37 @@ export function frameAt(frames: readonly number[], ms: number): number {
   return frames[before] + (frames[after] - frames[before]) * (at - before);
 }
 
-/** A wheel event's horizontal amount in px (deltaMode: pixels, lines or pages). */
-export function wheelPx(deltaX: number, deltaMode: number, pagePx: number): number {
-  if (deltaMode === 1) return deltaX * LINE_PX;
-  if (deltaMode === 2) return deltaX * pagePx;
-  return deltaX;
+/** A wheel event's amount on one axis in px (deltaMode: pixels, lines or pages of pagePx). */
+export function wheelPx(delta: number, deltaMode: number, pagePx: number): number {
+  if (deltaMode === 1) return delta * LINE_PX;
+  if (deltaMode === 2) return delta * pagePx;
+  return delta;
+}
+
+/** A wheel gesture's last input: when, how fast (px/ms), and what its momentum showed. */
+export type WheelMotion = Readonly<{ at: number; speed: number; fading: number; slowest: number }>;
+
+/**
+ * Tells a new push from the momentum of the last one in wheel input without a
+ * gap (INT-13-06): px is the input's length, at its timestamp. Momentum only
+ * slows down: once four inputs in a row each kept 50–98% of the speed before,
+ * input faster than 1.5 times the slowest momentum since, and at least a
+ * flick's 0.3px/ms, is a finger on the trackpad again. It starts a new gesture,
+ * so flicks in quick succession each move a period, while a finger that only
+ * slows down and speeds up again stays one gesture. Input a busy page delivers
+ * late as one event keeps its speed: its timestamp is the latest input's.
+ */
+export function wheelMotion(previous: WheelMotion | null, px: number, at: number): { motion: WheelMotion; push: boolean } {
+  if (!previous) return { motion: { at, speed: px / FRAME_MS, fading: 0, slowest: Infinity }, push: false };
+  const speed = px / Math.max(1, at - previous.at);
+  const momentum = previous.slowest !== Infinity;
+  if (momentum && speed > PUSH_SPEEDUP * previous.slowest && speed >= FLICK_PX_PER_MS) {
+    return { motion: { at, speed, fading: 0, slowest: Infinity }, push: true };
+  }
+  const ratio = speed / previous.speed;
+  const fading = ratio >= FADE_MIN && ratio <= FADE_MAX ? previous.fading + 1 : 0;
+  const slowest = momentum ? Math.min(previous.slowest, speed) : fading >= MOMENTUM_INPUTS ? speed : Infinity;
+  return { motion: { at, speed, fading, slowest }, push: false };
 }
 
 /**

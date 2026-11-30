@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FRAME_MS, frameAt, releaseVelocity, type Sample, springFrames, swipeAxis, swipeStep, wheelPx, wheelStep } from "./swipe";
+import { FRAME_MS, frameAt, releaseVelocity, type Sample, springFrames, swipeAxis, swipeStep, wheelMotion, type WheelMotion, wheelPx, wheelStep } from "./swipe";
 
 describe("swipeAxis（INT-13-01・02、INT-04-03）", () => {
   it("動いた量が 12px に届くまでは向きを決めない", () => {
@@ -127,6 +127,50 @@ describe("wheelPx（INT-13-05）", () => {
     expect(wheelPx(30, 0, 800)).toBe(30);
     expect(wheelPx(3, 1, 800)).toBe(48);
     expect(wheelPx(-1, 2, 800)).toBe(-800);
+  });
+});
+
+describe("wheelMotion（INT-13-06）", () => {
+  // Feeds [ms, px] inputs and returns, for each, whether it started a new gesture.
+  const pushes = (inputs: Array<[number, number]>) => {
+    let motion: WheelMotion | null = null;
+    return inputs.map(([at, px]) => {
+      const next = wheelMotion(motion, px, at);
+      motion = next.motion;
+      return next.push;
+    });
+  };
+  // A lifted finger's momentum: 16ms frames, each keeping 90% of the last.
+  const fade = (from: number, at: number, frames: number): Array<[number, number]> =>
+    Array.from({ length: frames }, (_, i) => [at + i * 16, from * 0.9 ** i]);
+
+  it("慣性の 4 回続いた減速の後に、いちばん遅い慣性の 1.5 倍を超え、0.3px/ms 以上の入力が来たら新しい操作", () => {
+    const momentum = fade(16, 0, 6);
+    // The slowest momentum is 16 * 0.9^5 = 9.4px a frame: 15px would be 1.59 times it.
+    expect(pushes([...momentum, [96, 15]])).toEqual([false, false, false, false, false, false, true]);
+    expect(pushes([...momentum, [96, 14]]).at(-1)).toBe(false);
+  });
+
+  it("減速が 4 回続く前に速くなった入力（まだ加速している指）は、同じ操作", () => {
+    expect(pushes([[0, 4], [16, 12], [32, 24], [48, 36], [64, 30], [80, 28], [96, 40]])).not.toContain(true);
+  });
+
+  it("慣性の中でも、0.3px/ms に届かない入力は新しい操作にしない", () => {
+    expect(pushes([...fade(2, 0, 6), [96, 4.7]]).at(-1)).toBe(false);
+  });
+
+  it("忙しいページがまとめて遅れて届けた慣性は、速さが変わらないので同じ操作", () => {
+    const momentum = fade(16, 0, 9);
+    const merged = momentum[6][1] + momentum[7][1] + momentum[8][1];
+    expect(pushes([...momentum.slice(0, 6), [momentum[8][0], merged]])).not.toContain(true);
+  });
+
+  it("新しい操作になった後は、また慣性が 4 回続くまで次の操作を探さない", () => {
+    expect(pushes([...fade(16, 0, 6), [96, 30], [112, 60]]).slice(-2)).toEqual([true, false]);
+  });
+
+  it("時刻の進まない入力は 1ms とみなす", () => {
+    expect(wheelMotion({ at: 5, speed: 1, fading: 0, slowest: Infinity }, 3, 5).motion.speed).toBe(3);
   });
 });
 

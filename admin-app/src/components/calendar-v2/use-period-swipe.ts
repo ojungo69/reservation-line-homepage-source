@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, type RefObject } from "react";
 import { flushSync } from "react-dom";
-import { FRAME_MS, frameAt, releaseVelocity, springFrames, swipeAxis, swipeStep, wheelPx, wheelStep, type Sample } from "./swipe";
+import { FRAME_MS, frameAt, releaseVelocity, springFrames, swipeAxis, swipeStep, wheelMotion, wheelPx, wheelStep, type Sample, type WheelMotion } from "./swipe";
 
 // INT-04-09: a touch that starts this close to a screen edge belongs to the
 // system's back gesture.
@@ -95,6 +95,12 @@ export function usePeriodSwipe({
     let wheelSum = 0;
     let wheelDone = false;
     let wheelTimer = 0;
+    let wheelMoved: WheelMotion | null = null;
+    const newWheelGesture = () => {
+      wheelOwner = null;
+      wheelSum = 0;
+      wheelDone = false;
+    };
 
     const panes = () => [...root.querySelectorAll<HTMLElement>("[data-swipe-pane]")];
     // A scrolled list's neighbours are drawn from their own top, as a step shows
@@ -350,7 +356,7 @@ export function usePeriodSwipe({
     // the swipe; a finger lifted afterwards finds no gesture. A glide lands at
     // once, its step made: a hidden page would hold the landing until it shows.
     // Leaving also drops a wheel gesture's uncommitted amount: the rest of it,
-    // momentum included, is ignored until a 250ms gap starts the next one.
+    // momentum included, is ignored until a 250ms gap or a new push starts the next one.
     const onLeave = () => {
       stop();
       land();
@@ -372,7 +378,8 @@ export function usePeriodSwipe({
       step(direction);
       enter(direction);
     };
-    // INT-05: a gesture is wheel input without a 250ms gap, momentum included.
+    // INT-05: a gesture is wheel input without a 250ms gap, momentum included,
+    // until a finger pushes again during the momentum (wheelMotion, INT-13-06).
     // The first input fixes who handles it (INT-03-08). Only sideways input in
     // a fitting body can move a period, once its signed sum reaches 80px.
     const onWheel = (event: WheelEvent) => {
@@ -380,11 +387,17 @@ export function usePeriodSwipe({
       if (event.ctrlKey) return;
       window.clearTimeout(wheelTimer);
       wheelTimer = window.setTimeout(() => {
-        wheelOwner = null;
-        wheelSum = 0;
-        wheelDone = false;
+        newWheelGesture();
+        wheelMoved = null;
       }, WHEEL_GAP_MS);
       if (event.deltaX === 0 && event.deltaY === 0) return;
+      const moved = wheelMotion(
+        wheelMoved,
+        Math.hypot(wheelPx(event.deltaX, event.deltaMode, scroller.clientWidth), wheelPx(event.deltaY, event.deltaMode, scroller.clientHeight)),
+        event.timeStamp,
+      );
+      wheelMoved = moved.motion;
+      if (moved.push) newWheelGesture();
       const target = event.target;
       const overField = target instanceof Element && target.closest(FIELDS) !== null;
       wheelOwner ??= !overField && !bodyHasOverflow() && Math.abs(event.deltaX) > Math.abs(event.deltaY) ? "period" : "native";

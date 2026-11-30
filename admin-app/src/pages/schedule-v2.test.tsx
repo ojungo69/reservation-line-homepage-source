@@ -2756,6 +2756,26 @@ describe("ScheduleV2Page のすべるフリック（T006 の 3 つ目）", () =>
 const wheel = (dx: number, dy = 0, init: { deltaMode?: number; ctrlKey?: boolean; cancelable?: boolean } = {}) =>
   fireEvent.wheel(scroller(), { deltaX: dx, deltaY: dy, deltaMode: init.deltaMode ?? 0, ctrlKey: init.ctrlKey ?? false, cancelable: init.cancelable ?? true });
 const quiet = () => new Promise((resolve) => setTimeout(resolve, 300));
+// A Mac trackpad flick as the browser reports it, one event per 16ms frame: the
+// finger speeds up, then the lifted finger's momentum fades by a tenth a frame
+// (about 0.6s). [ms after the first flick, deltaX, deltaY].
+type WheelSample = [number, number, number];
+const trackpadFlick = (at: number, sign = 1, axis: "x" | "y" = "x"): WheelSample[] => {
+  const amounts = [4, 12, 24, 36, 30];
+  for (let amount = 28; amount >= 0.5; amount *= 0.9) amounts.push(amount);
+  return amounts.map((amount, i) => [at + i * 16, axis === "x" ? sign * amount : 0, axis === "y" ? sign * amount : 0]);
+};
+// Flicks one after another: touching the trackpad again stops the last one's momentum.
+const flicks = (...each: WheelSample[][]) =>
+  each.flatMap((samples, i) => samples.filter(([at]) => i === each.length - 1 || at < each[i + 1][0][0]));
+// Sends the samples with their own timestamps (the Date is faked) and no real
+// time between them, as quick input gives no 250ms gap.
+const replay = (samples: WheelSample[]) => {
+  for (const [at, dx, dy] of samples) {
+    vi.setSystemTime(NOW.getTime() + at);
+    wheel(dx, dy);
+  }
+};
 
 describe("ScheduleV2Page の横スクロール（T006）", () => {
   it("入力欄から始まった横 wheel は、本文に移っても入力が途切れるまで日付を送らない", async () => {
@@ -2790,6 +2810,40 @@ describe("ScheduleV2Page の横スクロール（T006）", () => {
     await quiet();
     wheel(-100);
     expect(heading()).toBe("11月20日（金）");
+  });
+
+  it("トラックパッドのフリックは、前のフリックの慣性が続いている間に始めても、1回ごとに 1 日動く", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    const samples = flicks(trackpadFlick(0), trackpadFlick(400), trackpadFlick(800), trackpadFlick(1200, -1));
+    replay(samples.filter(([at]) => at < 1200));
+    expect(heading()).toBe("11月23日（月）");
+    // A flick back during the last one's momentum goes back one day.
+    replay(samples.filter(([at]) => at >= 1200));
+    expect(heading()).toBe("11月22日（日）");
+  });
+
+  it("1回のフリックは、慣性が長く続いても、遅れてまとめて届いても 1 日しか動かさない（INT-05-03）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    const samples = trackpadFlick(0);
+    // The page was busy for three frames after the step: their amounts arrive as one event.
+    const merged: WheelSample[] = [...samples.slice(0, 6), [samples[8][0], samples[6][1] + samples[7][1] + samples[8][1], 0], ...samples.slice(9)];
+    replay(merged);
+    expect(heading()).toBe("11月21日（土）");
+    await quiet();
+    replay(trackpadFlick(5000));
+    expect(heading()).toBe("11月22日（日）");
+  });
+
+  it("縦のスクロールの慣性が続いている間に始めた横のフリックで 1 日動く", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    replay(flicks(trackpadFlick(0, 1, "y"), trackpadFlick(400)));
+    expect(heading()).toBe("11月21日（土）");
   });
 
   it("逆向きの入力は打ち消し合い、行の単位の入力は px に直して数える", async () => {
@@ -3312,6 +3366,21 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
     renderPage({ state: savedState({ dayFromWeek: false }) });
     expect(await screen.findByText(/の予約の読み込みに失敗しました。/)).toBeTruthy();
     await waitFor(() => expect(captured.detail?.reservationId).toBe("res-d"));
+  });
+
+  it("週の表示では、ほかの日の予約がまだ届いていなくても、描かれている予約の詳細はすぐに戻す", async () => {
+    const release = holdRequests(dayRequest("2026-11-17"));
+    renderPage({ state: savedState({ dayFromWeek: false }) });
+    await waitFor(() => expect(captured.detail?.reservationId).toBe("res-d"));
+    await release();
+  });
+
+  it("一覧では、その日の外部の予定がまだ届いていなくても、予約が届けば縦の位置と詳細を戻す", async () => {
+    const release = holdRequests(blockRequest("2026-11-18"));
+    renderPage({ state: savedState({ view: "list", dayFromWeek: false, scrollTop: 300 }) });
+    await waitFor(() => expect(captured.detail?.reservationId).toBe("res-d"));
+    expect(scroller().scrollTop).toBe(300);
+    await release();
   });
 
   it("その日の予約の読み込みに失敗すると、一覧の縦の位置と詳細は、あとで予約が届いてから戻す", async () => {
