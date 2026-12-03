@@ -110,19 +110,25 @@ export async function recordSyncConflict(
  * provider, so it records its phase's error and retries only that phase after its own interval. The shared provider
  * cooldown and the failure count stay as they are. A request cut off by the store's own time (`aborted`) retries
  * after five minutes, as a partial run does; the phase's cursor stays, so that run resumes where this one stopped.
+ * An aborted outbound run also records `outboundStalls`, as a partial run does, and reports its second stall in a row
+ * as `minimo_outbound_stalled`, which retries after the same five minutes.
  */
 export async function recordMinimoLocalFailure(input: {
   db: D1Database; lease: StoreLease; account: MinimoAccount; code: string; nowMs: number; phase: "inbound" | "outbound";
+  outboundStalls?: number;
 }): Promise<void> {
-  const { db, lease, account, code, nowMs, phase } = input;
-  const minutes = code === "aborted" ? 5 : phase === "inbound" ? account.inboundIntervalMinutes ?? 10 : account.intervalMinutes;
+  const { db, lease, account, code, nowMs, phase, outboundStalls } = input;
+  const minutes = code === "aborted" || code === "minimo_outbound_stalled" ? 5
+    : phase === "inbound" ? account.inboundIntervalMinutes ?? 10 : account.intervalMinutes;
   const next = new Date(nowMs + minutes * 60_000).toISOString();
   const [error, due] = phase === "inbound" ? ["inbound_error", "next_inbound_at"] : ["last_error", "next_outbound_at"];
   // A store's first run can stop before its row exists; the row is then created, with no cooldown, so the error shows.
   await fencedBatch(db, { ...lease, resourceIds: [] }, [db.prepare(`INSERT INTO minimo_sync_state
     (store_id, config_hash, next_attempt_at, ${error}, ${due}) VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(store_id) DO UPDATE SET ${error} = excluded.${error}, ${due} = excluded.${due}`)
-    .bind(account.storeId, await minimoConnectionHash(account), new Date(nowMs).toISOString(), code, next)], nowMs);
+    ON CONFLICT(store_id) DO UPDATE SET ${error} = excluded.${error}, ${due} = excluded.${due},
+      outbound_stalls = COALESCE(?, outbound_stalls)`)
+    .bind(account.storeId, await minimoConnectionHash(account), new Date(nowMs).toISOString(), code, next,
+      outboundStalls ?? null)], nowMs);
 }
 
 /** A provider delay is a lower bound; recovery and mode changes never shorten it. */

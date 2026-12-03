@@ -595,6 +595,43 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
+  it("counts an outbound run that a cut-off request ends as a stall, and resets the count once a run completes a date", async () => {
+    const f = fixture("apply");
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+    f.booking("10:00", 1, false);
+    const db = f.db as unknown as D1Database;
+    let slow = { date: "2026-09-29", read: 2 };
+    let reads = 0;
+    // Inbound (a 30-second catalogue read) and a slow menu read (75 s) leave the changed day 75 of the store's 180
+    // seconds, less than its renewed 90-second lease, so the store's time cuts off its re-read (80 s, `aborted`).
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const response = await f.fetchImpl(input, init);
+      if (url.pathname === "/api/v1/salontool/reservations") f.advance(30_000);
+      if (url.pathname.endsWith("/recruitment/menus")) f.advance(75_000);
+      if (init?.method !== "POST" && url.searchParams.get("date") === slow.date && ++reads === slow.read) f.advance(80_000);
+      return response;
+    };
+    const kyoto = () => f.db.sqlite.prepare("SELECT outbound_stalls, last_error FROM minimo_sync_state WHERE store_id = 'kyoto'").get();
+    expect((await runMinimoSync({ ...f, fetchImpl, db })).stores[0]).toMatchObject({ outcome: "partial", dates: 0, error: "aborted" });
+    expect(kyoto()).toEqual({ outbound_stalls: 1, last_error: "aborted" });
+    // The second in a row reports the stall instead of the cut-off request, and still comes back after five minutes.
+    f.advance(10 * 60_000);
+    reads = 0;
+    expect((await runMinimoSync({ ...f, fetchImpl, db })).stores[0])
+      .toMatchObject({ outcome: "partial", dates: 0, error: "minimo_outbound_stalled" });
+    expect(f.db.sqlite.prepare("SELECT outbound_stalls, last_error, next_outbound_at FROM minimo_sync_state").get()).toEqual({
+      outbound_stalls: 2, last_error: "minimo_outbound_stalled", next_outbound_at: new Date(f.now() + 5 * 60_000).toISOString() });
+    // A run cut off after it completed a date resets the count: here the day is written and the next day's read is cut off.
+    f.advance(10 * 60_000);
+    slow = { date: "2026-09-30", read: 1 };
+    reads = 0;
+    expect((await runMinimoSync({ ...f, fetchImpl, db })).stores[0])
+      .toMatchObject({ outcome: "partial", dates: 1, closed: 1, error: "aborted" });
+    expect(kyoto()).toEqual({ outbound_stalls: 0, last_error: "aborted" });
+    f.db.sqlite.close();
+  });
+
   it("gives the only store due for outbound the whole remaining time instead of a share for stores that will not run", async () => {
     const f = fixture("apply");
     const db = f.db as unknown as D1Database;
