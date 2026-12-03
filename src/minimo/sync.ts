@@ -282,12 +282,21 @@ async function runSweep(context: StoreContext, dates: string[], cursor: string |
   context.result.outcome = context.result.error ? "attention" : "complete";
 }
 
+/**
+ * An outbound run that ends partial without completing a date has stalled; returns the store's new count of such runs in
+ * a row. One such run waits for the next; a second in a row means the store's time keeps falling short, so it is
+ * reported, in place of `aborted` but not of an error the sweep already carries.
+ */
+function countStall(result: MinimoStoreResult, stalls: number): number {
+  const count = result.outcome === "partial" && result.dates === 0 ? stalls + 1 : 0;
+  if (count > 1 && (!result.error || result.error === "aborted")) result.error = "minimo_outbound_stalled";
+  return count;
+}
+
 /** `stalls` is the store's count of earlier outbound runs in a row that ended partial without completing a date. */
 async function finishStore(context: StoreContext, stalls: number): Promise<void> {
   const partial = context.result.outcome === "partial";
-  // One such run waits for the next; a second in a row means the store's time keeps falling short, so it is reported.
-  const stalled = partial && context.result.dates === 0;
-  if (stalled && stalls > 0 && !context.result.error) context.result.error = "minimo_outbound_stalled";
+  const count = countStall(context.result, stalls);
   const next = partial ? context.now() + 5 * 60_000 : context.runStart + context.account.intervalMinutes * 60_000;
   await fencedBatch(context.db, context.lease, [context.db.prepare(`UPDATE minimo_sync_state SET
     next_outbound_at = ?, next_date = CASE WHEN ? THEN next_date ELSE NULL END,
@@ -297,7 +306,7 @@ async function finishStore(context: StoreContext, stalls: number): Promise<void>
     WHERE store_id = ?`).bind(ISO(next), partial ? 1 : 0,
       context.result.outcome === "complete" && context.mode === "apply" ? 1 : 0, ISO(context.now()),
       context.result.outcome === "complete" && context.mode === "preview" ? 1 : 0, ISO(context.now()),
-      context.result.error ?? null, stalled ? stalls + 1 : 0, context.account.storeId)], context.now());
+      context.result.error ?? null, count, context.account.storeId)], context.now());
 }
 
 async function cachedSession(
@@ -386,12 +395,11 @@ async function runStore(input: RunStoreInput): Promise<MinimoStoreResult> {
     result.error = safeError(error);
     // A request cut off by the store's own time says nothing about the provider: the phase ends partial and resumes.
     const aborted = error instanceof MinimoClientError && error.code === "aborted";
-    // As in finishStore, an aborted outbound run that completed no date has stalled, and a second in a row is reported.
-    const outboundStalls = aborted && phase === "outbound" ? (result.dates === 0 ? (state?.outbound_stalls ?? 0) + 1 : 0) : undefined;
-    if ((outboundStalls ?? 0) > 1) result.error = "minimo_outbound_stalled";
     // A hold that waits for review is reported, not failed, so it does not keep the shared cron monitor red.
     result.outcome = aborted ? "partial"
       : !(error instanceof MinimoClientError) && reviewCodes.has(result.error) ? "attention" : "failed";
+    // As in finishStore, an aborted outbound run counts toward the stall.
+    const outboundStalls = aborted && phase === "outbound" ? countStall(result, state?.outbound_stalls ?? 0) : undefined;
     try {
       // Only a provider error takes the shared cooldown; a local one retries its phase after that phase's interval.
       if (error instanceof MinimoClientError && !aborted) await recordMinimoFailure({ db, lease, account, state, nowMs: now(), phase, error });
