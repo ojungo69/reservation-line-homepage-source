@@ -18,6 +18,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { useFieldGoneFocus } from "@/hooks/use-field-gone-focus";
 import { useStores } from "@/hooks/use-stores";
 import { useResourceList } from "@/hooks/use-resources";
 import { NO_RESOURCE_SETTINGS_NOTICE, resolveStoreResources } from "@/lib/store-resources";
@@ -60,6 +61,7 @@ export function ExternalBlockCreateDialog({
   // 欄で選んだ枠が止まって 1 つだけ残ったときは、黙って置き換えず選び直してもらう。
   const resources = resolveStoreResources(isLoaded ? resourceList : undefined, storeId, chosenResourceId, true);
   const resourceId = resources.resourceId;
+  const resourceFocus = useFieldGoneFocus(resources.kind === "multiple", () => document.getElementById("block-start"));
 
   // ダイアログを開くたびに defaultStoreId を反映し、入力をリセットする。
   // 作成リクエスト送信中はリセットしない（idempotencyKey を保持して再試行を安全にする）。
@@ -153,7 +155,7 @@ export function ExternalBlockCreateDialog({
             <div className="space-y-2">
               <Label htmlFor="block-resource">リソース</Label>
               <Select value={resourceId} onValueChange={setChosenResourceId}>
-                <SelectTrigger id="block-resource">
+                <SelectTrigger id="block-resource" {...resourceFocus}>
                   <SelectValue placeholder="リソースを選択" />
                 </SelectTrigger>
                 <SelectContent>

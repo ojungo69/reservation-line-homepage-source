@@ -22,7 +22,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { useReservationDetail, useReservationAction, useUpdateTreatmentNotes, useReservationCancellationFee } from "@/hooks/use-reservations";
-import { canChangeReservationTime, type CalendarReschedule } from "@/hooks/use-calendar-reschedule";
+import { canChangeReservationTime, undoUnavailableReason, type CalendarReschedule } from "@/hooks/use-calendar-reschedule";
 import { ignoreHeldEnter } from "@/hooks/use-confirmed-submit";
 import { ReservationRescheduleDialog } from "./reservation-reschedule-dialog";
 import { ReservationDurationDialog } from "./reservation-duration-dialog";
@@ -38,6 +38,8 @@ import { DetailRow as Row } from "@/components/ui/detail-row";
 import { FormHint } from "@/components/ui/form-hint";
 import { PendingConfirmDialog } from "@/components/ui/pending-confirm-dialog";
 import { ApiError } from "@/lib/api-client";
+import { cn } from "@/lib/utils";
+import { V2_CAUTION, V2_CAUTION_BADGE, V2_INPUT, V2_NEUTRAL_BADGE, V2_PRIMARY, V2_TEXT, v2StatusBadge, type ReservationLook } from "./reservation-look";
 
 type DetailLayout = "side" | "bottom" | "popover";
 type DetailAnchor = ComponentProps<typeof PopoverAnchor>["virtualRef"];
@@ -59,6 +61,8 @@ type ReservationDetailPanelProps = {
   // What the popover opens beside: the pressed booking or button.
   anchor?: DetailAnchor;
   calendarReschedule?: { scope: string; disabled: boolean; change: CalendarReschedule };
+  // Only the new calendar passes it: its colours, type and shapes (spec 008 T015a).
+  look?: ReservationLook;
 };
 
 /**
@@ -304,7 +308,9 @@ export function ReservationDetailPanel({
   layout = "side",
   anchor,
   calendarReschedule,
+  look,
 }: Readonly<ReservationDetailPanelProps>) {
+  const v2 = look === "calendar-v2";
   const reservationQuery = useReservationDetail(reservationId, calendarReschedule?.scope);
   const { data, isPending, isFetching } = reservationQuery;
   const { isPrivileged } = useAuth();
@@ -316,6 +322,8 @@ export function ReservationDetailPanel({
   // The detail a form opened on: the new calendar checks the change against its version.
   const [rescheduleTarget, setRescheduleTarget] = useState<ReservationDetail | null>(null);
   const [durationTarget, setDurationTarget] = useState<ReservationDetail | null>(null);
+  // 変更を戻す pressed here and not over yet: like a form, it gives focus back when it ends.
+  const [undoing, setUndoing] = useState(false);
   const formOpener = useRef<HTMLButtonElement | null>(null);
   // Found at open, while the opener is in it: an opener removed later has no detail around it.
   const formDetail = useRef<HTMLElement | null>(null);
@@ -342,6 +350,7 @@ export function ReservationDetailPanel({
   useEffect(() => {
     setRescheduleTarget(null);
     setDurationTarget(null);
+    setUndoing(false);
     setConfirm(null);
     setApprovalFailure("");
     setRejectReason("");
@@ -359,7 +368,7 @@ export function ReservationDetailPanel({
   // The refetch after a save disables that button for a moment, so this waits for the refetch;
   // when changes stay unavailable (a result unknown, the switch off) or the booking can no longer
   // change (its buttons are gone), the detail takes focus.
-  const formOpen = rescheduleTarget !== null || durationTarget !== null;
+  const formOpen = rescheduleTarget !== null || durationTarget !== null || undoing;
   const onNewCalendar = calendarReschedule !== undefined;
   useEffect(() => {
     if (formOpen) {
@@ -385,6 +394,7 @@ export function ReservationDetailPanel({
   const formError = calendarChange?.notice?.error ? calendarChange.notice.text : undefined;
 
   const reservation = data?.ok ? data.reservation : null;
+  const hardConsent = reservation?.duplicateConsent?.stage === "hard";
   const calendarChangePending = calendarChange?.busy ?? false;
   // The leave reason names only the buttons on screen: 次回予約 shows for a finished booking, which a change rarely is.
   const rebookShown = !!onRebook && !!reservation && isRebookableStatus(reservation.status);
@@ -393,6 +403,10 @@ export function ReservationDetailPanel({
     calendarReschedule.disabled || calendarChangePending || isFetching || reservationQuery.isError ||
     !reservation || !Number.isSafeInteger(reservation.version) || reservation.version < 1
   );
+  // The new calendar's last saved change, when it is this booking's. It goes by the version that change
+  // applied, so the refetch after a save does not hold it back (INT-09-17).
+  const undoable = calendarChange?.undoable?.reservation.id === reservation?.id ? calendarChange?.undoable : undefined;
+  const undoReason = undoable && undoUnavailableReason(undoable, reservation?.version);
   const showResourceRow = useShowResourceRow(reservation);
   const approvalReason = reservation?.status === "pending_approval" ? "" : "承認待ちではないため、承認できません。";
   // 詳細APIは期限と予約自身の友だち状態を返していない。lineFriendStatus は
@@ -549,17 +563,20 @@ export function ReservationDetailPanel({
           <CalendarRescheduleFeedback change={calendarReschedule.change} disabled={calendarReschedule.disabled} />
         )}
         {reservation && (
-          <div className="space-y-4 pt-4">
+          <div data-look={look} className={cn("space-y-4 pt-4", v2 && V2_TEXT)}>
             {/* pr-8: 44px Close (右端 52px 占有) に折返した Badge が潜らないため。 */}
             <div className="flex flex-wrap items-center gap-2 pr-8">
-              <Badge className={statusColor(reservation.status)} variant="outline">
+              <Badge className={v2 ? v2StatusBadge(reservation.status) : statusColor(reservation.status)} variant="outline">
                 {statusLabel(reservation.status)}
               </Badge>
               {reservation.cancellationFeeUnpaidAt && (
-                <Badge variant="destructive">キャンセル料未納</Badge>
+                <Badge variant={v2 ? "outline" : "destructive"} className={v2 ? V2_CAUTION_BADGE : undefined}>キャンセル料未納</Badge>
               )}
               {reservation.duplicateConsent && (
-                <Badge variant={reservation.duplicateConsent.stage === "hard" ? "destructive" : "outline"}>
+                <Badge
+                  variant={!v2 && hardConsent ? "destructive" : "outline"}
+                  className={v2 ? (hardConsent ? V2_CAUTION_BADGE : V2_NEUTRAL_BADGE) : undefined}
+                >
                   既存予約あり・同意済み
                 </Badge>
               )}
@@ -567,7 +584,7 @@ export function ReservationDetailPanel({
             </div>
 
             <div>
-              <h3 className="text-lg font-semibold">{reservation.customerDisplayName}</h3>
+              <h3 className={cn("text-lg font-semibold", v2 && "text-cal-text")}>{reservation.customerDisplayName}</h3>
               {reservation.customerDisplayNameKana && (
                 <p className="text-sm text-muted-foreground">{reservation.customerDisplayNameKana}</p>
               )}
@@ -600,7 +617,7 @@ export function ReservationDetailPanel({
 
             <Section title="顧客情報">
               {/* Back from the chart, the Enter held on its 予約詳細に戻る repeats here and on 次回予約 (INT-12-14). */}
-              {onOpenChart && <Button variant="outline" className="w-full" disabled={calendarChangePending}
+              {onOpenChart && <Button variant="outline" className={cn("w-full", v2 && V2_PRIMARY)} disabled={calendarChangePending}
                 aria-describedby={calendarChangePending ? "detail-leave-reason" : undefined}
                 onKeyDown={calendarReschedule && ignoreHeldEnter} onClick={() => {
                 if (hasUnsavedNotes) setDiscardDraftNext("chart"); else openChart();
@@ -621,8 +638,8 @@ export function ReservationDetailPanel({
                 <p className="whitespace-pre-wrap text-sm">{reservation.customerMemo || "メモなし"}</p>
               </div>
               {reservation.customerAllergyNotes && (
-                <div className="pt-1">
-                  <p className="text-xs text-muted-foreground">アレルギー・注意事項</p>
+                <div className={v2 ? V2_CAUTION : "pt-1"}>
+                  <p className={v2 ? "text-xs font-medium" : "text-xs text-muted-foreground"}>アレルギー・注意事項</p>
                   <p className="whitespace-pre-wrap text-sm">{reservation.customerAllergyNotes}</p>
                 </div>
               )}
@@ -681,6 +698,7 @@ export function ReservationDetailPanel({
                       }}
                       onCancel={() => setEditingNotes(false)}
                       cancelLabel="キャンセル"
+                      v2={v2}
                     />
                   ) : (
                     <div className="space-y-1">
@@ -766,6 +784,7 @@ export function ReservationDetailPanel({
                 <Button
                   key={cfg.action}
                   variant={cfg.variant}
+                  className={v2 && cfg.variant === "default" ? V2_PRIMARY : undefined}
                   size="sm"
                   disabled={isActioning || calendarChangePending}
                   onClick={() => { setApprovalFailure(""); setConfirm(cfg); }}
@@ -803,6 +822,25 @@ export function ReservationDetailPanel({
                   長さを変更
                 </Button>
               )}
+              {/* Here as well as over the grid, so a notice closed or gone does not take it away (INT-09-15). */}
+              {undoable && (undoReason
+                // Not twice: just after the Undo was turned down, its notice above says the same.
+                ? undoReason !== calendarChange?.notice?.text && <p className="basis-full text-sm">{undoReason}</p>
+                : (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={isActioning || calendarChangePending || calendarReschedule?.disabled}
+                    onKeyDown={ignoreHeldEnter}
+                    onClick={(event) => {
+                      openForm(event.currentTarget);
+                      setUndoing(true);
+                      calendarChange?.undo(false, () => setUndoing(false));
+                    }}
+                  >
+                    変更を戻す
+                  </Button>
+                ))}
               {rebookShown && (
                 <Button
                   size="sm"
@@ -850,6 +888,7 @@ export function ReservationDetailPanel({
                     onCancel={closePanel}
                     cancelLabel="スキップ"
                     autoFocus
+                    v2={v2}
                   />
                 </Section>
               </>
@@ -884,6 +923,7 @@ export function ReservationDetailPanel({
                 onChange={(e) => setRejectReason(e.target.value)}
                 maxLength={500}
                 rows={3}
+                className={v2 ? V2_INPUT : undefined}
                 placeholder="例: 同時間帯に別のご予約が重なったため"
                 disabled={isActioning}
               />
@@ -986,6 +1026,7 @@ function NotesEditor({
   onCancel,
   cancelLabel,
   autoFocus,
+  v2,
 }: Readonly<{
   value: string;
   onChange: (v: string) => void;
@@ -996,6 +1037,7 @@ function NotesEditor({
   onCancel: () => void;
   cancelLabel: string;
   autoFocus?: boolean;
+  v2: boolean;
 }>) {
   return (
     <div className="space-y-2">
@@ -1006,11 +1048,12 @@ function NotesEditor({
         rows={4}
         placeholder="施術内容やメモを入力..."
         aria-label="施術メモ"
+        className={v2 ? V2_INPUT : undefined}
         autoFocus={autoFocus}
       />
       <p className="text-xs text-muted-foreground text-right">{value.length}/2000</p>
       <div className="flex gap-2">
-        <Button size="sm" disabled={saveDisabled} onClick={onSave}>
+        <Button size="sm" className={v2 ? V2_PRIMARY : undefined} disabled={saveDisabled} onClick={onSave}>
           {saveLabel}
         </Button>
         <Button size="sm" variant="outline" disabled={saving} onClick={onCancel}>

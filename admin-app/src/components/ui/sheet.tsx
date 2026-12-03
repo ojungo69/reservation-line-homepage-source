@@ -66,7 +66,7 @@ function SheetContent({
         <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
         <SheetPrimitive.Close className="absolute right-2 top-2 flex size-11 items-center justify-center rounded-sm opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none data-[state=open]:bg-secondary">
           <X className="size-4" />
-          <span className="sr-only">Close</span>
+          <span className="sr-only">閉じる</span>
         </SheetPrimitive.Close>
       </SheetPrimitive.Content>
     </SheetPortal>

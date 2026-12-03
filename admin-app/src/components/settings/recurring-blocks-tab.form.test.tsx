@@ -147,6 +147,31 @@ describe("RecurringBlocksTab: 枠の数による出し分け", () => {
     expect(button("プレビュー").disabled).toBe(true);
   });
 
+  it("残った唯一の枠をキーボードで選んで欄が消えても、フォーカスは次の入力欄（タイトル）へ移る", async () => {
+    resources = [room("resource-1", "施術室1"), room("resource-2", "施術室2")];
+    const user = userEvent.setup();
+    const client = renderTab();
+    releaseSettings();
+    const title = screen.getByLabelText("タイトル（任意）");
+    (await screen.findByRole("combobox", { name: "リソース" })).focus();
+    await user.keyboard("施術室2");
+
+    resources = [room("resource-1", "施術室1"), { ...room("resource-2", "施術室2"), active: false }];
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["settings"] });
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    // The type-ahead keeps what was typed for a second; a new choice starts after it.
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    const field = screen.getByRole("combobox", { name: "リソース" });
+    field.focus();
+    await user.keyboard("施術室1");
+    await waitFor(() => expect(screen.queryByRole("combobox", { name: "リソース" })).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(title));
+  });
+
   it("読み込み前に作ったキーは送らず、同じ内容の作り直しでは送ったキーを使い続ける", async () => {
     resources = [room("resource-1", "施術室1")];
     const issued: string[] = [];

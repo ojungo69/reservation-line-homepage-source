@@ -3,6 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app";
 import { createMigratedSqliteD1 } from "./helpers/sqlite-d1";
 
+// The LINE ID token check compares exp with the real clock, so the tokens expire far
+// ahead (the old 1_800_000_000 is 2027-01-15, after which these tests would fail).
+const LINE_TOKEN_EXP = 4_102_444_800; // 2100-01-01
+
 const D1_META = {
   duration: 0,
   size_after: 0,
@@ -535,7 +539,7 @@ describe("reservation worker API", () => {
         Response.json({
           sub: "line_user_1",
           aud: "line_channel_id",
-          exp: 1_800_000_000,
+          exp: LINE_TOKEN_EXP,
           iat: 1_700_000_000
         })
       )
@@ -582,7 +586,7 @@ describe("reservation worker API", () => {
         Response.json({
           sub: "line_user_1",
           aud: "line_channel_id",
-          exp: 1_800_000_000,
+          exp: LINE_TOKEN_EXP,
           iat: 1_700_000_000,
           nonce: "nonce_1"
         })
@@ -629,7 +633,7 @@ describe("reservation worker API", () => {
         Response.json({
           sub: "line_user_1",
           aud: "line_channel_id",
-          exp: 1_800_000_000,
+          exp: LINE_TOKEN_EXP,
           iat: 1_700_000_000,
           nonce: "nonce_1"
         })
@@ -681,7 +685,7 @@ describe("reservation worker API", () => {
         Response.json({
           sub: "line_user_1",
           aud: "line_channel_id",
-          exp: 1_800_000_000,
+          exp: LINE_TOKEN_EXP,
           iat: 1_700_000_000,
           nonce: "nonce_1"
         })
@@ -770,7 +774,7 @@ describe("reservation worker API", () => {
           Response.json({
             sub: booker.lineUserId,
             aud: "line_channel_id",
-            exp: 1_800_000_000,
+            exp: LINE_TOKEN_EXP,
             iat: 1_700_000_000,
             nonce: "nonce_1"
           })
@@ -897,7 +901,7 @@ describe("reservation worker API", () => {
       .fn()
       .mockResolvedValueOnce(Response.json({ success: true, hostname: "reservation.test", action: "reservation-submit" }))
       .mockResolvedValueOnce(
-        Response.json({ sub: "line_user_1", aud: "line_channel_id", exp: 1_800_000_000, iat: 1_700_000_000, nonce: "nonce_1" })
+        Response.json({ sub: "line_user_1", aud: "line_channel_id", exp: LINE_TOKEN_EXP, iat: 1_700_000_000, nonce: "nonce_1" })
       )
       .mockResolvedValueOnce(Response.json({ userId: "line_user_1" }))
       .mockResolvedValueOnce(Response.json({ friendFlag: true }));
@@ -965,7 +969,7 @@ describe("reservation worker API", () => {
         Response.json({
           sub: "line_user_1",
           aud: "line_channel_id",
-          exp: 1_800_000_000,
+          exp: LINE_TOKEN_EXP,
           iat: 1_700_000_000,
           nonce: "nonce_1"
         })

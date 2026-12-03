@@ -1,9 +1,10 @@
 import type { PropsWithChildren } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestQueryClient as createClient } from "@/test-utils/query-client";
 import { mocks } from "@/test-utils/hook-mocks";
+import { ApiError } from "@/lib/api-client";
 import {
   useAddCustomerVisit,
   useCreateCustomer,
@@ -16,6 +17,7 @@ import {
   useCustomerReferrerUpdate,
   useCustomerReservationsPage,
   useCustomerMerge,
+  useCustomerPhoneMatch,
   useCustomerProfileUpdate,
   useCustomerSearch,
   useDeleteCustomerVisit,
@@ -568,4 +570,155 @@ it("予約の追加ページは顧客とoffsetを保持して同じ管理APIか�
   await act(async () => { await result.current.mutateAsync({ customerId: "customer-1", offset: 50 }); });
   expect(mocks.api.get).toHaveBeenCalledWith("/api/admin/customers/customer-1/reservations?offset=50");
   await waitFor(() => expect(result.current.data).toEqual({ ok: true, reservations: [], nextOffset: null }));
+});
+
+// specs/010: 手動予約の確認画面の照会。番号と名前は架空のもの。
+describe("useCustomerPhoneMatch", () => {
+  const PHONE = "090-0000-1111";
+  const answer = { ok: true, existingCustomer: { displayName: "既存 花子" } };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("電話番号は本文だけで送り、宛先は固定の経路にする", async () => {
+    mocks.api.post.mockResolvedValue(answer);
+    const { result } = renderHook(() => useCustomerPhoneMatch(PHONE), {
+      wrapper: createWrapper(createClient()),
+    });
+    // 確認画面の「照会中」は、確かめた答えがまだ無い isPending で決める。
+    expect(result.current.isPending).toBe(true);
+
+    await waitFor(() => expect(result.current.data).toBe(answer));
+    expect(result.current.isPending).toBe(false);
+    // 読むだけの POST。閉じたら止められるように signal を渡す。
+    expect(mocks.api.post.mock.calls).toEqual([
+      ["/api/admin/customers/phone-match", { phone: PHONE }, { signal: expect.any(AbortSignal), read: true }],
+    ]);
+    expect(mocks.api.get).not.toHaveBeenCalled();
+  });
+
+  it("電話番号が無いと照会しない", () => {
+    renderHook(() => useCustomerPhoneMatch(null), { wrapper: createWrapper(createClient()) });
+
+    expect(mocks.api.post).not.toHaveBeenCalled();
+  });
+
+  it("照会が失敗してもトーストを出さない", async () => {
+    mocks.api.post.mockRejectedValue(new Error("network"));
+    const { result } = renderHook(() => useCustomerPhoneMatch(PHONE), {
+      wrapper: createWrapper(createClient()),
+    });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.isPending).toBe(false);
+    expect(mocks.toast.error).not.toHaveBeenCalled();
+    expect(mocks.showErrorToast).not.toHaveBeenCalled();
+  });
+
+  it("確認画面を閉じたら答えを残さず、開き直すと前の答えを出さずに照会し直す", async () => {
+    mocks.api.post.mockResolvedValueOnce(answer).mockImplementation(() => new Promise(() => undefined));
+    const client = createClient();
+    const { result, rerender } = renderHook(
+      ({ phone }: { phone: string | null }) => useCustomerPhoneMatch(phone),
+      { wrapper: createWrapper(client), initialProps: { phone: PHONE as string | null } },
+    );
+    await waitFor(() => expect(result.current.data).toBe(answer));
+
+    rerender({ phone: null });
+    await waitFor(() =>
+      expect(client.getQueryCache().find({ queryKey: ["customer-phone-match", PHONE], exact: true })).toBeUndefined(),
+    );
+
+    rerender({ phone: PHONE });
+    expect(result.current.data).toBeUndefined();
+    expect(mocks.api.post).toHaveBeenCalledTimes(2);
+  });
+
+  it("照会中に閉じると照会を止め、同じ番号で開き直すと照会し直す", async () => {
+    mocks.api.post.mockImplementation(() => new Promise(() => undefined));
+    const client = createClient();
+    const { result, rerender } = renderHook(
+      ({ phone }: { phone: string | null }) => useCustomerPhoneMatch(phone),
+      { wrapper: createWrapper(client), initialProps: { phone: PHONE as string | null } },
+    );
+    await waitFor(() => expect(mocks.api.post).toHaveBeenCalledTimes(1));
+
+    rerender({ phone: null });
+    await waitFor(() =>
+      expect(client.getQueryCache().find({ queryKey: ["customer-phone-match", PHONE], exact: true })).toBeUndefined(),
+    );
+    expect(mocks.api.post.mock.calls[0]?.[2]?.signal.aborted).toBe(true);
+
+    rerender({ phone: PHONE });
+    expect(result.current.isPending).toBe(true);
+    expect(mocks.api.post).toHaveBeenCalledTimes(2);
+  });
+
+  // 確認画面は開いた時点の答えを出す（spec の Edge Cases と Assumptions）。
+  it("答えが届いた後は、開いている間に通信が戻っても照会し直さない", async () => {
+    mocks.api.post.mockResolvedValue(answer);
+    const { result } = renderHook(() => useCustomerPhoneMatch(PHONE), {
+      wrapper: createWrapper(createClient()),
+    });
+    await waitFor(() => expect(result.current.data).toBe(answer));
+
+    try {
+      await act(async () => {
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+    } finally {
+      onlineManager.setOnline(true);
+    }
+
+    expect(mocks.api.post).toHaveBeenCalledTimes(1);
+    expect(result.current.data).toBe(answer);
+  });
+
+  // 答えの無い照会（失敗）は、通信が戻るともう一度照会し、届いた答えを出す。
+  it("照会が失敗した後は、通信が戻ると照会し直し、届いた答えを出す", async () => {
+    mocks.api.post.mockRejectedValueOnce(new Error("network")).mockResolvedValue(answer);
+    const { result } = renderHook(() => useCustomerPhoneMatch(PHONE), {
+      wrapper: createWrapper(createClient()),
+    });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+
+    try {
+      act(() => {
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+      });
+      await waitFor(() => expect(result.current.data).toBe(answer));
+    } finally {
+      onlineManager.setOnline(true);
+    }
+
+    expect(mocks.api.post).toHaveBeenCalledTimes(2);
+    expect(result.current.isError).toBe(false);
+  });
+
+  // 400 は答え（作成自身が断る番号）。同じ本文は同じ 400 になるので、通信が戻っても照会し直さない。
+  it("400 の答えの後は、通信が戻っても照会し直さない", async () => {
+    mocks.api.post.mockRejectedValue(new ApiError(400, { ok: false, reason: "invalid_request" }));
+    const { result } = renderHook(() => useCustomerPhoneMatch(PHONE), {
+      wrapper: createWrapper(createClient()),
+    });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+
+    try {
+      await act(async () => {
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+    } finally {
+      onlineManager.setOnline(true);
+    }
+
+    expect(mocks.api.post).toHaveBeenCalledTimes(1);
+    expect(result.current.isError).toBe(true);
+    expect(result.current.isPending).toBe(false);
+  });
 });

@@ -103,6 +103,10 @@ type CustomerRow = {
   archived_at: string | null;
 };
 
+// A row found by the typed phone also carries the name the create confirmation
+// shows for it (previewNewCustomerByPhone, specs/010). The create never writes it.
+type PhoneMatchedCustomerRow = CustomerRow & { display_name: string };
+
 type IdempotencyRow = {
   status: "started" | "succeeded" | "failed";
   target_id: string | null;
@@ -244,7 +248,7 @@ const getCustomerByPhoneHash = async (db: D1Database, phoneHash: string) => {
   return await db
     .prepare(
       `
-        SELECT id, block_status, phone_normalized, phone_hash, archived_at
+        SELECT id, block_status, phone_normalized, phone_hash, archived_at, display_name
         FROM customers
         WHERE phone_hash = ?
           AND merged_into_id IS NULL
@@ -256,7 +260,7 @@ const getCustomerByPhoneHash = async (db: D1Database, phoneHash: string) => {
       `
     )
     .bind(phoneHash)
-    .first<CustomerRow>();
+    .first<PhoneMatchedCustomerRow>();
 };
 
 // Find a canonical customer sharing this phone_hash that the STAFF legitimately
@@ -277,11 +281,11 @@ const findOwnStoreCustomerByPhoneHash = async (
   db: D1Database,
   phoneHash: string,
   storeId: string
-): Promise<CustomerRow | null> => {
+): Promise<PhoneMatchedCustomerRow | null> => {
   const row = await db
     .prepare(
       `
-        SELECT c.id, c.block_status, c.phone_normalized, c.phone_hash, c.archived_at
+        SELECT c.id, c.block_status, c.phone_normalized, c.phone_hash, c.archived_at, c.display_name
         FROM customers c
         WHERE c.phone_hash = ?
           AND c.merged_into_id IS NULL
@@ -292,7 +296,7 @@ const findOwnStoreCustomerByPhoneHash = async (
       `
     )
     .bind(phoneHash, storeId, storeId, storeId)
-    .first<CustomerRow>();
+    .first<PhoneMatchedCustomerRow>();
   return row ?? null;
 };
 
@@ -343,6 +347,17 @@ const isPhoneHashBlocked = async (db: D1Database, phoneHash: string): Promise<bo
     .first<{ hit: number }>();
   return row != null;
 };
+
+// The create's whole block gate — the resolved row itself, or any row sharing the
+// phone number (isPhoneHashBlocked) — shared with previewNewCustomerByPhone so the
+// confirmation never announces a customer the create would refuse.
+const isBookingBlocked = async (
+  db: D1Database,
+  existingCustomer: CustomerRow | null,
+  phoneHash: string | null
+): Promise<boolean> =>
+  existingCustomer?.block_status === "blocked" ||
+  (phoneHash != null && (await isPhoneHashBlocked(db, phoneHash)));
 
 const readReservationResult = async (
   db: D1Database,
@@ -812,18 +827,18 @@ type ResolvedAdminCreateCustomer = {
 // to keep that function's cognitive complexity under the threshold. Normalizes the
 // typed phone, matches an existing row by phone_hash (skipping archived non-blocked
 // rows), and applies the staff own-store-scope guard. Returns a failure result
-// (checked via `"ok" in ...`) or the resolved fields; `typedPhoneHash` is always
-// set and reused by the caller for the lock phone_hash.
+// (checked via `"ok" in ...`) or the resolved fields, including the lock phone_hash.
+// previewNewCustomerByPhone runs this same resolution, so the create confirmation
+// and the create can never pick different customers (specs/010).
 const resolveNewCustomerByPhone = async (
   db: D1Database,
-  request: AdminCreateReservationRequest,
+  phone: string,
   admin: AdminUser
 ): Promise<
   | AdminCreateReservationResult
-  | { existingCustomer: CustomerRow | null; normalizedPhone: string; typedPhoneHash: string }
+  | { existingCustomer: PhoneMatchedCustomerRow | null; normalizedPhone: string; phoneHash: string | null }
 > => {
-  // isValidRequestShape guarantees a well-formed customer here.
-  const typedPhone = normalizePhone(request.customer!.phone);
+  const typedPhone = normalizePhone(phone);
   if (!typedPhone) {
     return { ok: false, reason: "invalid_request" };
   }
@@ -853,7 +868,10 @@ const resolveNewCustomerByPhone = async (
       : null;
   }
 
-  return { existingCustomer, normalizedPhone: typedPhone, typedPhoneHash };
+  // phone_hash for locks: reuse the matched row's hash when present, otherwise the
+  // already-computed new-customer hash (always set in new-customer mode).
+  const phoneHash = existingCustomer ? existingCustomer.phone_hash : typedPhoneHash;
+  return { existingCustomer, normalizedPhone: typedPhone, phoneHash };
 };
 
 // Resolve the customer for an admin create. Existing-customer mode reuses a row
@@ -876,14 +894,41 @@ const resolveAdminCreateCustomer = async (
     return { existingCustomer: found, normalizedPhone: found.phone_normalized, phoneHash: found.phone_hash };
   }
 
-  const resolved = await resolveNewCustomerByPhone(db, request, admin);
-  if ("ok" in resolved) {
-    return resolved;
+  // isValidRequestShape guarantees a well-formed customer here.
+  return resolveNewCustomerByPhone(db, request.customer!.phone, admin);
+};
+
+type NewCustomerPhoneMatch =
+  | { ok: true; existingCustomer: { displayName: string } | null }
+  | { ok: false; reason: "invalid_request" };
+
+// Which existing customer a 新規のお客様 create with this phone would book, for the
+// create confirmation (specs/010). Read-only, through the create's own phone
+// validation, resolution and block gate. A blocked number answers exactly like no
+// match — the create still refuses it with customer_blocked — and the answer
+// carries the display name only.
+export const previewNewCustomerByPhone = async (
+  db: D1Database,
+  admin: AdminUser,
+  phone: unknown
+): Promise<NewCustomerPhoneMatch> => {
+  if (!isNonEmptyString(phone, 32)) {
+    return { ok: false, reason: "invalid_request" };
   }
-  // phone_hash for locks: reuse the matched row's hash when present, otherwise the
-  // already-computed new-customer hash (always set in new-customer mode).
-  const phoneHash = resolved.existingCustomer ? resolved.existingCustomer.phone_hash : resolved.typedPhoneHash;
-  return { existingCustomer: resolved.existingCustomer, normalizedPhone: resolved.normalizedPhone, phoneHash };
+  // The create rejects these phones before writing anything (invalid_request). Checked
+  // before the resolution, so a mistyped number reads no customer row. Not inside
+  // resolveNewCustomerByPhone: the create checks it only after its idempotency replay.
+  const typedPhone = normalizePhone(phone);
+  const resolved =
+    typedPhone && isAcceptedPhoneForWrite(typedPhone) ? await resolveNewCustomerByPhone(db, phone, admin) : null;
+  if (!resolved || "ok" in resolved) {
+    return { ok: false, reason: "invalid_request" };
+  }
+  const { existingCustomer, phoneHash } = resolved;
+  if (!existingCustomer || (await isBookingBlocked(db, existingCustomer, phoneHash))) {
+    return { ok: true, existingCustomer: null };
+  }
+  return { ok: true, existingCustomer: { displayName: existingCustomer.display_name } };
 };
 
 // Capture only terminal write failures — idempotency replays resolved by
@@ -1028,19 +1073,13 @@ export async function createAdminReservation(input: {
   // create (same key+hash) must return the cached reservation result even if the
   // customer was blocked between the original success and the retry. Only genuinely
   // new requests reach this and are rejected. (codex chatgpt-connector P2)
-  if (existingCustomer?.block_status === "blocked") {
-    return {
-      ok: false,
-      reason: "customer_blocked"
-    };
-  }
-  // Same gate, widened to the phone number (see isPhoneHashBlocked): the row
-  // resolved by id is only one of the rows that can share this number. Kept HERE,
-  // after idempotency resolution, for the replay reason above — moving it into
-  // resolveAdminCreateCustomer (called before the idempotency read) would make a
-  // retry of an already-succeeded create return customer_blocked instead of the
-  // cached reservation.
-  if (phoneHash != null && (await isPhoneHashBlocked(input.db, phoneHash))) {
+  // The gate (isBookingBlocked) is widened to the phone number (see
+  // isPhoneHashBlocked): the row resolved by id is only one of the rows that can
+  // share this number. Kept HERE, after idempotency resolution, for the replay
+  // reason above — moving it into resolveAdminCreateCustomer (called before the
+  // idempotency read) would make a retry of an already-succeeded create return
+  // customer_blocked instead of the cached reservation.
+  if (await isBookingBlocked(input.db, existingCustomer, phoneHash)) {
     return {
       ok: false,
       reason: "customer_blocked"

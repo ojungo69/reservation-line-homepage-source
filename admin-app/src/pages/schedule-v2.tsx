@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router";
@@ -13,20 +13,25 @@ import {
 } from "@/components/calendar-v2/body";
 import { ChangeSummary } from "@/components/calendar-v2/change-summary";
 import { STORE_COLUMN_MIN_WIDTH_PX, activeResourceIds, buildColumns, effectiveView, visibleStoreId, type CalendarColumn, type CalendarView } from "@/components/calendar-v2/columns";
-import { PX_PER_MINUTE, mondayWeek, type Span } from "@/components/calendar-v2/geometry";
+import { mondayWeek, type Span } from "@/components/calendar-v2/geometry";
 import { CalendarGrid } from "@/components/calendar-v2/grid";
 import { dayLabel, gridTime, shortDayLabel, spanLabel, weekHeading } from "@/components/calendar-v2/labels";
 import { CalendarNotices } from "@/components/calendar-v2/notices";
+import { monthHeading, monthKeyOf, monthRange, stepMonth } from "@/components/calendar-v2/month";
+import { MonthView, MonthWeekdays } from "@/components/calendar-v2/month-view";
 import { PeriodStrip } from "@/components/calendar-v2/period-strip";
+import { ReservationSearchSheet } from "@/components/calendar-v2/search-sheet";
 import { calendarReturnScope, calendarReturnState, hasCalendarReturnState, readCalendarReturnContext } from "@/components/calendar-v2/return-context";
-import { CalendarLayers, CreateReservationButton } from "@/components/calendar-v2/sidebar-parts";
+import { CalendarDensity, CalendarLayers, CalendarLetterKeys, CreateReservationButton } from "@/components/calendar-v2/sidebar-parts";
 import { CalendarTopBar, DayHeader, DayHeaderRow } from "@/components/calendar-v2/top-bar";
 import { useCalendarDate, useCalendarDays } from "@/components/calendar-v2/use-calendar-days";
 import { SHOWN_PERIOD, useCalendarLayout } from "@/components/calendar-v2/use-calendar-layout";
 import { stableAnchor } from "@/components/calendar-v2/stable-anchor";
+import { CalendarScaleProvider, scaleOf, useCalendarDensity, type Density } from "@/components/calendar-v2/density";
 import { useCalendarLayers } from "@/components/calendar-v2/use-calendar-layers";
 import { useCalendarView } from "@/components/calendar-v2/use-calendar-view";
 import { useDirectManipulation } from "@/components/calendar-v2/use-direct-manipulation";
+import { useLetterKeys } from "@/components/calendar-v2/use-letter-keys";
 import { usePeriodSwipe } from "@/components/calendar-v2/use-period-swipe";
 import { useReturnFocus } from "@/components/calendar-v2/use-return-focus";
 import { PendingApprovalsCard } from "@/components/schedule/pending-approvals-card";
@@ -34,12 +39,14 @@ import { ReservationCreatePanel } from "@/components/schedule/reservation-create
 import { CalendarRescheduleFeedback, ReservationDetailPanel } from "@/components/schedule/reservation-detail-panel";
 import { PRESSABLE } from "@/components/shell-v2/pressable";
 import { useShellV2 } from "@/components/shell-v2/shell-context";
+import { Button } from "@/components/ui/button";
 import { PendingConfirmDialog } from "@/components/ui/pending-confirm-dialog";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useAuth } from "@/hooks/use-auth";
-import { useCalendarReschedule } from "@/hooks/use-calendar-reschedule";
+import { undoUnavailableReason, useCalendarReschedule } from "@/hooks/use-calendar-reschedule";
 import { ignoreHeldEnter } from "@/hooks/use-confirmed-submit";
 import { useExternalBlockCancel } from "@/hooks/use-external-blocks";
+import { useMonthCounts } from "@/hooks/use-month-counts";
 import { DOCKED_QUERY, NARROW_QUERY, useMediaQuery } from "@/hooks/use-media-query";
 import { usePendingReservations } from "@/hooks/use-reservations";
 import { useSettings } from "@/hooks/use-settings";
@@ -47,14 +54,16 @@ import { useStores } from "@/hooks/use-stores";
 import { addDays, formatFullJstDate, formatJstDate, toJstDate } from "@/lib/timeline";
 import { cn } from "@/lib/utils";
 import { loginScope } from "@/providers/auth-context";
-import type { ExternalBlock } from "@/types/api";
+import type { ExternalBlock, ReservationSearchItem } from "@/types/api";
 
 // The pending list's row limit (listPendingReservations in src/admin/reservations.ts).
 const PENDING_ROW_CAP = 200;
 
 /** The bar's heading, the period read out when it changes (with its year), and the step of 前/次 for the view. */
-function barText(week: boolean, narrow: boolean, date: Date, dayDates: readonly Date[]) {
-  if (week) return { heading: weekHeading(dayDates), spoken: `${formatFullJstDate(dayDates[0])}から${formatFullJstDate(dayDates[6])}`, stepUnit: "週" as const, stepDays: 7 };
+function barText(view: CalendarView, narrow: boolean, date: Date, dayDates: readonly Date[]) {
+  // A month steps by calendar months (stepMonth), not by a number of days.
+  if (view === "month") return { heading: monthHeading(date), spoken: monthHeading(date), stepUnit: "月" as const, stepDays: 0 };
+  if (view === "week") return { heading: weekHeading(dayDates), spoken: `${formatFullJstDate(dayDates[0])}から${formatFullJstDate(dayDates[6])}`, stepUnit: "週" as const, stepDays: 7 };
   return { heading: narrow ? shortDayLabel(date) : dayLabel(date), spoken: formatFullJstDate(date), stepUnit: "日" as const, stepDays: 1 };
 }
 
@@ -91,8 +100,76 @@ const NO_DEFAULTS: CreateDefaults = { storeId: null, resourceId: null, minutes: 
 /**
  * The calendar on the switch's on side (spec 008 T005): a week of one store or a
  * day with a column per store on one 24-hour axis, under a floating glass bar.
+ *
+ * Back from a chart where the store was switched (T015, UX-12), the store the
+ * calendar was left with is selected again before the calendar below is made, so it
+ * reads its context with that store shown. Only the owner and the system admin can
+ * switch, and only to a store still offered (or all stores); otherwise nothing is
+ * selected and the calendar below drops the context and opens today.
  */
-export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onCommitSessionChange?: (open: boolean) => void }>) {
+export default function ScheduleV2Page(props: Readonly<{ onCommitSessionChange?: (open: boolean) => void }>) {
+  const { isPrivileged, user } = useAuth();
+  const { stores, selectedStoreId, selectStore } = useStores();
+  const location = useLocation();
+  const settingsQuery = useSettings({ live: true });
+  const scope = calendarReturnScope(loginScope(user));
+  // Read once: the store of the context saved for this login, undefined when there is none.
+  const [target] = useState(() => readCalendarReturnContext(location.state, scope)?.storeId);
+  const [restoring, setRestoring] = useState(() => target !== undefined && target !== selectedStoreId);
+  // Pressed, keyed or scrolled during the wait: the staff moved on, so the way back is not used.
+  const [dropped, setDropped] = useState(false);
+  // A new login or role during the wait ends it: the shell's reset (LoginChangeReset) owns the store then,
+  // and the old login's store must not be picked over it.
+  const [scopeAtStart] = useState(scope);
+  const loginChanged = scope !== scopeAtStart;
+  if (restoring && loginChanged) {
+    setDropped(true);
+    setRestoring(false);
+  }
+  // The store list comes with the settings. One cached from before is read again first: its list may be out of date.
+  // A failed read fails the restore even over an older cached list: that list cannot say the store is still offered.
+  const listFailed = settingsQuery.isError;
+  const listPending = !listFailed && (!settingsQuery.data?.ok || settingsQuery.isFetching);
+  const offered = isPrivileged && (target === null || (!listPending && !listFailed && stores.some((store) => store.id === target)));
+  // A failed read is not a list without the store: it waits for a retry or for the staff to go on.
+  const settled = target === selectedStoreId || !isPrivileged || (!listPending && !listFailed && !offered);
+  if (restoring && settled) setRestoring(false);
+  const pick = restoring && !settled && offered && !loginChanged;
+  useLayoutEffect(() => {
+    if (pick && target !== undefined) selectStore(target);
+  }, [pick, target, selectStore]);
+  useEffect(() => {
+    if (!restoring) return;
+    const drop = (event: Event) => {
+      if (event instanceof KeyboardEvent && event.repeat) return;
+      if (event.target instanceof Element && event.target.closest("[data-restore-panel]")) return;
+      setDropped(true);
+      setRestoring(false);
+    };
+    const inputs = ["pointerdown", "touchstart", "keydown", "wheel", "click"] as const;
+    for (const type of inputs) document.addEventListener(type, drop, { capture: true, passive: true });
+    return () => {
+      for (const type of inputs) document.removeEventListener(type, drop, { capture: true });
+    };
+  }, [restoring]);
+  if (restoring && !settled) {
+    if (!listFailed) return <NoColumns loading />;
+    return (
+      <div data-restore-panel className="px-4 py-3 text-sm">
+        <p>店舗の一覧を読み込めませんでした。</p>
+        <div className="mt-2 flex gap-2">
+          <Button type="button" variant="outline" disabled={settingsQuery.isFetching} onClick={() => void settingsQuery.refetch()}>
+            {settingsQuery.isFetching ? "読み込み中…" : "再読み込み"}
+          </Button>
+          <Button type="button" variant="outline" onClick={() => { setDropped(true); setRestoring(false); }}>今日の予定を開く</Button>
+        </div>
+      </div>
+    );
+  }
+  return <ScheduleV2Calendar {...props} dropReturn={dropped} />;
+}
+
+function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Readonly<{ onCommitSessionChange?: (open: boolean) => void; dropReturn?: boolean }>) {
   const { isPrivileged, user, calendarV2 } = useAuth();
   const calendarScope = loginScope(user);
   const queryClient = useQueryClient();
@@ -110,9 +187,13 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   const storeId = visibleStoreId(selectedStoreId, stores);
   const location = useLocation();
   const navigate = useNavigate();
-  // Back from the chart (UX-12): read once, and only for the login and store it was saved for.
-  const returnScope = calendarReturnScope(calendarScope, selectedStoreId);
-  const [saved] = useState(() => readCalendarReturnContext(location.state, returnScope));
+  // Back from the chart (UX-12): read once, and only for the login and store it was saved for
+  // (the page above selects the store again when the chart switched it).
+  const returnScope = calendarReturnScope(calendarScope);
+  const [saved] = useState(() => {
+    const context = dropReturn ? null : readCalendarReturnContext(location.state, returnScope);
+    return context?.storeId === selectedStoreId ? context : null;
+  });
   // Also read once: whether this entry holds one at all, used or not (below).
   const [savedInEntry] = useState(() => hasCalendarReturnState(location.state));
   const narrow = useMediaQuery(NARROW_QUERY);
@@ -123,25 +204,35 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   const [weekAsked, setWeekAsked] = useState(false);
   const view = effectiveView(requested, { narrow, storeId });
   const week = view === "week";
+  const month = view === "month";
   const { date, setDate, now } = useCalendarDate(saved ? new Date(saved.date) : undefined);
   const shell = useShellV2();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const dateBandRef = useRef<HTMLFieldSetElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  const periodOf = (at: Date) => (week ? mondayWeek(at) : [at]);
+  // The month reads counts (useMonthCounts), not days: it has no days of its own to read.
+  const periodOf = (at: Date) => {
+    if (month) return [];
+    return week ? mondayWeek(at) : [at];
+  };
   const dayDates = periodOf(date);
   const dayKeys = dayDates.map(formatJstDate);
-  const bar = barText(week, narrow, date, dayDates);
+  const bar = barText(view, narrow, date, dayDates);
+  const stepFrom = (at: Date, direction: -1 | 1) => (month ? stepMonth(at, direction) : addDays(at, direction * bar.stepDays));
   // The periods a swipe brings in from the sides (PeriodStrip).
-  const prevDate = addDays(date, -bar.stepDays);
-  const nextDate = addDays(date, bar.stepDays);
+  const prevDate = stepFrom(date, -1);
+  const nextDate = stepFrom(date, 1);
+  const paneKey = (at: Date) => (month ? monthKeyOf(at) : formatJstDate(periodOf(at)[0]));
   const days = useCalendarDays(dayKeys);
   const neighbourDays = useCalendarDays([prevDate, nextDate].flatMap(periodOf).map(formatJstDate), { preview: true, scope: calendarScope });
   const dayByKey = new Map([...days, ...neighbourDays].map((day) => [day.dateKey, day]));
   const settingsQuery = useSettings({ live: true });
   const settings = settingsQuery.data?.ok ? settingsQuery.data.settings : null;
   const pendingQuery = usePendingReservations();
+  const monthCounts = useMonthCounts(monthRange(date), storeId, { mode: month ? "shown" : "off", scope: calendarScope });
+  const prevMonthCounts = useMonthCounts(monthRange(prevDate), storeId, { mode: month ? "preview" : "off", scope: calendarScope });
+  const nextMonthCounts = useMonthCounts(monthRange(nextDate), storeId, { mode: month ? "preview" : "off", scope: calendarScope });
   const cancelBlockMutation = useExternalBlockCancel();
 
   const [selectedReservationId, setSelectedReservationId] = useState<string | null>(null);
@@ -149,14 +240,20 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   const [dragError, setDragError] = useState("");
   const [createDefaults, setCreateDefaults] = useState<CreateDefaults | null>(null);
   const [pendingOpen, setPendingOpen] = useState(false);
+  // The search's term outlives its sheet, so the next opening has it (T014b).
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchTerm, setSearchTerm] = useState("");
   const [cancelBlock, setCancelBlock] = useState<ExternalBlock | null>(null);
   const [layers, setLayers] = useCalendarLayers(saved?.layers);
+  // The one scale the time axis is drawn and measured by (T014c).
+  const [density, chooseDensity] = useCalendarDensity(saved?.density);
+  const scale = useMemo(() => scaleOf(density), [density]);
 
-  const columnsAt = (at: Date) => (view === "list" ? [] : buildColumns(view, at, storeId, stores));
+  const columnsAt = (at: Date) => (view === "day" || view === "week" ? buildColumns(view, at, storeId, stores) : []);
   const columns = columnsAt(date);
   const allStoresDay = view === "day" && storeId === null;
   const minColumnsWidth = allStoresDay ? columns.length * STORE_COLUMN_MIN_WIDTH_PX : undefined;
-  const periodKey = `${view}|${dayKeys[0]}|${storeId ?? "all"}`;
+  const periodKey = `${view}|${paneKey(date)}|${storeId ?? "all"}`;
   const settingsUsable = settings !== null && !settingsQuery.isError;
   const states = columns.map((column) => columnState(column, dayByKey, settings, settingsUsable));
   const storesWhere = (test: (state: (typeof states)[number]) => boolean) =>
@@ -176,7 +273,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   }, [periodKey]);
 
   // Page move stays shut while a sheet of this page is open (see ShellV2).
-  const sheetOpen = detailId !== null || createDefaults !== null || pendingOpen || cancelBlock !== null || calendarChange.busy;
+  const sheetOpen = detailId !== null || createDefaults !== null || pendingOpen || searchOpen || cancelBlock !== null || calendarChange.busy;
   useEffect(() => {
     if (!shell) return;
     shell.setPaletteBlocked(sheetOpen);
@@ -247,16 +344,31 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     // The grid has its height and its columns once the settings are in: back from
     // the chart, it opens where it was left instead of at the opening time.
     if (restore.current) {
-      scroller.scrollTop = restore.current.scrollTop;
-      if (overlayRef.current && overlayRef.current.offsetHeight !== layout.barPx) restoredTop.current = restore.current.scrollTop;
+      // Pixels in the density it was left in; the same time here when the device's has changed since.
+      const top = (restore.current.scrollTop * scale.pxPerMinute) / scaleOf(restore.current.density ?? "compact").pxPerMinute;
+      scroller.scrollTop = top;
+      if (overlayRef.current && overlayRef.current.offsetHeight !== layout.barPx) restoredTop.current = top;
       if (columnsViewport.current) columnsViewport.current.scrollLeft = restore.current.scrollLeft;
       return;
     }
     // A closed day has no opening, so it does not pull the start back to 09:00.
     const opens = columns.map((column) => openingOf(settings, column)).filter((minute) => minute !== null);
     const open = opens.length > 0 ? Math.min(...opens) : FALLBACK_OPENING_MINUTE;
-    scroller.scrollTop = Math.max(0, (open - 30) * PX_PER_MINUTE);
+    scroller.scrollTop = Math.max(0, (open - 30) * scale.pxPerMinute);
   }, [scrollKey]);
+  // A density chosen keeps the time in view: the scroll as it was when pressed (a shorter grid
+  // would have cut it), in the new scale. The list and the month have no time axis.
+  const densityFrom = useRef<{ pxPerMinute: number; scrollTop: number } | null>(null);
+  const onDensity = (next: Density) => {
+    if (next === density) return;
+    densityFrom.current = { pxPerMinute: scale.pxPerMinute, scrollTop: scrollerRef.current?.scrollTop ?? 0 };
+    chooseDensity(next);
+  };
+  useLayoutEffect(() => {
+    const from = densityFrom.current;
+    densityFrom.current = null;
+    if (from && scrollerRef.current && gridOpen.current) scrollerRef.current.scrollTop = (from.scrollTop * scale.pxPerMinute) / from.pxPerMinute;
+  }, [scale.pxPerMinute]);
   // A move that stayed in the shown period (a day picked in the week) changed no
   // key; its flag must not carry over to a later change of view or store.
   useLayoutEffect(() => {
@@ -266,21 +378,29 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
   // The rest comes back once the shown days' bookings (the list's height, the booking
   // drawn) and usable settings are in too: the grid has no columns without them, and
   // the list goes to the top when they arrive. After the effect above, in the same
-  // commit. A failed read waits for a later one that succeeds, except on the grid when the
-  // saved booking is already drawn: another day's rows cannot move it there.
-  const savedDrawn = view !== "list" && saved !== null
-    && days.some((day) => day.reservations.some((row) => row.id === saved.reservationId));
-  const restoreReady = layout.measured && settings !== null && days.every((day) => !day.loading)
-    && (savedDrawn || days.every((day) => day.reservationsRead));
+  // commit. A failed read waits for a later one that succeeds. The list shows no
+  // blocks, so it waits for the bookings only. On the grid, a saved booking already
+  // drawn waits only for its own day's blocks: another day's rows cannot move it there.
+  const savedDay = view === "list" || saved === null
+    ? undefined
+    : days.find((day) => day.reservations.some((row) => row.id === saved.reservationId));
+  const gridIn = savedDay ? !savedDay.loading : days.every((day) => !day.loading && day.reservationsRead);
+  const daysIn = view === "list" ? days.every((day) => day.reservationsRead) : gridIn;
+  // The month reads no days; its cells may grow when their counts arrive, so its place waits for them.
+  const restoreReady = layout.measured && settings !== null && daysIn && (!month || !monthCounts.loading);
+  // A list row's first button is its 詳細; in the grid the booking is the button.
+  const drawnBooking = (id: string) => {
+    const row = shownPane()?.querySelector<HTMLElement>(`[data-calendar-booking="${id}"]`);
+    return row?.querySelector("button") ?? row ?? null;
+  };
   const restorePlace = useEffectEvent(() => {
     const context = restore.current;
     restore.current = null;
     if (!context) return;
-    // The grid's place came back with the settings (above).
-    if (view === "list" && scrollerRef.current) scrollerRef.current.scrollTop = context.scrollTop;
-    // A list row's first button is its 詳細; in the grid the booking is the button.
-    const row = shownPane()?.querySelector<HTMLElement>(`[data-calendar-booking="${context.reservationId}"]`);
-    const booking = row?.querySelector("button") ?? row ?? null;
+    // The grid's place came back with the settings (above). The list and the month
+    // have no columns, so the effect above sent them to the top; theirs comes back here.
+    if ((view === "list" || view === "month") && scrollerRef.current) scrollerRef.current.scrollTop = context.scrollTop;
+    const booking = drawnBooking(context.reservationId);
     // Not drawn (another period, gone, out of reach): the detail's own fetch says why.
     openDetail(context.reservationId, booking ?? document.body);
     // Closing it then goes to the heading, which names the period (INT-12-03).
@@ -322,6 +442,8 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     setDetailReservationId(null);
     setCreateDefaults(null);
     setPendingOpen(false);
+    setSearchOpen(false);
+    setSearchTerm("");
     setCancelBlock(null);
   }, [calendarScope]);
 
@@ -355,10 +477,29 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
       preferredEndMinute: range?.end,
     });
   };
-  const directEnabled = view !== "list" && !rescheduleDisabled && !sheetOpen;
+  // Escape that no open part took (Radix's own, INT-12-11) and no drag or booking with handles was
+  // there to end (useDirectManipulation), in order (INT-12-22): a drop still being checked, which
+  // keeps direct manipulation off; a booking left selected while changes are off; the message over
+  // the grid. cancel() and dismiss() never end a sent save or a result not known yet.
+  const escapeRest = () => {
+    if (calendarChange.pending && !calendarChange.confirmation) {
+      calendarChange.cancel();
+      return true;
+    }
+    if ((view === "day" || view === "week") && selectedReservationId !== null) {
+      setSelectedReservationId(null);
+      return true;
+    }
+    if (!dragError && !calendarChange.notice) return false;
+    setDragError("");
+    calendarChange.dismiss();
+    return true;
+  };
+  const directEnabled = (view === "day" || view === "week") && !rescheduleDisabled && !sheetOpen;
   const direct = useDirectManipulation({
     enabled: directEnabled, scrollerRef, overlayRef, selectedId: selectedReservationId, states,
-    layoutKey: `${calendarScope}|${periodKey}|${layout.barPx}|${layout.columnPx}|${layout.scrollbarPx}`,
+    pxPerMinute: scale.pxPerMinute,
+    layoutKey: `${calendarScope}|${periodKey}|${layout.barPx}|${layout.columnPx}|${layout.scrollbarPx}|${density}`,
     onSelect: setSelectedReservationId,
     onRange: (column, span, from) => createFromGrid(column, span.start, from, span),
     onChange: (reservation, intent, from) => {
@@ -367,6 +508,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
       void calendarChange.previewDrop(reservation, intent);
     },
     onInvalid: setDragError,
+    onEscape: escapeRest,
   });
   // The sidebar's 予約を追加 and the ＋ button: the shown store and day, no time,
   // as the current calendar's create button.
@@ -375,6 +517,19 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     shell?.closeMenu();
     opener.current = from;
     setCreateDefaults(NO_DEFAULTS);
+  };
+  const openSearch = (from: HTMLElement) => {
+    if (calendarChange.busy) return;
+    shell?.closeMenu();
+    opener.current = from;
+    setSearchOpen(true);
+  };
+  // As the pending list's pick: the day of the booking in the view that is shown, and its detail.
+  // The detail opens for a status the calendar hides too (the row says so).
+  const openSearchResult = (found: ReservationSearchItem) => {
+    setSearchOpen(false);
+    setDate(new Date(found.startAt));
+    openDetail(found.id, opener.current ?? document.body);
   };
   const onBlock = (block: ExternalBlock, from: HTMLElement) => {
     if (calendarChange.busy) return;
@@ -398,6 +553,24 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     chooseView(next);
     setWeekAsked(next === "week");
   };
+  const showToday = () => setDate(new Date());
+  // C opens the booking form as the calendar's ways in do (INT-12-20): the focused free slot, as pressing
+  // it; else the shown store and day with no time, as 予約を追加. A resting mouse picks no time.
+  const createByKey = () => {
+    const focused = document.activeElement instanceof HTMLElement ? document.activeElement : document.body;
+    if (focused.matches("[data-slot-minutes]") && shownPane()?.contains(focused)) focused.click();
+    else openCreate(focused);
+  };
+  // As the bar's buttons (INT-12-16〜18), and never under an open sheet.
+  const [letterKeys, setLetterKeys] = useLetterKeys((key) => {
+    if (sheetOpen) return;
+    if (key === "t") showToday();
+    else if (key === "d") onView("day");
+    else if (key === "w") onView("week");
+    else if (key === "m") onView("month");
+    else if (key === "/") openSearch(document.activeElement instanceof HTMLElement ? document.activeElement : document.body);
+    else createByKey();
+  });
 
   const { list: pendingList, count: pendingCount, capped: pendingCapped } = pendingSummary(pendingQuery, storeId);
 
@@ -409,7 +582,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     keepHours.current = true;
     setDate(next);
   };
-  const step = (direction: -1 | 1) => goTo(addDays(date, direction * bar.stepDays));
+  const step = (direction: -1 | 1) => goTo(stepFrom(date, direction));
   usePeriodSwipe({ scrollerRef, rootRef, dateBandRef, onStep: step, periodKey, columnsOverflow, directOwnsPointer: direct.ownsPointer });
 
   const blockHandler = isPrivileged ? onBlock : undefined;
@@ -426,6 +599,11 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     </DayHeaderRow>
   );
   const bodyAt = (at: Date, current = false) => {
+    if (month) {
+      const counts = [[monthCounts, date], [prevMonthCounts, prevDate], [nextMonthCounts, nextDate]] as const;
+      const shown = (current ? counts[0] : counts.find(([, from]) => monthKeyOf(from) === monthKeyOf(at)) ?? counts[0])[0];
+      return <MonthView month={at} counts={shown} layers={layers} todayKey={todayKey} selectedKey={formatJstDate(date)} onOpenDay={openDay} />;
+    }
     if (view === "list") {
       return <DayList day={dayByKey.get(formatJstDate(at))} storeId={storeId} layers={layers} onDetails={openDetail} />;
     }
@@ -460,16 +638,29 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
     <PeriodStrip
       className={className}
       fromTop={view === "list"}
-      prev={{ key: formatJstDate(periodOf(prevDate)[0]), content: paneAt(prevDate, false) }}
-      current={{ key: dayKeys[0], content: paneAt(date, true) }}
-      next={{ key: formatJstDate(periodOf(nextDate)[0]), content: paneAt(nextDate, false) }}
+      prev={{ key: paneKey(prevDate), content: paneAt(prevDate, false) }}
+      current={{ key: paneKey(date), content: paneAt(date, true) }}
+      next={{ key: paneKey(nextDate), content: paneAt(nextDate, false) }}
     />
   );
-  const dayHeader = <DayHeader scrollbarPx={layout.scrollbarPx}>{strip(headerAt)}</DayHeader>;
+  // The weekday names stay the same from month to month, so they are not a strip.
+  const dayHeader = <DayHeader scrollbarPx={layout.scrollbarPx}>{month ? <MonthWeekdays /> : strip(headerAt)}</DayHeader>;
   const candidate = direct.candidate;
   const confirmation = calendarChange.confirmation;
   const feedbackShown = candidate === null && detailId === null && Boolean(dragError || calendarChange.notice ||
     rescheduleUnavailableAt === meRevision() || (calendarChange.pending && !confirmation));
+  // The notice over the grid is the toast INT-09-15 names: its 変更を戻す shows with a saved change's
+  // notice, and goes with it. The detail keeps its own. The day's list may know a later version.
+  const { undoable } = calendarChange;
+  const undoReason = undoable && undoUnavailableReason(
+    undoable, days.flatMap((day) => day.reservations).find((row) => row.id === undoable.reservation.id)?.version,
+  );
+  // As a drop of the booking it names: a detail for a result not known yet opens beside it, and focus
+  // goes back to it (INT-12-03), as the pressed button leaves with its notice; else to the heading.
+  const undoFromBar = (id: string) => {
+    prepareDetail(id, drawnBooking(id) ?? headingRef.current ?? document.body);
+    calendarChange.undo(true);
+  };
 
   return (
     <div ref={rootRef} className="relative h-full overflow-hidden bg-cal-surface text-cal-text">
@@ -485,7 +676,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
           view={view}
           weekShown={!narrow}
           onView={onView}
-          onToday={() => setDate(new Date())}
+          onToday={showToday}
           onStep={step}
           stepUnit={bar.stepUnit}
           pendingCount={pendingCount}
@@ -495,6 +686,8 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
             opener.current = from;
             setPendingOpen(true);
           }}
+          onOpenSearch={openSearch}
+          letterKeys={letterKeys}
           dayHeader={view === "list" ? null : dayHeader}
         />
         <CalendarNotices
@@ -510,6 +703,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
             refetch: () => void settingsQuery.refetch(),
           }}
           weekNeedsStore={weekAsked && requested === "week" && !narrow && storeId === null && stores.length > 1}
+          month={month ? monthCounts : undefined}
           onRetried={() => headingRef.current?.focus()}
         />
       </div>
@@ -536,6 +730,15 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
       >
         {feedbackShown && dragError && <output className="block text-sm">{dragError}</output>}
         <CalendarRescheduleFeedback change={calendarChange} disabled={feedbackShown && rescheduleDisabled} live />
+        {/* Outside the live region; the only part of the bar that takes presses. */}
+        {feedbackShown && calendarChange.notice?.saved && undoable && (undoReason
+          ? <p className="text-sm">{undoReason}</p>
+          : (
+            <Button size="sm" variant="outline" className="pointer-events-auto mt-2" disabled={rescheduleDisabled}
+              onKeyDown={ignoreHeldEnter} onClick={() => undoFromBar(undoable.reservation.id)}>
+              変更を戻す
+            </Button>
+          ))}
         {feedbackShown && calendarChange.pending && !confirmation && <output className="block text-sm">変更できるか確認しています…</output>}
       </div>
 
@@ -556,12 +759,21 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
             Room below for the ＋ button while the sidebar is a drawer: the grid's last
             hour and the list's last card scroll clear of it. It is the strip's, so the
             neighbours' previews, clipped to the strip, take it too. */}
-        {strip(bodyAt, cn("min-h-full", !docked && "pb-[calc(6rem+env(safe-area-inset-bottom))]"))}
+        <CalendarScaleProvider value={scale}>
+          {strip(bodyAt, cn("min-h-full", !docked && "pb-[calc(6rem+env(safe-area-inset-bottom))]"))}
+        </CalendarScaleProvider>
       </div>
 
       {/* The sidebar's parts for this page, before and after its page links (DESIGN.md §5). */}
       {shell?.sidebarSlots.top && createPortal(<CreateReservationButton onCreate={openCreate} />, shell.sidebarSlots.top)}
-      {shell?.sidebarSlots.end && createPortal(<CalendarLayers layers={layers} onChange={setLayers} />, shell.sidebarSlots.end)}
+      {shell?.sidebarSlots.end && createPortal(
+        <>
+          <CalendarLayers layers={layers} onChange={setLayers} />
+          <CalendarDensity density={density} onChange={onDensity} />
+          <CalendarLetterKeys on={letterKeys} onChange={setLetterKeys} />
+        </>,
+        shell.sidebarSlots.end,
+      )}
       {/* Without the docked sidebar its create button is in the drawer: this one stays on screen. */}
       {!docked && (
         <button
@@ -582,6 +794,7 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
         reservationId={detailId}
         calendarReschedule={{ scope: calendarScope, disabled: rescheduleDisabled, change: calendarChange }}
         layout={detailLayout}
+        look="calendar-v2"
         anchor={detailAnchor}
         onClose={() => {
           calendarChange.close();
@@ -590,9 +803,10 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
         onOpenChart={(customerId, reservationId) => {
           // Into this entry first, as the current calendar does: the chart goes back to it.
           navigate(".", { replace: true, state: calendarReturnState({
-            scope: returnScope, date: date.toISOString(), view: chosenView, dayFromWeek, layers, reservationId,
+            scope: returnScope, storeId: selectedStoreId, date: date.toISOString(), view: chosenView, dayFromWeek, layers, reservationId,
             scrollTop: scrollerRef.current?.scrollTop ?? 0,
             scrollLeft: columnsViewport.current?.scrollLeft ?? 0,
+            density,
           }) });
           navigate(`/customers?customerId=${encodeURIComponent(customerId)}&reservationId=${encodeURIComponent(reservationId)}`, {
             state: { fromSchedule: true },
@@ -627,9 +841,9 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
       <PendingConfirmDialog
         open={confirmation !== undefined}
         pending={calendarChange.pending}
-        title="予約の変更を確認"
+        title={confirmation?.undo ? "変更を戻す" : "予約の変更を確認"}
         description={confirmation && <ChangeSummary {...confirmation.summary} />}
-        confirmLabel="変更を保存"
+        confirmLabel={confirmation?.undo ? "変更を戻す" : "変更を保存"}
         pendingLabel="保存中…"
         material="surface"
         onKeyDown={ignoreHeldEnter}
@@ -655,6 +869,16 @@ export default function ScheduleV2Page({ onCommitSessionChange }: Readonly<{ onC
           </div>
         </SheetContent>
       </Sheet>
+      <ReservationSearchSheet
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        term={searchTerm}
+        onTermChange={setSearchTerm}
+        storeId={storeId}
+        showStore={storeId === null}
+        staff={!isPrivileged}
+        onSelect={openSearchResult}
+      />
       <PendingConfirmDialog
         open={cancelBlock !== null}
         pending={cancelBlockMutation.isPending}

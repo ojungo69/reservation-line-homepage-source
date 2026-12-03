@@ -46,7 +46,7 @@ export const SEARCH_QUERY_LIMIT = SEARCH_LIMIT + 1;
 
 export const RRULE_PREVIEW_MAX_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
 
-const FILTER_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+export const FILTER_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const KEYWORD_MAX_CHARS = 120;
 const STATUS_MAX_DISTINCT = 8;
 const CONTROL_CHAR_RE = /[\x00-\x1F\x7F]/g;

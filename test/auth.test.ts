@@ -19,6 +19,10 @@ vi.mock("../src/sentry-helpers", () => ({
 
 import type { WorkerBindings } from "../src/bindings";
 
+// verifyLineIdToken compares exp with the real clock unless a test passes now, so the
+// tokens expire far ahead (the old 1_800_000_000 is 2027-01-15).
+const LINE_TOKEN_EXP = 4_102_444_800; // 2100-01-01
+
 const baseEnv = {
   LINE_CHANNEL_ID: "line_channel_id",
   TURNSTILE_SECRET_KEY: "turnstile_secret"
@@ -95,7 +99,7 @@ describe("LINE server-side verification", () => {
     const fetchMock = okFetch({
       sub: "line_user_1",
       aud: "line_channel_id",
-      exp: 1_800_000_000,
+      exp: LINE_TOKEN_EXP,
       iat: 1_700_000_000,
       nonce: "nonce_1",
       name: "Test User"
@@ -128,7 +132,7 @@ describe("LINE server-side verification", () => {
     const fetchMock = okFetch({
       sub: "line_user_1",
       aud: "line_channel_id",
-      exp: 1_800_000_000,
+      exp: LINE_TOKEN_EXP,
       iat: 1_700_000_000,
       email: "customer@example.com"
     });
@@ -146,7 +150,7 @@ describe("LINE server-side verification", () => {
       payload: {
         sub: "line_user_1",
         aud: "line_channel_id",
-        exp: 1_800_000_000,
+        exp: LINE_TOKEN_EXP,
         iat: 1_700_000_000,
         nonce: undefined,
         name: undefined,
@@ -182,7 +186,7 @@ describe("LINE server-side verification", () => {
     const audienceFetchMock = okFetch({
       sub: "line_user_1",
       aud: "other_channel",
-      exp: 1_800_000_000,
+      exp: LINE_TOKEN_EXP,
       iat: 1_700_000_000,
       nonce: "nonce_1"
     });
@@ -204,7 +208,7 @@ describe("LINE server-side verification", () => {
     const nonceFetchMock = okFetch({
       sub: "line_user_1",
       aud: "line_channel_id",
-      exp: 1_800_000_000,
+      exp: LINE_TOKEN_EXP,
       iat: 1_700_000_000,
       nonce: "other_nonce"
     });
@@ -508,7 +512,7 @@ describe("reservation public gate", () => {
         Response.json({
           sub: "line_user_1",
           aud: "line_channel_id",
-          exp: 1_800_000_000,
+          exp: LINE_TOKEN_EXP,
           iat: 1_700_000_000,
           nonce: "nonce_1"
         })
@@ -540,7 +544,7 @@ describe("reservation public gate", () => {
         Response.json({
           sub: "line_user_1",
           aud: "line_channel_id",
-          exp: 1_800_000_000,
+          exp: LINE_TOKEN_EXP,
           iat: 1_700_000_000,
           nonce: "nonce_1"
         })
@@ -589,7 +593,7 @@ describe("reservation public gate", () => {
         Response.json({
           sub: "line_user_1",
           aud: "line_channel_id",
-          exp: 1_800_000_000,
+          exp: LINE_TOKEN_EXP,
           iat: 1_700_000_000
         })
       )
@@ -624,7 +628,7 @@ describe("reservation public gate", () => {
         Response.json({
           sub: "line_user_1",
           aud: "line_channel_id",
-          exp: 1_800_000_000,
+          exp: LINE_TOKEN_EXP,
           iat: 1_700_000_000,
           nonce: "nonce_1"
         })
@@ -652,7 +656,7 @@ describe("reservation public gate", () => {
         Response.json({
           sub: "line_user_1",
           aud: "line_channel_id",
-          exp: 1_800_000_000,
+          exp: LINE_TOKEN_EXP,
           iat: 1_700_000_000,
           nonce: "nonce_1"
         })
@@ -729,7 +733,7 @@ describe("reservation public gate", () => {
         Response.json({
           sub: "line_user_1",
           aud: "line_channel_id",
-          exp: 1_800_000_000,
+          exp: LINE_TOKEN_EXP,
           iat: 1_700_000_000,
           nonce: "nonce_1"
         })
@@ -889,7 +893,7 @@ describe("reservation public gate — recognized customer summary", () => {
   };
 
   const happyLineResponses = (sub: string) => [
-    Response.json({ sub, aud: "line_channel_id", exp: 1_800_000_000, iat: 1_700_000_000, nonce: "nonce_1" }),
+    Response.json({ sub, aud: "line_channel_id", exp: LINE_TOKEN_EXP, iat: 1_700_000_000, nonce: "nonce_1" }),
     Response.json({ userId: sub }),
     Response.json({ friendFlag: true })
   ];

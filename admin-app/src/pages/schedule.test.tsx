@@ -97,6 +97,7 @@ vi.mock("@/hooks/use-reservations", () => ({
 
 vi.mock("@/hooks/use-customers", () => ({
   useCustomerSearch: () => ({ data: { ok: true, customers: [] }, isFetching: false, isError: false }),
+  useCustomerPhoneMatch: () => ({ data: undefined, isPending: false, isError: false }),
 }));
 
 vi.mock("@/hooks/use-settings", () => ({
@@ -164,11 +165,12 @@ vi.mock("@/components/schedule/pending-approvals-card", () => ({
 }));
 
 vi.mock("@/components/schedule/reservation-detail-panel", () => ({
-  ReservationDetailPanel: ({ reservationId, onOpenChart }: {
+  ReservationDetailPanel: ({ reservationId, onOpenChart, look }: {
     reservationId: string | null;
     onOpenChart: (customerId: string, reservationId: string) => void;
+    look?: string;
   }) => (
-    <div>予約詳細: {reservationId ?? "閉じています"}<input aria-label="編集中の詳細メモ" />
+    <div data-look={look}>予約詳細: {reservationId ?? "閉じています"}<input aria-label="編集中の詳細メモ" />
       {reservationId && <button onClick={() => onOpenChart("customer-1", reservationId)}>カルテを開く</button>}
     </div>
   ),
@@ -283,6 +285,8 @@ describe("SchedulePage", () => {
     const { rerender } = render(<main id="main-content"><SchedulePage /></main>);
     expect(screen.getByTestId("selected-date").textContent).toBe(savedScheduleContext.date);
     expect(screen.getByText("予約詳細: pending-1")).toBeTruthy();
+    // The current calendar keeps the default look (T015a): only the new one passes look.
+    expect(document.querySelector("[data-look]")).toBeNull();
     expect(screen.getByRole("main").scrollTop).toBe(0);
     expect(screen.queryByTestId("timeline-viewport")).toBeNull();
     expect(routerState.navigate).toHaveBeenCalledExactlyOnceWith(".", { replace: true, state: null });
@@ -495,6 +499,7 @@ describe("SchedulePage", () => {
     expect(screen.getByRole("heading", { name: /7月24日.*渋谷店/ })).toBeTruthy();
     const cards = screen.getAllByRole("article");
     expect(cards).toHaveLength(2);
+    expect(cards.every((card) => card.dataset.look === undefined)).toBe(true);
     expect(cards[0].textContent).toContain("02:00");
     expect(cards[0].textContent).toContain("完了");
     expect(cards[0].textContent).toContain("渋谷店");

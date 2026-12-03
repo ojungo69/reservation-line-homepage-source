@@ -7,7 +7,7 @@ import { MemoryRouter, Outlet, Route, Routes, useLocation, useNavigate, type Nav
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestQueryClient } from "@/test-utils/query-client";
 import { FRAME_MS, frameAt } from "@/components/calendar-v2/swipe";
-import { PX_PER_MINUTE } from "@/components/calendar-v2/geometry";
+import { HOUR_PX, PX_PER_MINUTE } from "@/components/calendar-v2/geometry";
 import { calendarReturnScope, calendarReturnState } from "@/components/calendar-v2/return-context";
 import { LoginChangeReset } from "@/components/shell-v2/app-shell-v2";
 import { ShellV2Context, type ShellV2 } from "@/components/shell-v2/shell-context";
@@ -15,10 +15,13 @@ import { DOCKED_QUERY } from "@/hooks/use-media-query";
 import { addDays, formatJstDate } from "@/lib/timeline";
 import type { ExternalBlock, Reservation } from "@/types/api";
 
-const auth = vi.hoisted(() => ({ privileged: true }));
+const auth = vi.hoisted(() => ({ privileged: true, email: "owner@example.invalid" }));
 const storeState = vi.hoisted(() => ({
   selected: "s1" as string | null,
   stores: [] as Array<{ id: string; name: string }>,
+  // The shell's switch: it picks the store and the pages render again (see refreshPage).
+  selectCalls: [] as Array<string | null>,
+  select: (_id: string | null) => {},
 }));
 const captured = vi.hoisted(() => ({
   detail: null as null | {
@@ -26,6 +29,7 @@ const captured = vi.hoisted(() => ({
     onClose: () => void;
     onOpenChart?: (customerId: string, reservationId: string) => void;
     layout?: string;
+    look?: string;
     anchor?: { current: { getBoundingClientRect: () => DOMRect } | null };
   },
   create: null as null | Record<string, unknown>,
@@ -34,7 +38,7 @@ const captured = vi.hoisted(() => ({
 vi.mock("@/hooks/use-auth", () => ({
   useAuth: () => ({
     isPrivileged: auth.privileged,
-    user: { role: auth.privileged ? "owner" : "staff", email: "owner@example.invalid", storeId: null },
+    user: { role: auth.privileged ? "owner" : "staff", email: auth.email, storeId: null },
     calendarV2: true,
   }),
 }));
@@ -42,7 +46,7 @@ vi.mock("@/hooks/use-stores", () => ({
   useStores: () => ({
     stores: storeState.stores,
     selectedStoreId: storeState.selected,
-    selectStore: vi.fn(),
+    selectStore: storeState.select,
     isStoreFixed: false,
     isPending: false,
   }),
@@ -52,7 +56,7 @@ vi.mock("@/components/schedule/sync-attention", () => ({ ScheduleSyncAttention: 
 vi.mock("@/components/schedule/reservation-detail-panel", () => ({
   // The page keeps it mounted for its live region; schedule-reservation-change.test.tsx covers it.
   CalendarRescheduleFeedback: () => null,
-  ReservationDetailPanel: (props: { reservationId: string | null; onClose: () => void }) => {
+  ReservationDetailPanel: (props: { reservationId: string | null; onClose: () => void; look?: string }) => {
     captured.detail = props;
     // Holds focus like the real sheet, so closing it drops focus to <body>.
     return props.reservationId ? (
@@ -190,6 +194,9 @@ function respond(url: string) {
       ],
     });
   }
+  if (parsed.pathname === "/api/admin/reservations/month-counts") {
+    return Promise.resolve({ ok: true, from: parsed.searchParams.get("from") ?? "", to: parsed.searchParams.get("to") ?? "", days: [] });
+  }
   return Promise.reject(new Error(`unexpected request ${url}`));
 }
 
@@ -209,6 +216,17 @@ function LocationProbe() {
 // Renders the pages again as a store switch or a /me read does: the useStores and
 // useAuth mocks are read while rendering, by the shell's reset too.
 let refreshPage = () => {};
+// The shell's switch as the shell has it: the pick lands and the pages render again. Off (a no-op)
+// except where a test turns it on, since LoginChangeReset also picks, once on mount.
+const switchStores = () => {
+  let resetOnMount = 1;
+  storeState.select = (id) => {
+    if (resetOnMount-- > 0) return;
+    storeState.selectCalls.push(id);
+    storeState.selected = id;
+    refreshPage();
+  };
+};
 function PagesUnderTest() {
   const [, setTick] = useState(0);
   refreshPage = () => setTick((tick) => tick + 1);
@@ -295,8 +313,10 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
   auth.privileged = true;
+  auth.email = "owner@example.invalid";
   storeState.selected = "s1";
   storeState.stores = STORES.slice(0, 2);
+  storeState.selectCalls = [];
   captured.detail = null;
   captured.create = null;
   reservationsByDay = {
@@ -576,6 +596,13 @@ describe("ScheduleV2Page の予約と外部予定", () => {
     expect(column("2026-11-20:s1")?.contains(event)).toBe(true);
     await user.click(event);
     expect(captured.detail?.reservationId).toBe("res-off");
+  });
+
+  it("詳細は予定表の見た目（look）で開く（T015a）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await eventButton(/^山田/));
+    expect(captured.detail?.look).toBe("calendar-v2");
   });
 
   it("詳細を閉じても予約の選択と操作ハンドルは残り、Escで選択を解除できる", async () => {
@@ -899,6 +926,16 @@ describe("ScheduleV2Page の狭い画面", () => {
     ]);
     expect(screen.queryByRole("button", { name: "週" })).toBeNull();
     expect(screen.getByRole("button", { name: "一覧" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("一覧の予約は予定表の見た目（look）のカードで出す（T015a）", async () => {
+    narrow = true;
+    storeState.selected = null;
+    storeState.stores = STORES;
+    renderPage();
+    const list = await screen.findByRole("region", { name: "選択日の予約" });
+    await waitFor(() => expect(within(list).getAllByRole("article")).toHaveLength(3));
+    for (const card of within(list).getAllByRole("article")) expect(card.dataset.look).toBe("calendar-v2");
   });
 });
 
@@ -1449,6 +1486,28 @@ it("列があふれてもヘッダーの帯を触って日を送り、ボタン�
 
   await user.click(within(band).getByRole("button", { name: "11月23日（月）" }));
   expect(screen.getByRole("dialog", { name: "日付選択" })).toBeTruthy();
+});
+
+it("列があふれていても、ヘッダーの帯の上の横 wheel で日を送り、ブラウザの戻る・進むに渡さない（INT-03-07、INT-05-02）", async () => {
+  storeState.selected = null;
+  storeState.stores = STORES;
+  renderPage();
+  await eventButton(/^駅前 次郎、/);
+  Object.defineProperties(storeColumnsViewport(), { clientWidth: { value: 280 }, scrollWidth: { value: 360 } });
+  const band = screen.getByRole("group", { name: "日付の移動" });
+
+  // A vertical gesture over the bar is left to the browser.
+  expect(fireEvent.wheel(band, { deltaY: 120 })).toBe(true);
+  expect(heading()).toBe("11月20日（金）");
+  await quiet();
+  expect(fireEvent.wheel(within(band).getByRole("button", { name: "次の日" }), { deltaX: 50 })).toBe(false);
+  expect(fireEvent.wheel(band, { deltaX: 40 })).toBe(false);
+  expect(heading()).toBe("11月21日（土）");
+  await quiet();
+  // The body's overflowing columns (the new day's) still keep their own sideways scroll.
+  Object.defineProperties(storeColumnsViewport(), { clientWidth: { value: 280 }, scrollWidth: { value: 360 } });
+  expect(fireEvent.wheel(storeColumnsViewport(), { deltaX: 100 })).toBe(true);
+  expect(heading()).toBe("11月21日（土）");
 });
 
 it("操作の途中で列が収まっても担当は変わらず、次の操作から本文で日付を送れる", async () => {
@@ -2756,6 +2815,32 @@ describe("ScheduleV2Page のすべるフリック（T006 の 3 つ目）", () =>
 const wheel = (dx: number, dy = 0, init: { deltaMode?: number; ctrlKey?: boolean; cancelable?: boolean } = {}) =>
   fireEvent.wheel(scroller(), { deltaX: dx, deltaY: dy, deltaMode: init.deltaMode ?? 0, ctrlKey: init.ctrlKey ?? false, cancelable: init.cancelable ?? true });
 const quiet = () => new Promise((resolve) => setTimeout(resolve, 300));
+// A Mac trackpad flick as the browser reports it, one event per 16ms frame: the
+// finger speeds up, then the lifted finger's momentum fades by a tenth a frame
+// (about 0.6s). [ms after the first flick, deltaX, deltaY].
+type WheelSample = [number, number, number];
+const trackpadFlick = (at: number, sign = 1, axis: "x" | "y" = "x"): WheelSample[] => {
+  const amounts = [4, 12, 24, 36, 30];
+  for (let amount = 28; amount >= 0.5; amount *= 0.9) amounts.push(amount);
+  return amounts.map((amount, i) => [at + i * 16, axis === "x" ? sign * amount : 0, axis === "y" ? sign * amount : 0]);
+};
+// Sends flicks one after another, each with its own timestamps (the Date is faked)
+// and no real time between them, as quick input gives no 250ms gap. Touching the
+// trackpad again stops the last flick's momentum. As Chrome and Safari do, input
+// after a flick's uncanceled first one comes uncancelable.
+// Returns, per flick, whether each input was left to the browser (not prevented).
+const replay = (...each: WheelSample[][]) =>
+  each.map((samples, i) => {
+    let cancelable = true;
+    return samples
+      .filter(([at]) => i === each.length - 1 || at < each[i + 1][0][0])
+      .map(([at, dx, dy], n) => {
+        vi.setSystemTime(NOW.getTime() + at);
+        const left = wheel(dx, dy, { cancelable });
+        if (n === 0) cancelable = !left;
+        return left;
+      });
+  });
 
 describe("ScheduleV2Page の横スクロール（T006）", () => {
   it("入力欄から始まった横 wheel は、本文に移っても入力が途切れるまで日付を送らない", async () => {
@@ -2789,6 +2874,206 @@ describe("ScheduleV2Page の横スクロール（T006）", () => {
     expect(heading()).toBe("11月21日（土）");
     await quiet();
     wheel(-100);
+    expect(heading()).toBe("11月20日（金）");
+  });
+
+  it("トラックパッドのフリックは、前のフリックの慣性が続いている間に始めても、1回ごとに 1 日動く", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    replay(trackpadFlick(0), trackpadFlick(400), trackpadFlick(800).filter(([at]) => at < 1200));
+    expect(heading()).toBe("11月23日（月）");
+    // A flick back during the last one's momentum goes back one day.
+    replay(trackpadFlick(1200, -1));
+    expect(heading()).toBe("11月22日（日）");
+  });
+
+  it("慣性の中で始めたフリックは、新しい操作と分かる前の速い入力も、その操作の量に数える", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // The 20px input still goes to the last flick, which has moved its day; 30px starts the new gesture.
+    replay(trackpadFlick(0), [[400, 4, 0], [416, 20, 0], [432, 30, 0], [448, 30, 0]]);
+    expect(heading()).toBe("11月22日（日）");
+  });
+
+  it("縦のスクロールの慣性の中で始めた横のフリックも、新しい操作と分かる前にブラウザから預かった速い入力を、その操作の量に数える（INT-05-07）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // The 20px input is kept from the browser's vertical gesture; 30px starts the new one, and 20 + 30 + 30 reaches 80px.
+    replay(trackpadFlick(0, 1, "y"), [[400, 4, 0], [416, 20, 0], [432, 30, 0], [448, 30, 0]]);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
+  it("縦のスクロールの慣性の中でブラウザから預かった斜めの入力も、縦の分は時間帯を動かす（INT-05-07）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    scroller().scrollTop = 100;
+    // Held back from the browser, which would cancel its vertical 6px too: 6px is scrolled by hand.
+    const [, held] = replay(trackpadFlick(0, 1, "y").filter(([at]) => at < 400), [[400, 4, 0], [416, 18, 6]]);
+    expect(held).toEqual([false, false]);
+    expect(scroller().scrollTop).toBe(106);
+    expect(heading()).toBe("11月20日（金）");
+  });
+
+  it("横のフリックの慣性の中で始めた縦のフリックは、新しい操作と分かる前の入力の縦の分も時間帯を動かす（INT-05-01）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    scroller().scrollTop = 100;
+    // The first inputs still go to the sideways gesture, which cancels them: 4 + 20px is scrolled by hand; 30px starts the new gesture.
+    replay(trackpadFlick(0), [[400, 0, 4], [416, 0, 20], [432, 0, 30], [448, 0, 30]]);
+    expect(scroller().scrollTop).toBe(124);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
+  it("日付を送った入力の後の 250ms の無入力の判定は、その描画が終わってから数え始める", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // A render slower than the gap must not let the timer expire before the momentum behind it.
+    const armed: string[] = [];
+    const set = window.setTimeout.bind(window);
+    const spy = vi.spyOn(window, "setTimeout").mockImplementation(((fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+      if (ms === 250) armed.push(heading());
+      return set(fn, ms, ...args);
+    }) as typeof window.setTimeout);
+    try {
+      replay([[0, 100, 0]]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(heading()).toBe("11月21日（土）");
+    expect(armed.at(-1)).toBe("11月21日（土）");
+  });
+
+  it("前の操作の日付を動かした入力は、すぐ後に新しい操作になっても数え直さない（INT-05-03）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // A gentle flick stops at 73.5px; the next one's first input brings it to 80px.
+    const gentle: WheelSample[] = [16, 14, 11, 9, 7, 5, 4, 3, 2, 1.5, 1].map((dx, i) => [i * 16, dx, 0]);
+    const next: WheelSample[] = [8, 25, 25, 20, 5].map((dx, i) => [176 + i * 16, dx, 0]);
+    replay(gentle, next);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
+  it("前の操作の日付を動かした入力の次に新しい操作と分かったら、その操作は動かし済みとして 1 回のフリックで 2 日動かさない（INT-05-03）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    const gentle: WheelSample[] = [16, 14, 11, 9, 7, 5, 4, 3, 2, 1.5, 1].map((dx, i) => [i * 16, dx, 0]);
+    // The first input (8) completes the gentle flick's 80px; the push after it must not move again.
+    const next: WheelSample[] = [8, 25, 25, 30, 5].map((dx, i) => [176 + i * 16, dx, 0]);
+    replay(gentle, next);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
+  it("新しい操作の最初の速い入力が前の操作の日付を動かし、遅い入力を挟んで押しと分かっても、その操作は動かし済みとして 1 回のフリックで 2 日動かさない（INT-05-03）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // 3px completes the gentle flick's 80px; 4px is rising but under 0.3px/ms, so the push comes on 25px.
+    const gentle: WheelSample[] = [16, 14, 12, 10, 8, 6, 4, 3, 2, 1, 1].map((dx, i) => [i * 16, dx, 0]);
+    const next: WheelSample[] = [3, 4, 25, 25, 30].map((dx, i) => [176 + i * 16, dx, 0]);
+    replay(gentle, next);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
+  it("前の操作の慣性の入力が日付を動かしたあとに新しい操作が始まったら、その操作は 1 日動かす（INT-05-03）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // The 1px momentum input at 208ms moves the gentle flick's day; the flick after it is a new one.
+    const gentle: WheelSample[] = [16, 14, 12, 10, 8, 6, 4, 3, 2, 1, 1, 1, 1, 1].map((dx, i) => [i * 16, dx, 0]);
+    const next: WheelSample[] = [4, 25, 25, 30].map((dx, i) => [224 + i * 16, dx, 0]);
+    replay(gentle, next);
+    expect(heading()).toBe("11月22日（日）");
+  });
+
+  it("押しが 3 つ目以降の速い入力で分かっても、それまでの速い入力の量を新しい操作に数える（INT-05-03）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // 3 + 3 are fast inputs before the push (25px); with 25 + 25 + 24 they reach 80px.
+    const gentle: WheelSample[] = [16, 14, 11, 9, 7, 5, 4, 3, 2, 1.5, 1].map((dx, i) => [i * 16, dx, 0]);
+    const next: WheelSample[] = [3, 3, 25, 25, 24].map((dx, i) => [176 + i * 16, dx, 0]);
+    replay(gentle, next);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
+  it("指で帯を動かしている間に受け付けなかった入力は、新しい操作の量に数えない（INT-04-06）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    replay(trackpadFlick(0).filter(([at]) => at < 400));
+    expect(heading()).toBe("11月21日（土）");
+    // The next flick's first inputs come while a finger holds the strip.
+    point("pointerDown", scroller(), 300, 400);
+    point("pointerMove", scroller(), 280, 400);
+    replay([[400, 4, 0], [416, 20, 0]]);
+    point("pointerUp", scroller(), 280, 400);
+    replay([[432, 30, 0], [448, 30, 0]]);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
+  it("縦のスクロールの慣性の中でも、指で帯を動かしている間に来た横の入力は、新しい操作の量に数えない（INT-04-06）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    replay(trackpadFlick(0, 1, "y").filter(([at]) => at < 400));
+    // The sideways flick's first inputs come while a finger holds the strip: only 30 + 30 counts.
+    point("pointerDown", scroller(), 300, 400);
+    point("pointerMove", scroller(), 280, 400);
+    replay([[400, 4, 0], [416, 20, 0]]);
+    point("pointerUp", scroller(), 280, 400);
+    replay([[432, 30, 0], [448, 30, 0]]);
+    expect(heading()).toBe("11月20日（金）");
+  });
+
+  it("1回のフリックは、慣性が長く続いても、遅れてまとめて届いても 1 日しか動かさない（INT-05-03）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    const samples = trackpadFlick(0);
+    // The page was busy for three frames after the step: their amounts arrive as one event.
+    const merged: WheelSample[] = [...samples.slice(0, 6), [samples[8][0], samples[6][1] + samples[7][1] + samples[8][1], 0], ...samples.slice(9)];
+    replay(merged);
+    expect(heading()).toBe("11月21日（土）");
+    await quiet();
+    replay(trackpadFlick(5000));
+    expect(heading()).toBe("11月22日（日）");
+  });
+
+  it("縦のスクロールの慣性が続いている間に始めた横のフリックで 1 日動き、縦の慣性はブラウザに任せる（INT-05-07）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    // The vertical flick's first input is left to the browser, so the rest of it comes uncancelable.
+    const [vertical] = replay(trackpadFlick(0, 1, "y"), trackpadFlick(400));
+    expect(vertical.every(Boolean)).toBe(true);
+    expect(heading()).toBe("11月21日（土）");
+  });
+
+  it("縦のスクロールの慣性の中で始めた次の縦のフリックは、ブラウザに渡す（INT-05-01）", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    const [, second] = replay(trackpadFlick(0, 1, "y"), trackpadFlick(400, 1, "y"));
+    expect(second.every(Boolean)).toBe(true);
+    expect(heading()).toBe("11月20日（金）");
+  });
+
+  it("店舗の列があふれた日は、慣性の中で始めた横のフリックも列の横スクロールとしてブラウザに渡す（INT-03-06）", async () => {
+    storeState.selected = null;
+    storeState.stores = STORES;
+    renderPage();
+    await eventButton(/^駅前 次郎、/);
+    Object.defineProperties(storeColumnsViewport(), { clientWidth: { value: 280 }, scrollWidth: { value: 360 } });
+    const [first, second] = replay(trackpadFlick(0), trackpadFlick(400));
+    expect([...first, ...second].every(Boolean)).toBe(true);
     expect(heading()).toBe("11月20日（金）");
   });
 
@@ -2942,6 +3227,21 @@ describe("ScheduleV2Page の表示の保存（T006）", () => {
     expect((await screen.findByRole("button", { name: "日" })).getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("月表示も端末に覚え、狭い画面と全店舗でも月のまま（週のように日表示へ替えない）", async () => {
+    const user = userEvent.setup();
+    const first = renderPage();
+    await user.click(await screen.findByRole("button", { name: "月" }));
+    expect(localStorage.getItem("admin-calendar-view")).toBe("month");
+    first.unmount();
+    storeState.selected = null;
+    storeState.stores = STORES;
+    narrow = true;
+    renderPage();
+    expect((await screen.findByRole("button", { name: "月" })).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByRole("button", { name: "週" })).toBeNull();
+    expect(heading()).toBe("2026年11月");
+  });
+
   it("保存が使えない端末でも、既定の表示で開いて切り替えられる", async () => {
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
       throw new Error("blocked");
@@ -2998,6 +3298,19 @@ describe("ScheduleV2Page の表示の保存（T006）", () => {
     expect(localStorage.getItem("admin-calendar-view")).toBe("week");
   });
 
+  it("月の日の枠から日を開いても、保存した月は変えない。店舗を選び直すと月に戻る", async () => {
+    localStorage.setItem("admin-calendar-view", "month");
+    storeState.stores = STORES;
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: /^11月18日（水）、/ }));
+    expect(heading()).toBe("11月18日（水）");
+    expect(localStorage.getItem("admin-calendar-view")).toBe("month");
+    storeState.selected = "s2";
+    act(() => refreshPage());
+    expect(screen.getByRole("button", { name: "月" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("週の見出しから日を開いても、保存した表示は変えない", async () => {
     const user = userEvent.setup();
     renderPage();
@@ -3011,13 +3324,318 @@ describe("ScheduleV2Page の表示の保存（T006）", () => {
   });
 });
 
+describe("ScheduleV2Page の文字キー（T006、INT-12-09〜20）", () => {
+  const lettersOn = () => localStorage.setItem("admin-calendar-letter-keys", "on");
+  // Through the named group, so the switch and its list stay under キーボードショートカット.
+  const keysGroup = (shell: ReturnType<typeof fakeShell>) =>
+    within(shell.sidebarSlots.end).getByRole("group", { name: "キーボードショートカット" });
+  const lettersBox = (shell: ReturnType<typeof fakeShell>) =>
+    within(keysGroup(shell)).getByRole("checkbox", { name: "文字キーで操作する" }) as HTMLInputElement;
+  const pressed = (name: string) => screen.getByRole("button", { name }).getAttribute("aria-pressed");
+  // A key pressed with nothing focused reaches the page at <body>.
+  const press = (key: string, init: KeyboardEventInit = {}) => fireEvent.keyDown(document.body, { key, ...init });
+  const closeCreate = () => act(() => (captured.create?.onClose as () => void)());
+
+  it("初めはオフで文字キーでは何もせず、サイドバーでオンにするとキーと働きを示し、開き直してもその選択を保つ（INT-12-09、INT-12-15）", async () => {
+    const shell = fakeShell();
+    const user = userEvent.setup();
+    const first = renderPage({ shell });
+    await eventButton(/^山田 花子、/);
+    expect(lettersBox(shell).checked).toBe(false);
+    // Off, only Esc is listed: it works without the switch (spec.md).
+    expect(within(keysGroup(shell)).getByText("Esc")).toBeTruthy();
+    expect(within(keysGroup(shell)).queryByText("T")).toBeNull();
+    press("d");
+    expect(pressed("週")).toBe("true");
+
+    await user.click(lettersBox(shell));
+    expect(lettersBox(shell).checked).toBe(true);
+    expect(localStorage.getItem("admin-calendar-letter-keys")).toBe("on");
+    const listed = within(keysGroup(shell)).getAllByRole("term").map((term) => term.textContent);
+    expect(listed).toEqual(["T", "D", "W", "M", "C", "/", "Esc"]);
+    expect(within(keysGroup(shell)).getAllByRole("definition").map((line) => line.textContent)).toEqual([
+      "今日", "日表示", "週表示", "月表示", "予約を追加", "予約を探す", "閉じる・取り消し・選択の解除（オフでも使えます）",
+    ]);
+    press("d");
+    expect(pressed("日")).toBe("true");
+    first.unmount();
+
+    const again = fakeShell();
+    renderPage({ shell: again });
+    await eventButton(/^山田 花子、/);
+    expect(lettersBox(again).checked).toBe(true);
+    press("w");
+    expect(pressed("週")).toBe("true");
+    await user.click(lettersBox(again));
+    expect(localStorage.getItem("admin-calendar-letter-keys")).toBe("off");
+    press("d");
+    expect(pressed("週")).toBe("true");
+  });
+
+  it("保存が使えない端末ではオフで開き、オンにするとその間は使える", async () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    try {
+      const shell = fakeShell();
+      const user = userEvent.setup();
+      renderPage({ shell });
+      await eventButton(/^山田 花子、/);
+      expect(lettersBox(shell).checked).toBe(false);
+      await user.click(lettersBox(shell));
+      expect(lettersBox(shell).checked).toBe(true);
+      press("d");
+      expect(pressed("日")).toBe("true");
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("D は選んだ日の日表示、T は表示を保って今日、W は週表示へ、それぞれのボタンと同じく移る。大文字でも同じ（INT-12-16〜18）", async () => {
+    lettersOn();
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "次の週" }));
+    press("D");
+    expect(heading()).toBe("11月27日（金）");
+    expect(pressed("日")).toBe("true");
+    expect(localStorage.getItem("admin-calendar-view")).toBe("day");
+    press("t");
+    expect(heading()).toBe("11月20日（金）");
+    expect(pressed("日")).toBe("true");
+    press("W");
+    expect(heading()).toBe("2026年11月");
+    expect(pressed("週")).toBe("true");
+    expect(localStorage.getItem("admin-calendar-view")).toBe("week");
+    expect(screen.getByRole("button", { name: "11月20日（金）の日表示を開く" })).toBeTruthy();
+    // M is the 月 button: the month that holds the shown day, saved on the device (T014).
+    press("M");
+    expect(pressed("月")).toBe("true");
+    expect(heading()).toBe("2026年11月");
+    expect(localStorage.getItem("admin-calendar-view")).toBe("month");
+    // 今日 stays in the month.
+    press("t");
+    expect(pressed("月")).toBe("true");
+  });
+
+  it("全店舗では W でも、週のボタンと同じく日表示のまま店舗を選ぶよう案内する（INT-12-18、INT-02-03）", async () => {
+    lettersOn();
+    storeState.selected = null;
+    storeState.stores = STORES;
+    renderPage();
+    await eventButton(/^駅前 次郎、/);
+    press("w");
+    expect(screen.getByText("週表示は店舗を1つ選ぶと使えます。上部の店舗の切り替えで選んでください。")).toBeTruthy();
+    expect(shownBody().querySelectorAll("[data-calendar-column]")).toHaveLength(3);
+    expect(localStorage.getItem("admin-calendar-view")).toBe("week");
+  });
+
+  it("狭い画面の W は 7 列に縮めず日表示で見せ、選んだ週は広い画面で戻る（INT-12-18、INT-02-01・03）", async () => {
+    lettersOn();
+    narrow = true;
+    renderPage();
+    await screen.findByRole("region", { name: "選択日の予約" });
+    press("w");
+    expect(pressed("日")).toBe("true");
+    expect(screen.queryByRole("button", { name: "週" })).toBeNull();
+    expect(shownBody().querySelectorAll("[data-calendar-column]")).toHaveLength(1);
+    expect(localStorage.getItem("admin-calendar-view")).toBe("week");
+    narrow = false;
+    act(() => refreshPage());
+    expect(pressed("週")).toBe("true");
+    expect(shownBody().querySelectorAll("[data-calendar-column]")).toHaveLength(7);
+  });
+
+  it("C はフォーカスのある空き枠をその日時で、無ければ表示中の店舗と選んだ日で作成画面を開き、何も保存しない（INT-12-20）", async () => {
+    lettersOn();
+    mocks.api.post.mockClear();
+    const user = userEvent.setup();
+    renderPage();
+    const slot = await screen.findByRole("button", { name: "11月18日（水） 13:00 本店に予約を追加" });
+    slot.focus();
+    await user.keyboard("c");
+    expect(captured.create).toMatchObject({ defaultStoreId: "s1", defaultResourceId: "r1", defaultMinutes: 780 });
+    expect(formatJstDate(captured.create?.defaultDate as Date)).toBe("2026-11-18");
+    closeCreate();
+    await waitFor(() => expect(document.activeElement).toBe(slot));
+
+    act(() => slot.blur());
+    await user.keyboard("c");
+    expect(captured.create).toMatchObject({ defaultStoreId: "s1", defaultResourceId: null, defaultMinutes: null });
+    expect(formatJstDate(captured.create?.defaultDate as Date)).toBe("2026-11-20");
+    expect(mocks.api.post).not.toHaveBeenCalled();
+  });
+
+  it("C は希望時刻を表示中の空き枠のフォーカスからだけ取る。マウスが枠の上にあるだけでは、時刻なしで開く（INT-12-20）", async () => {
+    lettersOn();
+    renderPage();
+    const hovered = await screen.findByRole("button", { name: "11月18日（水） 13:00 本店に予約を追加" });
+    // jsdom has no pointer position, so :hover is stood in for: a resting mouse must not pick the time.
+    const matches = Element.prototype.matches;
+    vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector: string) {
+      return selector === ":hover" ? this === hovered : matches.call(this, selector);
+    });
+    try {
+      press("c");
+      expect(captured.create).toMatchObject({ defaultStoreId: "s1", defaultResourceId: null, defaultMinutes: null });
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("チェックボックスは文字を受けないので、押した直後も文字キーが効く。文字を受ける入力欄は今までどおり止める（INT-12-10）", async () => {
+    const shell = fakeShell();
+    const user = userEvent.setup();
+    renderPage({ shell });
+    await eventButton(/^山田 花子、/);
+    await user.click(lettersBox(shell));
+    expect(document.activeElement).toBe(lettersBox(shell));
+    await user.keyboard("d");
+    expect(pressed("日")).toBe("true");
+    await user.keyboard("t");
+    expect(heading()).toBe("11月20日（金）");
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    const text = document.createElement("input");
+    document.body.append(radio, text);
+    try {
+      act(() => radio.focus());
+      await user.keyboard("w");
+      expect(pressed("週")).toBe("true");
+      act(() => text.focus());
+      await user.keyboard("d");
+      expect(pressed("日")).toBe("false");
+    } finally {
+      radio.remove();
+      text.remove();
+    }
+  });
+
+  it("チェックボックスにフォーカスがあっても Esc は働き、文字を受ける入力欄では今までどおり何もしない（INT-12-11、INT-12-22）", async () => {
+    const shell = fakeShell();
+    const user = userEvent.setup();
+    renderPage({ shell });
+    await user.click(await eventButton(/^山田 花子、/));
+    act(() => captured.detail?.onClose());
+    const selected = await eventButton(/^山田 花子、/);
+    expect(selected.classList.contains("ring-cal-primary")).toBe(true);
+    const text = document.createElement("input");
+    document.body.append(text);
+    try {
+      act(() => text.focus());
+      await user.keyboard("{Escape}");
+      expect(selected.classList.contains("ring-cal-primary")).toBe(true);
+    } finally {
+      text.remove();
+    }
+    await user.click(lettersBox(shell));
+    expect(document.activeElement).toBe(lettersBox(shell));
+    // A click beside the calendar keeps the booking selected, so only Esc can clear it here.
+    expect(selected.classList.contains("ring-cal-primary")).toBe(true);
+    await user.keyboard("{Escape}");
+    expect(selected.classList.contains("ring-cal-primary")).toBe(false);
+  });
+
+  it("押し続けた C で作成画面を重ねて開かず、閉じた後に届いた繰り返しでも開かない（INT-12-14）", async () => {
+    lettersOn();
+    renderPage();
+    await eventButton(/^山田 花子、/);
+    press("c");
+    press("c", { repeat: true });
+    expect(screen.getAllByRole("dialog", { name: "予約を追加" })).toHaveLength(1);
+    closeCreate();
+    captured.create = null;
+    // The first press was taken by what is gone now, so its repeats open nothing.
+    press("c", { repeat: true });
+    expect(captured.create).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "予約を追加" })).toBeNull();
+    press("c");
+    expect(captured.create).not.toBeNull();
+  });
+
+  it("作成画面などが開いている間は、ほかの文字キーでも下の予定表を動かさない", async () => {
+    lettersOn();
+    renderPage();
+    await eventButton(/^山田 花子、/);
+    press("c");
+    expect(captured.create).not.toBeNull();
+    press("d");
+    expect(heading()).toBe("2026年11月");
+    closeCreate();
+    press("d");
+    expect(heading()).toBe("11月20日（金）");
+  });
+
+  it("入力欄・選択欄・contenteditable・フォームの中と、ダイアログの中では、文字キーで何もしない（INT-12-10）", async () => {
+    lettersOn();
+    renderPage();
+    await eventButton(/^山田 花子、/);
+    // Parts the page or a later change may hold, and a dialog of the shell's (the drawer, page move).
+    const field = document.createElement("input");
+    const choice = document.createElement("select");
+    const editor = document.createElement("div");
+    editor.setAttribute("contenteditable", "true");
+    const form = document.createElement("form");
+    const submit = document.createElement("button");
+    form.append(submit);
+    scroller().append(field, choice, editor, form);
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    const inDialog = document.createElement("button");
+    dialog.append(inDialog);
+    document.body.append(dialog);
+    try {
+      for (const target of [field, choice, editor, submit, inDialog]) {
+        expect(fireEvent.keyDown(target, { key: "d" })).toBe(true);
+        expect(heading()).toBe("2026年11月");
+      }
+      press("d");
+      expect(heading()).toBe("11月20日（金）");
+    } finally {
+      dialog.remove();
+    }
+  });
+
+  it("IME の変換中と、Ctrl・Cmd・Alt を押しながらの文字キーでは何もせず、ブラウザに任せる（INT-12-10）", async () => {
+    lettersOn();
+    renderPage();
+    await eventButton(/^山田 花子、/);
+    // Safari ends a conversion with keyCode 229 and isComposing already false (MDN, Element: keydown event).
+    for (const init of [{ isComposing: true }, { keyCode: 229 }, { ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      expect(press("d", init)).toBe(true);
+      expect(heading()).toBe("2026年11月");
+    }
+    expect(press("d")).toBe(false);
+    expect(heading()).toBe("11月20日（金）");
+  });
+
+  it("オンでも、空き枠の矢印での移動と Ctrl/Cmd+Z には手を出さない（INT-12-12、INT-12-13）", async () => {
+    lettersOn();
+    const user = userEvent.setup();
+    renderPage();
+    const entry = await screen.findByRole("button", { name: "11月18日（水） 13:00 本店に予約を追加" });
+    entry.focus();
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "11月18日（水） 13:15 本店に予約を追加" }));
+    await user.keyboard("{ArrowRight}");
+    const moved = screen.getByRole("button", { name: "11月19日（木） 13:15 本店に予約を追加" });
+    expect(document.activeElement).toBe(moved);
+    for (const init of [{ ctrlKey: true }, { metaKey: true }]) expect(fireEvent.keyDown(moved, { key: "z", ...init })).toBe(true);
+    expect(heading()).toBe("2026年11月");
+    expect(captured.create).toBeNull();
+    expect(document.activeElement).toBe(moved);
+  });
+});
+
 describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
   // The login the useAuth mock gives, as the page's calendarScope reads it.
-  const scopeFor = (store: string | null, email = "owner@example.invalid") =>
-    calendarReturnScope(JSON.stringify([email, "owner", null, null]), store);
+  const scopeFor = (email = "owner@example.invalid", role = "owner") => calendarReturnScope(JSON.stringify([email, role, null, null]));
   // What the calendar saved on its way to 水曜 三郎's chart, from a day opened in the week.
   const savedState = (extra: Partial<Parameters<typeof calendarReturnState>[0]> = {}) => calendarReturnState({
-    scope: scopeFor("s1"), date: jst("2026-11-18", "12:00"), view: "week", dayFromWeek: true,
+    scope: scopeFor(), storeId: "s1", date: jst("2026-11-18", "12:00"), view: "week", dayFromWeek: true,
     layers: { pending: true, google: true }, reservationId: "res-d", scrollTop: 700, scrollLeft: 0, ...extra,
   });
   // Holds the answers the test names until released, as a slow network does.
@@ -3243,7 +3861,7 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
   it("店舗が 1 つで選んでいないときも、店舗の一覧が設定と一緒に後から届いてから、週から開いた日・縦の位置・詳細を戻す", async () => {
     storeState.selected = null;
     const release = storesWithSettings(STORES.slice(0, 1));
-    renderPage({ state: savedState({ scope: scopeFor(null) }) });
+    renderPage({ state: savedState({ storeId: null }) });
     expect((await screen.findAllByText("予定を読み込み中…")).length).toBeGreaterThan(0);
 
     await release();
@@ -3314,6 +3932,21 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
     await waitFor(() => expect(captured.detail?.reservationId).toBe("res-d"));
   });
 
+  it("週の表示では、ほかの日の予約がまだ届いていなくても、描かれている予約の詳細はすぐに戻す", async () => {
+    const release = holdRequests(dayRequest("2026-11-17"));
+    renderPage({ state: savedState({ dayFromWeek: false }) });
+    await waitFor(() => expect(captured.detail?.reservationId).toBe("res-d"));
+    await release();
+  });
+
+  it("一覧では、その日の外部の予定がまだ届いていなくても、予約が届けば縦の位置と詳細を戻す", async () => {
+    const release = holdRequests(blockRequest("2026-11-18"));
+    renderPage({ state: savedState({ view: "list", dayFromWeek: false, scrollTop: 300 }) });
+    await waitFor(() => expect(captured.detail?.reservationId).toBe("res-d"));
+    expect(scroller().scrollTop).toBe(300);
+    await release();
+  });
+
   it("その日の予約の読み込みに失敗すると、一覧の縦の位置と詳細は、あとで予約が届いてから戻す", async () => {
     failingDays.add("2026-11-18");
     const { client } = renderPage({ state: savedState({ view: "list", dayFromWeek: false, scrollTop: 300 }) });
@@ -3352,7 +3985,7 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
     storeState.stores = STORES;
     const release = holdRequests(dayRequest("2026-11-20"));
     renderPage({ state: savedState({
-      scope: scopeFor(null), date: jst("2026-11-20", "12:00"), dayFromWeek: false, reservationId: "res-c", scrollTop: 650, scrollLeft: 120,
+      storeId: null, date: jst("2026-11-20", "12:00"), dayFromWeek: false, reservationId: "res-c", scrollTop: 650, scrollLeft: 120,
     }) });
     await waitFor(() => expect(storeColumnsViewport().scrollLeft).toBe(120));
     expect(scroller().scrollTop).toBe(650);
@@ -3449,8 +4082,8 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
   });
 
   it.each([
-    ["別の店舗を選んでいる", () => savedState({ scope: scopeFor("s2"), date: jst("2026-11-25", "12:00"), dayFromWeek: false })],
-    ["別のログイン", () => savedState({ scope: scopeFor("s1", "other@example.invalid"), date: jst("2026-11-25", "12:00"), dayFromWeek: false })],
+    ["選べない店舗の", () => savedState({ storeId: "s9", date: jst("2026-11-25", "12:00"), dayFromWeek: false })],
+    ["別のログイン", () => savedState({ scope: scopeFor("other@example.invalid"), date: jst("2026-11-25", "12:00"), dayFromWeek: false })],
     ["壊れた", () => ({ calendarV2Context: { ...savedState({ date: jst("2026-11-25", "12:00") }).calendarV2Context, reservationId: "../settings" } })],
   ])("%s記録では、今日の週から始めて詳細を開かず、記録を履歴から消す", async (_name, state) => {
     renderPage({ state: state() });
@@ -3459,22 +4092,180 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
     expect(screen.getByRole("button", { name: /^11月16日（月）の日表示を開く/ })).toBeTruthy();
     expect(scroller().scrollTop).toBe(456);
     expect(captured.detail?.reservationId).toBeNull();
-    expect(historyState()).toBe("null");
+    await waitFor(() => expect(historyState()).toBe("null"));
   });
 
-  it("別の店舗の記録は、その店舗を選び直してから同じ履歴へ戻っても使わない", async () => {
-    renderPage({ state: savedState({ scope: scopeFor("s2"), date: jst("2026-11-25", "12:00"), dayFromWeek: false }) });
-    await eventButton(/^山田 花子、/);
-    storeState.selected = "s2";
-    act(() => refreshPage());
-    act(() => {
-      void navigateTo("/customers");
+  describe("店舗を切り替えてから戻る（T015）", () => {
+    beforeEach(switchStores);
+    afterEach(() => {
+      storeState.select = () => {};
+    });
+    const at = (storeId: string | null, extra: Partial<Parameters<typeof calendarReturnState>[0]> = {}) =>
+      savedState({ storeId, date: jst("2026-11-20", "12:00"), dayFromWeek: false, reservationId: "res-c", scrollTop: 650, scrollLeft: 0, ...extra });
+
+    it.each(["day", "week", "list"] as const)("%s表示: カルテで店舗を替えても、戻ると元の店舗を選び直し、日付・位置・詳細を戻す", async (view) => {
+      storeState.selected = "s1";
+      renderPage({ state: at("s2", { view }) });
+      await waitFor(() => expect(captured.detail?.reservationId).toBe("res-c"));
+      expect(storeState.selected).toBe("s2");
+      expect(storeState.selectCalls).toEqual(["s2"]);
+      expect(heading()).toBe(view === "week" ? "2026年11月" : "11月20日（金）");
+      expect(scroller().scrollTop).toBe(650);
+      await waitFor(() => expect(historyState()).toBe("null"));
     });
 
-    back();
-    await eventButton(/^駅前 次郎、/);
-    expect(screen.getByRole("button", { name: /^11月16日（月）の日表示を開く/ })).toBeTruthy();
-    expect(captured.detail?.reservationId).toBeNull();
+    it("全店舗を選んでいたなら、全店舗に戻して位置と詳細を戻す", async () => {
+      storeState.selected = "s1";
+      renderPage({ state: at(null, { view: "day" }) });
+      await waitFor(() => expect(captured.detail?.reservationId).toBe("res-c"));
+      expect(storeState.selected).toBeNull();
+      expect(storeState.selectCalls).toEqual([null]);
+      expect(scroller().scrollTop).toBe(650);
+    });
+
+    it("店舗の一覧が設定と一緒に後から届くときは、届いてから店舗を選び直して戻す", async () => {
+      const release = storesWithSettings(STORES.slice(0, 2));
+      storeState.selected = "s1";
+      renderPage({ state: at("s2", { view: "day" }) });
+      expect((await screen.findAllByText("予定を読み込み中…")).length).toBeGreaterThan(0);
+      expect(storeState.selectCalls).toEqual([]);
+      await release();
+      await waitFor(() => expect(captured.detail?.reservationId).toBe("res-c"));
+      expect(storeState.selectCalls).toEqual(["s2"]);
+      expect(scroller().scrollTop).toBe(650);
+    });
+
+    it("待つ間に押したり打ったりしたら、店舗を選び直さず、今日から始めて詳細を開かない", async () => {
+      const release = storesWithSettings(STORES.slice(0, 2));
+      storeState.selected = "s1";
+      renderPage({ state: at("s2", { view: "day" }) });
+      expect((await screen.findAllByText("予定を読み込み中…")).length).toBeGreaterThan(0);
+      await userEvent.keyboard("a");
+      await release();
+      await eventButton(/^山田 花子、/);
+      expect(storeState.selectCalls).toEqual([]);
+      expect(captured.detail?.reservationId).toBeNull();
+      await waitFor(() => expect(historyState()).toBe("null"));
+    });
+
+    it("店舗の一覧の読み込みに失敗したら、捨てずに待ち、読み直せたら店舗を選び直して戻す", async () => {
+      settingsFail = true;
+      storeState.stores = [];
+      mocks.api.get.mockImplementation(async (url: string) => {
+        const result = respond(url);
+        if (new URL(url, "http://admin.test").pathname === "/api/admin/settings" && !settingsFail) storeState.stores = STORES.slice(0, 2);
+        return result;
+      });
+      storeState.selected = "s1";
+      renderPage({ state: at("s2", { view: "day" }) });
+      expect(await screen.findByText("店舗の一覧を読み込めませんでした。")).toBeTruthy();
+      expect(storeState.selectCalls).toEqual([]);
+      settingsFail = false;
+      await userEvent.click(screen.getByRole("button", { name: "再読み込み" }));
+      await waitFor(() => expect(captured.detail?.reservationId).toBe("res-c"));
+      expect(storeState.selectCalls).toEqual(["s2"]);
+    });
+
+    it("店舗の一覧の読み込みに失敗したまま「今日の予定を開く」を押したら、今日から始める", async () => {
+      settingsFail = true;
+      storeState.stores = [];
+      storeState.selected = "s1";
+      renderPage({ state: at("s2", { view: "day" }) });
+      await userEvent.click(await screen.findByRole("button", { name: "今日の予定を開く" }));
+      expect(storeState.selectCalls).toEqual([]);
+      expect(captured.detail?.reservationId).toBeNull();
+      await waitFor(() => expect(historyState()).toBe("null"));
+    });
+
+    it("前に読んだ一覧が古いときは、読み直しを待ってから選ぶ（その間に外された店舗へは戻らない）", async () => {
+      storeState.stores = STORES.slice(0, 2);
+      storeState.selected = "s1";
+      let release = () => {};
+      const later = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mocks.api.get.mockImplementation(async (url: string) => {
+        if (new URL(url, "http://admin.test").pathname === "/api/admin/settings") {
+          await later;
+          storeState.stores = STORES.slice(0, 1);
+        }
+        return respond(url);
+      });
+      const client = createTestQueryClient();
+      client.setQueryData(["settings"], { ok: true, settings: settings() }, { updatedAt: Date.now() - 60_000 });
+      renderPage({ state: at("s2", { view: "day" }), client });
+      expect((await screen.findAllByText("予定を読み込み中…")).length).toBeGreaterThan(0);
+      expect(storeState.selectCalls).toEqual([]);
+      await act(async () => release());
+      await eventButton(/^山田 花子、/);
+      expect(storeState.selectCalls).toEqual([]);
+      expect(captured.detail?.reservationId).toBeNull();
+    });
+
+    // A failed refresh keeps the old list in the cache with isError: it cannot confirm the store is still offered.
+    it("前に読んだ一覧があっても、読み直しに失敗したら古い一覧では選ばず、読み直しを待つ", async () => {
+      storeState.stores = STORES.slice(0, 2);
+      storeState.selected = "s1";
+      settingsFail = true;
+      const client = createTestQueryClient();
+      client.setQueryData(["settings"], { ok: true, settings: settings() }, { updatedAt: Date.now() - 60_000 });
+      renderPage({ state: at("s2", { view: "day" }), client });
+      expect(await screen.findByText("店舗の一覧を読み込めませんでした。")).toBeTruthy();
+      expect(storeState.selectCalls).toEqual([]);
+    });
+
+    // LoginChangeReset owns the store after a new login; the old login's store must not be picked over it.
+    it("戻しを待つ間にログインが変わったら、前のログインの店舗を選ばず、今日から始める", async () => {
+      storeState.stores = STORES.slice(0, 2);
+      storeState.selected = "s1";
+      let release = () => {};
+      const later = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mocks.api.get.mockImplementation(async (url: string) => {
+        if (new URL(url, "http://admin.test").pathname === "/api/admin/settings") await later;
+        return respond(url);
+      });
+      renderPage({ state: at("s2", { view: "day" }) });
+      expect((await screen.findAllByText("予定を読み込み中…")).length).toBeGreaterThan(0);
+      auth.email = "other@example.invalid";
+      await act(async () => refreshPage());
+      await act(async () => {
+        release();
+        await later;
+      });
+      await waitFor(() => expect(mocks.api.get).toHaveBeenCalledWith(expect.stringContaining("/api/admin/reservations")));
+      // Only the shell's reset for the new login picked (its home store); the old target was not picked over it.
+      expect(storeState.selectCalls).toEqual([null]);
+      await eventButton(/^山田 花子、/);
+      expect(captured.detail?.reservationId).toBeNull();
+    });
+
+    it("その店舗が一覧にもうなければ、何も選ばず、今日から始めて詳細を開かない", async () => {
+      renderPage({ state: at("s9", { view: "day" }) });
+      await eventButton(/^山田 花子、/);
+      expect(storeState.selectCalls).toEqual([]);
+      expect(storeState.selected).toBe("s1");
+      expect(heading()).toBe("2026年11月");
+      expect(captured.detail?.reservationId).toBeNull();
+      await waitFor(() => expect(historyState()).toBe("null"));
+    });
+
+    it("店舗を替えられない人（staff）は、記録の店舗が違えば何も選ばず、今日から始める", async () => {
+      auth.privileged = false;
+      renderPage({ state: savedState({ scope: scopeFor("owner@example.invalid", "staff"), storeId: "s2", date: jst("2026-11-25", "12:00"), dayFromWeek: false }) });
+      await eventButton(/^山田 花子、/);
+      expect(storeState.selectCalls).toEqual([]);
+      expect(storeState.selected).toBe("s1");
+      expect(captured.detail?.reservationId).toBeNull();
+    });
+
+    it("ログインが違えば、店舗が選べても記録を使わない", async () => {
+      renderPage({ state: at("s2", { scope: scopeFor("other@example.invalid") }) });
+      await eventButton(/^山田 花子、/);
+      expect(storeState.selectCalls).toEqual([]);
+      expect(captured.detail?.reservationId).toBeNull();
+    });
   });
 
   it("保存が使えない端末でも、選んだ表示と表示する予定をカルテから戻す", async () => {
@@ -3653,5 +4444,259 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
     auth.privileged = false;
     act(() => refreshPage());
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "承認待ち" })).toBeNull());
+  });
+});
+
+describe("ScheduleV2Page の表示の詰まり（T014c）", () => {
+  const DENSITY_KEY = "admin-calendar-density";
+  // Wide is one hour at double the height, so a minute is twice as tall.
+  const WIDE = 2 * PX_PER_MINUTE;
+  const px = (minutes: number, perMinute = PX_PER_MINUTE) => `${minutes * perMinute}px`;
+  const group = (shell: ReturnType<typeof fakeShell>) => within(shell.sidebarSlots.end).getByRole("group", { name: "表示の詰まり" });
+  const radio = (shell: ReturnType<typeof fakeShell>, name: string) => within(group(shell)).getByRole<HTMLInputElement>("radio", { name });
+  const slot = (minute: number) => column("2026-11-20:s1")?.querySelector<HTMLElement>(`[data-slot-minutes="${minute}"]`);
+  const scopeFor = () => calendarReturnScope(JSON.stringify(["owner@example.invalid", "owner", null, null]));
+  const savedState = (extra: Partial<Parameters<typeof calendarReturnState>[0]> = {}) => calendarReturnState({
+    scope: scopeFor(), storeId: "s1", date: jst("2026-11-18", "12:00"), view: "week", dayFromWeek: true,
+    layers: { pending: true, google: true }, reservationId: "res-d", scrollTop: 700, scrollLeft: 0, ...extra,
+  });
+  const goToChart = (customerId: string, reservationId: string) => {
+    act(() => captured.detail?.onOpenChart?.(customerId, reservationId));
+    expect(screen.getByRole("status", { name: "現在の場所" }).textContent)
+      .toBe(`/customers?customerId=${customerId}&reservationId=${reservationId}`);
+  };
+  const back = () => {
+    captured.detail = null;
+    act(() => {
+      void navigateTo(-1);
+    });
+  };
+
+  it("初めは詰めた表示で、何も保存しない", async () => {
+    const shell = fakeShell();
+    renderPage({ shell });
+    const booking = await eventButton(/^山田 花子、/);
+    expect([booking.style.top, booking.style.height]).toEqual([px(600), px(60)]);
+    expect([radio(shell, "詰める").checked, radio(shell, "広く").checked]).toEqual([true, false]);
+    expect(localStorage.getItem(DENSITY_KEY)).toBeNull();
+  });
+
+  it("広くすると、予約・空き枠・時間の線と文字・現在の線の位置と高さが倍になり、端末に覚える", async () => {
+    const shell = fakeShell();
+    const user = userEvent.setup();
+    renderPage({ shell });
+    const booking = await eventButton(/^山田 花子、/);
+    mocks.api.post.mockClear();
+    await user.click(radio(shell, "広く"));
+
+    expect([booking.style.top, booking.style.height]).toEqual([px(600, WIDE), px(60, WIDE)]);
+    expect(column("2026-11-20:s1")?.style.height).toBe(px(1440, WIDE));
+    expect([slot(615)?.style.top, slot(615)?.style.height]).toEqual([px(615, WIDE), px(15, WIDE)]);
+    const lines = [...shownBody().querySelectorAll<HTMLElement>("[data-grid-lines] > div")].map((line) => line.style.top);
+    // The half hour after 00:00, then 01:00, as the hour is one 96px (twice 48px).
+    expect(lines.slice(0, 3)).toEqual([`${HOUR_PX}px`, `${2 * HOUR_PX}px`, `${3 * HOUR_PX}px`]);
+    const label = [...shownBody().querySelectorAll<HTMLElement>("span")].find((span) => span.textContent === "10:00");
+    expect(label?.style.top).toBe(`${10 * 2 * HOUR_PX}px`);
+    expect(shownBody().querySelector<HTMLElement>("[data-now-line]")?.style.top).toBe(px(600, WIDE));
+    expect(radio(shell, "広く").checked).toBe(true);
+    expect(localStorage.getItem(DENSITY_KEY)).toBe("wide");
+
+    await user.click(radio(shell, "詰める"));
+    expect([booking.style.top, booking.style.height]).toEqual([px(600), px(60)]);
+    expect(localStorage.getItem(DENSITY_KEY)).toBe("compact");
+    // A density change only redraws: it never calls a reservation-change API (API-01).
+    expect(mocks.api.post).not.toHaveBeenCalled();
+  });
+
+  it("端末に覚えた広い表示で開く。読めない値は詰めた表示にする", async () => {
+    localStorage.setItem(DENSITY_KEY, "wide");
+    const shell = fakeShell();
+    renderPage({ shell });
+    const booking = await eventButton(/^山田 花子、/);
+    expect(booking.style.top).toBe(px(600, WIDE));
+    expect(radio(shell, "広く").checked).toBe(true);
+  });
+
+  it.each(["huge", "", "WIDE"])("読めない値（%j）は詰めた表示にする", async (value) => {
+    localStorage.setItem(DENSITY_KEY, value);
+    const shell = fakeShell();
+    renderPage({ shell });
+    expect((await eventButton(/^山田 花子、/)).style.top).toBe(px(600));
+    expect(radio(shell, "詰める").checked).toBe(true);
+  });
+
+  it("保存が使えない端末でも、詰めた表示で開き、選んだ表示はその間だけ使う", async () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    try {
+      const shell = fakeShell();
+      const user = userEvent.setup();
+      renderPage({ shell });
+      const booking = await eventButton(/^山田 花子、/);
+      expect(booking.style.top).toBe(px(600));
+      await user.click(radio(shell, "広く"));
+      expect(booking.style.top).toBe(px(600, WIDE));
+      expect(radio(shell, "広く").checked).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("詰めた表示では、営業開始の30分前の時刻で開く", async () => {
+    renderPage();
+    await eventButton(/^山田 花子、/);
+    expect(scroller().scrollTop).toBe(570 * PX_PER_MINUTE);
+  });
+
+  it("広い表示でも、営業開始の30分前の時刻で開く", async () => {
+    localStorage.setItem(DENSITY_KEY, "wide");
+    renderPage();
+    await eventButton(/^山田 花子、/);
+    expect(scroller().scrollTop).toBeCloseTo(570 * WIDE, 6);
+  });
+
+  it("表示を切り替えても、見えている時刻を保つ（縦の位置を比で変える）", async () => {
+    const shell = fakeShell();
+    const user = userEvent.setup();
+    renderPage({ shell });
+    await eventButton(/^山田 花子、/);
+    scroller().scrollTop = 400;
+    await user.click(radio(shell, "広く"));
+    expect(scroller().scrollTop).toBeCloseTo(800, 6);
+    await user.click(radio(shell, "詰める"));
+    expect(scroller().scrollTop).toBeCloseTo(400, 6);
+  });
+
+  it("表示を切り替えても、開いている詳細・作成の下書きを失わない", async () => {
+    const shell = fakeShell();
+    const user = userEvent.setup();
+    renderPage({ shell });
+    const booking = await eventButton(/^山田 花子、/);
+    await user.click(booking);
+    expect(captured.detail?.reservationId).toBe("res-a");
+    await user.click(radio(shell, "広く"));
+    expect(captured.detail?.reservationId).toBe("res-a");
+    expect(screen.getByRole("dialog", { name: "予約の詳細" })).toBeTruthy();
+    expect(booking.getAttribute("aria-expanded")).toBe("true");
+
+    act(() => captured.detail?.onClose());
+    await user.click(slot(615) as HTMLElement);
+    const minutes = captured.create?.defaultMinutes;
+    expect(minutes).toBe(615);
+    await user.click(radio(shell, "詰める"));
+    expect(screen.getByRole("dialog", { name: "予約を追加" })).toBeTruthy();
+    expect(captured.create?.defaultMinutes).toBe(minutes);
+  });
+
+  it("月表示は、表示の詰まりを変えても月のままで、日付も変わらない", async () => {
+    const shell = fakeShell();
+    const user = userEvent.setup();
+    renderPage({ shell });
+    await user.click(await screen.findByRole("button", { name: "月" }));
+    expect(heading()).toBe("2026年11月");
+    await user.click(radio(shell, "広く"));
+    expect(heading()).toBe("2026年11月");
+    expect(screen.getByRole("button", { name: "月" }).getAttribute("aria-pressed")).toBe("true");
+    expect(localStorage.getItem(DENSITY_KEY)).toBe("wide");
+  });
+
+  it("一覧は、表示の詰まりを変えても位置と行を変えない", async () => {
+    narrow = true;
+    const shell = fakeShell();
+    const user = userEvent.setup();
+    renderPage({ shell });
+    const list = await screen.findByRole("region", { name: "選択日の予約" });
+    await waitFor(() => expect(within(list).getAllByRole("listitem").length).toBeGreaterThan(0));
+    const rows = within(list).getAllByRole("listitem").length;
+    scroller().scrollTop = 300;
+    await user.click(radio(shell, "広く"));
+    expect(scroller().scrollTop).toBe(300);
+    expect(within(screen.getByRole("region", { name: "選択日の予約" })).getAllByRole("listitem")).toHaveLength(rows);
+  });
+
+  it("設定は「表示の詰まり」の名前の付いたラジオボタンで、44px の押せる範囲があり、矢印キーで選べる", async () => {
+    const shell = fakeShell();
+    const user = userEvent.setup();
+    renderPage({ shell });
+    await eventButton(/^山田 花子、/);
+    const options = within(group(shell)).getAllByRole<HTMLInputElement>("radio");
+    expect(options.map((option) => option.labels?.[0]?.textContent)).toEqual(["詰める", "広く"]);
+    expect(new Set(options.map((option) => option.name)).size).toBe(1);
+    for (const option of options) expect(option.closest("label")?.classList.contains("min-h-11")).toBe(true);
+    options[0].focus();
+    await user.keyboard("{ArrowDown}");
+    expect(options[1].checked).toBe(true);
+    expect(document.activeElement).toBe(options[1]);
+    expect(localStorage.getItem(DENSITY_KEY)).toBe("wide");
+  });
+
+  describe("カルテからの復帰", () => {
+    const returnTo = async (state: unknown) => {
+      const { client } = renderPage({ state, atChart: true });
+      warm(client);
+      back();
+      await waitFor(() => expect(captured.detail?.reservationId).toBe("res-d"));
+    };
+
+    it.each([
+      ["同じ詰めた表示", { density: "compact" as const }, null, 700],
+      ["同じ広い表示", { density: "wide" as const, scrollTop: 1400 }, "wide", 1400],
+      ["広い表示で離れ、詰めた表示で戻る", { density: "wide" as const, scrollTop: 1400 }, "compact", 700],
+      ["詰めた表示で離れ、広い表示で戻る", { density: "compact" as const }, "wide", 1400],
+      ["表示の記録が無い（以前の記録）は詰めた表示で離れたことにする", {}, "wide", 1400],
+    ])("%s: 同じ時刻の位置に戻す", async (_name, extra, device, expected) => {
+      if (device) localStorage.setItem(DENSITY_KEY, device);
+      await returnTo(savedState(extra));
+      expect(scroller().scrollTop).toBeCloseTo(expected, 6);
+    });
+
+    it("一覧の位置は表示の詰まりで変えない", async () => {
+      localStorage.setItem(DENSITY_KEY, "wide");
+      await returnTo(savedState({ view: "list", dayFromWeek: false, density: "compact", scrollTop: 300 }));
+      expect(scroller().scrollTop).toBe(300);
+    });
+
+    it("広い表示でカルテへ進んで戻ると、表示と位置を保つ", async () => {
+      localStorage.setItem(DENSITY_KEY, "wide");
+      const user = userEvent.setup();
+      renderPage();
+      await user.click(await eventButton(/^山田 花子、/));
+      scroller().scrollTop = 1400;
+      goToChart("c-res-a", "res-a");
+      back();
+      await waitFor(() => expect(captured.detail?.reservationId).toBe("res-a"));
+      expect((await eventButton(/^山田 花子、/)).style.top).toBe(px(600, WIDE));
+      expect(scroller().scrollTop).toBeCloseTo(1400, 6);
+    });
+
+    it("保存が使えない端末でも、選んだ広い表示と位置をカルテから戻す", async () => {
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new Error("blocked");
+      });
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("blocked");
+      });
+      try {
+        const shell = fakeShell();
+        const user = userEvent.setup();
+        renderPage({ shell });
+        await eventButton(/^山田 花子、/);
+        await user.click(radio(shell, "広く"));
+        await user.click(await eventButton(/^山田 花子、/));
+        scroller().scrollTop = 1400;
+        goToChart("c-res-a", "res-a");
+        back();
+        await waitFor(() => expect(captured.detail?.reservationId).toBe("res-a"));
+        expect((await eventButton(/^山田 花子、/)).style.top).toBe(px(600, WIDE));
+        expect(radio(shell, "広く").checked).toBe(true);
+        expect(scroller().scrollTop).toBeCloseTo(1400, 6);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
   });
 });

@@ -5,6 +5,7 @@ import type { AppEnvironment } from "./types";
 import { readLineQuotaStatus } from "../line/quota";
 import {
   ADMIN_PRIVATE_HEADERS,
+  FILTER_ID_RE,
   FORBIDDEN_BODY,
   MISSING_DB_BODY,
   SEARCH_LIMIT,
@@ -34,6 +35,7 @@ import {
   statusForAdminCreateCustomerResult
 } from "./shared";
 import { isAdminCalendarV2Enabled, isWorkflowEnabled } from "../runtime-config";
+import { countAdminReservationsByDay } from "../admin/reservation-month-counts";
 import { authenticateAdmin } from "../admin/access";
 import { adminWriteGuard, adminWriteWasRevoked } from "../admin/write-authorization";
 import {
@@ -52,6 +54,7 @@ import {
 } from "../admin/reservations";
 import {
   createAdminReservation,
+  previewNewCustomerByPhone,
   type AdminCreateReservationRequest
 } from "../admin/reservation-create";
 import { MAX_TOTAL_SERVICE_DURATION_MINUTES, RESERVATION_INTERVAL_MINUTES } from "../reservations/slot-times";
@@ -949,6 +952,30 @@ adminApiRoutes.get("/reservations/search", async (c) => {
     200,
     ADMIN_PRIVATE_HEADERS
   );
+});
+
+// 4b. GET /reservations/month-counts — per-JST-day counts for the V2 month view (specs/008 API-32).
+// Registered BEFORE /:id. Read-only; staff are pinned to the DB-matched admin's store.
+adminApiRoutes.get("/reservations/month-counts", async (c) => {
+  const gate = await authenticateAdminWithDb(c, ADMIN_PRIVATE_HEADERS);
+  if (!gate.ok) return gate.response;
+  if (!staffHasStore(gate.admin)) return c.json(FORBIDDEN_BODY, 403, ADMIN_PRIVATE_HEADERS);
+  if (!isAdminCalendarV2Enabled(c.env)) {
+    return c.json({ ok: false, reason: "feature_disabled" }, 404, ADMIN_PRIVATE_HEADERS);
+  }
+
+  const queryStoreId = c.req.query("storeId");
+  if (queryStoreId !== undefined && !FILTER_ID_RE.test(queryStoreId)) {
+    return c.json({ ok: false, reason: "invalid_filter" }, 400, ADMIN_PRIVATE_HEADERS);
+  }
+  const result = await countAdminReservationsByDay({
+    db: gate.db,
+    from: c.req.query("from") ?? null,
+    to: c.req.query("to") ?? null,
+    // Staff never take the store from the request (same as the period read).
+    storeId: gate.admin.role === "staff" ? gate.admin.store_id : (queryStoreId ?? null)
+  });
+  return c.json(result, result.ok ? 200 : 400, ADMIN_PRIVATE_HEADERS);
 });
 
 // 5. GET /reservations/export.csv — CSV export with allowServiceToken: true
@@ -2257,7 +2284,8 @@ adminApiRoutes.delete("/customers/:id/visits/:visitId", async (c) => {
 // お客様) so the "既存客に紐付け" LINE flow has a record to attach to. Idempotent +
 // audited. Duplicate phones are allowed (surfaced/resolved via the merge UI, by
 // design). Staff are scoped inside createAdminCustomer: the new row is stamped
-// with THEIR store (from the JWT, never the body) and a staff account with no
+// with THEIR store (the DB-matched admin's current
+// staff_members.store_id, never the body) and a staff account with no
 // store binding is refused.
 adminApiRoutes.post("/customers", async (c) => {
   const gate = await authenticateAdminWithDb(c, ADMIN_PRIVATE_HEADERS);
@@ -2296,6 +2324,24 @@ adminApiRoutes.post("/customers", async (c) => {
   });
 
   return c.json(result, statusForAdminCreateCustomerResult(result), ADMIN_PRIVATE_HEADERS);
+});
+
+// 8c. POST /customers/phone-match — every admin role: which existing customer a
+// 新規のお客様 reservation with this phone would book, for the create confirmation
+// (specs/010). The phone travels in the body only; the answer is the display name
+// or null (blocked looks like no match), from the create's own resolution. Staff are
+// scoped by THEIR store (the DB-matched admin's current
+// staff_members.store_id, never the body). Read-only: nothing is
+// written, audited or logged; the shared admin POST rate limit applies.
+adminApiRoutes.post("/customers/phone-match", async (c) => {
+  const gate = await authenticateAdminWithDb(c, ADMIN_PRIVATE_HEADERS);
+  if (!gate.ok) return gate.response;
+  if (!staffHasStore(gate.admin)) return c.json(FORBIDDEN_BODY, 403, ADMIN_PRIVATE_HEADERS);
+  const parsed = await parseJsonObjectBody(c);
+  if (!parsed.ok) return parsed.response;
+
+  const result = await previewNewCustomerByPhone(gate.db, gate.admin, parsed.body.phone);
+  return c.json(result, result.ok ? 200 : 400, ADMIN_PRIVATE_HEADERS);
 });
 
 // 14. POST /customers/:id/merge — via requireAdminContext + respondAdminMutation

@@ -1,4 +1,4 @@
-import type { ComponentProps, KeyboardEventHandler, ReactNode } from "react";
+import type { ComponentProps, KeyboardEventHandler, ReactNode, RefObject } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -21,6 +21,9 @@ type PendingConfirmDialogProps = {
   destructive?: boolean;
   material?: ComponentProps<typeof AlertDialogContent>["material"];
   onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
+  // Where focus goes on close, for a dialog with no trigger: a press that does not
+  // focus its button leaves nothing for the dialog to restore, so focus fell to the page.
+  returnFocusRef?: RefObject<HTMLElement | null>;
   onOpenChange: (open: boolean) => void;
   onConfirm: () => void;
 };
@@ -36,6 +39,7 @@ export function PendingConfirmDialog({
   destructive = false,
   material,
   onKeyDown,
+  returnFocusRef,
   onOpenChange,
   onConfirm,
 }: Readonly<PendingConfirmDialogProps>) {
@@ -47,7 +51,15 @@ export function PendingConfirmDialog({
         onOpenChange(nextOpen);
       }}
     >
-      <AlertDialogContent material={material} onKeyDown={onKeyDown}>
+      <AlertDialogContent
+        material={material}
+        onKeyDown={onKeyDown}
+        onCloseAutoFocus={(event) => {
+          if (!returnFocusRef?.current) return;
+          event.preventDefault();
+          returnFocusRef.current.focus();
+        }}
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>{description}</AlertDialogDescription>

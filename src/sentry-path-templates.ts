@@ -45,6 +45,7 @@ export const ADMIN_PATH_TEMPLATES: readonly PathTemplate[] = [
   // Static siblings (src/routes/admin-api.ts registers these BEFORE /:id); pass through unchanged.
   { pattern: /^\/api\/admin\/reservations\/pending$/,                     template: "/api/admin/reservations/pending" },
   { pattern: /^\/api\/admin\/reservations\/search$/,                      template: "/api/admin/reservations/search" },
+  { pattern: /^\/api\/admin\/reservations\/month-counts$/,                template: "/api/admin/reservations/month-counts" },
   { pattern: /^\/api\/admin\/reservations\/available-slots$/,             template: "/api/admin/reservations/available-slots" },
   { pattern: /^\/api\/admin\/reservations\/export\.csv$/,                 template: "/api/admin/reservations/export.csv" },
   { pattern: /^\/api\/admin\/reservations\/auto-complete-overdue$/,       template: "/api/admin/reservations/auto-complete-overdue" },
@@ -64,6 +65,7 @@ export const ADMIN_PATH_TEMPLATES: readonly PathTemplate[] = [
 
   // ── admin/customers ── (static siblings + dynamic sub-actions before :id)
   { pattern: /^\/api\/admin\/customers\/merge-candidates$/,               template: "/api/admin/customers/merge-candidates" },
+  { pattern: /^\/api\/admin\/customers\/phone-match$/,                    template: "/api/admin/customers/phone-match" },
   { pattern: new RegExp(`^/api/admin/customers/${ID}/block$`),            template: "/api/admin/customers/:id/block" },
   { pattern: new RegExp(`^/api/admin/customers/${ID}/unblock$`),          template: "/api/admin/customers/:id/unblock" },
   { pattern: new RegExp(`^/api/admin/customers/${ID}/archive$`),          template: "/api/admin/customers/:id/archive" },

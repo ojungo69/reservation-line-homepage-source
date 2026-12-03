@@ -29,7 +29,7 @@
   },
   "dependencies": {
     "@sentry/cloudflare": "^10.78.0",
-    "hono": "^4.13.7",
+    "hono": "^4.13.20",
     "web-push-neo": "0.1.2"
   },
   "devDependencies": {
@@ -38,11 +38,11 @@
     "@types/node": "^26.6.6",
     "@vitest/coverage-v8": "^4.1.12",
     "jsdom": "^31.0.1",
-    "knip": "^6.44.2",
+    "knip": "^6.48.0",
     "typescript": "^7.0.2",
     "typescript-ast": "npm:typescript@^6.0.3",
     "vitest": "^4.1.10",
-    "wrangler": "^4.127.1",
+    "wrangler": "^4.166.0",
     "yaml": "^2.9.0"
   },
   "overrides": {
@@ -74,7 +74,7 @@
     "esbuild@0.28.1": true,
     "fsevents@2.3.3": false,
     "workerd@1.20260815.1": true,
-    "workerd@1.20261104.1": true
+    "workerd@1.20261119.1": true
   },
   "engines": {
     "node": ">=24.15.0 <25",

@@ -1,9 +1,10 @@
-import { useLayoutEffect, useState, type ReactNode, type Ref } from "react";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Menu, Search } from "lucide-react";
+import { useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Menu, Search, UserSearch } from "lucide-react";
 import { MiniCalendar } from "@/components/schedule/mini-calendar";
-import { PRESSABLE } from "@/components/shell-v2/pressable";
+import { MENU_ITEM_FOCUS, PRESSABLE } from "@/components/shell-v2/pressable";
 import { useShellV2 } from "@/components/shell-v2/shell-context";
 import { StoreSwitchV2 } from "@/components/shell-v2/store-switch-v2";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import type { CalendarView } from "./columns";
@@ -15,6 +16,7 @@ const VIEWS: Array<{ view: CalendarView; label: string }> = [
   { view: "list", label: "一覧" },
   { view: "day", label: "日" },
   { view: "week", label: "週" },
+  { view: "month", label: "月" },
 ];
 
 /**
@@ -43,6 +45,8 @@ export function CalendarTopBar({
   pendingCount,
   pendingCapped,
   onOpenPending,
+  onOpenSearch,
+  letterKeys,
   dayHeader,
 }: Readonly<{
   heading: string;
@@ -61,16 +65,21 @@ export function CalendarTopBar({
   onView: (view: CalendarView) => void;
   onToday: () => void;
   onStep: (direction: -1 | 1) => void;
-  stepUnit: "日" | "週";
+  stepUnit: "日" | "週" | "月";
   pendingCount: number | null;
   // The pending list hit its row limit, so the count is a floor.
   pendingCapped: boolean;
   onOpenPending: (opener: HTMLElement) => void;
+  // 予約を探す: its own button, and the view menu's first entry where the bar has no room (below).
+  onOpenSearch: (opener: HTMLElement) => void;
+  // The "/" key opens the search only while the letter keys are on, so it is announced only then.
+  letterKeys: boolean;
   dayHeader: ReactNode;
 }>) {
   const shell = useShellV2();
   const setOwnTopBar = shell?.setOwnTopBar;
   const [pickerOpen, setPickerOpen] = useState(false);
+  const menuTriggerRef = useRef<HTMLButtonElement>(null);
   let pendingLabel = "承認待ち";
   if (pendingCount !== null) pendingLabel += ` ${pendingCount}件${pendingCapped ? "以上" : ""}`;
   // Layout effect, so the shell drops its header before the first paint.
@@ -80,6 +89,8 @@ export function CalendarTopBar({
     return () => setOwnTopBar(false);
   }, [setOwnTopBar]);
 
+  const shownViews = VIEWS.filter((entry) => weekShown || entry.view !== "week");
+  const currentLabel = VIEWS.find((entry) => entry.view === view)?.label;
   return (
     <div className="glass-thick pointer-events-auto text-cal-text">
       <div className="flex min-h-15 flex-wrap items-center gap-1 px-2 py-1.5">
@@ -116,7 +127,7 @@ export function CalendarTopBar({
               <ChevronRight className="size-5" aria-hidden="true" />
             </button>
             <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
-              <h1 ref={headingRef} tabIndex={-1} className="min-w-0 outline-hidden">
+              <h1 ref={headingRef} tabIndex={-1} data-calendar-period-heading="" className="min-w-0 outline-hidden">
                 <PopoverTrigger asChild>
                   <button
                     type="button"
@@ -158,6 +169,15 @@ export function CalendarTopBar({
             <Search className="size-5" aria-hidden="true" />
           </button>
         )}
+        <button
+          type="button"
+          onClick={(event) => onOpenSearch(event.currentTarget)}
+          aria-label="予約を探す"
+          aria-keyshortcuts={letterKeys ? "/" : undefined}
+          className={cn(ICON_BUTTON, "max-md:hidden")}
+        >
+          <UserSearch className="size-5" aria-hidden="true" />
+        </button>
         <StoreSwitchV2 />
         <button
           type="button"
@@ -166,9 +186,11 @@ export function CalendarTopBar({
         >
           {pendingLabel}
         </button>
-        <fieldset className="flex rounded-full bg-cal-detail p-0.5">
+        {/* Under 48rem the views, the search button, the store and the pending button do not fit
+            two rows (measured in Chromium at 320px, 416px and 700px), so the views and the search are one menu there. */}
+        <fieldset className="flex rounded-full bg-cal-detail p-0.5 max-md:hidden">
           <legend className="sr-only">表示</legend>
-          {VIEWS.filter((entry) => weekShown || entry.view !== "week").map((entry) => {
+          {shownViews.map((entry) => {
             const chosen = view === entry.view;
             return (
               <button
@@ -189,6 +211,38 @@ export function CalendarTopBar({
             );
           })}
         </fieldset>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              ref={menuTriggerRef}
+              type="button"
+              aria-label={`表示を切り替え（現在：${currentLabel}）`}
+              className={cn("flex min-h-11 items-center gap-1 rounded-full bg-cal-detail px-3 text-sm md:hidden", PRESSABLE)}
+            >
+              {currentLabel}
+              <ChevronDown className="size-4 shrink-0" aria-hidden="true" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={() => onOpenSearch(menuTriggerRef.current ?? document.body)} className={cn(MENU_ITEM_FOCUS, "min-h-11")}>
+              <UserSearch className="size-4" aria-hidden="true" />
+              予約を探す
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            {shownViews.map((entry) => (
+              <DropdownMenuItem
+                key={entry.view}
+                role="menuitemradio"
+                aria-checked={view === entry.view}
+                onSelect={() => onView(entry.view)}
+                className={cn(MENU_ITEM_FOCUS, "min-h-11", view === entry.view && "font-medium")}
+              >
+                <Check className={cn("size-4", view !== entry.view && "invisible")} aria-hidden="true" />
+                {entry.label}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
       {dayHeader}
     </div>

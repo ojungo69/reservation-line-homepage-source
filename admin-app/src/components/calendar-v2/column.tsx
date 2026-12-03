@@ -1,4 +1,4 @@
-import { Fragment, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { Fragment, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { GripHorizontal, MoveVertical, X } from "lucide-react";
 import { canChangeReservationTime } from "@/hooks/use-calendar-reschedule";
 import { displayServiceName } from "@/lib/service-pricing";
@@ -6,8 +6,9 @@ import { formatTime, statusLabel } from "@/lib/timeline";
 import { cn } from "@/lib/utils";
 import type { ExternalBlock, Reservation } from "@/types/api";
 import type { CalendarColumn } from "./columns";
-import { CalendarEvent, eventLines, type EventTone } from "./event";
-import { CLEANING_MINUTES, DAY_MINUTES, MIN_EVENT_PX, PX_PER_MINUTE, SLOT_MINUTES, clipToDay, drawnSpan, layoutLanes, type Span } from "./geometry";
+import { CalendarEvent, eventLines, useRootFontScale, type EventTone } from "./event";
+import { CLEANING_MINUTES, DAY_MINUTES, MIN_EVENT_PX, SLOT_MINUTES, clipToDay, drawnSpan, layoutLanes, type Span } from "./geometry";
+import { useCalendarScale } from "./density";
 import { gridTime, spanLabel } from "./labels";
 import type { CalendarDirectManipulation } from "./use-direct-manipulation";
 
@@ -17,8 +18,6 @@ export type CalendarItem =
 
 export type ClosureBand = Readonly<{ id: string; span: Span; reason: string | null }>;
 
-const DAY_PX = DAY_MINUTES * PX_PER_MINUTE;
-const MIN_EVENT_MINUTES = MIN_EVENT_PX / PX_PER_MINUTE;
 const HANDLE_PX = 44;
 
 // A marker the block always shows, so its state is said in words, not only by its
@@ -157,15 +156,33 @@ export function CalendarColumnView({
   onReservation,
   onBlock,
 }: ColumnProps) {
+  const { pxPerMinute } = useCalendarScale();
+  const dayPx = DAY_MINUTES * pxPerMinute;
+  const scale = useRootFontScale();
+  const minEventMinutes = MIN_EVENT_PX / pxPerMinute;
   // Roving tab stop: the slot last focused keeps Tab, so Shift+Tab leaves the grid
   // instead of jumping back to the opening time.
   const [tabMinute, setTabMinute] = useState<number | null>(null);
   const tabStop =
     tabMinute !== null && slots.includes(tabMinute) ? tabMinute : (slots.find((minute) => minute >= entryMinute) ?? slots[0]);
-  const placed = layoutLanes(items.map((item) => ({ item, ...drawnSpan(item.span, MIN_EVENT_MINUTES) })));
+  // A settings refetch (a closure, new hours) can remove the slot that has focus;
+  // the browser then drops focus to the page body, so move it to the closest slot.
+  const focusedSlot = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const lost = focusedSlot.current;
+    if (lost === null || slots.includes(lost) || (document.activeElement && document.activeElement !== document.body)) return;
+    const nearest = slots.reduce<number | undefined>((best, next) => (best === undefined || Math.abs(next - lost) < Math.abs(best - lost) ? next : best), undefined);
+    focusedSlot.current = null;
+    const target =
+      nearest === undefined
+        ? document.querySelector<HTMLElement>("[data-calendar-period-heading]")
+        : document.querySelector<HTMLElement>(`[data-calendar-column="${column.key}"] [data-slot-minutes="${nearest}"]`);
+    target?.focus();
+  }, [slots, column.key]);
+  const placed = layoutLanes(items.map((item) => ({ item, ...drawnSpan(item.span, minEventMinutes) })));
   const candidate = direct?.candidate?.column.key === column.key ? direct.candidate : null;
   return (
-    <div data-calendar-column={column.key} className="relative min-w-0 flex-1 border-l border-cal-grid" style={{ height: DAY_PX }}>
+    <div data-calendar-column={column.key} className="relative min-w-0 flex-1 border-l border-cal-grid" style={{ height: dayPx }}>
       {tint && <div aria-hidden="true" className="absolute inset-0 bg-cal-selected/20" />}
       {closed.map((range) => (
         <div
@@ -173,7 +190,7 @@ export function CalendarColumnView({
           aria-hidden="true"
           data-closed-hours=""
           className="absolute inset-x-0 bg-cal-text/5 dark:bg-cal-outer"
-          style={{ top: range.start * PX_PER_MINUTE, height: (range.end - range.start) * PX_PER_MINUTE }}
+          style={{ top: range.start * pxPerMinute, height: (range.end - range.start) * pxPerMinute }}
         />
       ))}
       {closures.map((closure) => (
@@ -181,7 +198,7 @@ export function CalendarColumnView({
           key={closure.id}
           data-closure=""
           className="absolute inset-x-0 overflow-hidden bg-cal-text/5 px-1 pt-1 text-xs text-cal-text-secondary dark:bg-cal-outer"
-          style={{ top: closure.span.start * PX_PER_MINUTE, height: (closure.span.end - closure.span.start) * PX_PER_MINUTE }}
+          style={{ top: closure.span.start * pxPerMinute, height: (closure.span.end - closure.span.start) * pxPerMinute }}
         >
           休業{closure.reason ? `（${closure.reason}）` : ""}
         </div>
@@ -198,7 +215,19 @@ export function CalendarColumnView({
           }`}
           onClick={(event) => onSlot(column, minute, event.currentTarget)}
           onPointerDown={direct ? (event) => direct.start(event, { kind: "range", column }) : undefined}
-          onFocus={() => setTabMinute(minute)}
+          onFocus={() => {
+            focusedSlot.current = minute;
+            setTabMinute(minute);
+          }}
+          // A tick later: some browsers fire blur as a focused slot is removed, before the
+          // layout effect above looks at it. A focus that moved on has set a newer minute,
+          // and a slot focused again within the tick keeps its mark.
+          onBlur={(event) => {
+            const slot = event.currentTarget;
+            setTimeout(() => {
+              if (focusedSlot.current === minute && document.activeElement !== slot) focusedSlot.current = null;
+            }, 0);
+          }}
           onKeyDown={moveSlotFocus}
           // The slot stays under the bookings, so a focused one never takes their
           // clicks; only its ring is drawn above them, on a layer clicks pass through.
@@ -208,12 +237,12 @@ export function CalendarColumnView({
           className="absolute inset-x-0 hover:bg-cal-text/5 focus-visible:outline-hidden focus-visible:after:pointer-events-none focus-visible:after:absolute focus-visible:after:inset-0 focus-visible:after:z-40 focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-cal-primary focus-visible:after:outline-2 focus-visible:after:-outline-offset-4 focus-visible:after:outline-cal-surface"
           // In px like its position: a rem height grows with the browser's text
           // size and would reach into the next slot or a closed band.
-          style={{ top: minute * PX_PER_MINUTE, height: SLOT_MINUTES * PX_PER_MINUTE }}
+          style={{ top: minute * pxPerMinute, height: SLOT_MINUTES * pxPerMinute }}
         />
       ))}
       {hidden.map((span, index) => {
         // Not stretched like a short booking: the slots' names go by the same time.
-        const height = (span.end - span.start) * PX_PER_MINUTE;
+        const height = (span.end - span.start) * pxPerMinute;
         return (
           // This plain box takes the presses, at exactly that time; the look inside it
           // takes none, so its edge, padding and corners cannot move where presses go.
@@ -223,7 +252,7 @@ export function CalendarColumnView({
             aria-hidden="true"
             data-hidden-item=""
             className="absolute inset-x-0 z-10 overflow-hidden"
-            style={{ top: span.start * PX_PER_MINUTE, height }}
+            style={{ top: span.start * pxPerMinute, height }}
           >
             {/* The fill is about 1.1:1 on the surface, so the edge is drawn in the outline
                 color (3:1, as the pending booking's; DESIGN.md §3), dashed to stay apart from it. */}
@@ -234,8 +263,8 @@ export function CalendarColumnView({
         );
       })}
       {placed.map(({ item, start, end, lane, lanes, span }) => {
-        const top = start * PX_PER_MINUTE;
-        const height = (end - start) * PX_PER_MINUTE;
+        const top = start * pxPerMinute;
+        const height = (end - start) * pxPerMinute;
         const shown = present(item, dayLabel, column.dateKey);
         const { inline, lines } = eventLines({
           marker: shown.marker,
@@ -245,6 +274,8 @@ export function CalendarColumnView({
           start: shown.start,
           range: shown.range,
           detail: shown.detail,
+          tone: shown.tone,
+          scale,
         });
         // At its true time: a short booking drawn taller keeps its band where the
         // cleaning is, with the extra height below it.
@@ -279,7 +310,7 @@ export function CalendarColumnView({
               bookingId={item.kind === "reservation" ? shown.id : undefined}
               onSelect={onSelect}
               onPointerDown={onPointerDown}
-              cleaning={cleaning ? { top: (cleaning.start - start) * PX_PER_MINUTE, height: (cleaning.end - cleaning.start) * PX_PER_MINUTE } : null}
+              cleaning={cleaning ? { top: (cleaning.start - start) * pxPerMinute, height: (cleaning.end - cleaning.start) * pxPerMinute } : null}
               style={{
                 top,
                 height,
@@ -293,7 +324,7 @@ export function CalendarColumnView({
                 data-calendar-selection=""
                 className={cn("absolute right-0.5 z-30 flex w-max min-w-0 divide-cal-grid rounded-lg border border-cal-outline bg-cal-surface shadow-sm",
                   stacked ? "flex-col divide-y" : "divide-x")}
-                style={{ top: Math.min(top + height + 2, DAY_PX - HANDLE_PX * (stacked ? 3 : 1) - 2) }}
+                style={{ top: Math.min(top + height + 2, dayPx - HANDLE_PX * (stacked ? 3 : 1) - 2) }}
               >
                 {([
                   { kind: "move", label: "予約を移動", Icon: MoveVertical },
@@ -340,11 +371,11 @@ export function CalendarColumnView({
           aria-hidden="true"
           data-calendar-candidate=""
           className="pointer-events-none absolute inset-x-0.5 z-30 min-h-1 overflow-hidden rounded-md border-2 border-dashed border-cal-primary bg-cal-selected/55"
-          style={{ top: candidate.span.start * PX_PER_MINUTE, height: (Math.min(DAY_MINUTES, candidate.span.end) - candidate.span.start) * PX_PER_MINUTE }}
+          style={{ top: candidate.span.start * pxPerMinute, height: (Math.min(DAY_MINUTES, candidate.span.end) - candidate.span.start) * pxPerMinute }}
         >
           {candidate.treatmentEnd !== undefined && (
             <div className="absolute inset-x-0 border-t border-dashed border-cal-primary bg-cal-surface/65"
-              style={{ top: (candidate.treatmentEnd - candidate.span.start) * PX_PER_MINUTE, height: CLEANING_MINUTES * PX_PER_MINUTE }} />
+              style={{ top: (candidate.treatmentEnd - candidate.span.start) * pxPerMinute, height: CLEANING_MINUTES * pxPerMinute }} />
           )}
         </div>
       )}
@@ -355,7 +386,7 @@ export function CalendarColumnView({
           aria-hidden="true"
           data-now-line=""
           className="pointer-events-none absolute inset-x-0 z-30 h-1 -translate-y-1/2 border-y border-cal-surface bg-cal-alert"
-          style={{ top: nowMinute * PX_PER_MINUTE }}
+          style={{ top: nowMinute * pxPerMinute }}
         >
           {showNowDot && (
             <div className="absolute -left-1.5 top-1/2 size-3 -translate-y-1/2 rounded-full bg-cal-alert ring-1 ring-cal-surface" />

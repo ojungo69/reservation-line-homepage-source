@@ -23,6 +23,17 @@ it("enforces the same native Node/npm policy at both install roots", () => {
   expect(JSON.parse(read("admin-app/package.json")).allowScripts).toEqual({});
 });
 
+it("keeps root allowScripts exactly aligned with the lockfile's install-script packages", () => {
+  const lock = JSON.parse(read("package-lock.json")).packages as Record<string, { name?: string; version?: string; hasInstallScript?: boolean }>;
+  // An npm alias installs under the alias path; the lockfile entry then records the real name.
+  const locked = Object.entries(lock)
+    .filter(([path, pkg]) => path.includes("node_modules/") && pkg.hasInstallScript)
+    .map(([path, pkg]) => `${pkg.name ?? path.slice(path.lastIndexOf("node_modules/") + 13)}@${pkg.version}`);
+  const allowed = Object.keys(JSON.parse(read("package.json")).allowScripts);
+  expect(locked.filter(key => !allowed.includes(key)).sort(), "install-script package without an allowScripts entry").toEqual([]);
+  expect(allowed.filter(key => !locked.includes(key)).sort(), "stale allowScripts pin").toEqual([]);
+});
+
 it("attests the standalone bootstrap and its complete CI call structure", () => {
   const path = ".github/scripts/npm-toolchain.mjs";
   expect(createHash("sha256").update(read(path)).digest("hex")).toBe("10b03ce7f2a1e796dc7ca39c0f06aa61f816d6b5684047065316a211eb7ee6d7");

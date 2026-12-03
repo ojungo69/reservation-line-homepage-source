@@ -1,5 +1,6 @@
 import { ScheduleSyncAttention } from "@/components/schedule/sync-attention";
 import { Button } from "@/components/ui/button";
+import type { MonthCounts } from "@/hooks/use-month-counts";
 import { formatDateTime } from "@/lib/timeline";
 import type { DayData } from "./use-calendar-days";
 
@@ -25,6 +26,7 @@ export function CalendarNotices({
   closuresUnknownStores,
   settings,
   weekNeedsStore,
+  month,
   onRetried,
 }: Readonly<{
   days: readonly DayData[];
@@ -35,6 +37,8 @@ export function CalendarNotices({
   closuresUnknownStores: readonly string[];
   settings: Readonly<{ failed: boolean; hadData: boolean; updatedAt: number; refetch: () => void }>;
   weekNeedsStore: boolean;
+  // The month view's counts, while it is the view (T014): a failed read says so here, and the boxes say it too.
+  month?: MonthCounts;
   // The retry button goes away once its alert clears, so focus moves elsewhere first.
   onRetried: () => void;
 }>) {
@@ -69,6 +73,27 @@ export function CalendarNotices({
           >
             再読み込み
           </Button>
+        </div>
+      )}
+      {month?.failed && (
+        <div role="alert" className={ALERT}>
+          <span>
+            {month.disabled
+              ? "月表示は今は使えません。日表示か週表示を使ってください。"
+              : `月の件数の読み込みに失敗しました。${month.stale ? "前回の件数を表示しています（最新ではありません）。" : "予約の件数を表示できません。"}`}
+          </span>
+          {!month.disabled && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                month.refetch();
+                onRetried();
+              }}
+            >
+              再読み込み
+            </Button>
+          )}
         </div>
       )}
       {failed.length > 0 && (

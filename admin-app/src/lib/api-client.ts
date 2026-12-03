@@ -17,10 +17,12 @@ export class ApiOutcomeUnknownError extends Error {
 
 type RequestOptions = Omit<RequestInit, "body"> & {
   body?: unknown;
+  // A POST that only reads: read deadline, and a lost response is a plain failure.
+  read?: boolean;
 };
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { body, headers: extraHeaders, ...rest } = options;
+  const { body, headers: extraHeaders, read, ...rest } = options;
   const isAdminRequest = path.startsWith("/api/admin/");
 
   const headers: Record<string, string> = {
@@ -33,7 +35,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   }
 
   const serializedBody = body !== undefined ? JSON.stringify(body) : undefined;
-  const isRead = !rest.method || rest.method === "GET";
+  const isRead = read || !rest.method || rest.method === "GET";
   const deadline = new AbortController();
   const timer = setTimeout(
     () => deadline.abort(new DOMException("API request timed out", "TimeoutError")),
@@ -80,7 +82,8 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 
 export const api = {
   get: <T>(path: string, options?: Pick<RequestOptions, "signal">) => request<T>(path, options),
-  post: <T>(path: string, body?: unknown) => request<T>(path, { method: "POST", body }),
+  post: <T>(path: string, body?: unknown, options?: Pick<RequestOptions, "signal" | "read">) =>
+    request<T>(path, { ...options, method: "POST", body }),
   put: <T>(path: string, body?: unknown) => request<T>(path, { method: "PUT", body }),
   patch: <T>(path: string, body?: unknown) => request<T>(path, { method: "PATCH", body }),
   delete: <T>(path: string) => request<T>(path, { method: "DELETE" }),

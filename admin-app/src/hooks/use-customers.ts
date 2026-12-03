@@ -1,11 +1,12 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { api } from "@/lib/api-client";
+import { api, ApiError } from "@/lib/api-client";
 import { showErrorToast } from "@/lib/error-messages";
 import { useAuth } from "@/hooks/use-auth";
 import { isShortPhoneQuery } from "@/lib/customer-search-hints";
 import type {
   CustomerListResponse,
+  CustomerPhoneMatchResponse,
   CustomerSearchResponse,
   CustomerDetailResponse,
   CustomerConsentsPageResponse,
@@ -61,6 +62,26 @@ export function useCustomerSearch(query: string, storeId: string | null = null) 
     },
     enabled: query.trim().length > 0 && !isShortPhoneQuery(query),
     staleTime: 15_000,
+  });
+}
+
+// 手動予約の確認画面: 新規のお客様の電話番号で、作成が使う既存のお客様を照会する
+// （specs/010）。電話番号は URL に入れず本文で送る。null の間は照会しない。
+// 確認画面を閉じたら照会を止めて答えを捨て（signal・gcTime: 0）、開くたびに照会し直す。
+// 答えが届いた後は、開いている間に照会し直さない（staleTime: Infinity。確認画面は開いた時点の
+// 答えを出す）。答えの無いまま失敗した照会は、通信が戻ると照会し直す（既定の refetchOnReconnect）。ただし 400（作成自身が断る番号への答え）は、同じ本文なら同じ 400 になるので照会し直さない。
+// 読むだけなので読み込みの時間切れにする（read）。失敗は確認画面が行で伝えるので、
+// 再試行で待たせない（retry: false）。
+export function useCustomerPhoneMatch(phone: string | null) {
+  return useQuery({
+    queryKey: ["customer-phone-match", phone],
+    queryFn: ({ signal }) =>
+      api.post<CustomerPhoneMatchResponse>("/api/admin/customers/phone-match", { phone }, { signal, read: true }),
+    enabled: phone !== null,
+    retry: false,
+    gcTime: 0,
+    staleTime: Infinity,
+    refetchOnReconnect: (query) => !(query.state.error instanceof ApiError && query.state.error.status === 400),
   });
 }
 

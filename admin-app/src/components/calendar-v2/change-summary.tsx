@@ -14,6 +14,8 @@ export type ChangeSummaryProps = Readonly<{
   status: string;
   // The save found the last preview out of date, so this one was made again (contract §5).
   stale?: boolean;
+  // 変更を戻す (contract §8): before is now and after is put back. notified: the change put back queued a LINE notice.
+  undo?: Readonly<{ notified: boolean }>;
 }>;
 /** What a saved change set off, as its commit read the jobs (RescheduleEffects in src/admin/reservation-reschedule.ts). */
 export type ChangeEffects = Readonly<{
@@ -85,22 +87,27 @@ function cleaningMinutes({ treatmentEndAt, endAt }: ChangeWindow) {
  * resource, the time before and after with its cleaning, and the LINE plan. Spans
  * only, as it is a dialog's description, which is a <p>.
  */
-export function ChangeSummary({ storeName, resourceName, before, after, notification, status, stale }: ChangeSummaryProps) {
+export function ChangeSummary({ storeName, resourceName, before, after, notification, status, stale, undo }: ChangeSummaryProps) {
+  const rows = [[undo ? "今" : "変更前", before], [undo ? "戻した後" : "変更後", after]] as const;
   return (
     <>
       {stale && (
         <span className="mb-2 block font-medium text-foreground">
-          保存の前に予約の条件が変わりました。新しい内容を確かめてから、もう一度保存してください。
+          {`保存の前に予約の条件が変わりました。新しい内容を確かめてから、${undo ? "もう一度「変更を戻す」を押してください。" : "もう一度保存してください。"}`}
         </span>
       )}
       <span className="block">{storeName}・{resourceName}</span>
-      {([["変更前", before], ["変更後", after]] as const).map(([label, time]) => (
-        <span key={label} className={cn("mt-2 block", label === "変更後" && "font-medium text-foreground")}>
+      {rows.map(([label, time], index) => (
+        <span key={label} className={cn("mt-2 block", index === 1 && "font-medium text-foreground")}>
           {label} {spanLabel(time.startAt, time.treatmentEndAt)}（施術 {time.treatmentMinutes}分・清掃 {cleaningMinutes(time)}分、枠の解放 {formatTime(time.endAt)}）
         </span>
       ))}
       {status === "pending_approval" && <span className="mt-2 block">この変更では承認されず、承認待ちのままです。</span>}
-      <span className="mt-2 block">{lineNoticeText(notification)}</span>
+      <span className="mt-2 block">
+        {undo && notification.kind === "time_changed" ? "戻した開始日時をお客様へLINEで改めてお知らせします。" : lineNoticeText(notification)}
+      </span>
+      {/* Contract §7: a notice already queued is neither taken back nor said to be sent. */}
+      {undo?.notified && <span className="mt-2 block">先ほどの変更のお知らせは取り消されません。</span>}
     </>
   );
 }

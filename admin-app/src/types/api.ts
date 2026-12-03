@@ -90,7 +90,8 @@ export type ReservationDetail = Reservation & {
 
 export type CalendarRescheduleIntent =
   | { kind: "move"; startAt: string }
-  | { kind: "resize"; treatmentMinutes: number };
+  | { kind: "resize"; treatmentMinutes: number }
+  | { kind: "undo"; inverseOfOperationId: string };
 
 export type CalendarReschedulePreviewRequest = {
   contractVersion: "calendar-interactions-v1";
@@ -202,6 +203,14 @@ export type ReservationsResponse = {
   startAt: string;
   endAt: string;
   reservations: Reservation[];
+};
+
+// GET /api/admin/reservations/month-counts (spec 008 API-32): per-JST-day counts, no customer fields.
+export type MonthCountsResponse = {
+  ok: true;
+  from: string;
+  to: string;
+  days: Array<{ date: string; count: number; byStatus: Record<string, number> }>;
 };
 
 export type PendingReservationsResponse = {
@@ -332,6 +341,13 @@ export type CustomerSearchResponse = {
   ok: true;
   customers: CustomerSearchItem[];
   truncated: boolean;
+};
+
+// POST /api/admin/customers/phone-match: the existing customer a 新規のお客様
+// reservation with this phone would book, or null (specs/010).
+export type CustomerPhoneMatchResponse = {
+  ok: true;
+  existingCustomer: { displayName: string } | null;
 };
 
 export type ReservationOrigin = "minimo" | "phone" | "walk_in" | "other";

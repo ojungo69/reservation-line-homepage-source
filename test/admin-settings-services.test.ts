@@ -184,7 +184,9 @@ const seedHistoricalServiceCreateIdempotency = (
     .run(`legacy_${input.idempotencyKey}`, input.idempotencyKey, input.serviceId, requestHash);
 };
 
-const futureSlot = "2026-12-01T01:00:00.000Z";
+// The has_future_reservations guard compares with the real clock, so this must
+// never become the past (2026-12-01 did, and broke CI on 2026-12-03).
+const futureSlot = "2099-12-01T01:00:00.000Z";
 
 describe("admin settings services endpoints", () => {
   afterEach(() => {

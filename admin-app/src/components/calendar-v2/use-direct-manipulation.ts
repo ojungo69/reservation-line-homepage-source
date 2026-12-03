@@ -3,7 +3,7 @@ import type { CalendarRescheduleIntent, Reservation } from "@/types/api";
 import { canChangeReservationTime } from "@/hooks/use-calendar-reschedule";
 import type { ColumnState } from "./body";
 import type { CalendarColumn } from "./columns";
-import { CLEANING_MINUTES, DAY_MINUTES, PX_PER_MINUTE, spansOverlap, type Span } from "./geometry";
+import { CLEANING_MINUTES, DAY_MINUTES, spansOverlap, type Span } from "./geometry";
 
 const STEP_MINUTES = 5;
 const MINUTE_MS = 60_000;
@@ -37,7 +37,7 @@ type Drop =
   | { candidate: Candidate; kind: "change"; reservation: Reservation; intent: CalendarRescheduleIntent; unchanged: boolean };
 
 const snap = (minute: number) => Math.round(minute / STEP_MINUTES) * STEP_MINUTES;
-const minuteAt = (y: number, column: HTMLElement) => (y - column.getBoundingClientRect().top) / PX_PER_MINUTE;
+const minuteAt = (y: number, column: HTMLElement, pxPerMinute: number) => (y - column.getBoundingClientRect().top) / pxPerMinute;
 const midnight = (dateKey: string) => Date.parse(`${dateKey}T00:00:00+09:00`);
 
 function dropAt(gesture: Gesture, column: CalendarColumn, pointerMinute: number): Drop | null {
@@ -81,26 +81,34 @@ function dropAt(gesture: Gesture, column: CalendarColumn, pointerMinute: number)
 export type CalendarDirectManipulation = ReturnType<typeof useDirectManipulation>;
 
 export function useDirectManipulation({
-  scrollerRef, overlayRef, enabled, layoutKey, states, selectedId, onSelect, onRange, onChange, onInvalid,
+  scrollerRef, overlayRef, enabled, layoutKey, pxPerMinute, states, selectedId, onSelect, onRange, onChange, onInvalid, onEscape,
 }: Readonly<{
   scrollerRef: RefObject<HTMLElement | null>;
   overlayRef: RefObject<HTMLElement | null>;
   enabled: boolean;
   layoutKey: string;
+  // The time axis' scale now (the chosen density's): a drag's pixels are minutes by it.
+  pxPerMinute: number;
   states: readonly ColumnState[];
   selectedId: string | null;
   onSelect: (id: string | null) => void;
   onRange: (column: CalendarColumn, span: Span, from: HTMLElement) => void;
   onChange: (reservation: Reservation, intent: CalendarRescheduleIntent, from: HTMLElement) => void;
   onInvalid: (message: string) => void;
+  // An Escape with no drag or handles to end, for the page's own displays; true when it used it.
+  onEscape: () => boolean;
 }>) {
   const active = useRef<Gesture | null>(null);
   const ignoreDown = useRef<PointerEvent | null>(null);
   const cancelActive = useRef(() => {});
+  // Read at each pointer position, so a density chosen while the page is open applies at once.
+  const scale = useRef(pxPerMinute);
+  useLayoutEffect(() => { scale.current = pxPerMinute; }, [pxPerMinute]);
   const [candidate, setCandidate] = useState<Candidate | null>(null);
 
   const selectReservation = useEffectEvent(onSelect);
   const reportInvalid = useEffectEvent(onInvalid);
+  const escapeRest = useEffectEvent(onEscape);
   const isSelected = useEffectEvent(() => enabled && selectedId !== null);
   const stateFor = useEffectEvent((key: string | undefined) => states.find(({ column }) => column.key === key));
   const sourceReady = useEffectEvent((source: Source) => {
@@ -186,7 +194,7 @@ export function useDirectManipulation({
       });
       if (!over) return null;
       const state = stateFor(over.dataset.calendarColumn);
-      return state?.reservationsReady ? dropAt(gesture, state.column, minuteAt(y, over)) : null;
+      return state?.reservationsReady ? dropAt(gesture, state.column, minuteAt(y, over, scale.current)) : null;
     };
     const draw = () => {
       const gesture = active.current;
@@ -291,16 +299,18 @@ export function useDirectManipulation({
       event.preventDefault();
       event.stopPropagation();
     };
+    // A held Esc acts once: its repeats would run the next step (INT-12-22). A checkbox or radio has
+    // no Escape of its own, so the sidebar's switches leave it to the page, as they leave the letter keys.
     const onEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-          (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable], [role=dialog], [role=alertdialog]"))) return;
+      if (event.key !== "Escape" || event.repeat || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+          (event.target instanceof Element && event.target.closest("input:not([type=checkbox], [type=radio]), textarea, select, [contenteditable], [role=dialog], [role=alertdialog]"))) return;
       if (active.current) {
         cancel();
       } else if (isSelected()) {
         const target = document.activeElement?.closest("[data-calendar-selection]")?.previousElementSibling;
         if (target instanceof HTMLElement) target.focus();
         selectReservation(null);
-      } else {
+      } else if (!escapeRest()) {
         return;
       }
       event.preventDefault();
@@ -350,7 +360,7 @@ export function useDirectManipulation({
     const target = event.currentTarget;
     const column = target.closest<HTMLElement>("[data-calendar-column]");
     if (!column) return;
-    const minute = minuteAt(event.clientY, column);
+    const minute = minuteAt(event.clientY, column, scale.current);
     const gesture: Gesture = {
       source, target, column, id: event.pointerId, x: event.clientX, y: event.clientY,
       origin: source.kind === "range" ? snap(minute) : minute,

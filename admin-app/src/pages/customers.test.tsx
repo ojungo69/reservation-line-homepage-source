@@ -12,14 +12,15 @@ import {
 const customerState = vi.hoisted(() => ({
   params: new URLSearchParams(),
   setParams: vi.fn(),
+  fromSchedule: false,
 }));
 
 vi.mock("react-router", () => ({
   useSearchParams: () => [customerState.params, customerState.setParams],
-  useLocation: () => ({ state: null }),
+  useLocation: () => ({ state: customerState.fromSchedule ? { fromSchedule: true } : null }),
 }));
 
-const authState = vi.hoisted(() => ({ isPrivileged: true, storeId: null as string | null }));
+const authState = vi.hoisted(() => ({ isPrivileged: true, storeId: null as string | null, calendarV2: false }));
 const searchState = vi.hoisted(() => ({ empty: false, error: false, noData: false, truncated: false, pending: false, refetch: vi.fn() }));
 const listState = vi.hoisted(() => ({ error: false, noData: false, refetch: vi.fn() }));
 // 既定は空 (=セクションは描画されない)。role で出し分けていることを確かめるテストだけが
@@ -27,7 +28,7 @@ const listState = vi.hoisted(() => ({ error: false, noData: false, refetch: vi.f
 // 「staff には出ない」という assert が role と無関係に通ってしまう。
 const mergeState = vi.hoisted(() => ({ groups: [] as Array<{ groupId: string; customers: unknown[] }> }));
 vi.mock("@/hooks/use-auth", () => ({
-  useAuth: () => ({ isPrivileged: authState.isPrivileged, user: { storeId: authState.storeId } }),
+  useAuth: () => ({ isPrivileged: authState.isPrivileged, calendarV2: authState.calendarV2, user: { storeId: authState.storeId } }),
 }));
 
 vi.mock("@/hooks/use-stores", () => ({
@@ -106,8 +107,22 @@ vi.mock("@/hooks/use-customers", () => ({
 }));
 
 vi.mock("@/components/customers/customer-detail-panel", () => ({
-  CustomerDetailPanel: ({ customerId }: { customerId: string | null }) =>
-    customerId ? <p>顧客詳細: {customerId}</p> : null,
+  CustomerDetailPanel: ({ customerId, look, originReservationId, returnToSchedule, onSwitchCustomer, focusToday, onClose }: {
+    customerId: string | null;
+    look?: string;
+    originReservationId?: string | null;
+    returnToSchedule?: boolean;
+    onSwitchCustomer?: (customerId: string, reservationId: string) => void;
+    focusToday?: boolean;
+    onClose: () => void;
+  }) =>
+    customerId ? (
+      <>
+        <p data-look={look} data-origin={originReservationId ?? ""} data-return={String(returnToSchedule)} data-focus-today={String(focusToday)}>顧客詳細: {customerId}</p>
+        <button type="button" onClick={() => onSwitchCustomer?.("customer-9", "res-9")}>今日の予約を押す</button>
+        <button type="button" onClick={onClose}>カルテを閉じる</button>
+      </>
+    ) : null,
 }));
 
 vi.mock("@/components/customers/add-customer-dialog", () => ({
@@ -117,8 +132,10 @@ vi.mock("@/components/customers/add-customer-dialog", () => ({
 afterEach(() => {
   customerState.params = new URLSearchParams();
   customerState.setParams.mockClear();
+  customerState.fromSchedule = false;
   authState.isPrivileged = true;
   authState.storeId = null;
+  authState.calendarV2 = false;
   searchState.empty = false;
   searchState.error = false;
   searchState.noData = false;
@@ -474,5 +491,48 @@ describe("CustomersPage", () => {
     render(<CustomersPage />);
 
     expect(screen.getByText("顧客詳細: customer_42")).toBeTruthy();
+  });
+
+  it("カルテに calendar-v2 の見た目を渡すのは新しい予定表がオンのときだけ", () => {
+    customerState.params = new URLSearchParams("customerId=customer_42");
+    const { unmount } = render(<CustomersPage />);
+    expect(screen.getByText("顧客詳細: customer_42").getAttribute("data-look")).toBeNull();
+    unmount();
+
+    authState.calendarV2 = true;
+    render(<CustomersPage />);
+    expect(screen.getByText("顧客詳細: customer_42").getAttribute("data-look")).toBe("calendar-v2");
+  });
+
+  it("今日の予約から切り替えると、顧客と起点が変わり、予定表へ戻る道は外れる（予約詳細に戻るはその場で開く）", () => {
+    customerState.params = new URLSearchParams("customerId=customer_42&reservationId=res_1");
+    customerState.fromSchedule = true;
+    render(<CustomersPage />);
+    const shown = () => screen.getByText(/顧客詳細:/);
+    expect(shown().getAttribute("data-origin")).toBe("res_1");
+    expect(shown().getAttribute("data-return")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "今日の予約を押す" }));
+
+    expect(shown().textContent).toContain("customer-9");
+    expect(shown().getAttribute("data-origin")).toBe("res-9");
+    expect(shown().getAttribute("data-return")).toBe("false");
+  });
+
+  it("今日の予約から切り替えたカルテにだけ、今日の予約へフォーカスを戻させる（閉じたら消える）", () => {
+    customerState.params = new URLSearchParams("customerId=customer_42&reservationId=res_1");
+    customerState.fromSchedule = true;
+    const { unmount } = render(<CustomersPage />);
+    const shown = () => screen.getByText(/顧客詳細:/);
+    expect(shown().getAttribute("data-focus-today")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: "今日の予約を押す" }));
+    expect(shown().getAttribute("data-focus-today")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+    expect(screen.queryByText(/顧客詳細:/)).toBeNull();
+    unmount();
+    // Opening that customer again some other way does not move focus.
+    customerState.params = new URLSearchParams("customerId=customer-9");
+    render(<CustomersPage />);
+    expect(screen.getByText(/顧客詳細:/).getAttribute("data-focus-today")).toBe("false");
   });
 });

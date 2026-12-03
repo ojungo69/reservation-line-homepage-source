@@ -174,6 +174,30 @@ describe("ExternalBlockCreateDialog: 枠の数による出し分け", () => {
     expect(api.post).toHaveBeenCalledWith("/api/admin/external-blocks", expect.objectContaining({ resourceId: "resource-1" }));
   });
 
+  it("残った唯一の枠をキーボードで選んで欄が消えても、フォーカスは次の入力欄（開始日時）へ移る", async () => {
+    resources = [room("resource-1", "施術室1"), room("resource-2", "施術室2")];
+    const user = userEvent.setup();
+    const client = renderDialog(openDialog());
+    const start = screen.getByLabelText("開始日時");
+    (await screen.findByRole("combobox", { name: "リソース" })).focus();
+    await user.keyboard("施術室2");
+
+    resources = [room("resource-1", "施術室1"), { ...room("resource-2", "施術室2"), active: false }];
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["settings"] });
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    // The type-ahead keeps what was typed for a second; a new choice starts after it.
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    const field = screen.getByRole("combobox", { name: "リソース" });
+    field.focus();
+    await user.keyboard("施術室1");
+    await waitFor(() => expect(screen.queryByRole("combobox", { name: "リソース" })).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(start));
+  });
+
   it("設定の取得に失敗したら、0 件の案内を出さず、作成できない", async () => {
     settingsFail = true;
     const client = renderDialog(openDialog());

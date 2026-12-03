@@ -2,7 +2,7 @@
 
 import { createHash, webcrypto } from "node:crypto";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -80,7 +80,7 @@ let calendarV2: boolean;
 let adminEmail: string;
 let googleCalendarId: string | null;
 let detailResponse: () => Response | Promise<Response>;
-let previewResponse: () => Response | Promise<Response>;
+let previewResponse: (init?: RequestInit) => Response | Promise<Response>;
 let commitResponse: (check: boolean, init?: RequestInit) => Response | Promise<Response>;
 const fetchMock = vi.fn(async (url: string, init?: RequestInit): Promise<Response> => {
   const path = new URL(url, "http://admin.test");
@@ -100,7 +100,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit): Promise<Respons
     case "/api/admin/reservations/available-slots":
       return Response.json({ ok: true, slots: [] });
     case PREVIEW:
-      return previewResponse();
+      return previewResponse(init);
     case COMMIT:
       return commitResponse(path.searchParams.get("mode") === "check", init);
     case LEGACY:
@@ -205,13 +205,14 @@ function calendarKeyPattern(fingerprint: string) {
   return new RegExp(`^calendar-v1:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:${hash}$`);
 }
 
-async function openTimeGrid() {
+async function openTimeGrid(hourPx = 48) {
   fireEvent.click(await screen.findByRole("button", { name: "日" }));
   const booking = await screen.findByRole("button", { name: new RegExp(`^${CUSTOMER}、`) });
   const scroller = booking.closest<HTMLElement>("[data-calendar-scroll]")!;
   const column = booking.closest<HTMLElement>("[data-calendar-column]")!;
   vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 375, 700));
-  vi.spyOn(column, "getBoundingClientRect").mockReturnValue(new DOMRect(48, -288, 327, 1152));
+  // The column's top is 6 hours up, as 6 * hourPx: 288 at 48px an hour.
+  vi.spyOn(column, "getBoundingClientRect").mockReturnValue(new DOMRect(48, -6 * hourPx, 327, 24 * hourPx));
   return { booking, scroller, column };
 }
 
@@ -334,6 +335,151 @@ it("ドラッグ中のEscで候補を消し、離してもpreviewを送らない
   expect(posts()).toHaveLength(0);
 });
 
+const MOVED_HALF_HOUR = "2026-11-23T02:30:00.000Z";
+const afterHalfHour = { startAt: MOVED_HALF_HOUR, endAt: "2026-11-23T03:30:00.000Z", treatmentEndAt: "2026-11-23T03:25:00.000Z", occupancyMinutes: 60, treatmentMinutes: 55 };
+const previewHalfHour = () => Response.json({ ...previewMove, version: 4, intent: { kind: "move", startAt: MOVED_HALF_HOUR }, after: afterHalfHour });
+const commitHalfHour = () => Response.json({
+  ...commitMove, change: { beforeVersion: 4, appliedVersion: 5, before, after: afterHalfHour },
+  reservation: { ...commitMove.reservation, version: 5, startAt: MOVED_HALF_HOUR, endAt: afterHalfHour.endAt },
+});
+
+/** Drags the booking half an hour down, as the drop tests below do. */
+function dropHalfHourDown(booking: Element) {
+  pointer("pointerDown", booking, 250);
+  pointer("pointerMove", booking, 274);
+  pointer("pointerUp", booking, 274);
+}
+
+it("ドラッグした変更を確かめている間の Esc で確かめを止め、後から届いた結果でも確認を開かない（INT-10-09、INT-12-22）", async () => {
+  let release: (() => void) | undefined;
+  previewResponse = () => new Promise<Response>((resolve) => {
+    release = () => resolve(previewHalfHour());
+  });
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  // Esc needs no letter-key switch, and it is off here (spec.md).
+  expect(localStorage.getItem("admin-calendar-letter-keys")).toBeNull();
+  dropHalfHourDown(booking);
+  expect(await screen.findByText("変更できるか確認しています…")).toBeTruthy();
+  await waitFor(() => expect(release).toBeTypeOf("function"));
+
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(screen.queryByText("変更できるか確認しています…")).toBeNull();
+  await act(async () => release?.());
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW]);
+});
+
+it("ドラッグの最初の commit が preview_stale で、確かめ直す間に Esc を押したら、保存されていないと示す（INT-09-11）", async () => {
+  let release: (() => void) | undefined;
+  let previews = 0;
+  previewResponse = () => (++previews === 1
+    ? previewHalfHour()
+    : new Promise<Response>((resolve) => { release = () => resolve(previewHalfHour()); }));
+  commitResponse = () => Response.json({ ok: false, reason: "preview_stale" }, { status: 409 });
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  dropHalfHourDown(booking);
+  await confirmChange();
+  await waitFor(() => expect(release).toBeTypeOf("function"));
+
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(await screen.findByText(NOT_SAVED)).toBeTruthy();
+  await act(async () => release?.());
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
+});
+
+it("保存の後の Esc は、まず予約の選択を解除し、次に予定表の上の保存の結果を閉じる（INT-12-22）", async () => {
+  previewResponse = previewHalfHour;
+  commitResponse = commitHalfHour;
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  const region = document.querySelector<HTMLElement>('[data-calendar-feedback] [aria-live="polite"]');
+  dropHalfHourDown(booking);
+  await confirmChange();
+  await waitFor(() => expect(region?.textContent).toContain("予約を変更しました"));
+  const saved = screen.getByRole("button", { name: new RegExp(`^${CUSTOMER}、`) });
+  expect(saved.getAttribute("aria-current")).toBe("true");
+
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(saved.getAttribute("aria-current")).toBeNull();
+  expect(region?.textContent).toContain("予約を変更しました");
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(region?.textContent).toBe("");
+  expect(region?.closest("[data-calendar-feedback]")?.classList.contains("sr-only")).toBe(true);
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
+});
+
+it("押し続けた Esc は 1 回分だけ働き、選択の解除に続けて保存の結果まで閉じない（INT-12-22）", async () => {
+  previewResponse = previewHalfHour;
+  commitResponse = commitHalfHour;
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  const region = document.querySelector<HTMLElement>('[data-calendar-feedback] [aria-live="polite"]');
+  dropHalfHourDown(booking);
+  await confirmChange();
+  await waitFor(() => expect(region?.textContent).toContain("予約を変更しました"));
+  const saved = screen.getByRole("button", { name: new RegExp(`^${CUSTOMER}、`) });
+
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  fireEvent.keyDown(document.body, { key: "Escape", repeat: true });
+  expect(saved.getAttribute("aria-current")).toBeNull();
+  expect(region?.textContent).toContain("予約を変更しました");
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(region?.textContent).toBe("");
+});
+
+it("ドラッグの注意は、予定表の上から Esc で閉じる（INT-12-22）", async () => {
+  renderSchedule();
+  const { column } = await openTimeGrid();
+  const slot = within(column).getByRole("button", { name: /10:45 本店に予約を追加/ });
+  pointer("pointerDown", slot, 228);
+  pointer("pointerMove", slot, 264);
+  pointer("pointerUp", slot, 264);
+  expect(screen.getByText(/選択した範囲を予約できません/)).toBeTruthy();
+
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(screen.queryByText(/選択した範囲を予約できません/)).toBeNull();
+});
+
+it("日時を変更できなくなった後も、選んだままの予約は Esc で選択を解除し、変更できない知らせは残す（INT-12-22）", async () => {
+  previewResponse = () => Response.json({ ok: false, reason: "feature_disabled" }, { status: 404 });
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  dropHalfHourDown(booking);
+  expect(await screen.findByText("現在、予約の日時を変更できません。")).toBeTruthy();
+  expect(booking.getAttribute("aria-current")).toBe("true");
+
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(booking.getAttribute("aria-current")).toBeNull();
+  // Not a passing message: it says how the calendar is now.
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(screen.getByText("現在、予約の日時を変更できません。")).toBeTruthy();
+});
+
+it("保存を送っている間の Esc では確認を閉じず、送った変更を取り消したことにしない（INT-12-22）", async () => {
+  previewResponse = previewHalfHour;
+  let answer: (() => void) | undefined;
+  commitResponse = () => new Promise<Response>((resolve) => {
+    answer = () => resolve(commitHalfHour());
+  });
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  dropHalfHourDown(booking);
+  await confirmChange();
+  await waitFor(() => expect(answer).toBeTypeOf("function"));
+
+  const confirm = screen.getByRole("alertdialog", { name: "予約の変更を確認" });
+  fireEvent.keyDown(confirm, { key: "Escape" });
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(screen.getByRole("alertdialog", { name: "予約の変更を確認" })).toBe(confirm);
+  expect(booking.getAttribute("aria-current")).toBe("true");
+  await act(async () => answer?.());
+  expect(await screen.findByText("予約を変更しました")).toBeTruthy();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
+});
+
 it("予約を動かしてから元の時刻に戻して離すと何も送らない", async () => {
   renderSchedule();
   const { booking, scroller } = await openTimeGrid();
@@ -366,7 +512,7 @@ it("タッチではカードを動かしても変更せず、選択した予約�
   pointer("pointerUp", booking, 250, 280, "touch");
   fireEvent.click(booking, { detail: 1 });
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
-  fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
+  fireEvent.click(within(detail).getByRole("button", { name: "閉じる" }));
   const move = await screen.findByRole("button", { name: "予約を移動" });
   expect(screen.getByRole("button", { name: "施術終了時刻を変更" })).toBeTruthy();
   dragTouch(booking, 280, 280);
@@ -390,7 +536,7 @@ it("選んだ予約の移動と施術終了時刻変更のハンドルは、ア�
   pointer("pointerUp", booking, 250, 280, "touch");
   fireEvent.click(booking, { detail: 1 });
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
-  fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
+  fireEvent.click(within(detail).getByRole("button", { name: "閉じる" }));
 
   const move = await screen.findByRole("button", { name: "予約を移動" });
   const resize = screen.getByRole("button", { name: "施術終了時刻を変更" });
@@ -408,7 +554,7 @@ it("指がハンドルの中のアイコンに当たっていても、捕捉を�
   pointer("pointerUp", booking, 250, 280, "touch");
   fireEvent.click(booking, { detail: 1 });
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
-  fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
+  fireEvent.click(within(detail).getByRole("button", { name: "閉じる" }));
   const move = await screen.findByRole("button", { name: "予約を移動" });
   const icon = move.querySelector("svg");
   if (!icon) throw new Error("the move handle has no icon");
@@ -610,7 +756,7 @@ it.each(["checked_in", "completed"])("%s の予約は詳細から閉じても掴
   const { booking, scroller } = await openTimeGrid();
   fireEvent.click(booking);
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
-  fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
+  fireEvent.click(within(detail).getByRole("button", { name: "閉じる" }));
 
   expect(booking.querySelector("[data-calendar-resize-grip]")).toBeNull();
   expect(screen.queryByRole("button", { name: "予約を移動" })).toBeNull();
@@ -863,7 +1009,7 @@ it("詳細を閉じて開き直すと、照合を引き継がず最新の予約�
   expect(await screen.findByRole("button", { name: "確認する" })).toBeTruthy();
   const detail = screen.getByRole("dialog", { name: "予約詳細" });
   reservation = movedReservation;
-  fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
+  fireEvent.click(within(detail).getByRole("button", { name: "閉じる" }));
 
   const reopen = await screen.findByRole("button", { name: "詳細" });
   expect(await screen.findByText("11:35–12:35")).toBeTruthy();
@@ -1618,7 +1764,8 @@ it("最初の commit が preview_stale なら、同じ変更を同じ版で prev
   const confirm = screen.getByRole("alertdialog", { name: "予約の変更を確認" });
   expect(within(confirm).getByText("開始日時の変更をお客様へLINEでお知らせします。")).toBeTruthy();
   // A new confirmation: it opens on キャンセル, and only a new press saves (INT-09-10).
-  await waitFor(() => expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "キャンセル" })));
+  // Under CI coverage the focus move took 1.1-1.2s twice (PR #98, #110), past waitFor's 1s default.
+  await waitFor(() => expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "キャンセル" })), { timeout: 5000 });
   expect(screen.queryByRole("alert")).toBeNull();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
   expect(JSON.parse(String(posts()[2][1]?.body))).toEqual({
@@ -1883,5 +2030,717 @@ it.each([
   // and the form show the reason only: a modal hides them until its closing animation ends.
   expect(arrivals.filter((arrival) => arrival.alert)).toEqual([{ alert: true, page: true, hidden: false }]);
   expect(arrivals.some((arrival) => !arrival.page)).toBe(true);
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
+});
+
+// T013 「変更を戻す」. The form's move saves as operation-1 at version 8 (commitMove); its Undo at 9.
+const UNDO_FINGERPRINT = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+const VERSION_MOVED = "この後に予約が変更されたため、変更を戻せません。最新の予約をご確認ください。";
+const CHOOSE_AGAIN = "必要な場合は「開始時刻を変更」「長さを変更」から選び直してください。";
+const NOT_APPLIED = "保存されていません。この変更はこの後も保存されません。";
+const undoOf = (inverseOfOperationId: string) => ({ kind: "undo", inverseOfOperationId });
+const previewUndo = {
+  ...previewMove, version: 8, intent: undoOf("operation-1"), before: afterMove, after: before, previewFingerprint: UNDO_FINGERPRINT,
+};
+const commitUndo = {
+  ...commitMove, operationId: "operation-undo",
+  change: { beforeVersion: 8, appliedVersion: 9, before: afterMove, after: before },
+  reservation: { ...commitMove.reservation, version: 9, startAt: START, endAt: END },
+};
+
+function sentBody(init?: RequestInit): { expectedVersion: number; intent: { kind: string } } {
+  return JSON.parse(String(init?.body));
+}
+
+function postedBody(index: number) {
+  return JSON.parse(String(posts()[index][1]?.body));
+}
+
+/** The form's move saves as operation-1; an Undo previews at the version it was sent and commits as given. */
+function answerUndo(undoCommit: (check: boolean) => Response | Promise<Response> = () => {
+  reservation = { ...initialReservation, version: 9 };
+  return Response.json(commitUndo);
+}) {
+  previewResponse = (init) => {
+    const { expectedVersion, intent } = sentBody(init);
+    return Response.json(intent.kind === "undo" ? { ...previewUndo, version: expectedVersion, intent } : previewMove);
+  };
+  commitResponse = (check, init) => {
+    if (sentBody(init).intent.kind === "undo") return undoCommit(check);
+    reservation = movedReservation;
+    return Response.json(commitMove);
+  };
+}
+
+/** Presses the open detail's 変更を戻す once it can be pressed. */
+async function pressUndoInDetail() {
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  const undo = await within(detail).findByRole<HTMLButtonElement>("button", { name: "変更を戻す" });
+  await waitFor(() => expect(undo.disabled).toBe(false));
+  fireEvent.click(undo);
+}
+
+async function undoFromDetail() {
+  await pressUndoInDetail();
+  return await screen.findByRole("alertdialog", { name: "変更を戻す" });
+}
+
+it("フォームで保存した変更は、詳細を閉じて開き直しても詳細の「変更を戻す」から、適用した版と新しいキーで戻す（INT-09-15・16、INT-14-T23・T24）", async () => {
+  answerUndo();
+  renderSchedule();
+  await changeStartTime();
+  const saved = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(saved).findByText("予約を変更しました")).toBeTruthy();
+  fireEvent.click(within(saved).getByRole("button", { name: "閉じる" }));
+  fireEvent.click(await screen.findByRole("button", { name: "詳細" }));
+
+  const confirm = await undoFromDetail();
+  // It opens on its キャンセル (INT-09-10) and shows the preview's times: now, and once put back.
+  expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "キャンセル" }));
+  expect(within(confirm).getByText("今 11月23日（月）、11:35から12:30（施術 55分・清掃 5分、枠の解放 12:35）")).toBeTruthy();
+  expect(within(confirm).getByText("戻した後 11月23日（月）、11:00から11:55（施術 55分・清掃 5分、枠の解放 12:00）")).toBeTruthy();
+  const preview = { contractVersion: "calendar-interactions-v1", expectedVersion: 8, intent: undoOf("operation-1") };
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
+  expect(postedBody(2)).toEqual(preview);
+  fireEvent.click(within(confirm).getByRole("button", { name: "変更を戻す" }));
+
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("変更を戻しました")).toBeTruthy();
+  expect(await within(detail).findByText(/11:00–12:00/)).toBeTruthy();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW, COMMIT]);
+  expect(postedBody(3)).toEqual({
+    ...preview, previewFingerprint: UNDO_FINGERPRINT, idempotencyKey: expect.stringMatching(calendarKeyPattern(UNDO_FINGERPRINT)),
+  });
+  // A new key: the move's is never sent again (INT-09-16).
+  expect(postedBody(3).idempotencyKey).not.toBe(postedBody(1).idempotencyKey);
+  // The Undo is now the last change saved here, so it can be put back in turn.
+  const again = within(detail).getByRole<HTMLButtonElement>("button", { name: "変更を戻す" });
+  await waitFor(() => expect(document.activeElement).toBe(again));
+});
+
+it.each(["キャンセル", "Esc"])("戻す確認を%sで閉じると何も送らず、押した詳細の「変更を戻す」へフォーカスを戻す（INT-12-03）", async (how) => {
+  const user = userEvent.setup();
+  answerUndo();
+  renderSchedule();
+  await changeStartTime();
+  const confirm = await undoFromDetail();
+  const cancel = within(confirm).getByRole("button", { name: "キャンセル" });
+  await waitFor(() => expect(document.activeElement).toBe(cancel));
+  await (how === "Esc" ? user.keyboard("{Escape}") : user.click(cancel));
+
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  const detail = screen.getByRole("dialog", { name: "予約詳細" });
+  await waitFor(() => expect(document.activeElement).toBe(within(detail).getByRole("button", { name: "変更を戻す" })));
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
+});
+
+it("ドラッグの保存の知らせから戻すと、確認の後は予約へフォーカスを戻し、戻した変更もその知らせから戻せる（INT-09-15、INT-12-03）", async () => {
+  previewResponse = (init) => {
+    const { expectedVersion, intent } = sentBody(init);
+    return intent.kind === "undo"
+      ? Response.json({ ...previewUndo, version: expectedVersion, intent, before: afterHalfHour })
+      : previewHalfHour();
+  };
+  commitResponse = (_, init) => {
+    const { expectedVersion, intent } = sentBody(init);
+    if (intent.kind !== "undo") return commitHalfHour();
+    return Response.json({
+      ...commitUndo, change: { ...commitUndo.change, beforeVersion: expectedVersion, appliedVersion: expectedVersion + 1 },
+      reservation: { ...commitUndo.reservation, version: expectedVersion + 1 },
+    });
+  };
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  dropHalfHourDown(booking);
+  await confirmChange();
+  const feedback = document.querySelector<HTMLElement>("[data-calendar-feedback]")!;
+  fireEvent.click(await within(feedback).findByRole("button", { name: "変更を戻す" }));
+
+  const confirm = await screen.findByRole("alertdialog", { name: "変更を戻す" });
+  expect(postedBody(2)).toEqual({ contractVersion: "calendar-interactions-v1", expectedVersion: 5, intent: undoOf("operation-1") });
+  fireEvent.click(within(confirm).getByRole("button", { name: "変更を戻す" }));
+
+  expect(await within(feedback).findByText("変更を戻しました")).toBeTruthy();
+  // The button left with the notice it was in: focus goes back to the booking, as after a drop.
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: new RegExp(`^${CUSTOMER}、`) })));
+  fireEvent.click(within(feedback).getByRole("button", { name: "変更を戻す" }));
+  expect(await screen.findByRole("alertdialog", { name: "変更を戻す" })).toBeTruthy();
+  expect(postedBody(4)).toEqual({ contractVersion: "calendar-interactions-v1", expectedVersion: 6, intent: undoOf("operation-undo") });
+});
+
+it("Esc で予定表の上の知らせを閉じても詳細から戻せ、Ctrl・Cmd+Z では何も送らない（INT-09-15、INT-12-13・22）", async () => {
+  previewResponse = previewHalfHour;
+  commitResponse = () => {
+    // The detail reads the booking at the version the drop applied.
+    reservation = { ...initialReservation, version: 5, startAt: MOVED_HALF_HOUR, endAt: afterHalfHour.endAt };
+    listVersion = 5;
+    return commitHalfHour();
+  };
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  dropHalfHourDown(booking);
+  await confirmChange();
+  const feedback = document.querySelector<HTMLElement>("[data-calendar-feedback]")!;
+  expect(await within(feedback).findByRole("button", { name: "変更を戻す" })).toBeTruthy();
+
+  // The first Esc ends the selection, the second closes the notice and its button with it.
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(within(feedback).queryByRole("button", { name: "変更を戻す" })).toBeNull();
+  fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+  fireEvent.keyDown(document.body, { key: "z", metaKey: true });
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
+
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${CUSTOMER}、`) }));
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByRole("button", { name: "変更を戻す" })).toBeTruthy();
+});
+
+it("後から別の変更の保存を確かめると、戻す対象はその変更に替わる（INT-09-14）", async () => {
+  const longerEnd = "2026-11-23T03:45:00.000Z";
+  const afterResize = { ...afterMove, endAt: longerEnd, treatmentEndAt: "2026-11-23T03:40:00.000Z", occupancyMinutes: 70, treatmentMinutes: 65 };
+  previewResponse = (init) => {
+    const { expectedVersion, intent } = sentBody(init);
+    return Response.json(intent.kind === "move" ? previewMove : { ...previewMove, version: expectedVersion, intent, before: afterMove, after: afterResize });
+  };
+  commitResponse = (_, init) => {
+    if (sentBody(init).intent.kind === "move") {
+      reservation = movedReservation;
+      return Response.json(commitMove);
+    }
+    reservation = { ...movedReservation, version: 9, endAt: longerEnd };
+    return Response.json({
+      ...commitMove, operationId: "operation-2", change: { beforeVersion: 8, appliedVersion: 9, before: afterMove, after: afterResize },
+      reservation: { ...commitMove.reservation, version: 9, endAt: longerEnd, occupancyMinutes: 70 },
+    });
+  };
+  renderSchedule();
+  await changeStartTime();
+  const lengthButton = await screen.findByRole<HTMLButtonElement>("button", { name: "長さを変更" });
+  await waitFor(() => expect(lengthButton.disabled).toBe(false));
+  fireEvent.click(lengthButton);
+  fireEvent.change(screen.getByRole("spinbutton", { name: "新しい施術時間（分）" }), { target: { value: "65" } });
+  fireEvent.click(screen.getByRole("button", { name: "この長さに変更" }));
+  await confirmChange();
+  expect(await within(await screen.findByRole("dialog", { name: "予約詳細" })).findByText(/11:35–12:45/)).toBeTruthy();
+
+  await undoFromDetail();
+  expect(postedBody(4)).toEqual({ contractVersion: "calendar-interactions-v1", expectedVersion: 9, intent: undoOf("operation-2") });
+});
+
+it("結果が分からない変更は戻す対象にせず、照合で未適用と確定したら前に保存した変更を戻せる（INT-09-12・16、INT-14-T23）", async () => {
+  const after = { ...before, endAt: "2026-11-23T03:15:00.000Z", treatmentEndAt: "2026-11-23T03:10:00.000Z", occupancyMinutes: 75, treatmentMinutes: 70 };
+  previewResponse = (init) => {
+    const { expectedVersion, intent } = sentBody(init);
+    return Response.json(intent.kind === "move" ? previewMove : { ...previewMove, version: expectedVersion, intent, after });
+  };
+  commitResponse = (check, init) => {
+    if (sentBody(init).intent.kind === "move") {
+      reservation = movedReservation;
+      return Response.json(commitMove);
+    }
+    if (!check) throw new TypeError("connection lost");
+    return Response.json({ ok: false, reason: "operation_not_applied" }, { status: 409 });
+  };
+  renderSchedule();
+  await changeStartTime();
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  const lengthButton = await within(detail).findByRole<HTMLButtonElement>("button", { name: "長さを変更" });
+  await waitFor(() => expect(lengthButton.disabled).toBe(false));
+  fireEvent.click(lengthButton);
+  fireEvent.change(screen.getByRole("spinbutton", { name: "新しい施術時間（分）" }), { target: { value: "70" } });
+  fireEvent.click(screen.getByRole("button", { name: "この長さに変更" }));
+  await confirmChange();
+
+  expect(await within(detail).findByText("保存できたか確認できていません")).toBeTruthy();
+  // Nothing more goes on this booking until that result is known, nor an Undo (INT-09-12).
+  expect(within(detail).getByRole<HTMLButtonElement>("button", { name: "変更を戻す" }).disabled).toBe(true);
+  fireEvent.click(within(detail).getByRole("button", { name: "確認する" }));
+  expect(await within(detail).findByText(NOT_APPLIED)).toBeTruthy();
+
+  await undoFromDetail();
+  expect(postedBody(5)).toEqual({ contractVersion: "calendar-interactions-v1", expectedVersion: 8, intent: undoOf("operation-1") });
+});
+
+it("戻す保存が preview_stale なら、同じ戻しを同じ版で確かめ直し、新しい確認で押すまで送らず、新しいキーを使う（契約第5章）", async () => {
+  const freshFingerprint = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+  let undoPreviews = 0;
+  let undoCommits = 0;
+  previewResponse = (init) => {
+    const { expectedVersion, intent } = sentBody(init);
+    if (intent.kind !== "undo") return Response.json(previewMove);
+    undoPreviews += 1;
+    return Response.json({ ...previewUndo, version: expectedVersion, intent, ...(undoPreviews > 1 && { previewFingerprint: freshFingerprint }) });
+  };
+  commitResponse = (_, init) => {
+    if (sentBody(init).intent.kind !== "undo") {
+      reservation = movedReservation;
+      return Response.json(commitMove);
+    }
+    undoCommits += 1;
+    if (undoCommits === 1) return Response.json({ ok: false, reason: "preview_stale" }, { status: 409 });
+    reservation = { ...initialReservation, version: 9 };
+    return Response.json(commitUndo);
+  };
+  renderSchedule();
+  await changeStartTime();
+  fireEvent.click(within(await undoFromDetail()).getByRole("button", { name: "変更を戻す" }));
+
+  await waitFor(() => expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW, COMMIT, PREVIEW]));
+  const again = await screen.findByRole("alertdialog", { name: "変更を戻す" });
+  expect(within(again).getByText("保存の前に予約の条件が変わりました。新しい内容を確かめてから、もう一度「変更を戻す」を押してください。")).toBeTruthy();
+  expect(within(again).getByText(/^戻した後 /)).toBeTruthy();
+  expect(postedBody(4)).toEqual({ contractVersion: "calendar-interactions-v1", expectedVersion: 8, intent: undoOf("operation-1") });
+  expect(posts()).toHaveLength(5);
+  fireEvent.click(within(again).getByRole("button", { name: "変更を戻す" }));
+
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("変更を戻しました")).toBeTruthy();
+  expect(postedBody(5)).toEqual({
+    contractVersion: "calendar-interactions-v1", expectedVersion: 8, intent: undoOf("operation-1"),
+    previewFingerprint: freshFingerprint, idempotencyKey: expect.stringMatching(calendarKeyPattern(freshFingerprint)),
+  });
+  expect(postedBody(5).idempotencyKey).not.toBe(postedBody(3).idempotencyKey);
+});
+
+it.each([
+  { label: "保存の後に別の操作で予約が変わった", lost: false },
+  { label: "「確認する」で確かめた保存の後に予約が変わっていた", lost: true },
+])("$label ときは、ボタンの代わりに戻せない理由を示す（INT-09-17）", async ({ lost }) => {
+  commitResponse = (check) => {
+    if (lost && !check) throw new TypeError("connection lost");
+    // Another operation moved the booking on to version 9 after this save.
+    reservation = { ...movedReservation, version: 9 };
+    return Response.json(lost ? { ...commitMove, replayed: true, reservation: { ...commitMove.reservation, version: 9 } } : commitMove);
+  };
+  renderSchedule();
+  await changeStartTime();
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  if (lost) fireEvent.click(await within(detail).findByRole("button", { name: "確認する" }));
+
+  expect(await within(detail).findByText(VERSION_MOVED)).toBeTruthy();
+  expect(within(detail).queryByRole("button", { name: "変更を戻す" })).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual(lost ? [PREVIEW, COMMIT, `${COMMIT}?mode=check`] : [PREVIEW, COMMIT]);
+});
+
+it("ドラッグの保存の後に一覧の版が進んでいたら、予定表の上の知らせでもボタンの代わりに戻せない理由を示す（INT-09-17）", async () => {
+  previewResponse = previewHalfHour;
+  commitResponse = () => {
+    // The day's list, read again after the save, has the booking changed once more.
+    listVersion = 6;
+    return commitHalfHour();
+  };
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  dropHalfHourDown(booking);
+  await confirmChange();
+
+  const feedback = document.querySelector<HTMLElement>("[data-calendar-feedback]")!;
+  expect(await within(feedback).findByText(VERSION_MOVED)).toBeTruthy();
+  expect(within(feedback).queryByRole("button", { name: "変更を戻す" })).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
+});
+
+it.each([
+  { stage: "preview", reason: "undo_not_available", status: 409, text: VERSION_MOVED },
+  { stage: "commit", reason: "version_conflict", status: 409, text: VERSION_MOVED },
+  { stage: "commit", reason: "slot_unavailable", status: 409, text: `元の時間にほかの予定が入ったため、変更を戻せません。${CHOOSE_AGAIN}` },
+  { stage: "preview", reason: "invalid_time", status: 400, text: `元の開始時刻を過ぎたため、変更を戻せません。${CHOOSE_AGAIN}` },
+  { stage: "commit", reason: "store_closed", status: 400, text: `元の時間が営業時間外か休業のため、変更を戻せません。${CHOOSE_AGAIN}` },
+  { stage: "commit", reason: "invalid_transition", status: 409, text: "予約の状態が変わったため、変更を戻せません。最新の予約をご確認ください。" },
+  { stage: "preview", reason: "forbidden", status: 403, text: "権限がありません。この予約の変更が必要な場合は、管理者にご相談ください。" },
+] as const)("戻す $stage が $reason で断られたら、戻せない理由を示して最新の予約を取り直し、ボタンを出し直さない（INT-09-18・19）", async ({ stage, reason, status, text }) => {
+  const refusal = () => Response.json({ ok: false, reason }, { status });
+  answerUndo(refusal);
+  if (stage === "preview") {
+    const answer = previewResponse;
+    previewResponse = (init) => (sentBody(init).intent.kind === "undo" ? refusal() : answer(init));
+  }
+  renderSchedule();
+  await changeStartTime();
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText(/11:35–12:35/)).toBeTruthy();
+  const reads = detailReads();
+  await pressUndoInDetail();
+  if (stage === "commit") {
+    fireEvent.click(within(await screen.findByRole("alertdialog", { name: "変更を戻す" })).getByRole("button", { name: "変更を戻す" }));
+  }
+
+  await waitFor(() => expect(announcedAlert()).toBe(text));
+  // Shown once in the detail, where the button was; the booking is read again, not put back by the screen.
+  expect(within(detail).getByText(text)).toBeTruthy();
+  expect(within(detail).queryByRole("button", { name: "変更を戻す" })).toBeNull();
+  expect(within(detail).queryByRole("button", { name: "確認する" })).toBeNull();
+  await waitFor(() => expect(detailReads()).toBeGreaterThan(reads));
+  expect(within(detail).getByText(/11:35–12:35/)).toBeTruthy();
+  expect(posts().map(([url]) => url)).toEqual(stage === "preview" ? [PREVIEW, COMMIT, PREVIEW] : [PREVIEW, COMMIT, PREVIEW, COMMIT]);
+
+  // The reason stays with the detail, opened again.
+  fireEvent.click(within(detail).getByRole("button", { name: "閉じる" }));
+  fireEvent.click(await screen.findByRole("button", { name: "詳細" }));
+  const reopened = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(reopened).findByText(text)).toBeTruthy();
+  expect(within(reopened).queryByRole("button", { name: "変更を戻す" })).toBeNull();
+});
+
+it.each([
+  {
+    outcome: "保存済み", text: "保存済みです", next: { expectedVersion: 9, intent: undoOf("operation-undo") },
+    check: () => {
+      reservation = { ...initialReservation, version: 9 };
+      return Response.json({ ...commitUndo, replayed: true });
+    },
+  },
+  {
+    outcome: "未適用", text: NOT_APPLIED, next: { expectedVersion: 8, intent: undoOf("operation-1") },
+    check: () => Response.json({ ok: false, reason: "operation_not_applied" }, { status: 409 }),
+  },
+])("戻す保存の応答を失ったら同じキーと本文で照合し、$outcome なら次に戻すのは前の結果に従う（INT-09-12・20、INT-14-T24）", async ({ text, next, check }) => {
+  answerUndo((checking) => {
+    if (!checking) throw new TypeError("connection lost");
+    return check();
+  });
+  renderSchedule();
+  await changeStartTime();
+  fireEvent.click(within(await undoFromDetail()).getByRole("button", { name: "変更を戻す" }));
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("保存できたか確認できていません")).toBeTruthy();
+  expect(within(detail).getByRole<HTMLButtonElement>("button", { name: "変更を戻す" }).disabled).toBe(true);
+
+  fireEvent.click(within(detail).getByRole("button", { name: "確認する" }));
+  expect(await within(detail).findByText(text)).toBeTruthy();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW, COMMIT, `${COMMIT}?mode=check`]);
+  expect(posts()[4][1]?.body).toBe(posts()[3][1]?.body);
+  await undoFromDetail();
+  expect(postedBody(5)).toEqual({ contractVersion: "calendar-interactions-v1", ...next });
+});
+
+it.each(["閉じた", "24時間が過ぎた"])("戻す保存の結果が分からないまま照合を%sら、その戻しも前の変更も戻す対象にしない（INT-09-20）", async (end) => {
+  const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+  answerUndo(() => { throw new TypeError("connection lost"); });
+  renderSchedule();
+  await changeStartTime();
+  fireEvent.click(within(await undoFromDetail()).getByRole("button", { name: "変更を戻す" }));
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("保存できたか確認できていません")).toBeTruthy();
+
+  if (end === "閉じた") {
+    fireEvent.click(within(detail).getByRole("button", { name: "閉じる" }));
+    fireEvent.click(await screen.findByRole("button", { name: "詳細" }));
+  } else {
+    clock.mockReturnValue(86_400_100);
+    fireEvent(document, new Event("visibilitychange"));
+  }
+  const shown = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(shown).findByText(/11:35–12:35/)).toBeTruthy();
+  expect(within(shown).queryByRole("button", { name: "確認する" })).toBeNull();
+  expect(within(shown).queryByRole("button", { name: "変更を戻す" })).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW, COMMIT]);
+});
+
+it("占有5分の旧予約の長さを変えた後も、preview の値のとおり施術0分・清掃5分へ戻し、戻す変更だけを送る（API-12・22）", async () => {
+  reservation = { ...initialReservation, endAt: "2026-11-23T02:05:00.000Z" };
+  const legacy = { startAt: START, endAt: "2026-11-23T02:05:00.000Z", treatmentEndAt: START, occupancyMinutes: 5, treatmentMinutes: 0 };
+  const longer = { startAt: START, endAt: "2026-11-23T02:20:00.000Z", treatmentEndAt: "2026-11-23T02:15:00.000Z", occupancyMinutes: 20, treatmentMinutes: 15 };
+  const unchanged = { kind: "none", reason: "start_unchanged" };
+  previewResponse = (init) => {
+    const { expectedVersion, intent } = sentBody(init);
+    const undo = intent.kind === "undo";
+    return Response.json({
+      ...previewMove, version: expectedVersion, intent, notificationPlan: unchanged, before: undo ? longer : legacy, after: undo ? legacy : longer,
+    });
+  };
+  commitResponse = (_, init) => {
+    const undo = sentBody(init).intent.kind === "undo";
+    const after = undo ? legacy : longer;
+    reservation = { ...initialReservation, version: undo ? 9 : 8, endAt: after.endAt };
+    return Response.json({
+      ...commitMove, operationId: undo ? "operation-undo" : "operation-1",
+      change: { beforeVersion: undo ? 8 : 7, appliedVersion: undo ? 9 : 8, before: undo ? longer : legacy, after },
+      reservation: { ...commitMove.reservation, version: undo ? 9 : 8, startAt: START, endAt: after.endAt, occupancyMinutes: after.occupancyMinutes },
+      effects: { ...commitMove.effects, notification: unchanged },
+    });
+  };
+  renderSchedule();
+  fireEvent.click(await screen.findByRole("button", { name: "詳細" }));
+  fireEvent.click(await screen.findByRole("button", { name: "長さを変更" }));
+  fireEvent.change(screen.getByRole("spinbutton", { name: "新しい施術時間（分）" }), { target: { value: "15" } });
+  fireEvent.click(screen.getByRole("button", { name: "この長さに変更" }));
+  await confirmChange();
+
+  const confirm = await undoFromDetail();
+  expect(within(confirm).getByText("戻した後 11月23日（月）、11:00から11:00（施術 0分・清掃 5分、枠の解放 11:05）")).toBeTruthy();
+  expect(within(confirm).getByText("開始日時は変わらないため、お客様へのLINE通知はありません。")).toBeTruthy();
+  fireEvent.click(within(confirm).getByRole("button", { name: "変更を戻す" }));
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText(/11:00–11:05/)).toBeTruthy();
+  // Only the Undo is sent: the server restores the saved five minutes, no 0-minute length is entered (contract §8).
+  expect(postedBody(3)).toEqual({
+    contractVersion: "calendar-interactions-v1", expectedVersion: 8, intent: undoOf("operation-1"),
+    previewFingerprint: FINGERPRINT, idempotencyKey: expect.stringMatching(calendarKeyPattern(FINGERPRINT)),
+  });
+});
+
+it.each([
+  { label: "LINE で知らせた変更", notified: true },
+  { label: "LINE で知らせていない変更", notified: false },
+])("$label を戻す確認は preview の通知予定のとおり改めて知らせるかを示し、先の知らせが取り消されないことは知らせたときだけ添える（INT-09-20、API-21）", async ({ notified }) => {
+  const plan = notified ? { kind: "time_changed", reason: "start_changed" } : { kind: "none", reason: "no_line_identity" };
+  previewResponse = (init) => {
+    const { expectedVersion, intent } = sentBody(init);
+    return Response.json(intent.kind === "undo"
+      ? { ...previewUndo, version: expectedVersion, intent, notificationPlan: plan }
+      : { ...previewMove, notificationPlan: plan });
+  };
+  commitResponse = (_, init) => {
+    const undo = sentBody(init).intent.kind === "undo";
+    reservation = undo ? { ...initialReservation, version: 9 } : movedReservation;
+    const notification = { ...plan, ...(notified && { jobId: undo ? "undo-notice-job" : "notice-job", status: "queued" }) };
+    return Response.json({ ...(undo ? commitUndo : commitMove), effects: { ...commitMove.effects, notification } });
+  };
+  renderSchedule();
+  await changeStartTime();
+  const confirm = await undoFromDetail();
+
+  const line = notified
+    ? "戻した開始日時をお客様へLINEで改めてお知らせします。"
+    : "この予約はLINEと紐付いていないため、お客様へのLINE通知はありません。必要に応じて、変更をお客様へお伝えください。";
+  expect(within(confirm).getByText(line)).toBeTruthy();
+  expect(within(confirm).queryByText("先ほどの変更のお知らせは取り消されません。") !== null).toBe(notified);
+  // Contract §7: a notice already queued is not said to be sent, nor taken back.
+  expect(confirm.textContent).not.toMatch(/送信済み|取り消しました/);
+  fireEvent.click(within(confirm).getByRole("button", { name: "変更を戻す" }));
+
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("変更を戻しました")).toBeTruthy();
+  expect(within(detail).getByText(notified ? "お客様へのLINE通知は送信待ちです。" : line)).toBeTruthy();
+});
+
+it.each([
+  { label: "適用した版がない", change: undefined },
+  { label: "この保存では付かない版の", change: { ...commitMove.change, appliedVersion: 9 } },
+])("$label 成功は保存済みと示しても、戻す対象にしない（契約 §8）", async ({ change }) => {
+  commitResponse = () => {
+    reservation = movedReservation;
+    return Response.json({ ...commitMove, change });
+  };
+  renderSchedule();
+  await changeStartTime();
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText("予約を変更しました")).toBeTruthy();
+  expect(await within(detail).findByText(/11:35–12:35/)).toBeTruthy();
+  expect(within(detail).queryByRole("button", { name: "変更を戻す" })).toBeNull();
+  expect(within(detail).queryByText(VERSION_MOVED)).toBeNull();
+});
+
+it("ログインが変わったら、戻す候補を引き継がない（API-24）", async () => {
+  answerUndo();
+  const { client } = renderSchedule();
+  await changeStartTime();
+  expect(await within(await screen.findByRole("dialog", { name: "予約詳細" })).findByRole("button", { name: "変更を戻す" })).toBeTruthy();
+
+  adminEmail = "other-owner@example.invalid";
+  await act(async () => { await client.invalidateQueries({ queryKey: ["auth", "me"] }); });
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "予約詳細" })).toBeNull());
+  fireEvent.click(await screen.findByRole("button", { name: "詳細" }));
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(await within(detail).findByText(/11:35–12:35/)).toBeTruthy();
+  expect(within(detail).queryByRole("button", { name: "変更を戻す" })).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
+});
+
+it("切り替えがオフになったら「変更を戻す」を押せず、日時を変更できないと示す（plan.md:31）", async () => {
+  answerUndo();
+  const { client } = renderSchedule();
+  await changeStartTime();
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  const undo = await within(detail).findByRole<HTMLButtonElement>("button", { name: "変更を戻す" });
+
+  calendarV2 = false;
+  await act(async () => { await client.invalidateQueries({ queryKey: ["auth", "me"] }); });
+  expect(await within(detail).findByText("現在、予約の日時を変更できません。")).toBeTruthy();
+  expect(undo.disabled).toBe(true);
+  fireEvent.click(undo);
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
+});
+
+// Wide density: one hour is 96px, so the same minutes take twice the pixels (T014c).
+const WIDE_HOUR_PX = 96;
+
+it("広い表示でも、マウスで同じ30分を下へ動かすと、同じ開始へ確認する", async () => {
+  localStorage.setItem("admin-calendar-density", "wide");
+  const startAt = "2026-11-23T02:30:00.000Z";
+  const endAt = "2026-11-23T03:30:00.000Z";
+  const after = { startAt, endAt, treatmentEndAt: "2026-11-23T03:25:00.000Z", occupancyMinutes: 60, treatmentMinutes: 55 };
+  previewResponse = () => Response.json({ ...previewMove, version: 4, intent: { kind: "move", startAt }, after });
+  renderSchedule();
+  const { booking } = await openTimeGrid(WIDE_HOUR_PX);
+
+  // 48px is 30 minutes here (it is 24px at 48px an hour).
+  pointer("pointerDown", booking, 490);
+  pointer("pointerMove", booking, 538);
+  pointer("pointerUp", booking, 538);
+
+  await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+  expect(JSON.parse(String(posts()[0][1]?.body))).toEqual({
+    contractVersion: "calendar-interactions-v1", expectedVersion: 4, intent: { kind: "move", startAt },
+  });
+});
+
+it("広い表示でも、下端を動かすと、同じ分数だけ施術時間を変える", async () => {
+  localStorage.setItem("admin-calendar-density", "wide");
+  const endAt = "2026-11-23T03:15:00.000Z";
+  const after = { startAt: START, endAt, treatmentEndAt: "2026-11-23T03:10:00.000Z", occupancyMinutes: 75, treatmentMinutes: 70 };
+  const intent = { kind: "resize", treatmentMinutes: 70 };
+  previewResponse = () => Response.json({ ...previewMove, version: 4, intent, after, notificationPlan: { kind: "none", reason: "start_unchanged" } });
+  renderSchedule();
+  const { booking } = await openTimeGrid(WIDE_HOUR_PX);
+  const grip = booking.querySelector("[data-calendar-resize-grip]")!;
+
+  // 26px is 16.25 minutes: 13px at 48px an hour, as the test above.
+  pointer("pointerDown", grip, 580);
+  pointer("pointerMove", grip, 606);
+  pointer("pointerUp", grip, 606);
+
+  await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+  expect(JSON.parse(String(posts()[0][1]?.body))).toEqual({ contractVersion: "calendar-interactions-v1", expectedVersion: 4, intent });
+});
+
+it("広い表示でも、空き範囲の選択は同じ時刻を作成フォームへ渡す", async () => {
+  localStorage.setItem("admin-calendar-density", "wide");
+  renderSchedule();
+  const { column } = await openTimeGrid(WIDE_HOUR_PX);
+  const slot = within(column).getByRole("button", { name: /10:00 本店に予約を追加/ });
+
+  // 10:00 and 10:30 are 960px and 1008px below the day's top.
+  pointer("pointerDown", slot, 384);
+  pointer("pointerMove", slot, 432);
+  pointer("pointerUp", slot, 432);
+  fireEvent.click(slot, { detail: 1 });
+
+  const create = await screen.findByRole("dialog", { name: "予約作成" });
+  expect(within(create).getByText("ご希望の時間帯は 2026-11-23 10:00〜10:30 です。")).toBeTruthy();
+});
+
+it("広い表示で、予約と空き枠は倍の位置と高さに描き、詰めた表示の位置は変えない", async () => {
+  renderSchedule();
+  const compact = await openTimeGrid();
+  const compactBox = [compact.booking.style.top, compact.booking.style.height];
+  expect(within(compact.column).getByRole("button", { name: /10:00 本店に予約を追加/ }).style.top).toBe(`${600 * (48 / 60)}px`);
+  cleanup();
+  localStorage.setItem("admin-calendar-density", "wide");
+  renderSchedule();
+  const wide = await openTimeGrid(WIDE_HOUR_PX);
+  expect([wide.booking.style.top, wide.booking.style.height]).toEqual([`${660 * (WIDE_HOUR_PX / 60)}px`, `${60 * (WIDE_HOUR_PX / 60)}px`]);
+  expect(compactBox).toEqual([`${660 * (48 / 60)}px`, `${60 * (48 / 60)}px`]);
+  expect(within(wide.column).getByRole("button", { name: /10:00 本店に予約を追加/ }).style.top).toBe(`${600 * (WIDE_HOUR_PX / 60)}px`);
+});
+
+// T019 coverage (API-01/03/11, INT-14-T09/T10/T11/T17/T22): what must never reach the server.
+const PREVIEW_DETAIL = { contractVersion: "calendar-interactions-v1", expectedVersion: 4, intent: { kind: "move", startAt: MOVED_HALF_HOUR } };
+
+it("日付の移動（ボタンと wheel）は、予約を変える API を一度も呼ばない（API-01）", async () => {
+  renderSchedule();
+  const { scroller } = await openTimeGrid();
+  const heading = () => screen.getByRole("heading", { level: 1 }).textContent;
+  fireEvent.click(screen.getByRole("button", { name: "次の日" }));
+  expect(heading()).toBe("11/24（火）");
+  fireEvent.click(screen.getByRole("button", { name: "前の日" }));
+  expect(heading()).toBe("11/23（月）");
+  fireEvent.wheel(scroller, { deltaX: 100, deltaY: 0 });
+  expect(heading()).toBe("11/24（火）");
+  expect(posts()).toHaveLength(0);
+});
+
+it.each([
+  ["確認の API が404 not_found", 404, { ok: false, reason: "not_found" }],
+  ["確認の API が405", 405, { ok: false, reason: "method_not_allowed" }],
+  ["確認の API が契約を満たさない応答", 200, { ok: true }],
+])("保存の経路（commit）が %s のとき、旧 reschedule へ送り直さない（API-03）", async (_label, status, body) => {
+  previewResponse = previewHalfHour;
+  commitResponse = () => Response.json(body, { status });
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  dropHalfHourDown(booking);
+  await confirmChange();
+  // The dialog closes once the commit failure is handled; only then is the POST list final.
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(posts().map(([url]) => String(url))).toEqual([PREVIEW, COMMIT]);
+});
+
+it("横へ大きく動かしても、previewは店舗・リソースを含めず、同じ列の開始だけを送る（API-11、INT-14-T17）", async () => {
+  previewResponse = previewHalfHour;
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  pointer("pointerDown", booking, 250, 150);
+  pointer("pointerMove", booking, 274, 340);
+  pointer("pointerUp", booking, 274, 340);
+  await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+  expect(JSON.parse(String(posts()[0][1]?.body))).toEqual(PREVIEW_DETAIL);
+});
+
+it("掴む動きが最小の幅に満たなければ、確認も preview も出さない（INT-14-T10）", async () => {
+  renderSchedule();
+  const { booking, scroller } = await openTimeGrid();
+  pointer("pointerDown", booking, 250);
+  pointer("pointerMove", booking, 251);
+  // Checked before the release, which would clear a candidate anyway.
+  expect(scroller.querySelector("[data-calendar-candidate]")).toBeNull();
+  pointer("pointerUp", booking, 251);
+  expect(scroller.querySelector("[data-calendar-candidate]")).toBeNull();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(posts()).toHaveLength(0);
+  // Control: past the 4px threshold the same press draws a candidate.
+  pointer("pointerDown", booking, 250);
+  pointer("pointerMove", booking, 256);
+  expect(scroller.querySelector("[data-calendar-candidate]")).not.toBeNull();
+  fireEvent.pointerCancel(booking, { pointerId: 1, pointerType: "mouse" });
+  expect(scroller.querySelector("[data-calendar-candidate]")).toBeNull();
+  expect(posts()).toHaveLength(0);
+});
+
+it("pointercancel・ほかの指・ウィンドウの blur・画面が隠れると、掴んだ予約は何も送らずに戻る（INT-14-T09）", async () => {
+  renderSchedule();
+  const { booking, scroller } = await openTimeGrid();
+  let move: HTMLElement;
+  const aborts: Array<[string, () => void]> = [
+    ["pointercancel", () => fireEvent.pointerCancel(move, { pointerId: 1, pointerType: "touch" })],
+    ["ほかの指", () => fireEvent.pointerDown(move, { pointerId: 2, isPrimary: false, pointerType: "touch", button: 0, clientX: 150, clientY: 330 })],
+    ["blur", () => act(() => { window.dispatchEvent(new Event("blur")); })],
+    ["hidden", () => {
+      vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    }],
+  ];
+  // A touch drag begins on a selected booking's handle, so select it first.
+  pointer("pointerDown", booking, 250, 150, "touch");
+  pointer("pointerUp", booking, 250, 150, "touch");
+  fireEvent.click(booking, { detail: 1 });
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "予約詳細" })).getByRole("button", { name: "閉じる" }));
+  move = await screen.findByRole("button", { name: "予約を移動" });
+  for (const [label, abort] of aborts) {
+    pointer("pointerDown", move, 290, 150, "touch");
+    pointer("pointerMove", move, 314, 150, "touch");
+    expect(scroller.querySelector("[data-calendar-candidate]"), label).not.toBeNull();
+    abort();
+    expect(scroller.querySelector("[data-calendar-candidate]"), label).toBeNull();
+    pointer("pointerUp", move, 314, 150, "touch");
+    expect(scroller.querySelector("[data-calendar-candidate]"), label).toBeNull();
+    expect(posts(), label).toHaveLength(0);
+  }
+});
+
+it("確認の保存を続けて2回押しても、commit は1回だけ送る（INT-14-T11）", async () => {
+  previewResponse = previewHalfHour;
+  commitResponse = commitHalfHour;
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  dropHalfHourDown(booking);
+  const confirm = await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+  const save = within(confirm).getByRole("button", { name: "変更を保存" });
+  fireEvent.click(save);
+  fireEvent.click(save);
+  await screen.findByText("予約を変更しました");
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
 });

@@ -373,6 +373,57 @@ describe("admin reservation reschedule commit", () => {
     expect(domainState().calendar_sync_jobs).toHaveLength(2);
   });
 
+  it("API-20/21 puts back an Undo with another Undo, whatever the kind of the operation it inverts", async () => {
+    const moved = await readSuccess(await post("/commit", await confirm()));
+    const undone = await readSuccess(await post("/commit", await confirm({ kind: "undo", inverseOfOperationId: moved.operationId }, 4)));
+    const redone = await readSuccess(await post("/commit", await confirm({ kind: "undo", inverseOfOperationId: undone.operationId }, 5)));
+
+    expect(redone).toMatchObject({
+      ok: true, replayed: false,
+      change: { beforeVersion: 5, appliedVersion: 6, before: undone.change.after, after: moved.change.after },
+      reservation: { version: 6, startAt: moved.change.after.startAt, endAt: moved.change.after.endAt },
+      effects: { notification: { kind: "time_changed", status: "queued" }, calendar: { status: "queued" } },
+    });
+    expect(operations()).toEqual([
+      expect.objectContaining({ operation_id: moved.operationId, kind: "move", inverse_of_operation_id: null }),
+      expect.objectContaining({ operation_id: undone.operationId, kind: "undo", inverse_of_operation_id: moved.operationId }),
+      expect.objectContaining({ operation_id: redone.operationId, kind: "undo", inverse_of_operation_id: undone.operationId,
+        status: "succeeded", applied_version: 6 }),
+    ]);
+    expect(domainState().audit_logs).toHaveLength(3);
+    expect(domainState().notification_jobs).toHaveLength(3);
+    expect(domainState().calendar_sync_jobs).toHaveLength(3);
+  });
+
+  it("API-10/17 refuses a reassigned staff's Undo in preview, commit and check without returning its result", async () => {
+    const token = seedActor("undo-staff", "staff", "staff_owner_kyoto");
+    const options = { token };
+    const moved = await readSuccess(await post("/commit", await confirm(MOVE, 3, options), options));
+    const undoRequest = await confirm({ kind: "undo", inverseOfOperationId: moved.operationId }, 4, options);
+    const undone = await readSuccess(await post("/commit", undoRequest, options));
+    db.sqlite.prepare("UPDATE admin_users SET staff_member_id = 'staff_owner_osaka' WHERE id = 'undo-staff'").run();
+
+    const before = domainState();
+    const saved = operations();
+    const redo = { kind: "undo", inverseOfOperationId: undone.operationId };
+    for (const bindings of [{}, OFF.bindings]) {
+      const requests = [
+        post("/preview", { contractVersion: CONTRACT, expectedVersion: 5, intent: redo }, { token, bindings }),
+        // The saved Undo, again and checked: its result is not handed back.
+        post("/commit", undoRequest, { token, bindings }),
+        post("/commit?mode=check", undoRequest, { token, bindings }),
+        // A new one.
+        post("/commit", makeRequest("a".repeat(64), redo, 5), { token, bindings }),
+      ];
+      for (const response of await Promise.all(requests)) {
+        expect(response.status).toBe(403);
+        await expect(response.json()).resolves.toEqual({ ok: false, reason: "forbidden" });
+      }
+    }
+    expect(domainState()).toEqual(before);
+    expect(operations()).toEqual(saved);
+  });
+
   it("API-03/04/11 rejects malformed, cross-resource, stale-version and unknown-mode requests without writes", async () => {
     const request = await confirm();
     const before = domainState();

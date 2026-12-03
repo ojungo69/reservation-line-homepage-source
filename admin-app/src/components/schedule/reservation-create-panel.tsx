@@ -1,4 +1,5 @@
-import { useState, useMemo, useEffect, useRef } from "react";
+import { useFieldGoneFocus } from "@/hooks/use-field-gone-focus";
+import { useState, useMemo, useEffect, useRef, type RefObject } from "react";
 import { Field } from "@/components/ui/field";
 import { CustomerSearchHints } from "@/components/customers/customer-search-hints";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
@@ -20,8 +21,9 @@ import {
 } from "@/components/ui/pending-confirm-dialog";
 import { useCreateReservation, useAvailableSlots } from "@/hooks/use-reservations";
 import { useSettings } from "@/hooks/use-settings";
-import { useCustomerSearch } from "@/hooks/use-customers";
+import { useCustomerPhoneMatch, useCustomerSearch } from "@/hooks/use-customers";
 import { useAuth } from "@/hooks/use-auth";
+import { ApiError } from "@/lib/api-client";
 import { formatDateTime, formatJstDate, formatTime } from "@/lib/timeline";
 import { CLEANING_MINUTES } from "@/components/calendar-v2/geometry";
 import { gridTime } from "@/components/calendar-v2/labels";
@@ -454,22 +456,28 @@ function CustomerFields({
   );
 }
 
+type CustomerNotice = { text: string; matched: boolean };
+
 function ReservationConfirmationDialog({
   open,
   pending,
   customerName,
+  customerNotice,
   storeName,
   serviceNames,
   totalMinutes,
   resourceName,
   date,
   time,
+  returnFocusRef,
   onClose,
   onConfirm,
 }: Readonly<{
   open: boolean;
   pending: boolean;
+  returnFocusRef: RefObject<HTMLElement | null>;
   customerName: string;
+  customerNotice: CustomerNotice | null;
   storeName: string;
   serviceNames: string[];
   totalMinutes: number;
@@ -485,6 +493,12 @@ function ReservationConfirmationDialog({
         <span className="text-muted-foreground">お客様：</span>
         {customerName} 様
       </span>
+      {/* 照会の答えが開いた後に届いても読み上げられるよう、新規のお客様では空でも置く（specs/010）。 */}
+      {customerNotice && (
+        <output className={cn("block empty:sr-only", customerNotice.matched ? "font-medium" : "text-muted-foreground")}>
+          {customerNotice.text}
+        </output>
+      )}
       <span className="block">
         <span className="text-muted-foreground">店舗：</span>
         {storeName}
@@ -517,18 +531,41 @@ function ReservationConfirmationDialog({
       confirmLabel="この内容で予約"
       pendingLabel="作成中..."
       cancelLabel="戻る"
+      returnFocusRef={returnFocusRef}
       onOpenChange={onClose}
       onConfirm={onConfirm}
     />
   );
 }
 
-function confirmationCustomerName(
+type PhoneMatch = Pick<ReturnType<typeof useCustomerPhoneMatch>, "data" | "error" | "isError" | "isPending">;
+
+const PHONE_MATCH_CHECKING = "同じ電話番号のお客様がいるか確認しています…";
+const PHONE_MATCH_FAILED =
+  "同じ電話番号のお客様がいるか確認できませんでした。登録済みの番号なら、そのお客様の予約になることがあります。";
+
+// 照会中・失敗は一致を言わずに短く伝える。どちらでも確定はできる（照会は作成の条件ではない）。
+function unconfirmedPhoneMatchText(phoneMatch: PhoneMatch): string {
+  // 400 は作成自身が断る番号の答え。その番号では誰の予約にもならないので、失敗の行は出さない（作成が自分の誤りを伝える）。
+  if (phoneMatch.isError) return phoneMatch.error instanceof ApiError && phoneMatch.error.status === 400 ? "" : PHONE_MATCH_FAILED;
+  if (phoneMatch.isPending) return PHONE_MATCH_CHECKING;
+  return "";
+}
+
+// 新規のお客様は、作成がどのお客様を使うかの照会の答え（specs/010）で名前と行を決める。
+// 一致と言うのは、確かめた答えがあるときだけ。
+function confirmationCustomer(
   mode: CreateMode,
   selectedCustomer: SelectedCustomer | null,
   customerName: string,
-): string {
-  return mode === "existing" ? selectedCustomer?.displayName ?? "" : customerName.trim();
+  phoneMatch: PhoneMatch,
+): { name: string; notice: CustomerNotice | null } {
+  if (mode === "existing") return { name: selectedCustomer?.displayName ?? "", notice: null };
+  const existing = phoneMatch.data?.existingCustomer;
+  if (existing) {
+    return { name: existing.displayName, notice: { text: `同じ電話番号の${existing.displayName}様の予約になります`, matched: true } };
+  }
+  return { name: customerName.trim(), notice: { text: unconfirmedPhoneMatchText(phoneMatch), matched: false } };
 }
 
 function confirmationServiceNames(
@@ -644,6 +681,9 @@ export function ReservationCreatePanel({
   const [discardOpen, setDiscardOpen] = useState(false);
   // 確認ダイアログ。検証済み payload を保持し、null でない間ダイアログを開く。
   const [pendingPayload, setPendingPayload] = useState<CreateReservationPayload | null>(null);
+  const submitRef = useRef<HTMLButtonElement>(null);
+  // 確認画面が新規のお客様の送る内容を持つ間だけ、その電話番号を照会する（specs/010）。
+  const phoneMatch = useCustomerPhoneMatch(pendingPayload?.customer?.phone ?? null);
 
   const [customerSearch, setCustomerSearch] = useState("");
   const [debouncedSearch] = useDebouncedValue(customerSearch, 250);
@@ -663,6 +703,7 @@ export function ReservationCreatePanel({
 
   // 店舗と枠は利用者の選択（state）を書き換えず、描画のたびに導く。
   const target = resolveCreateTarget(settings, storeId, resourceId, resourceChosen);
+  const resourceFocus = useFieldGoneFocus(target.resources.kind === "multiple", () => document.getElementById("rcp-date"));
 
   const storeServices = useMemo(
     () => settings?.services.filter((s) => s.active && s.storeId === target.storeId) ?? [],
@@ -840,6 +881,7 @@ export function ReservationCreatePanel({
     if (isDirty) setDiscardOpen(true);
     else onClose();
   };
+  const confirmation = confirmationCustomer(mode, selectedCustomer, customerName, phoneMatch);
 
   return (
     <Sheet open={open} onOpenChange={(o) => { if (!o) requestClose(); }}>
@@ -878,7 +920,7 @@ export function ReservationCreatePanel({
             {target.resources.kind === "multiple" && (
               <Field id="rcp-resource" label="リソース">
                 <Select value={target.resources.resourceId} onValueChange={(value) => { setResourceId(value); setResourceChosen(true); }}>
-                  <SelectTrigger id="rcp-resource"><SelectValue placeholder="リソースを選択" /></SelectTrigger>
+                  <SelectTrigger id="rcp-resource" {...resourceFocus}><SelectValue placeholder="リソースを選択" /></SelectTrigger>
                   <SelectContent>
                     {target.resources.resources.map((r) => (
                       <SelectItem key={r.id} value={r.id}>{r.name}</SelectItem>
@@ -985,7 +1027,7 @@ export function ReservationCreatePanel({
             <Button variant="outline" className="flex-1" onClick={requestClose} disabled={isPending}>
               キャンセル
             </Button>
-            <Button className="flex-1" onClick={handleSubmit} disabled={isPending || target.saveBlocked}>
+            <Button ref={submitRef} className="flex-1" onClick={handleSubmit} disabled={isPending || target.saveBlocked}>
               {isPending ? "作成中..." : "予約作成"}
             </Button>
           </div>
@@ -993,13 +1035,15 @@ export function ReservationCreatePanel({
           <ReservationConfirmationDialog
             open={pendingPayload !== null}
             pending={isPending}
-            customerName={confirmationCustomerName(mode, selectedCustomer, customerName)}
+            customerName={confirmation.name}
+            customerNotice={confirmation.notice}
             storeName={target.storeName ?? target.storeId}
             serviceNames={confirmationServiceNames(selectedServices, serviceIds)}
             totalMinutes={totalMinutes}
             resourceName={confirmationResourceName(target.resources, pendingPayload?.resourceId, settings?.resources ?? [])}
             date={date}
             time={time}
+            returnFocusRef={submitRef}
             onClose={() => setPendingPayload(null)}
             onConfirm={handleConfirm}
           />

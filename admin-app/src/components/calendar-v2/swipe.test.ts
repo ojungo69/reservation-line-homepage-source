@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FRAME_MS, frameAt, releaseVelocity, type Sample, springFrames, swipeAxis, swipeStep, wheelPx, wheelStep } from "./swipe";
+import { FRAME_MS, frameAt, releaseVelocity, type Sample, springFrames, swipeAxis, swipeStep, wheelMotion, type WheelMotion, wheelPx, wheelStep } from "./swipe";
 
 describe("swipeAxis（INT-13-01・02、INT-04-03）", () => {
   it("動いた量が 12px に届くまでは向きを決めない", () => {
@@ -127,6 +127,123 @@ describe("wheelPx（INT-13-05）", () => {
     expect(wheelPx(30, 0, 800)).toBe(30);
     expect(wheelPx(3, 1, 800)).toBe(48);
     expect(wheelPx(-1, 2, 800)).toBe(-800);
+  });
+});
+
+describe("wheelMotion（INT-13-06）", () => {
+  // Feeds [ms, px] inputs and returns what wheelMotion gave for each.
+  const feed = (inputs: Array<[number, number]>) => {
+    let motion: WheelMotion | null = null;
+    return inputs.map(([at, px]) => {
+      const next = wheelMotion(motion, px, at);
+      motion = next.motion;
+      return next;
+    });
+  };
+  // Whether each input started a new gesture.
+  const pushes = (inputs: Array<[number, number]>) => feed(inputs).map((next) => next.push);
+  // `count` timestamps `period` apart, except the gaps given (gap i comes before input i).
+  const stamps = (count: number, period: number, gaps: Record<number, number> = {}) => {
+    const all = [0];
+    for (let i = 1; i < count; i++) all.push(all[i - 1] + (gaps[i] ?? period));
+    return all;
+  };
+  // A lifted finger's momentum: 16ms frames, each keeping 90% of the last.
+  const fade = (from: number, at: number, frames: number): Array<[number, number]> =>
+    Array.from({ length: frames }, (_, i) => [at + i * 16, from * 0.9 ** i]);
+
+  it("慣性の 4 回続いた減速の後に、いちばん遅いペースの 1.5 倍を超える入力が 2 回続き、2 回目が 0.3px/ms 以上なら新しい操作", () => {
+    const momentum = fade(16, 0, 6);
+    // The slowest pace is the higher of the last two frames, 10.5px: 16px is 1.52 times it.
+    expect(pushes([...momentum, [96, 16], [112, 18]])).toEqual([false, false, false, false, false, false, false, true]);
+    // One fast input alone is not a finger: it can be noise in the glide.
+    expect(pushes([...momentum, [96, 16], [112, 9]])).not.toContain(true);
+    expect(pushes([...momentum, [96, 15], [112, 18]])).not.toContain(true);
+  });
+
+  it("減速が 4 回続く前に速くなった入力（まだ加速している指）は、同じ操作", () => {
+    expect(pushes([[0, 4], [16, 12], [32, 24], [48, 36], [64, 30], [80, 28], [96, 40], [112, 44]])).not.toContain(true);
+  });
+
+  it("慣性の中でも、0.3px/ms に届かない入力は新しい操作にしない", () => {
+    // 16ms apart, 4.7px is 0.29px/ms: well above the glide, but not a flick.
+    expect(pushes([...fade(2, 0, 6), [96, 4.5], [112, 4.7]])).not.toContain(true);
+  });
+
+  it("忙しいページがまとめて遅れて届けた慣性は、コマの数で割るのでペースが変わらず、同じ操作", () => {
+    const momentum = fade(16, 0, 10);
+    const merged = momentum[6][1] + momentum[7][1] + momentum[8][1];
+    expect(pushes([...momentum.slice(0, 6), [momentum[8][0], merged], momentum[9]])).not.toContain(true);
+  });
+
+  it("1 コマ分の量で遅れて届いた入力や、指を離すときの長い間は、次の普通の入力を新しい操作にしない", () => {
+    const momentum = fade(16, 0, 9);
+    // The 7th frame comes 14ms late with one frame's amount; the next frames are on time again.
+    const late = momentum.map(([at, px], i): [number, number] => [i >= 6 ? at + 14 : at, px]);
+    expect(pushes(late)).not.toContain(true);
+  });
+
+  it("新しい操作になった後は、また慣性が 4 回続くまで次の操作を探さない", () => {
+    expect(pushes([...fade(16, 0, 6), [96, 30], [112, 60], [128, 90], [144, 120]]).slice(-3)).toEqual([true, false, false]);
+  });
+
+  it("入力の間隔は、そのジェスチャーの直近の最短の間に比で最も近い 1 コマ・半コマ・4 分の 1 コマ（60・120・240Hz）で数え、まとめて届いた入力も 1 回分と同じペースにする", () => {
+    const at60 = { at: 0, px: 0, speed: 1, fading: 0, slowest: Infinity, rising: 0, gaps: [16.7, 16.7, 16.7] };
+    expect(wheelMotion(at60, 6, 16.7).motion.speed).toBeCloseTo(6 / FRAME_MS);
+    expect(wheelMotion(at60, 12, 33.4).motion.speed).toBeCloseTo(6 / FRAME_MS);
+    const at120 = { ...at60, gaps: [8.3, 8.3, 8.3] };
+    expect(wheelMotion(at120, 3, 8.3).motion.speed).toBeCloseTo(3 / (FRAME_MS / 2));
+    expect(wheelMotion(at120, 6, 16.6).motion.speed).toBeCloseTo(3 / (FRAME_MS / 2));
+    const at240 = { ...at60, gaps: [4.2, 4.2, 4.2] };
+    expect(wheelMotion(at240, 2, 8.4).motion.speed).toBeCloseTo(1 / (FRAME_MS / 4));
+    // Inputs with no time between them count as a quarter frame apart.
+    expect(wheelMotion({ ...at60, gaps: [] }, 3, 0).motion.speed).toBeCloseTo(3 / (FRAME_MS / 4));
+    // So does one stamped before the last (a script's event among the browser's): a
+    // pace that is not a number would hide every push until the gesture ends.
+    expect(wheelMotion({ ...at60, at: 10 }, 3, 5).motion.speed).toBeCloseTo(3 / (FRAME_MS / 4));
+  });
+
+  it("120Hz の慣性で、まとめて届いた 2 回分の入力が続いても、新しい操作にしない", () => {
+    // 8.3ms inputs keeping 95% each, then a busy page merges pairs of them twice in a row.
+    const inputs: Array<[number, number]> = Array.from({ length: 12 }, (_, i) => [i * 8.3, 14 * 0.95 ** i]);
+    const next = (i: number) => 14 * 0.95 ** i;
+    inputs.push([13 * 8.3, next(12) + next(13)], [15 * 8.3, next(14) + next(15)], [16 * 8.3, next(16)]);
+    expect(pushes(inputs)).not.toContain(true);
+  });
+
+  it("120Hz の慣性で時刻が揺れても、普通の間の入力を 2 回分と数えず、新しい操作にしない", () => {
+    const glide = (times: number[]) => times.map((at, i): [number, number] => [at, 14 * 0.95 ** i]);
+    // One gap 2ms short, then two 1.3ms long.
+    expect(pushes(glide(stamps(21, 8.3, { 7: 6.3, 8: 9.6, 9: 9.6 })))).not.toContain(true);
+    // Inputs 6 to 9 come 1.1ms late, 1.1ms early, on time and 1.1ms late.
+    expect(pushes(glide(stamps(21, 8.3, { 6: 9.4, 7: 6.1, 8: 9.4, 9: 9.4, 10: 7.2 })))).not.toContain(true);
+  });
+
+  it("60Hz の慣性で、それまでより少し短い間が来ても慣性と分かり、すぐ続けたフリックを新しい操作にする", () => {
+    // 3% less each input after the finger, the gaps before inputs 2 and 6 15ms and
+    // 14.8ms; the next flick starts 130ms after the first input.
+    const amounts = [4, 12, 24, 36, ...[1, 2, 3, 4].map((k) => 36 * 0.97 ** k), 4, 12, 24, 36, 30];
+    const result = feed(stamps(13, 16.7, { 2: 15, 6: 14.8 }).map((at, i): [number, number] => [at, amounts[i]]));
+    expect(result[7].motion.slowest).not.toBe(Infinity);
+    expect(result.map((next) => next.push).indexOf(true)).toBe(11);
+  });
+
+  it("120Hz の慣性が 1 コマあたり 3% ずつ減る遅い減速でも、慣性と分かり、すぐ続けたフリックを新しい操作にする", () => {
+    // 0.985 an input at 8.3ms is 0.97 a 60Hz frame: a glide, as at 60Hz.
+    const glide: Array<[number, number]> = Array.from({ length: 12 }, (_, i) => [i * 8.3, 14 * 0.985 ** i]);
+    expect(pushes([...glide, [12 * 8.3, 24], [13 * 8.3, 28]]).slice(-2)).toEqual([false, true]);
+  });
+
+  it("目盛りごとに同じ量の横ホイールは、間が空いていくだけでは慣性と数えず、続けて回しても 1 回しか動かさない", () => {
+    // 100px a notch, the notches coming further apart and then closer together again.
+    const spin: Array<[number, number]> = [0, 33, 83, 150, 233, 333, 383, 433].map((at) => [at, 100]);
+    expect(pushes(spin)).not.toContain(true);
+  });
+
+  it("時刻の揺れで短い間があっても、0.3px/ms に届かない動きを新しい操作にしない", () => {
+    // 60Hz momentum with inputs 7 and 8 1.2ms late and early, then a 4.5px-a-frame drag (0.27px/ms).
+    const amounts = [...Array.from({ length: 10 }, (_, i) => 6 * 0.9 ** i), 4.5, 4.5];
+    expect(pushes(stamps(12, 16.7, { 7: 17.9, 8: 14.3, 9: 17.9 }).map((at, i): [number, number] => [at, amounts[i]]))).not.toContain(true);
   });
 });
 
