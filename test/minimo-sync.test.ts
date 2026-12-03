@@ -91,11 +91,30 @@ describe("Minimo four-store synchronization", () => {
     const first = await runMinimoSync({ ...f, fetchImpl, db: f.db as unknown as D1Database });
     expect(first.stores[0]).toMatchObject({ outcome: "failed", error: code });
     expect(requests).toBe(3);
+    // The session the login just made is not kept past a restriction.
+    expect(f.db.sqlite.prepare("SELECT session_ciphertext FROM minimo_sync_state WHERE store_id = 'kyoto'").get())
+      .toEqual({ session_ciphertext: null });
     f.advance(7 * 60 * 60_000);
     const second = await runMinimoSync({ ...f, fetchImpl, db: f.db as unknown as D1Database,
       env: { ...f.env, MINIMO_SYNC_MODE: "preview" } });
     expect(second.stores.every((store) => store.outcome === "attention" && store.error === "provider_paused")).toBe(true);
     expect(requests).toBe(3);
+    f.db.sqlite.close();
+  });
+
+  it("keeps a fresh login's session when inbound stops on a missing stylist, so the next attempt does not log in again", async () => {
+    const f = fixture("apply");
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+    const db = f.db as unknown as D1Database;
+    // The salon's staff list no longer names the mapped stylist.
+    const fetchImpl: typeof fetch = async (input, init) => new URL(String(input)).pathname.endsWith("/staffs")
+      ? Response.json({ staffs: [{ staff_id: "artist-elsewhere" }] }) : f.fetchImpl(input, init);
+    const run = async () => expect((await runMinimoSync({ ...f, db, fetchImpl })).stores[0])
+      .toMatchObject({ outcome: "attention", error: "minimo_staff_missing" });
+    await run();
+    f.advance(10 * 60_000);
+    await run();
+    expect(f.requests.filter((request) => request.path === "/salontool/login" && request.method === "POST")).toHaveLength(1);
     f.db.sqlite.close();
   });
 

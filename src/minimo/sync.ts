@@ -363,12 +363,13 @@ async function runStore(input: RunStoreInput): Promise<MinimoStoreResult> {
   const result = emptyResult(account.storeId);
   const lease = await claimStoreLease(db, account.storeId, account.staff.map((staff) => staff.resourceId), now());
   if (!lease) return { ...result, error: "leased" };
+  let context: StoreContext | undefined;
   try {
     const windowDays = await storeWindow(db, account);
     const configHash = await minimoConnectionHash(account);
     const cookie = await cachedSession(state, input.sessionKey, configHash, account.storeId, now());
     const client = new MinimoClient({ account, cookie, fetchImpl: input.fetchImpl, pace: input.pace, now, signal: input.signal });
-    const context: StoreContext = { ...input, lease, client, configHash, savedCookie: cookie ?? null, result };
+    context = { ...input, lease, client, configHash, savedCookie: cookie ?? null, result };
     await initializeState(context, state, phase);
     if (phase === "inbound") {
       const continuing = state?.config_hash === configHash && state.sweep_mode === input.mode;
@@ -390,6 +391,8 @@ async function runStore(input: RunStoreInput): Promise<MinimoStoreResult> {
       // Only a provider error takes the shared cooldown; a local one retries its phase after that phase's interval.
       if (error instanceof MinimoClientError && !aborted) await recordMinimoFailure({ db, lease, account, state, nowMs: now(), phase, error });
       else await recordMinimoLocalFailure({ db, lease, account, code: result.error, nowMs: now(), phase });
+      // A restriction drops the session above; after any other error this run's login stays for the next attempt.
+      if (context && !MINIMO_RESTRICTION_CODES.has(result.error)) await saveSession(context);
     } catch { /* Lost ownership cannot overwrite the replacement worker's health or session. */ }
   } finally {
     await releaseStoreLease(db, lease, now());
