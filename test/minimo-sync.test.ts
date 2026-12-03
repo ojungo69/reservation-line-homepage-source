@@ -39,6 +39,28 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
+  it("keeps each phase's interval on the ten-minute cron although runs take time and a tick starts late", async () => {
+    const f = fixture("apply");
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+    const db = f.db as unknown as D1Database;
+    const start = f.now();
+    // Every request takes two seconds, so each phase sets its next due time some seconds after its tick.
+    const fetchImpl: typeof fetch = async (input, init) => {
+      f.advance(2000);
+      return f.fetchImpl(input, init);
+    };
+    // The first tick starts five seconds late; the next three start on time, ten minutes apart.
+    for (const offset of [5000, 10 * 60_000, 20 * 60_000, 30 * 60_000]) {
+      f.advance(start + offset - f.now());
+      await runMinimoSync({ ...f, db, fetchImpl });
+    }
+    const count = (suffix: string) => f.requests.filter((request) => request.path.endsWith(suffix)).length;
+    // Inbound (every 10 minutes) ran on every tick, and outbound (every 30 minutes) on the first and the last.
+    expect(count("/staffs")).toBe(4);
+    expect(count("/recruitment/menus")).toBe(2);
+    f.db.sqlite.close();
+  });
+
   it.each([403, 429])("stops this run on HTTP %i even if restriction persistence fails", async status => {
     const f = fixture("apply");
     f.db.sqlite.exec(`CREATE TRIGGER reject_minimo_failure BEFORE UPDATE OF consecutive_failures ON minimo_sync_state
@@ -121,12 +143,20 @@ describe("Minimo four-store synchronization", () => {
   it("takes a Minimo server error as the store's cooldown without a hold on every account", async () => {
     const f = fixture("apply");
     f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
-    const fetchImpl: typeof fetch = async (input, init) => String(input).includes("/api/")
-      ? new Response("maintenance", { status: 503 }) : f.fetchImpl(input, init);
+    let calls = 0;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      calls += 1;
+      return String(input).includes("/api/") ? new Response("maintenance", { status: 503 }) : f.fetchImpl(input, init);
+    };
     expect((await runMinimoSync({ ...f, fetchImpl, db: f.db as unknown as D1Database })).stores[0])
       .toMatchObject({ outcome: "failed", error: "server_error" });
     expect(f.db.sqlite.prepare("SELECT paused_reason, consecutive_failures, next_attempt_at FROM minimo_sync_state").get())
       .toEqual({ paused_reason: null, consecutive_failures: 1, next_attempt_at: new Date(f.now() + 30 * 60_000).toISOString() });
+    // A tick one minute before the cooldown ends sends nothing: only a phase's due time allows for a run's length.
+    const sent = calls;
+    f.advance(29 * 60_000);
+    await runMinimoSync({ ...f, fetchImpl, db: f.db as unknown as D1Database });
+    expect(calls).toBe(sent);
     f.db.sqlite.close();
   });
 
