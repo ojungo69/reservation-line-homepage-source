@@ -42,7 +42,7 @@ describe("Minimo configuration", () => {
     expect(parseMinimoConfig({ MINIMO_ACCOUNTS_JSON: "invalid", MINIMO_SESSION_KEY: "invalid" }))
       .toEqual({ mode: "off", accounts: [], sessionKey: "" });
     expect(parseMinimoConfig(enabled())).toEqual({
-      mode: "preview", accounts: [{ ...account, intervalMinutes: 30, inboundIntervalMinutes: 10 }], sessionKey: key
+      mode: "preview", accounts: [{ ...account, intervalMinutes: 30, inboundIntervalMinutes: 20 }], sessionKey: key
     });
   });
 

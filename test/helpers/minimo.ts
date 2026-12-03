@@ -11,7 +11,8 @@ export function createMinimoFixture(mode: "preview" | "apply") {
   const accounts = storeIds.map((storeId) => {
     const resource = db.sqlite.prepare("SELECT id FROM store_resources WHERE store_id = ? AND active = 1 LIMIT 1")
       .get(storeId) as { id: string };
-    return { storeId, salonId: `salon-${storeId}`, password: "synthetic-password", intervalMinutes: 30,
+    // The tests' timings assume inbound every ten minutes, below the default of 20.
+    return { storeId, salonId: `salon-${storeId}`, password: "synthetic-password", intervalMinutes: 30, inboundIntervalMinutes: 10,
       staff: [{ rimaUserId: `artist-${storeId}`, resourceId: resource.id, maxDurationMinutes: 90 }] };
   });
   for (const account of accounts) {

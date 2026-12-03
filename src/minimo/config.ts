@@ -17,6 +17,8 @@ export type MinimoAccount = {
 
 function invalid(): never { throw new Error("Invalid Minimo configuration"); }
 export const MINIMO_STORE_IDS = new Set(["kyoto", "osaka", "nagoya", "wakayama"]);
+// Inbound on every tick takes most of a 180-second run for four busy stores, leaving outbound short of the ~48 seconds a write needs.
+export const MINIMO_DEFAULT_INBOUND_MINUTES = 20;
 const object = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : invalid();
@@ -64,7 +66,7 @@ export function parseMinimoConfig(env: {
     const intervalMinutes = row.intervalMinutes === undefined ? 30 : row.intervalMinutes;
     if (typeof intervalMinutes !== "number" || !Number.isInteger(intervalMinutes)
       || intervalMinutes < 10 || intervalMinutes > 1440) invalid();
-    const inboundIntervalMinutes = row.inboundIntervalMinutes === undefined ? 10 : row.inboundIntervalMinutes;
+    const inboundIntervalMinutes = row.inboundIntervalMinutes === undefined ? MINIMO_DEFAULT_INBOUND_MINUTES : row.inboundIntervalMinutes;
     // Outbound runs only within 20 minutes of a complete inbound pass, so a longer inbound interval would throttle it.
     if (typeof inboundIntervalMinutes !== "number" || !Number.isInteger(inboundIntervalMinutes)
       || inboundIntervalMinutes < 10 || inboundIntervalMinutes > 20) invalid();

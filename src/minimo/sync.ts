@@ -1,6 +1,7 @@
 import { parseDateJstToUtcIso } from "../date-parse";
 import { createMinimoRequestPacer, MinimoClient, MinimoClientError, type MinimoRequestPacer } from "./client";
-import { minimoConnectionHash, minimoStaffPairs, parseMinimoConfig, type MinimoAccount, type MinimoStaffPair } from "./config";
+import { MINIMO_DEFAULT_INBOUND_MINUTES, minimoConnectionHash, minimoStaffPairs, parseMinimoConfig, type MinimoAccount,
+  type MinimoStaffPair } from "./config";
 import type { InboundResult } from "./inbound";
 import { pollMinimoInbound } from "./inbound-poll";
 import { loadAvailabilityInputs, planOutboundDay, scheduleKey, type ScheduleOwnership } from "./outbound";
@@ -337,7 +338,8 @@ async function finishInbound(context: StoreContext, partial: boolean): Promise<v
     last_inbound_success_at = CASE WHEN ? THEN ? ELSE last_inbound_success_at END,
     last_inbound_preview_at = CASE WHEN ? THEN ? ELSE last_inbound_preview_at END,
     consecutive_failures = CASE WHEN last_error IS NULL THEN 0 ELSE consecutive_failures END WHERE store_id = ?`)
-    .bind(ISO(partial ? now() + 5 * 60_000 : runStart + (account.inboundIntervalMinutes ?? 10) * 60_000), result.error ?? null, partial ? 1 : 0,
+    .bind(ISO(partial ? now() + 5 * 60_000 : runStart + (account.inboundIntervalMinutes ?? MINIMO_DEFAULT_INBOUND_MINUTES) * 60_000),
+      result.error ?? null, partial ? 1 : 0,
       partial ? 1 : 0, partial ? 1 : 0,
       !partial && mode === "apply" ? 1 : 0, ISO(now()), !partial && mode === "preview" ? 1 : 0,
       ISO(now()), account.storeId)], now());

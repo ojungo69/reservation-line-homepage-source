@@ -1,5 +1,5 @@
 import { sha256Hex } from "../crypto-utils";
-import { minimoConnectionHash, type MinimoAccount } from "./config";
+import { MINIMO_DEFAULT_INBOUND_MINUTES, minimoConnectionHash, type MinimoAccount } from "./config";
 import type { MinimoClientError } from "./client";
 
 export type SyncState = {
@@ -120,7 +120,8 @@ export async function recordMinimoLocalFailure(input: {
 }): Promise<void> {
   const { db, lease, account, code, nowMs, runStartMs, phase, outboundStalls } = input;
   const next = new Date(code === "aborted" || code === "minimo_outbound_stalled" ? nowMs + 5 * 60_000
-    : runStartMs + (phase === "inbound" ? account.inboundIntervalMinutes ?? 10 : account.intervalMinutes) * 60_000).toISOString();
+    : runStartMs + (phase === "inbound" ? account.inboundIntervalMinutes ?? MINIMO_DEFAULT_INBOUND_MINUTES : account.intervalMinutes) * 60_000)
+    .toISOString();
   const [error, due] = phase === "inbound" ? ["inbound_error", "next_inbound_at"] : ["last_error", "next_outbound_at"];
   // A store's first run can stop before its row exists; the row is then created, with no cooldown, so the error shows.
   await fencedBatch(db, { ...lease, resourceIds: [] }, [db.prepare(`INSERT INTO minimo_sync_state
