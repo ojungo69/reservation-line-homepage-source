@@ -129,10 +129,11 @@ const insertSyncFixtures = (db: SqliteD1Database) => {
           'sync_token_system_admin_only_1',
           'active',
           -- Future expiration so this active channel is NOT counted as
-          -- "needing attention". Kept a fixed far-future date (deterministic)
-          -- after the original 2026-06-09 value tipped into the past on
-          -- 2026-06-09 and broke the channelsNeedingAttention assertion.
-          '2030-06-09T00:00:00.000Z',
+          -- "needing attention" (compared with the real clock). The original
+          -- 2026-06-09 value tipped into the past on 2026-06-09 and broke the
+          -- channelsNeedingAttention assertion; 2030-06-09 would have done the
+          -- same in 2030, so it is now 2099.
+          '2099-06-09T00:00:00.000Z',
           '2026-05-09T00:10:00.000Z',
           'exists',
           '12',
@@ -1242,7 +1243,7 @@ describe("admin sync status API", () => {
             status: "active",
             syncToken: "sync_token_system_admin_only_1",
             syncTokenPresent: true,
-            expirationAt: "2030-06-09T00:00:00.000Z",
+            expirationAt: "2099-06-09T00:00:00.000Z",
             lastMessageNumber: "12"
           }
         ],

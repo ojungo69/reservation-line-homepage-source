@@ -14,6 +14,10 @@ import { createPublicReservation, type PublicReservationRequest } from "../src/r
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
 const CALENDAR_ID = "calendar-a@example.invalid";
+// An outbound write's expires_at is compared with SQLite's CURRENT_TIMESTAMP (the real
+// clock), not the injected now, so the seeded writes expire in 2099: 2027-01-16 would make
+// the echo and revert-write tests fail from that day.
+const OUTBOUND_WRITE_EXPIRES_AT = "2099-12-31T00:00:00.000Z";
 const IMPORT_ENV = {
   GOOGLE_SERVICE_ACCOUNT_EMAIL: "calendar-sync@example.iam.gserviceaccount.com",
   GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: "unused",
@@ -4845,7 +4849,7 @@ describe("Google Calendar import jobs", () => {
             'upsert',
             'fingerprint',
             'google_reservation_etag_x_terminal_1',
-            '2027-01-16T08:00:00.000Z'
+            '${OUTBOUND_WRITE_EXPIRES_AT}'
           )
         `
       )
@@ -4930,7 +4934,7 @@ describe("Google Calendar import jobs", () => {
             'upsert',
             'fingerprint',
             'google_reservation_etag_x_1',
-            '2027-01-16T08:00:00.000Z'
+            '${OUTBOUND_WRITE_EXPIRES_AT}'
           )
         `
       )
@@ -5082,7 +5086,7 @@ describe("Google Calendar import jobs", () => {
             'upsert',
             'fingerprint',
             'google_reservation_etag_echo_1',
-            '2027-01-16T08:00:00.000Z'
+            '${OUTBOUND_WRITE_EXPIRES_AT}'
           )
         `
       )
@@ -5189,7 +5193,7 @@ describe("Google Calendar import jobs", () => {
             'upsert',
             'fingerprint',
             'google_reservation_etag_revert_active_1',
-            '2027-01-16T08:00:00.000Z'
+            '${OUTBOUND_WRITE_EXPIRES_AT}'
           )
         `
       )
@@ -5299,7 +5303,7 @@ describe("Google Calendar import jobs", () => {
             ?,
             'upsert',
             'fingerprint',
-            '2027-01-16T08:00:00.000Z'
+            '${OUTBOUND_WRITE_EXPIRES_AT}'
           )
         `
       )
