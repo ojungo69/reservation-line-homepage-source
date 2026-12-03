@@ -179,6 +179,20 @@ describe("TodayReservations", () => {
     await userEvent.click(screen.getByRole("button", { name: /山田 花子/ }));
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(onSelect).not.toHaveBeenCalled();
+    // The picked button is hidden with the list, so focus goes to the toggle, not to the page body.
+    expect(document.activeElement).toBe(toggle);
+  });
+
+  it("狭い画面で同じ顧客の別の予約を選んでも、フォーカスは切替ボタンへ移る", async () => {
+    vi.useRealTimers();
+    state.reservations = [make({ id: "a" }), make({ id: "b", startAt: "2026-12-01T05:00:00Z" })];
+    renderColumn({ reservationId: "b" });
+    const toggle = screen.getByRole("button", { name: "今日の予約（2件）" });
+    await userEvent.click(toggle);
+    await userEvent.click(screen.getAllByRole("button", { name: /山田 花子/ })[0]);
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("c1", "a");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(toggle);
   });
 
   it("読み込み中は文を出し、件数は出さない", () => {

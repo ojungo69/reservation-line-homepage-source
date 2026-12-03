@@ -1,5 +1,5 @@
 import { ChevronDown } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useReservations } from "@/hooks/use-reservations";
@@ -41,6 +41,7 @@ export function TodayReservations({ customerId, reservationId, onSelect }: Reado
   const { selectedStoreId } = useStores();
   const [open, setOpen] = useState(false);
   const panelId = useId();
+  const toggleRef = useRef<HTMLButtonElement>(null);
 
   const items = (data?.reservations ?? [])
     .filter((r) => isScheduleVisibleReservationStatus(r.status) && (!selectedStoreId || r.storeId === selectedStoreId))
@@ -85,8 +86,10 @@ export function TodayReservations({ customerId, reservationId, onSelect }: Reado
           return (
             <li key={r.id}>
               {r.customerId ? (
-                // Only the chart's own reservation does nothing; without one, the highlighted item of the open customer becomes it.
-                <button type="button" aria-current={current ? "true" : undefined} className={cn(cls, "min-h-11", !current && "hover:bg-cal-selected/10")} onClick={() => { setOpen(false); if (r.id !== reservationId) onSelect(r.customerId, r.id); }}>
+                // A pick closes the list. Below lg that hides the picked button, so focus goes to the toggle (hidden
+                // from lg up, where focus stays put). Only the chart's own reservation is not picked again; without
+                // one, the highlighted item of the open customer becomes it.
+                <button type="button" aria-current={current ? "true" : undefined} className={cn(cls, "min-h-11", !current && "hover:bg-cal-selected/10")} onClick={() => { setOpen(false); toggleRef.current?.focus(); if (r.id !== reservationId) onSelect(r.customerId, r.id); }}>
                   {content}
                 </button>
               ) : <div className={cls}>{content}</div>}
@@ -99,7 +102,7 @@ export function TodayReservations({ customerId, reservationId, onSelect }: Reado
 
   return (
     <aside aria-label="今日の予約" data-testid="today-reservations" className="mb-4 min-w-0 text-cal-text lg:sticky lg:top-4 lg:mb-0 lg:max-h-[calc(100dvh-2rem)] lg:w-64 lg:shrink-0 lg:overflow-y-auto">
-      <Button type="button" variant="outline" className="min-h-11 w-full justify-between border-cal-outline lg:hidden" aria-expanded={open} aria-controls={panelId} onClick={() => setOpen((v) => !v)}>
+      <Button ref={toggleRef} type="button" variant="outline" className="min-h-11 w-full justify-between border-cal-outline lg:hidden" aria-expanded={open} aria-controls={panelId} onClick={() => setOpen((v) => !v)}>
         {isPending || isError ? "今日の予約" : `今日の予約（${items.length}件）`}
         <ChevronDown aria-hidden="true" className={cn("size-4 shrink-0", open && "rotate-180")} />
       </Button>

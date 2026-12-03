@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
+import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { eventLines, rootFontScale } from "./event";
+import { eventLines, rootFontScale, useRootFontScale } from "./event";
 
 const base = { title: "山田 花子", start: "10:00", range: "10:00–11:00", detail: "カット" } as const;
 const booking = { ...base, marker: null };
@@ -74,6 +75,7 @@ describe("text size", () => {
   afterEach(() => {
     document.documentElement.style.fontSize = "";
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("is 1 at a 16px root and where the size cannot be read", () => {
@@ -96,5 +98,29 @@ describe("text size", () => {
     // At a 32px root: three 32px lines, 8px of padding and the 2px border, 106px.
     expect(texts({ ...booking, heightPx: 105, widthPx: 300, scale: 2 })).toHaveLength(2);
     expect(texts({ ...booking, heightPx: 106, widthPx: 300, scale: 2 })).toEqual(["山田 花子", "10:00–11:00", "カット"]);
+  });
+
+  it("is read again for every column, from one hidden probe, when the text size changes", () => {
+    // No event reports a new browser text size, so a hidden 1rem box is watched for it.
+    const callbacks: Array<() => void> = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) {
+        callbacks.push(callback);
+      }
+      observe() {}
+      disconnect() {}
+    });
+    document.documentElement.style.fontSize = "16px";
+    const one = renderHook(() => useRootFontScale());
+    const two = renderHook(() => useRootFontScale());
+    expect(callbacks).toHaveLength(1);
+    expect(document.querySelectorAll("[data-root-font-probe]")).toHaveLength(1);
+    expect([one.result.current, two.result.current]).toEqual([1, 1]);
+    document.documentElement.style.fontSize = "24px";
+    act(() => callbacks[0]());
+    expect([one.result.current, two.result.current]).toEqual([1.5, 1.5]);
+    one.unmount();
+    two.unmount();
+    expect(document.querySelectorAll("[data-root-font-probe]")).toHaveLength(0);
   });
 });

@@ -1,4 +1,4 @@
-import type { CSSProperties, MouseEvent, PointerEventHandler } from "react";
+import { useSyncExternalStore, type CSSProperties, type MouseEvent, type PointerEventHandler } from "react";
 import { cn } from "@/lib/utils";
 
 export type EventTone = "confirmed" | "pending" | "external";
@@ -33,6 +33,46 @@ export function rootFontScale(): number {
   if (typeof document === "undefined") return 1;
   const px = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
   return Number.isFinite(px) && px > 0 ? px / BASE_FONT_PX : 1;
+}
+
+// No event reports a new browser text size (zoom fires resize, but keeps the
+// scale), so one hidden 1rem box, shared by every column, is watched for it.
+let sharedScale: number | undefined;
+const scaleListeners = new Set<() => void>();
+let stopProbe: (() => void) | undefined;
+
+function watchRootFontScale(listener: () => void) {
+  scaleListeners.add(listener);
+  if (!stopProbe && typeof ResizeObserver !== "undefined") {
+    sharedScale = rootFontScale();
+    const probe = document.createElement("div");
+    probe.setAttribute("aria-hidden", "true");
+    probe.dataset.rootFontProbe = "";
+    probe.style.cssText = "position:fixed;top:0;left:0;width:1rem;height:0;visibility:hidden;pointer-events:none";
+    document.body.append(probe);
+    const observer = new ResizeObserver(() => {
+      const next = rootFontScale();
+      if (next === sharedScale) return;
+      sharedScale = next;
+      for (const notify of scaleListeners) notify();
+    });
+    observer.observe(probe);
+    stopProbe = () => {
+      observer.disconnect();
+      probe.remove();
+      stopProbe = undefined;
+      sharedScale = undefined;
+    };
+  }
+  return () => {
+    scaleListeners.delete(listener);
+    if (scaleListeners.size === 0) stopProbe?.();
+  };
+}
+
+/** rootFontScale(), read once for every column and again when the text size changes. */
+export function useRootFontScale(): number {
+  return useSyncExternalStore(watchRootFontScale, () => sharedScale ?? rootFontScale(), () => 1);
 }
 
 // One row: the marker and, when wide enough, the name; else the start time and
