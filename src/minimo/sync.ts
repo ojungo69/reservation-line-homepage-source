@@ -398,8 +398,9 @@ async function runStore(input: RunStoreInput): Promise<MinimoStoreResult> {
     // A hold that waits for review is reported, not failed, so it does not keep the shared cron monitor red.
     result.outcome = aborted ? "partial"
       : !(error instanceof MinimoClientError) && reviewCodes.has(result.error) ? "attention" : "failed";
-    // As in finishStore, an aborted outbound run counts toward the stall.
-    const outboundStalls = aborted && phase === "outbound" ? countStall(result, state?.outbound_stalls ?? 0) : undefined;
+    // A local failure ends an outbound run's stall count as finishStore does: an aborted run with no date counts, any other
+    // resets it. A provider failure, recorded below without it, leaves the count as it is.
+    const outboundStalls = phase === "outbound" ? countStall(result, state?.outbound_stalls ?? 0) : undefined;
     try {
       // Only a provider error takes the shared cooldown; a local one retries its phase after that phase's interval.
       if (error instanceof MinimoClientError && !aborted) await recordMinimoFailure({ db, lease, account, state, nowMs: now(), phase, error });

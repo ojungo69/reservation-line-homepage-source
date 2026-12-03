@@ -689,6 +689,40 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
+  it("resets the outbound stall count after a local error, so cut-off runs on either side of it are not in a row", async () => {
+    const f = fixture("apply");
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+    f.booking("10:00", 1, false);
+    const db = f.db as unknown as D1Database;
+    let reads = 0;
+    let staffMissing = false;
+    // As above, inbound (30 s) and a slow menu read (75 s) leave the changed day 75 seconds, so its re-read (80 s) is cut off.
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (staffMissing && url.searchParams.get("date") === "2026-09-29") return Response.json({ entries: [] });
+      const response = await f.fetchImpl(input, init);
+      if (url.pathname === "/api/v1/salontool/reservations") f.advance(30_000);
+      if (url.pathname.endsWith("/recruitment/menus")) f.advance(75_000);
+      if (init?.method !== "POST" && url.searchParams.get("date") === "2026-09-29" && ++reads === 2) f.advance(80_000);
+      return response;
+    };
+    const kyoto = () => f.db.sqlite.prepare("SELECT outbound_stalls, last_error FROM minimo_sync_state WHERE store_id = 'kyoto'").get();
+    await runMinimoSync({ ...f, fetchImpl, db });
+    expect(kyoto()).toEqual({ outbound_stalls: 1, last_error: "aborted" });
+    // The day's schedule no longer lists the mapped stylist: a local error, which ends the run as a finished one does.
+    f.advance(10 * 60_000);
+    staffMissing = true;
+    expect((await runMinimoSync({ ...f, fetchImpl, db })).stores[0]).toMatchObject({ outcome: "attention", error: "minimo_staff_missing" });
+    expect(kyoto()).toEqual({ outbound_stalls: 0, last_error: "minimo_staff_missing" });
+    // The next cut-off run is a first stall again, not the second in a row.
+    f.advance(30 * 60_000);
+    staffMissing = false;
+    reads = 0;
+    expect((await runMinimoSync({ ...f, fetchImpl, db })).stores[0]).toMatchObject({ outcome: "partial", dates: 0, error: "aborted" });
+    expect(kyoto()).toEqual({ outbound_stalls: 1, last_error: "aborted" });
+    f.db.sqlite.close();
+  });
+
   it("gives the only store due for outbound the whole remaining time instead of a share for stores that will not run", async () => {
     const f = fixture("apply");
     const db = f.db as unknown as D1Database;
