@@ -105,6 +105,40 @@ describe("Minimo imported bookings", () => {
     db.sqlite.close();
   });
 
+  it("reports the conflict again after a conflicted move to another stylist and back", async () => {
+    const db = createMigratedSqliteD1();
+    db.sqlite.exec(`INSERT INTO store_resources (id, store_id, name, resource_type)
+      VALUES ('resource_osaka_second', 'osaka', 'Second calendar', 'staff_calendar')`);
+    const { id: resourceA } = db.sqlite.prepare("SELECT id FROM store_resources WHERE store_id = 'osaka' AND active = 1 LIMIT 1")
+      .get() as { id: string };
+    const resourceB = "resource_osaka_second";
+    const account = { storeId: "osaka", salonId: "salon-osaka", password: "synthetic", intervalMinutes: 30,
+      staff: [{ rimaUserId: "artist", resourceId: resourceA, maxDurationMinutes: 90 },
+        { rimaUserId: "artist-b", resourceId: resourceB, maxDurationMinutes: 90 }] };
+    const lease = (await claimStoreLease(db as unknown as D1Database, "osaka", [resourceA, resourceB], now))!;
+    const apply = (staffId: string) => applyInboundDay(db as unknown as D1Database, account,
+      { date: "2026-09-29", entries: [{ staffId, openSlots: [], reservations: [{ ...booking, staffId }] }] }, lease, "apply", () => now);
+    // 18 five-minute slots from 10:00 JST: A is taken in the later 9, B in the earlier 9, so each holds 9 of the block's locks.
+    const slot = (index: number) => new Date(Date.parse(booking.startAt) + index * 300_000).toISOString();
+    const foreign = (resource: string, from: number) => {
+      for (let index = from; index < from + 9; index += 1) {
+        db.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+          VALUES (?, 'osaka', ?, ?, 'admin_hold', 'foreign', 'confirmed')`).run(`foreign-${resource}-${index}`, resource, slot(index));
+      }
+    };
+    const blockLocks = (resource: string) => (db.sqlite.prepare(`SELECT COUNT(*) AS n FROM slot_locks
+      WHERE owner_type = 'external_block' AND resource_id = ?`).get(resource) as { n: number }).n;
+    foreign(resourceA, 9);
+    foreign(resourceB, 0);
+    expect(await apply("artist")).toMatchObject({ conflicts: 1 });
+    expect(await apply("artist-b")).toMatchObject({ conflicts: 1 });
+    expect([blockLocks(resourceA), blockLocks(resourceB)]).toEqual([9, 9]);
+    // The 18 locks across both resources are not the 18 the block needs on its own stylist's resource.
+    expect(await apply("artist")).toMatchObject({ conflicts: 1 });
+    expect([blockLocks(resourceA), blockLocks(resourceB)]).toEqual([9, 0]);
+    db.sqlite.close();
+  });
+
   it("refuses to move an import when only the configured resource of its stylist changed", async () => {
     const db = createMigratedSqliteD1();
     db.sqlite.exec(`INSERT INTO store_resources (id, store_id, name, resource_type)

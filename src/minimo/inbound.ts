@@ -143,7 +143,7 @@ async function applyReservation(context: ImportContext, reservation: MinimoReser
   const existing = await db.prepare(`SELECT id, resource_id, minimo_staff_id, start_at, end_at, status,
       (SELECT COUNT(*) FROM slot_locks WHERE owner_type = 'external_block' AND owner_id = external_blocks.id) AS locks,
       (SELECT COUNT(*) FROM slot_locks WHERE owner_type = 'external_block' AND owner_id = external_blocks.id
-        AND slot_at >= external_blocks.start_at AND slot_at < external_blocks.end_at) AS interval_locks
+        AND resource_id = external_blocks.resource_id AND slot_at >= external_blocks.start_at AND slot_at < external_blocks.end_at) AS interval_locks
     FROM external_blocks WHERE store_id = ? AND source = 'minimo' AND minimo_reservation_id = ?`)
     .bind(account.storeId, reservation.id).first<ImportedBlock>();
   // A booking Minimo moved to another mapped stylist (confirmed by detail in the poller) moves its block with it in one
