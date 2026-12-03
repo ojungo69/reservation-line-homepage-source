@@ -11,9 +11,10 @@ export type EventLine = Readonly<{ part: "marker" | "title" | "time" | "detail";
 // on one line (the approved prototype's steps).
 const ONE_ROW_PX = 34;
 const TIGHT_PX = 52;
-// A line (leading-4), a block's padding (py-0.5) and the 承認待ち border: the
-// menu line shows only where it fits below the others. The line and the padding
-// are rem and grow with the text size; the 1px border does not.
+// A line (leading-4), a block's padding (py-0.5) and, on a 承認待ち block only
+// (TONE_CLASSES), its border: the menu line shows only where it fits below the
+// others. The line and the padding are rem and grow with the text size; the 1px
+// border does not.
 const LINE_PX = 16;
 const PAD_PX = 4;
 const BORDER_PX = 2;
@@ -96,6 +97,7 @@ export function eventLines({
   start,
   range,
   detail,
+  tone = "confirmed",
   scale = 1,
 }: Readonly<{
   marker: string | null;
@@ -105,6 +107,7 @@ export function eventLines({
   start: string;
   range: string;
   detail: string;
+  tone?: EventTone;
   // rootFontScale(): the thresholds are for 16px text.
   scale?: number;
 }>): { inline: boolean; lines: EventLine[] } {
@@ -119,7 +122,7 @@ export function eventLines({
       : [{ part: "marker", text: marker, wrap: narrow }, ...head];
   }
   const time: EventLine[] = marker && narrow ? [] : [{ part: "time", text: narrow ? start : range }];
-  const fitsMore = heightPx >= ((head.length + time.length + 1) * LINE_PX + PAD_PX) * scale + BORDER_PX;
+  const fitsMore = heightPx >= ((head.length + time.length + 1) * LINE_PX + PAD_PX) * scale + (tone === "pending" ? BORDER_PX : 0);
   const more: EventLine[] = fitsMore && !narrow && detail ? [{ part: "detail", text: detail }] : [];
   return { inline: false, lines: [...head, ...time, ...more] };
 }

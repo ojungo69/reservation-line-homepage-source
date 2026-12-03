@@ -274,6 +274,7 @@ export function CalendarColumnView({
           start: shown.start,
           range: shown.range,
           detail: shown.detail,
+          tone: shown.tone,
           scale,
         });
         // At its true time: a short booking drawn taller keeps its band where the
