@@ -59,7 +59,7 @@ describe("Minimo configuration", () => {
       enabled([{ ...account, inboundIntervalMinutes: 1441 }]),
       enabled([{ ...account, inboundIntervalMinutes: null }])
     ]) {
-      expect(() => parseMinimoConfig(env)).toThrow("Invalid Minimo configuration");
+      expect(() => parseMinimoConfig(env)).toThrow(/^Invalid Minimo configuration$/);
     }
   });
 
@@ -76,7 +76,7 @@ describe("Minimo configuration", () => {
       [account, { ...account, storeId: "osaka", staff: [{ ...account.staff[0], resourceId: "another" }] }],
       [account, { ...account, salonId: "another", staff: [{ ...account.staff[0], resourceId: "another" }] }],
       [{ ...account, staff: [{ ...account.staff[0], unrecognized: true }] }]
-    ]) expect(() => parseMinimoConfig(enabled(accounts))).toThrow("Invalid Minimo configuration");
+    ]) expect(() => parseMinimoConfig(enabled(accounts))).toThrow(/^Invalid Minimo configuration$/);
   });
 });
 
@@ -114,7 +114,7 @@ describe("Minimo schedule parsing", () => {
         fetchImpl: (async () => new Response(null, { status: 204 })) as typeof fetch });
       const post = { date: "2026-10-01", entries: [{ staffId: id, openSlots: [], reservations: [] }] };
       if (rejected) {
-        expect(() => parseMinimoConfig(config)).toThrow("Invalid Minimo configuration");
+        expect(() => parseMinimoConfig(config)).toThrow(/^Invalid Minimo configuration$/);
         expect(() => parseMinimoSchedule(raw, "2026-10-01")).toThrow("Invalid Minimo schedule");
         await expect(client.postSchedule(post)).rejects.toMatchObject({ code: "invalid_response" });
       } else {
