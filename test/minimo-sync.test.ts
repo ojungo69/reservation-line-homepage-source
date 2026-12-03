@@ -90,6 +90,39 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
+  it.each(["completes its sweep", "stops on a local error"])(
+    "counts the outbound interval from the run's start when a late, long run %s, so the next tick still runs it", async (ending) => {
+      const f = fixture("apply");
+      f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([{ ...f.accounts[0], intervalMinutes: 10 }]);
+      f.db.sqlite.exec("UPDATE store_settings SET booking_window_days = 77 WHERE store_id = 'kyoto'");
+      const db = f.db as unknown as D1Database;
+      // A first run writes the whole window, so a later sweep reads each of its 78 days once.
+      await runMinimoSync({ ...f, db });
+      const tick = f.now() + 10 * 60_000;
+      const slow: typeof fetch = async (input, init) => {
+        f.advance(2000);
+        // The sweep's last day no longer lists the mapped stylist: a local error.
+        if (ending !== "completes its sweep" && new URL(String(input)).searchParams.get("date") === "2026-12-15") {
+          return Response.json({ entries: [] });
+        }
+        return f.fetchImpl(input, init);
+      };
+      // The next run starts 15 seconds after its tick and, at two seconds a request, ends 168 seconds later.
+      f.advance(tick + 15_000 - f.now());
+      expect((await runMinimoSync({ ...f, db, fetchImpl: slow })).stores[0]).toMatchObject(ending === "completes its sweep"
+        ? { outcome: "complete" } : { outcome: "attention", error: "minimo_staff_missing" });
+      expect(f.now() - tick).toBe(183_000);
+      const due = f.db.sqlite.prepare("SELECT next_inbound_at, next_outbound_at FROM minimo_sync_state").get();
+      // The tick after it starts on time, one interval later.
+      f.advance(tick + 10 * 60_000 - f.now());
+      await runMinimoSync({ ...f, db });
+      expect(f.requests.filter((request) => request.path.endsWith("/recruitment/menus"))).toHaveLength(3);
+      // Both phases count their interval from the late run's start.
+      const next = new Date(tick + 15_000 + 10 * 60_000).toISOString();
+      expect(due).toEqual({ next_inbound_at: next, next_outbound_at: next });
+      f.db.sqlite.close();
+    });
+
   it.each([403, 429])("stops this run on HTTP %i even if restriction persistence fails", async status => {
     const f = fixture("apply");
     f.db.sqlite.exec(`CREATE TRIGGER reject_minimo_failure BEFORE UPDATE OF consecutive_failures ON minimo_sync_state

@@ -17,7 +17,7 @@ export type MinimoStoreResult = InboundResult & {
 type StoreContext = {
   db: D1Database; account: MinimoAccount; lease: StoreLease; client: MinimoClient;
   mode: "preview" | "apply"; now: () => number; sessionKey: string; configHash: string;
-  savedCookie: string | null; result: MinimoStoreResult; deadline: number;
+  savedCookie: string | null; result: MinimoStoreResult; deadline: number; runStart: number;
 };
 
 const SESSION_MS = 6 * 60 * 60_000;
@@ -288,13 +288,13 @@ async function finishStore(context: StoreContext, stalls: number): Promise<void>
   // One such run waits for the next; a second in a row means the store's time keeps falling short, so it is reported.
   const stalled = partial && context.result.dates === 0;
   if (stalled && stalls > 0 && !context.result.error) context.result.error = "minimo_outbound_stalled";
-  const delay = partial ? 5 * 60_000 : context.account.intervalMinutes * 60_000;
+  const next = partial ? context.now() + 5 * 60_000 : context.runStart + context.account.intervalMinutes * 60_000;
   await fencedBatch(context.db, context.lease, [context.db.prepare(`UPDATE minimo_sync_state SET
     next_outbound_at = ?, next_date = CASE WHEN ? THEN next_date ELSE NULL END,
     last_success_at = CASE WHEN ? THEN ? ELSE last_success_at END,
     last_preview_at = CASE WHEN ? THEN ? ELSE last_preview_at END, last_error = ?, outbound_stalls = ?,
     consecutive_failures = CASE WHEN inbound_error IS NULL THEN 0 ELSE consecutive_failures END
-    WHERE store_id = ?`).bind(ISO(context.now() + delay), partial ? 1 : 0,
+    WHERE store_id = ?`).bind(ISO(next), partial ? 1 : 0,
       context.result.outcome === "complete" && context.mode === "apply" ? 1 : 0, ISO(context.now()),
       context.result.outcome === "complete" && context.mode === "preview" ? 1 : 0, ISO(context.now()),
       context.result.error ?? null, stalled ? stalls + 1 : 0, context.account.storeId)], context.now());
@@ -313,12 +313,12 @@ type Phase = "inbound" | "outbound";
 type RunStoreInput = {
   db: D1Database; account: MinimoAccount; state: SyncState | undefined; mode: "preview" | "apply";
   sessionKey: string; fetchImpl?: typeof fetch; pace: MinimoRequestPacer; now: () => number;
-  deadline: number; signal: AbortSignal; phase: Phase;
+  deadline: number; runStart: number; signal: AbortSignal; phase: Phase;
 };
 
 // A complete pass records its time even with a per-booking error, which stays visible in inbound_error.
 async function finishInbound(context: StoreContext, partial: boolean): Promise<void> {
-  const { db, lease, result, account, mode, now } = context;
+  const { db, lease, result, account, mode, now, runStart } = context;
   result.outcome = partial ? "partial" : "complete";
   if (!partial && result.error) result.outcome = "attention";
   await fencedBatch(db, lease, [db.prepare(`UPDATE minimo_sync_state SET next_inbound_at = ?, inbound_error = ?,
@@ -328,7 +328,7 @@ async function finishInbound(context: StoreContext, partial: boolean): Promise<v
     last_inbound_success_at = CASE WHEN ? THEN ? ELSE last_inbound_success_at END,
     last_inbound_preview_at = CASE WHEN ? THEN ? ELSE last_inbound_preview_at END,
     consecutive_failures = CASE WHEN last_error IS NULL THEN 0 ELSE consecutive_failures END WHERE store_id = ?`)
-    .bind(ISO(now() + (partial ? 5 : account.inboundIntervalMinutes ?? 10) * 60_000), result.error ?? null, partial ? 1 : 0,
+    .bind(ISO(partial ? now() + 5 * 60_000 : runStart + (account.inboundIntervalMinutes ?? 10) * 60_000), result.error ?? null, partial ? 1 : 0,
       partial ? 1 : 0, partial ? 1 : 0,
       !partial && mode === "apply" ? 1 : 0, ISO(now()), !partial && mode === "preview" ? 1 : 0,
       ISO(now()), account.storeId)], now());
@@ -395,7 +395,8 @@ async function runStore(input: RunStoreInput): Promise<MinimoStoreResult> {
     try {
       // Only a provider error takes the shared cooldown; a local one retries its phase after that phase's interval.
       if (error instanceof MinimoClientError && !aborted) await recordMinimoFailure({ db, lease, account, state, nowMs: now(), phase, error });
-      else await recordMinimoLocalFailure({ db, lease, account, code: result.error, nowMs: now(), phase, outboundStalls });
+      else await recordMinimoLocalFailure({ db, lease, account, code: result.error, nowMs: now(), runStartMs: input.runStart,
+        phase, outboundStalls });
       // A restriction drops the session above; after any other error this run's login stays for the next attempt.
       if (context && !MINIMO_RESTRICTION_CODES.has(result.error)) await saveSession(context);
     } catch { /* Lost ownership cannot overwrite the replacement worker's health or session. */ }
@@ -428,9 +429,9 @@ function skipReason(state: SyncState | undefined, phase: Phase, mode: string, no
     if ((state.inbound_error && unfinished) || !inboundAt || nowMs - Date.parse(inboundAt) > 20 * 60_000) return "inbound_not_ready";
   }
   const due = phase === "inbound" ? state.next_inbound_at : state.next_outbound_at;
-  // A phase sets its due time when it ends, up to one run length after its tick; allowing that much after this tick, up to
-  // the run's deadline, keeps the next ticks on the configured interval instead of one tick later. The provider cooldown
-  // above stays exact.
+  // An interval counts from the start of the run that set it, and a five-minute retry from when that run stopped. Allowing
+  // one run length after this run's start (its deadline) absorbs a run that starts later in its tick than the one before,
+  // so the next ticks keep the configured interval instead of one tick later. The provider cooldown above stays exact.
   return Date.parse(due) > deadline ? "not_due" : null;
 }
 
@@ -479,7 +480,8 @@ export async function runMinimoSync(input: {
   if (config.mode === "off") return { mode: "off", stores: [] };
   const now = input.now ?? Date.now;
   const pace = input.pace ?? createMinimoRequestPacer();
-  const deadline = now() + RUN_MS;
+  const runStart = now();
+  const deadline = runStart + RUN_MS;
   const signal = AbortSignal.timeout(RUN_MS);
   // ponytail: one bounded run lease for four salons; partition only if that scale changes.
   const sweepLease = await claimStoreLease(input.db, "runner", [], now(), RUN_MS + 30_000);
@@ -491,7 +493,7 @@ export async function runMinimoSync(input: {
     const stop = { reason: null as string | null };
     for (const phase of ["inbound", "outbound"] as const) {
       await runPhase({ ...input, pace, phase, mode: config.mode, sessionKey: config.sessionKey, now,
-        deadline, signal, accounts: config.accounts, states, results, stop });
+        runStart, deadline, signal, accounts: config.accounts, states, results, stop });
     }
     const stores = [...results.values()].map(result => {
       const state = states.get(result.storeId);
