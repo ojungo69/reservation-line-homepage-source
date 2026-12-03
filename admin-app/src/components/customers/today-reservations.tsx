@@ -14,6 +14,8 @@ type Props = {
   customerId: string;
   reservationId: string | null;
   onSelect: (customerId: string, reservationId: string) => void;
+  // The chart opened again for another customer's reservation picked in this list, so focus goes back to it.
+  focusOnOpen?: boolean;
 };
 
 const DAY_MS = 86_400_000;
@@ -35,13 +37,40 @@ function useNow() {
   return now;
 }
 
-export function TodayReservations({ customerId, reservationId, onSelect }: Readonly<Props>) {
+export function TodayReservations({ customerId, reservationId, onSelect, focusOnOpen = false }: Readonly<Props>) {
   const now = useNow();
   const { data, isPending, isError, refetch } = useReservations(formatJstDate(now));
   const { selectedStoreId } = useStores();
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const toggleRef = useRef<HTMLButtonElement>(null);
+  const currentRef = useRef<HTMLButtonElement>(null);
+  const asideRef = useRef<HTMLElement>(null);
+  const focusPending = useRef(focusOnOpen);
+  useEffect(() => {
+    if (!focusPending.current || isPending) return;
+    focusPending.current = false;
+    // Only where focus fell with the old chart: never away from where the user went while the list loaded.
+    if (document.activeElement && document.activeElement !== document.body) return;
+    // Below lg the toggle. From lg up it is hidden and focus() does nothing, so the picked (now current) item,
+    // or the column itself when the list failed or does not hold that item.
+    for (const target of [toggleRef.current, currentRef.current, asideRef.current]) {
+      target?.focus();
+      if (target && document.activeElement === target) break;
+    }
+  }, [isPending]);
+  // A press or a focus move while the list loads means the user went on: even a press on the page,
+  // which leaves focus on the body, cancels the move.
+  useEffect(() => {
+    if (!focusPending.current) return;
+    const cancel = () => { focusPending.current = false; };
+    document.addEventListener("pointerdown", cancel, true);
+    document.addEventListener("focusin", cancel, true);
+    return () => {
+      document.removeEventListener("pointerdown", cancel, true);
+      document.removeEventListener("focusin", cancel, true);
+    };
+  }, []);
 
   const items = (data?.reservations ?? [])
     .filter((r) => isScheduleVisibleReservationStatus(r.status) && (!selectedStoreId || r.storeId === selectedStoreId))
@@ -89,7 +118,7 @@ export function TodayReservations({ customerId, reservationId, onSelect }: Reado
                 // A pick closes the list. Below lg that hides the picked button, so focus goes to the toggle (hidden
                 // from lg up, where focus stays put). Only the chart's own reservation is not picked again; without
                 // one, the highlighted item of the open customer becomes it.
-                <button type="button" aria-current={current ? "true" : undefined} className={cn(cls, "min-h-11", !current && "hover:bg-cal-selected/10")} onClick={() => { setOpen(false); toggleRef.current?.focus(); if (r.id !== reservationId) onSelect(r.customerId, r.id); }}>
+                <button ref={current ? currentRef : undefined} type="button" aria-current={current ? "true" : undefined} className={cn(cls, "min-h-11", !current && "hover:bg-cal-selected/10")} onClick={() => { setOpen(false); toggleRef.current?.focus(); if (r.id !== reservationId) onSelect(r.customerId, r.id); }}>
                   {content}
                 </button>
               ) : <div className={cls}>{content}</div>}
@@ -101,7 +130,7 @@ export function TodayReservations({ customerId, reservationId, onSelect }: Reado
   }
 
   return (
-    <aside aria-label="今日の予約" data-testid="today-reservations" className="mb-4 min-w-0 text-cal-text lg:sticky lg:top-4 lg:mb-0 lg:max-h-[calc(100dvh-2rem)] lg:w-64 lg:shrink-0 lg:overflow-y-auto">
+    <aside ref={asideRef} tabIndex={-1} aria-label="今日の予約" data-testid="today-reservations" className="mb-4 min-w-0 text-cal-text lg:sticky lg:top-4 lg:mb-0 lg:max-h-[calc(100dvh-2rem)] lg:w-64 lg:shrink-0 lg:overflow-y-auto">
       <Button ref={toggleRef} type="button" variant="outline" className="min-h-11 w-full justify-between border-cal-outline lg:hidden" aria-expanded={open} aria-controls={panelId} onClick={() => setOpen((v) => !v)}>
         {isPending || isError ? "今日の予約" : `今日の予約（${items.length}件）`}
         <ChevronDown aria-hidden="true" className={cn("size-4 shrink-0", open && "rotate-180")} />

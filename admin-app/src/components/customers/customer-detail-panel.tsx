@@ -69,6 +69,8 @@ type Props = {
   look?: ReservationLook;
   // Pressing another item of the today column (spec 008 T015c); the page swaps the open customer and origin.
   onSwitchCustomer?: (customerId: string, reservationId: string) => void;
+  // This chart opened from such a press (a new customer opens a new chart), so focus goes back to the column.
+  focusToday?: boolean;
 };
 
 // The chart with the today column on its left from lg up. Without a column it adds nothing.
@@ -185,7 +187,7 @@ function CustomerAdminActions({
   );
 }
 
-export function CustomerDetailPanel({ customerId, onClose, originReservationId = null, returnToSchedule = false, look, onSwitchCustomer }: Readonly<Props>) {
+export function CustomerDetailPanel({ customerId, onClose, originReservationId = null, returnToSchedule = false, look, onSwitchCustomer, focusToday = false }: Readonly<Props>) {
   const { isPrivileged } = useAuth();
   const v2 = look === "calendar-v2";
   const primary = v2 ? V2_PRIMARY : undefined;
@@ -1130,7 +1132,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
 
   return (
     <>
-      {!!customerId && <ChartShell today={v2 && onSwitchCustomer ? <TodayReservations customerId={customerId} reservationId={originReservationId} onSelect={switchTo} /> : null}><section aria-label="顧客カルテ" data-look={look} className={cn("min-w-0", v2 && V2_TEXT)}>
+      {!!customerId && <ChartShell today={v2 && onSwitchCustomer ? <TodayReservations customerId={customerId} reservationId={originReservationId} onSelect={switchTo} focusOnOpen={focusToday} /> : null}><section aria-label="顧客カルテ" data-look={look} className={cn("min-w-0", v2 && V2_TEXT)}>
         <div>
           <div className="mb-5 flex flex-wrap items-center gap-3">
             <Button variant="outline" className={outline} onClick={() => { if (hasUnsavedDraft()) setDiscardDraftNext("close"); else closePanel(); }}>

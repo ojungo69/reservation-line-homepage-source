@@ -14,7 +14,7 @@ const TIGHT_PX = 52;
 // A line (leading-4), a block's padding (py-0.5) and, on a 承認待ち block only
 // (TONE_CLASSES), its border: the menu line shows only where it fits below the
 // others. The line and the padding are rem and grow with the text size; the 1px
-// border does not.
+// border, top and bottom (2px), does not.
 const LINE_PX = 16;
 const PAD_PX = 4;
 const BORDER_PX = 2;

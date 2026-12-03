@@ -79,6 +79,11 @@ describe("CustomerDetailPanel today's reservations column", () => {
     expect(current[0].textContent).toContain("顧客 花子");
   });
 
+  it("今日の予約から切り替えて開いたカルテは、フォーカスを今日の予約へ戻す", () => {
+    render(<CustomerDetailPanel customerId="customer-1" onClose={() => {}} originReservationId="r-self" look="calendar-v2" onSwitchCustomer={onSwitch} focusToday />);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "今日の予約（3件）" }));
+  });
+
   it("書きかけが無ければ、別の項目を押してすぐ onSwitchCustomer を呼ぶ", async () => {
     const user = userEvent.setup();
     renderPanel("calendar-v2");
