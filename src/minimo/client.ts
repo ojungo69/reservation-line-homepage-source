@@ -149,8 +149,8 @@ function validateLoginRedirect(response: Response, method: string | undefined, l
 
 function validateChallenge(response: Response, text: string, login: boolean, cooldown: number | null): void {
   // The live login form includes this empty, inactive badge placeholder, and an expired session may answer 401
-  // with that form. An iframe/script or any content in it remains subject to the challenge stop.
-  const inspected = login || response.status === 401 ? text.replace(/<div\s+id=["']JS_inline_recaptcha["']\s+class=["']recaptcha-badge["']\s*>\s*<\/div>/g, "") : text;
+  // with that form; a 429 page may carry it as well. An iframe/script or any content in it remains subject to the challenge stop.
+  const inspected = login || [401, 429].includes(response.status) ? text.replace(/<div\s+id=["']JS_inline_recaptcha["']\s+class=["']recaptcha-badge["']\s*>\s*<\/div>/g, "") : text;
   if ((login || response.headers.get("content-type")?.includes("text/html") || text.trimStart().startsWith("<"))
     && /(?:captcha|cf-chl|challenge-platform)/i.test(inspected)) throw new MinimoClientError("challenge", response.status, cooldown);
 }

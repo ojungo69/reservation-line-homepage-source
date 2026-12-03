@@ -487,12 +487,14 @@ describe("Minimo HTTP boundary", () => {
     }
   });
 
+  // The login form with its reCAPTCHA badge placeholder, empty as observed, or `active` with a widget in it.
+  const loginForm = (active: boolean) => '<html><input name="csrf_token" value="csrf-test"><div id="JS_inline_recaptcha" class="recaptcha-badge">'
+    + (active ? '<iframe src="https://captcha.example.test/widget"></iframe>' : "") + "</div></html>";
+
   it("logs in again once when an expired session answers 401 with the login page and its empty badge", async () => {
     for (const active of [false, true]) {
       const sent: string[] = [];
-      const page = '<html><input name="csrf_token" value="csrf-test"><div id="JS_inline_recaptcha" class="recaptcha-badge">'
-        + (active ? '<iframe src="https://captcha.example.test/widget"></iframe>' : "") + "</div></html>";
-      const expired = answer(() => new Response(page, { status: 401, headers: { "content-type": "text/html" } }));
+      const expired = answer(() => new Response(loginForm(active), { status: 401, headers: { "content-type": "text/html" } }));
       const answers = [expired, ...loginAnswers(), answer(() => Response.json(rawSchedule()))];
       const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=old",
         fetchImpl: ((input, init) => answers.shift()!(input, init)) as typeof fetch }, sent);
@@ -505,6 +507,19 @@ describe("Minimo HTTP boundary", () => {
         expect(sent).toEqual(["GET /api/v1/salontool/accounts", "GET /api/v1/salontool/schedule", "GET /salontool/login",
           "POST /salontool/login", "GET /api/v1/salontool/accounts", "GET /api/v1/salontool/schedule"]);
       }
+    }
+  });
+
+  it("keeps a 429 answered with the login page and its empty badge a rate limit with its cooldown", async () => {
+    for (const active of [false, true]) {
+      const sent: string[] = [];
+      const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=old",
+        fetchImpl: answer(() => new Response(loginForm(active), { status: 429,
+          headers: { "content-type": "text/html", "retry-after": "7200" } })) }, sent);
+      // Anything in the badge besides the observed empty placeholder is still a challenge, with the 429's cooldown.
+      await expect(client.getSchedule("2026-10-01"))
+        .rejects.toMatchObject({ code: active ? "challenge" : "rate_limited", status: 429, retryAfterMs: 7_200_000 });
+      expect(sent).toEqual(["GET /api/v1/salontool/accounts", "GET /api/v1/salontool/schedule"]);
     }
   });
 
