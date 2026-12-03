@@ -10,12 +10,15 @@ afterEach(() => { vi.restoreAllMocks(); });
 const key = btoa("k".repeat(32));
 
 // Existing transport cases isolate schedule/login behavior; account identity has
-// its own HTTP contract tests in minimo-identity.test.ts.
-function testClient(options: ConstructorParameters<typeof MinimoClient>[0]): MinimoClient {
+// its own HTTP contract tests in minimo-identity.test.ts. `sent` still records the
+// account check answered here, so a test can prove that nothing at all was sent.
+function testClient(options: ConstructorParameters<typeof MinimoClient>[0], sent: string[] = []): MinimoClient {
   const fetchImpl = options.fetchImpl;
   return new MinimoClient({ ...options, pace: async () => {},
     fetchImpl: fetchImpl ? async (input, init) => {
-      if (new URL(String(input)).pathname === "/api/v1/salontool/accounts") {
+      const path = new URL(String(input)).pathname;
+      sent.push(`${init?.method ?? "GET"} ${path}`);
+      if (path === "/api/v1/salontool/accounts") {
         return Response.json({ current_account: { salon_id: options.account.salonId } });
       }
       return fetchImpl(input, init);
@@ -404,34 +407,31 @@ describe("Minimo HTTP boundary", () => {
   });
 
   it("stops the client when a schedule POST's 200 answer is cut off, so the uncertain write is never sent again", async () => {
-    const requests: string[] = [];
-    const answer = cutOff(200, new TypeError("terminated"));
+    const sent: string[] = [];
     const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=test",
-      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
-        requests.push(`${init?.method} ${new URL(String(input)).pathname}`);
-        return answer(input, init);
-      }) as typeof fetch });
+      fetchImpl: cutOff(200, new TypeError("terminated")) }, sent);
     const schedule = parseMinimoSchedule(rawSchedule(), "2026-10-01");
     // postSchedule must reject, never resolve: the sweep then leaves the day pending for operator reconcile.
     await expect(client.postSchedule(schedule)).rejects.toMatchObject({ code: "network_error", status: 200 });
     await expect(client.postSchedule(schedule)).rejects.toMatchObject({ code: "network_error", status: 200 });
     await expect(client.getSchedule("2026-10-01")).rejects.toMatchObject({ code: "network_error", status: 200 });
-    expect(requests).toEqual(["POST /api/v1/salontool/schedule"]);
+    expect(sent).toEqual(["GET /api/v1/salontool/accounts", "POST /api/v1/salontool/schedule"]);
   });
 
   it("rejects expired write and read-back deadlines before any login or HTTP dispatch", async () => {
-    let calls = 0;
+    const sent: string[] = [];
     for (const cookie of [undefined, "minimo_salontool=cached"]) {
       for (const deadline of [1000, 999, NaN]) {
         const options = { account: { ...account, intervalMinutes: 30 }, cookie, now: () => 1000,
-          fetchImpl: (async () => { calls++; return new Response(null, { status: 204 }); }) as typeof fetch };
-        await expect(testClient(options).postSchedule(parseMinimoSchedule(rawSchedule(), "2026-10-01"), deadline))
+          fetchImpl: (async () => new Response(null, { status: 204 })) as typeof fetch };
+        await expect(testClient(options, sent).postSchedule(parseMinimoSchedule(rawSchedule(), "2026-10-01"), deadline))
           .rejects.toMatchObject({ code: "aborted" });
-        await expect(testClient(options).getSchedule("2026-10-01", deadline))
+        await expect(testClient(options, sent).getSchedule("2026-10-01", deadline))
           .rejects.toMatchObject({ code: "aborted" });
       }
     }
-    expect(calls).toBe(0);
+    // The account check counts too: a cached session must not send it either.
+    expect(sent).toEqual([]);
   });
 
   it("rejects credential redirects without following or sending another request", async () => {
@@ -458,14 +458,14 @@ describe("Minimo HTTP boundary", () => {
     [302, { location: "/salontool/login" }, "redirect"],
     [200, { "cf-mitigated": "challenge" }, "challenge"]
   ])("stops a cached session on restriction %i", async (status, headers, code) => {
-    let calls = 0;
+    const sent: string[] = [];
     let cancelled = false;
     const body = new ReadableStream({ cancel() { cancelled = true; } });
     const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=test",
-      fetchImpl: (async () => { calls++; return new Response(body, { status, headers }); }) as typeof fetch });
+      fetchImpl: (async () => new Response(body, { status, headers })) as typeof fetch }, sent);
     await expect(client.getSchedule("2026-10-01")).rejects.toMatchObject({ code, status });
     await expect(client.getSchedule("2026-10-02")).rejects.toMatchObject({ code, status });
-    expect(calls).toBe(1);
+    expect(sent).toEqual(["GET /api/v1/salontool/accounts", "GET /api/v1/salontool/schedule"]);
     expect(cancelled).toBe(true);
   });
 
@@ -473,17 +473,17 @@ describe("Minimo HTTP boundary", () => {
     ["120", 600_000], ["172800", 172_800_000],
     ["Thu, 01 Oct 2026 03:00:00 GMT", 10_800_000], ["invalid", 600_000]
   ])("preserves Retry-After %s and stops subsequent requests", async (header, delay) => {
-    let calls = 0;
+    const sent: string[] = [];
     const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=test",
       now: () => Date.parse("2026-10-01T00:00:00Z"),
-      fetchImpl: (async () => { calls++; return new Response("secret-response", {
+      fetchImpl: (async () => new Response("secret-response", {
         status: 429, headers: { "retry-after": header }
-      }); }) as typeof fetch });
+      })) as typeof fetch }, sent);
     await expect(client.getSchedule("2026-10-01")).rejects.toMatchObject({
       name: "MinimoClientError", message: "rate_limited", code: "rate_limited", status: 429, retryAfterMs: delay
     });
     await expect(client.getSchedule("2026-10-02")).rejects.toMatchObject({ code: "rate_limited" });
-    expect(calls).toBe(1);
+    expect(sent).toEqual(["GET /api/v1/salontool/accounts", "GET /api/v1/salontool/schedule"]);
   });
 
   it("requires a real session cookie after login and never treats CSRF as authentication", async () => {
