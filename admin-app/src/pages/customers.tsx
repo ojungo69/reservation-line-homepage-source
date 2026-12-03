@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, type KeyboardEvent } from "react";
+import { useState, useMemo, useEffect, useRef, type KeyboardEvent } from "react";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useLocation, useSearchParams } from "react-router";
 import {
@@ -95,6 +95,16 @@ export default function CustomersPage() {
   const [todaySwitchTo, setTodaySwitchTo] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
+  // UX-22: the list unmounts while a chart is open, so closing the chart would leave focus on <body>.
+  // The row the chart was opened from (or the heading) takes it back: see the effect below.
+  const returnRowId = useRef<string | null>(null);
+  const chartWasOpen = useRef(false);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const openFromRow = (customerId: string) => {
+    returnRowId.current = customerId;
+    setSelectedCustomerId(customerId);
+  };
 
   // 予約管理の顧客名リンクから `/customers?customerId=<id>` で遷移してきたとき、
   // 詳細パネルを直接開く。パラメータは replace で消費し、戻る操作で再度開かない。
@@ -139,6 +149,26 @@ export default function CustomersPage() {
   const isPending = isSearchMode ? !shortPhoneQuery && (isDebouncing || searchResult.isPending) : listQuery.isPending;
   const isError = isSearchMode ? !shortPhoneQuery && !isDebouncing && searchResult.isError : listQuery.isError;
   const refetch = isSearchMode ? searchResult.refetch : listQuery.refetch;
+  const isFetching = isSearchMode ? searchResult.isFetching : listQuery.isFetching;
+
+  // After a chart closes, wait until the list is back and settled (archive and delete refetch it
+  // without that customer), then focus the row the chart was opened from. The heading takes focus
+  // when no row opened it (a link, a new customer) or the row is not shown (archived, deleted,
+  // another page). Focus the user already put somewhere stays there.
+  useEffect(() => {
+    if (selectedCustomerId !== null) {
+      chartWasOpen.current = true;
+      return;
+    }
+    if (!chartWasOpen.current || isPending || isFetching) return;
+    chartWasOpen.current = false;
+    const rowId = returnRowId.current;
+    returnRowId.current = null;
+    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    const row = [...(pageRef.current?.querySelectorAll<HTMLElement>("[data-customer-id]") ?? [])]
+      .find((el) => el.dataset.customerId === rowId);
+    (row ?? headingRef.current)?.focus();
+  }, [selectedCustomerId, isPending, isFetching]);
 
   const listRows: CustomerListItem[] = useMemo(
     () => listData?.customers ?? [],
@@ -160,13 +190,13 @@ export default function CustomersPage() {
   }
 
   return (
-    <div className="space-y-4 p-4 sm:p-6">
+    <div ref={pageRef} className="space-y-4 p-4 sm:p-6">
       <div className="space-y-4">
       {selectedCustomerId === null && <>
       {isPrivileged && <MergeCandidatesSection />}
 
       <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-2xl font-bold">顧客</h1>
+        <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-bold outline-hidden">顧客</h1>
         {!isStoreFixed && (
           <Select
             value={selectedStoreId ?? "all"}
@@ -245,7 +275,7 @@ export default function CustomersPage() {
           rows={searchRows}
           showFullPhoneHint={needsFullPhoneHint(debouncedQuery, !isPrivileged)}
           truncated={searchData?.truncated}
-          onSelect={setSelectedCustomerId}
+          onSelect={openFromRow}
         />
       )}
 
@@ -253,7 +283,7 @@ export default function CustomersPage() {
         <>
           <CustomerListTable
             rows={listRows}
-            onSelect={setSelectedCustomerId}
+            onSelect={openFromRow}
             showArchived={showArchived}
             isStoreFiltered={storeFilter !== null || isStoreFixed}
           />
@@ -324,6 +354,7 @@ export function customerRowProps(c: { id: string; displayName: string }, onSelec
   return {
     tabIndex: 0,
     "aria-label": `${c.displayName}の顧客詳細を開く`,
+    "data-customer-id": c.id,
     className: "cursor-pointer hover:bg-muted/50 active:bg-muted/70",
     onClick: () => onSelect(c.id),
     onKeyDown: (e: KeyboardEvent<HTMLTableRowElement>) => {
