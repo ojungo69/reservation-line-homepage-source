@@ -823,7 +823,7 @@ export const normalizeThenScrubErrorEvent = (event: ErrorEvent): ErrorEvent | nu
   scrubSentryEvent(normalizeEventRoutePaths(event));
 
 // ── Sentry SDK options builder ───────────────────────────────────────
-const buildSentryOptions = (env: WorkerBindings) => {
+export const buildSentryOptions = (env: WorkerBindings) => {
   const override = parseTracesSampleRateOverride(env.SENTRY_TRACES_SAMPLE_RATE_OVERRIDE);
   return {
     dsn: env.SENTRY_DSN,
@@ -833,6 +833,11 @@ const buildSentryOptions = (env: WorkerBindings) => {
       return baseRate * override;
     },
     sendDefaultPii: false,
+    // Never add sentry-trace/baggage to outgoing fetches. Left undefined, the fetch
+    // integration adds them to every URL, and every outgoing request here goes to a
+    // third party (Google, LINE, GitHub, Minimo); baggage carries the DSN public key,
+    // the org id and the environment.
+    tracePropagationTargets: [],
     // Disable request BODY + COOKIE capture at the source. Two distinct
     // @sentry/cloudflare default integrations attach request PII regardless of
     // sendDefaultPii, so BOTH must be neutralized:
