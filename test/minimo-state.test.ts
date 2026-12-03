@@ -28,10 +28,18 @@ describe("Minimo store lease", () => {
     const resource = db.sqlite.prepare("SELECT id FROM store_resources WHERE store_id = 'osaka' AND active = 1 LIMIT 1").get() as { id: string };
     const lease = await claimStoreLease(db as unknown as D1Database, "osaka", [resource.id], now);
     expect(lease).not.toBeNull();
-    db.sqlite.prepare("UPDATE store_resources SET active = 0 WHERE id = ?").run(resource.id);
-    const audit = db.prepare(`INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id)
-      VALUES ('inactive-minimo', 'system', 'minimo', 'test', 'store', 'osaka')`);
-    await expect(fencedBatch(db as unknown as D1Database, lease!, [audit], now)).rejects.toThrow();
+    const audit = (id: string) => db.prepare(`INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id)
+      VALUES (?, 'system', 'minimo', 'test', 'store', 'osaka')`).bind(id);
+    // While the resource is active, the fenced write goes through.
+    await fencedBatch(db as unknown as D1Database, lease!, [audit("active-minimo")], now);
+    expect(db.sqlite.prepare("SELECT id FROM audit_logs WHERE id = 'active-minimo'").get()).toBeDefined();
+    // The resource is deactivated as the batch starts, after any check made before it, and the batch still refuses.
+    const batch = db.batch.bind(db);
+    const racing = { prepare: db.prepare.bind(db), batch: async (statements: D1PreparedStatement[]) => {
+      db.sqlite.prepare("UPDATE store_resources SET active = 0 WHERE id = ?").run(resource.id);
+      return batch(statements);
+    } } as unknown as D1Database;
+    await expect(fencedBatch(racing, lease!, [audit("inactive-minimo")], now)).rejects.toThrow();
     expect(db.sqlite.prepare("SELECT id FROM audit_logs WHERE id = 'inactive-minimo'").get()).toBeUndefined();
     db.sqlite.close();
   });

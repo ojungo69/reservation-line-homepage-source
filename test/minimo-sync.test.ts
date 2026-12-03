@@ -4,6 +4,11 @@ import { runMinimoSync } from "../src/minimo/sync";
 import { claimStoreLease } from "../src/minimo/state";
 import { createMinimoFixture as fixture } from "./helpers/minimo";
 
+/** The run's results for all four configured stores, so a check over each one cannot pass on a short or empty list. */
+function allStores<T extends { storeId: string }>(result: { stores: T[] }): T[] {
+  expect(result.stores.map((store) => store.storeId)).toEqual(["kyoto", "osaka", "nagoya", "wakayama"]);
+  return result.stores;
+}
 
 function slowDatabase(f: ReturnType<typeof fixture>): D1Database {
   let previousCursor: string | null = null;
@@ -30,11 +35,11 @@ describe("Minimo four-store synchronization", () => {
     f.advance(11 * 60_000);
     f.booking("11:00");
     const changed = await runMinimoSync({ ...f, db });
-    expect(changed.stores.every(store => store.updated === 1)).toBe(true);
+    expect(allStores(changed).every(store => store.updated === 1)).toBe(true);
     f.advance(11 * 60_000);
     f.booking("11:00", 12, false);
     const cancelled = await runMinimoSync({ ...f, db });
-    expect(cancelled.stores.every(store => store.cancelled === 1)).toBe(true);
+    expect(allStores(cancelled).every(store => store.cancelled === 1)).toBe(true);
     expect(f.db.sqlite.prepare("SELECT COUNT(*) AS n FROM slot_locks").get()).toEqual({ n: 0 });
     f.db.sqlite.close();
   });
@@ -119,7 +124,7 @@ describe("Minimo four-store synchronization", () => {
     f.advance(7 * 60 * 60_000);
     const second = await runMinimoSync({ ...f, fetchImpl, db: f.db as unknown as D1Database,
       env: { ...f.env, MINIMO_SYNC_MODE: "preview" } });
-    expect(second.stores.every((store) => store.outcome === "attention" && store.error === "provider_paused")).toBe(true);
+    expect(allStores(second).every((store) => store.outcome === "attention" && store.error === "provider_paused")).toBe(true);
     expect(requests).toBe(3);
     f.db.sqlite.close();
   });
@@ -233,7 +238,7 @@ describe("Minimo four-store synchronization", () => {
   it("imports four isolated salons, reuses sessions and reopens verified owned closures", async () => {
     const f = fixture("apply");
     const first = await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
-    for (const store of first.stores) expect(store).toMatchObject({ outcome: "complete", imported: 1, closed: 1 });
+    for (const store of allStores(first)) expect(store).toMatchObject({ outcome: "complete", imported: 1, closed: 1 });
     const blocks = f.db.sqlite.prepare("SELECT store_id, title_snapshot FROM external_blocks WHERE source = 'minimo' ORDER BY store_id").all();
     expect(blocks).toHaveLength(4);
     expect(JSON.stringify(blocks)).not.toContain("must-not-be-stored");
@@ -244,7 +249,7 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.exec("UPDATE external_blocks SET status = 'cancelled' WHERE source = 'admin_block'");
     f.advance(31 * 60_000);
     const second = await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
-    expect(second.stores.every((store) => store.imported === 0 && store.reopened === 1)).toBe(true);
+    expect(allStores(second).every((store) => store.imported === 0 && store.reopened === 1)).toBe(true);
     expect(f.requests.filter((request) => request.path === "/salontool/login" && request.method === "POST")).toHaveLength(4);
     f.db.sqlite.close();
   });
@@ -266,8 +271,8 @@ describe("Minimo four-store synchronization", () => {
     const f = fixture("apply");
     f.answerPosts("200");
     const first = await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
-    for (const store of first.stores) expect(store).toMatchObject({ outcome: "complete", closed: 1 });
-    expect(first.stores.every((store) => store.error === undefined || store.error === null)).toBe(true);
+    for (const store of allStores(first)) expect(store).toMatchObject({ outcome: "complete", closed: 1 });
+    expect(allStores(first).every((store) => store.error === undefined || store.error === null)).toBe(true);
     expect((f.db.sqlite.prepare("SELECT COUNT(*) AS n FROM minimo_schedule_state WHERE status = 'pending'").get() as { n: number }).n).toBe(0);
     expect((f.db.sqlite.prepare("SELECT COUNT(*) AS n FROM minimo_schedule_state WHERE status = 'verified'").get() as { n: number }).n).toBeGreaterThan(0);
     f.db.sqlite.close();
@@ -586,11 +591,18 @@ describe("Minimo four-store synchronization", () => {
     f.booking("13:00");
     f.advance(31 * 60_000);
     const moved = await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
-    expect(moved.stores.every((store) => store.updated === 1 && store.reopened === 0)).toBe(true);
+    expect(allStores(moved).every((store) => store.updated === 1 && store.reopened === 0)).toBe(true);
+    const held = () => f.db.sqlite.prepare(`SELECT store_id, status, (SELECT COUNT(*) FROM slot_locks
+      WHERE owner_type = 'external_block' AND owner_id = external_blocks.id) AS locks
+      FROM external_blocks WHERE source = 'minimo' ORDER BY store_id`).all() as { status: string; locks: number }[];
+    const before = held();
+    expect(before.map((block) => [block.status, block.locks > 0])).toEqual(Array(4).fill(["active", true]));
     f.booking("13:00", kind === "unknown" ? 999 : 1, kind !== "missing");
     f.advance(31 * 60_000);
     const uncertain = await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
-    for (const store of uncertain.stores) expect(store.reopened).toBe(0);
+    for (const store of allStores(uncertain)) expect(store.reopened).toBe(0);
+    // Each block stays active and keeps every slot lock it held.
+    expect(held()).toEqual(before);
     f.db.sqlite.close();
   });
 
@@ -606,7 +618,7 @@ describe("Minimo four-store synchronization", () => {
     const count = f.requests.length;
     f.advance(60 * 60_000);
     const second = await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
-    expect(second.stores.every((store) => store.error === "rate_limited")).toBe(true);
+    expect(allStores(second).every((store) => store.error === "rate_limited")).toBe(true);
     expect(f.requests).toHaveLength(count);
     f.db.sqlite.close();
   });
@@ -620,7 +632,7 @@ describe("Minimo four-store synchronization", () => {
     expect(first.stores[0]).toMatchObject({ outcome: "failed", error: "challenge" });
     const count = f.requests.length;
     const second = await runMinimoSync({ ...ticking, db: f.db as unknown as D1Database });
-    expect(second.stores.every((store) => store.outcome === "attention" && store.error === "provider_paused")).toBe(true);
+    expect(allStores(second).every((store) => store.outcome === "attention" && store.error === "provider_paused")).toBe(true);
     expect(f.requests).toHaveLength(count);
     f.db.sqlite.close();
   });
@@ -629,8 +641,11 @@ describe("Minimo four-store synchronization", () => {
     const f = fixture("apply");
     f.throttle("999999999999");
     await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
+    expect(f.db.sqlite.prepare("SELECT rate_limited_until FROM minimo_sync_state").all())
+      .toEqual([{ rate_limited_until: new Date(f.now() + 999_999_999_999_000).toISOString() }]);
     const count = f.requests.length;
-    f.advance(60_000);
+    // Past the store's own 30-minute cooldown, only the Retry-After still holds the stores.
+    f.advance(31 * 60_000);
     await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
     expect(f.requests).toHaveLength(count);
     f.db.sqlite.close();
@@ -766,7 +781,7 @@ describe("Minimo four-store synchronization", () => {
     const env = { ...f.env, MINIMO_ACCOUNTS_JSON: JSON.stringify(f.accounts.map((account) => ({ ...account,
       staff: account.staff.map((staff) => ({ ...staff, maxDurationMinutes: 120 })) }))) };
     const result = await runMinimoSync({ ...f, env, db: f.db as unknown as D1Database });
-    for (const store of result.stores) expect(store.outcome).toBe("complete");
+    for (const store of allStores(result)) expect(store.outcome).toBe("complete");
     f.db.sqlite.close();
   });
 
@@ -775,7 +790,7 @@ describe("Minimo four-store synchronization", () => {
     const env = { ...f.env, MINIMO_ACCOUNTS_JSON: JSON.stringify(f.accounts.map((account) => ({ ...account,
       staff: account.staff.map((staff) => ({ ...staff, maxDurationMinutes: 60 })) }))) };
     const result = await runMinimoSync({ ...f, env, db: f.db as unknown as D1Database });
-    for (const store of result.stores) expect(store).toMatchObject({ outcome: "attention", imported: 1,
+    for (const store of allStores(result)) expect(store).toMatchObject({ outcome: "attention", imported: 1,
       error: "minimo_duration_exceeds_mapping" });
     expect(f.requests.filter((request) => request.path.includes("/api/") && request.method === "POST")).toHaveLength(0);
     f.db.sqlite.close();
@@ -786,7 +801,7 @@ describe("Minimo four-store synchronization", () => {
     f.booking("13:00", status);
     const result = await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
     // closed: 1 is the same day's closure the default fixture makes, so the write phase ran on the held day.
-    for (const store of result.stores) expect(store).toMatchObject({ outcome: "complete", imported: 0, closed: 1 });
+    for (const store of allStores(result)) expect(store).toMatchObject({ outcome: "complete", imported: 0, closed: 1 });
     expect((f.db.sqlite.prepare("SELECT COUNT(*) AS n FROM external_blocks WHERE source = 'minimo'").get() as { n: number }).n).toBe(0);
     f.db.sqlite.close();
   });
@@ -795,7 +810,7 @@ describe("Minimo four-store synchronization", () => {
     const f = fixture("apply");
     f.booking("13:00", 99);
     const result = await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
-    for (const store of result.stores) expect(store).toMatchObject({ outcome: "attention",
+    for (const store of allStores(result)) expect(store).toMatchObject({ outcome: "attention",
       error: "minimo_unknown_reservation_status" });
     expect(f.requests.filter((request) => request.path.includes("/api/") && request.method === "POST")).toHaveLength(0);
     f.db.sqlite.close();
