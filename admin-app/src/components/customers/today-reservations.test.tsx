@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Reservation } from "@/types/api";
@@ -255,6 +255,17 @@ describe("TodayReservations", () => {
     rerender(<TodayReservations customerId="c1" reservationId="a" onSelect={onSelect} focusOnOpen />);
     expect(document.activeElement).toBe(elsewhere);
     elsewhere.remove();
+  });
+
+  it("読み込みの間に利用者がどこかを押したら、フォーカスが本文に戻っていても、あとから動かさない", () => {
+    state.pending = true;
+    state.reservations = [make({ id: "a" })];
+    const { rerender } = renderColumn({ reservationId: "a", focusOnOpen: true });
+    // A press on something that cannot take focus leaves focus on the body.
+    fireEvent.pointerDown(document.body);
+    state.pending = false;
+    rerender(<TodayReservations customerId="c1" reservationId="a" onSelect={onSelect} focusOnOpen />);
+    expect(document.activeElement).toBe(document.body);
   });
 
   it("ふつうに開いたときはフォーカスを動かさない", () => {

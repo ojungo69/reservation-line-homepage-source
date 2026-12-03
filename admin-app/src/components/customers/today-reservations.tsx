@@ -59,6 +59,18 @@ export function TodayReservations({ customerId, reservationId, onSelect, focusOn
       if (target && document.activeElement === target) break;
     }
   }, [isPending]);
+  // A press or a focus move while the list loads means the user went on: even a press on the page,
+  // which leaves focus on the body, cancels the move.
+  useEffect(() => {
+    if (!focusPending.current) return;
+    const cancel = () => { focusPending.current = false; };
+    document.addEventListener("pointerdown", cancel, true);
+    document.addEventListener("focusin", cancel, true);
+    return () => {
+      document.removeEventListener("pointerdown", cancel, true);
+      document.removeEventListener("focusin", cancel, true);
+    };
+  }, []);
 
   const items = (data?.reservations ?? [])
     .filter((r) => isScheduleVisibleReservationStatus(r.status) && (!selectedStoreId || r.storeId === selectedStoreId))
