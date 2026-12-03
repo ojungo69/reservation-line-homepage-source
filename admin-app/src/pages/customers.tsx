@@ -186,12 +186,11 @@ export default function CustomersPage() {
   // so focus that left again for <body> is not pulled back to the row.
   useEffect(() => {
     if (selectedCustomerId !== null) return;
-    const cancel = forgetFocusReturn;
-    document.addEventListener("pointerdown", cancel, true);
-    document.addEventListener("focusin", cancel, true);
+    document.addEventListener("pointerdown", forgetFocusReturn, true);
+    document.addEventListener("focusin", forgetFocusReturn, true);
     return () => {
-      document.removeEventListener("pointerdown", cancel, true);
-      document.removeEventListener("focusin", cancel, true);
+      document.removeEventListener("pointerdown", forgetFocusReturn, true);
+      document.removeEventListener("focusin", forgetFocusReturn, true);
     };
   }, [selectedCustomerId]);
 
