@@ -107,17 +107,20 @@ vi.mock("@/hooks/use-customers", () => ({
 }));
 
 vi.mock("@/components/customers/customer-detail-panel", () => ({
-  CustomerDetailPanel: ({ customerId, look, originReservationId, returnToSchedule, onSwitchCustomer }: {
+  CustomerDetailPanel: ({ customerId, look, originReservationId, returnToSchedule, onSwitchCustomer, focusToday, onClose }: {
     customerId: string | null;
     look?: string;
     originReservationId?: string | null;
     returnToSchedule?: boolean;
     onSwitchCustomer?: (customerId: string, reservationId: string) => void;
+    focusToday?: boolean;
+    onClose: () => void;
   }) =>
     customerId ? (
       <>
-        <p data-look={look} data-origin={originReservationId ?? ""} data-return={String(returnToSchedule)}>顧客詳細: {customerId}</p>
+        <p data-look={look} data-origin={originReservationId ?? ""} data-return={String(returnToSchedule)} data-focus-today={String(focusToday)}>顧客詳細: {customerId}</p>
         <button type="button" onClick={() => onSwitchCustomer?.("customer-9", "res-9")}>今日の予約を押す</button>
+        <button type="button" onClick={onClose}>カルテを閉じる</button>
       </>
     ) : null,
 }));
@@ -514,5 +517,22 @@ describe("CustomersPage", () => {
     expect(shown().textContent).toContain("customer-9");
     expect(shown().getAttribute("data-origin")).toBe("res-9");
     expect(shown().getAttribute("data-return")).toBe("false");
+  });
+
+  it("今日の予約から切り替えたカルテにだけ、今日の予約へフォーカスを戻させる（閉じたら消える）", () => {
+    customerState.params = new URLSearchParams("customerId=customer_42&reservationId=res_1");
+    customerState.fromSchedule = true;
+    const { unmount } = render(<CustomersPage />);
+    const shown = () => screen.getByText(/顧客詳細:/);
+    expect(shown().getAttribute("data-focus-today")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: "今日の予約を押す" }));
+    expect(shown().getAttribute("data-focus-today")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+    expect(screen.queryByText(/顧客詳細:/)).toBeNull();
+    unmount();
+    // Opening that customer again some other way does not move focus.
+    customerState.params = new URLSearchParams("customerId=customer-9");
+    render(<CustomersPage />);
+    expect(screen.getByText(/顧客詳細:/).getAttribute("data-focus-today")).toBe("false");
   });
 });

@@ -91,6 +91,8 @@ export default function CustomersPage() {
   const [showArchived, setShowArchived] = useState(false);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [originReservationId, setOriginReservationId] = useState<string | null>(null);
+  // The customer the today column switched to: that chart opens new, and focus goes back to the column.
+  const [todaySwitchTo, setTodaySwitchTo] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -104,6 +106,7 @@ export default function CustomersPage() {
     if (customerId === null) return;
     if (/^[A-Za-z0-9_-]{1,128}$/.test(customerId)) {
       setSelectedCustomerId(customerId);
+      setTodaySwitchTo(null);
       const reservationId = searchParams.get("reservationId");
       setOriginReservationId(reservationId && /^[A-Za-z0-9_-]{1,128}$/.test(reservationId) ? reservationId : null);
     }
@@ -296,8 +299,9 @@ export default function CustomersPage() {
         returnToSchedule={fromSchedule}
         look={calendarV2 ? "calendar-v2" : undefined}
         // Today column: open that reservation's customer; 予約詳細に戻る then opens it in place (no history entry).
-        onSwitchCustomer={(customerId, reservationId) => { setSelectedCustomerId(customerId); setOriginReservationId(reservationId); setFromSchedule(false); }}
-        onClose={() => { setSelectedCustomerId(null); setOriginReservationId(null); }}
+        onSwitchCustomer={(customerId, reservationId) => { setSelectedCustomerId(customerId); setOriginReservationId(reservationId); setFromSchedule(false); setTodaySwitchTo(customerId); }}
+        focusToday={todaySwitchTo !== null && todaySwitchTo === selectedCustomerId}
+        onClose={() => { setSelectedCustomerId(null); setOriginReservationId(null); setTodaySwitchTo(null); }}
       />
 
       {/* 顧客の手動追加は全 role。スタッフが登録した顧客は自店舗の顧客として
