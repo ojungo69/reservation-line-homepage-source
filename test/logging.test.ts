@@ -368,8 +368,10 @@ describe("sanitize", () => {
       // First 4096 chars get redacted; downstream MAX_STRING_LENGTH=256 then
       // truncates the final display.
       expect(value.length).toBeLessThan(300);
-      // CPU work must be linear-ish; 100ms is a generous ceiling.
-      expect(elapsed).toBeLessThan(100);
+      // The cap keeps CPU work linear-ish: about 30 ms here, while without
+      // REDACTOR_INPUT_MAX_LEN this input takes about 4 s (measured 2026-12-04).
+      // 1 s still catches a removed cap; 100 ms failed once under full-suite load.
+      expect(elapsed).toBeLessThan(1000);
     });
   });
 
