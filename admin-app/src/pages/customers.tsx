@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, type KeyboardEvent } from "react";
+import { useState, useMemo, useEffect, useRef, type KeyboardEvent } from "react";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useLocation, useSearchParams } from "react-router";
 import {
@@ -95,6 +95,16 @@ export default function CustomersPage() {
   const [todaySwitchTo, setTodaySwitchTo] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
+  // UX-22: the list unmounts while a chart is open, so closing the chart would leave focus on <body>.
+  // The row the chart was opened from (or the heading) takes it back: see the effect below.
+  const returnRowId = useRef<string | null>(null);
+  const chartWasOpen = useRef(false);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const openFromRow = (customerId: string) => {
+    returnRowId.current = customerId;
+    setSelectedCustomerId(customerId);
+  };
 
   // 予約管理の顧客名リンクから `/customers?customerId=<id>` で遷移してきたとき、
   // 詳細パネルを直接開く。パラメータは replace で消費し、戻る操作で再度開かない。
@@ -105,6 +115,8 @@ export default function CustomersPage() {
     const customerId = searchParams.get("customerId");
     if (customerId === null) return;
     if (/^[A-Za-z0-9_-]{1,128}$/.test(customerId)) {
+      // A link opened this chart, not a row: closing it focuses the heading.
+      returnRowId.current = null;
       setSelectedCustomerId(customerId);
       setTodaySwitchTo(null);
       const reservationId = searchParams.get("reservationId");
@@ -139,6 +151,47 @@ export default function CustomersPage() {
   const isPending = isSearchMode ? !shortPhoneQuery && (isDebouncing || searchResult.isPending) : listQuery.isPending;
   const isError = isSearchMode ? !shortPhoneQuery && !isDebouncing && searchResult.isError : listQuery.isError;
   const refetch = isSearchMode ? searchResult.refetch : listQuery.refetch;
+  // A refetch paused while offline is not "fetching", but its rows are still the old ones.
+  const isRefetching = isSearchMode
+    ? searchResult.isFetching || searchResult.isPaused
+    : listQuery.isFetching || listQuery.isPaused;
+
+  // After a chart closes, focus the row the chart was opened from, once the list is back and
+  // settled (archive and delete refetch it without that customer). The heading takes focus when
+  // no row opened the chart (a link, a new customer) or the row is not shown (archived, deleted,
+  // another page). Focus the user already put somewhere stays there.
+  useEffect(() => {
+    if (selectedCustomerId !== null) {
+      chartWasOpen.current = true;
+      return;
+    }
+    if (!chartWasOpen.current) return;
+    const rowId = returnRowId.current;
+    // Only a row needs the settled list; the heading is there already.
+    if (rowId !== null && (isPending || isRefetching)) return;
+    chartWasOpen.current = false;
+    returnRowId.current = null;
+    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    const row = rowId === null ? undefined : [...(pageRef.current?.querySelectorAll<HTMLElement>("[data-customer-id]") ?? [])]
+      .find((el) => el.dataset.customerId === rowId);
+    (row ?? headingRef.current)?.focus();
+  }, [selectedCustomerId, isPending, isRefetching]);
+
+  // While the list settles, a click or focus anywhere cancels the move (as in today's column),
+  // so focus that left again for <body> is not pulled back to the row.
+  useEffect(() => {
+    if (selectedCustomerId !== null) return;
+    const cancel = () => {
+      chartWasOpen.current = false;
+      returnRowId.current = null;
+    };
+    document.addEventListener("pointerdown", cancel, true);
+    document.addEventListener("focusin", cancel, true);
+    return () => {
+      document.removeEventListener("pointerdown", cancel, true);
+      document.removeEventListener("focusin", cancel, true);
+    };
+  }, [selectedCustomerId]);
 
   const listRows: CustomerListItem[] = useMemo(
     () => listData?.customers ?? [],
@@ -160,13 +213,13 @@ export default function CustomersPage() {
   }
 
   return (
-    <div className="space-y-4 p-4 sm:p-6">
+    <div ref={pageRef} className="space-y-4 p-4 sm:p-6">
       <div className="space-y-4">
       {selectedCustomerId === null && <>
       {isPrivileged && <MergeCandidatesSection />}
 
       <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-2xl font-bold">顧客</h1>
+        <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-bold outline-hidden">顧客</h1>
         {!isStoreFixed && (
           <Select
             value={selectedStoreId ?? "all"}
@@ -245,7 +298,7 @@ export default function CustomersPage() {
           rows={searchRows}
           showFullPhoneHint={needsFullPhoneHint(debouncedQuery, !isPrivileged)}
           truncated={searchData?.truncated}
-          onSelect={setSelectedCustomerId}
+          onSelect={openFromRow}
         />
       )}
 
@@ -253,7 +306,7 @@ export default function CustomersPage() {
         <>
           <CustomerListTable
             rows={listRows}
-            onSelect={setSelectedCustomerId}
+            onSelect={openFromRow}
             showArchived={showArchived}
             isStoreFiltered={storeFilter !== null || isStoreFixed}
           />
@@ -310,7 +363,7 @@ export default function CustomersPage() {
         open={addOpen}
         onClose={() => setAddOpen(false)}
         // 追加後は新規顧客の詳細パネルを開く (一覧/検索は invalidate 済み)。
-        onCreated={(id) => setSelectedCustomerId(id)}
+        onCreated={(id) => { returnRowId.current = null; setSelectedCustomerId(id); }}
       />
     </div>
   );
@@ -324,6 +377,7 @@ export function customerRowProps(c: { id: string; displayName: string }, onSelec
   return {
     tabIndex: 0,
     "aria-label": `${c.displayName}の顧客詳細を開く`,
+    "data-customer-id": c.id,
     className: "cursor-pointer hover:bg-muted/50 active:bg-muted/70",
     onClick: () => onSelect(c.id),
     onKeyDown: (e: KeyboardEvent<HTMLTableRowElement>) => {
