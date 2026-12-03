@@ -496,6 +496,62 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
+  it("records a 429's cooldown when the store's menu reads and a re-login run past the lease it claimed", async () => {
+    const f = fixture("apply");
+    f.db.sqlite.exec(`INSERT INTO store_resources (id, store_id, name, resource_type) VALUES
+      ('resource_kyoto_second', 'kyoto', 'Second calendar', 'staff_calendar'),
+      ('resource_kyoto_third', 'kyoto', 'Third calendar', 'staff_calendar')`);
+    const staff = [f.accounts[0].staff[0], ...["second", "third"].map((name) =>
+      ({ rimaUserId: `artist-kyoto-${name}`, resourceId: `resource_kyoto_${name}`, maxDurationMinutes: 90 }))];
+    // Outbound every 10 minutes and inbound every 20, so the second run is outbound alone, with the store's whole 180 seconds.
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([{ ...f.accounts[0], staff, intervalMinutes: 10, inboundIntervalMinutes: 20 }]);
+    const db = f.db as unknown as D1Database;
+    const third = `/staffs/${staff[2].rimaUserId}/recruitment/menus`;
+    let slow = false;
+    let thirdReads = 0;
+    let requestTimeout = 0;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/staffs")) return Response.json({ staffs: staff.map((item) => ({ staff_id: item.rimaUserId })) });
+      if (slow && url.pathname.endsWith(third) && ++thirdReads === 2) {
+        // The read after the re-login answers 429 with a page that never arrives, so its own timeout ends it.
+        f.advance(requestTimeout);
+        return new Response(new ReadableStream(), { status: 429, headers: { "Retry-After": "7200" } });
+      }
+      // Every other request answers within its ten-second timeout, after nine seconds.
+      if (slow) f.advance(9000);
+      // The session expires before the third stylist's menu read.
+      if (slow && url.pathname.endsWith(third)) return new Response(null, { status: 401 });
+      const response = await f.fetchImpl(input, init);
+      if (!url.pathname.endsWith("/schedule") || init?.method !== "GET") return response;
+      const body = await response.json() as { entries: unknown[] };
+      for (const item of staff.slice(1)) body.entries.push({ staff: { rima_user_id: item.rimaUserId }, schedule: [], reservation: [] });
+      return Response.json(body);
+    };
+    expect((await runMinimoSync({ ...f, db, fetchImpl })).stores[0]).toMatchObject({ outcome: "complete" });
+    f.advance(10 * 60_000);
+    // With the saved session expired, the run logs in for the first stylist (four requests), reads the second (one)
+    // and needs the one re-login for the third (five), 90 seconds in all: the lease it claimed at the start.
+    f.db.sqlite.exec("UPDATE minimo_sync_state SET session_expires_at = '2000-01-01T00:00:00.000Z'");
+    slow = true;
+    const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+    // A request's timeout fires after 200 ms of real time; the run's 180-second signal keeps its length.
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      if (ms > 10_000) return nativeTimeout(ms);
+      requestTimeout = ms;
+      return nativeTimeout(200);
+    });
+    try {
+      expect((await runMinimoSync({ ...f, db, fetchImpl })).stores[0]).toMatchObject({ outcome: "failed", error: "rate_limited" });
+    } finally {
+      timeout.mockRestore();
+    }
+    const until = new Date(f.now() + 7_200_000).toISOString();
+    expect(f.db.sqlite.prepare("SELECT rate_limited_until, next_attempt_at FROM minimo_sync_state").get())
+      .toEqual({ rate_limited_until: until, next_attempt_at: until });
+    f.db.sqlite.close();
+  });
+
   it("reports an outbound sweep that stalls twice in a row at a day it has no time to write", async () => {
     const f = fixture("apply");
     f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);

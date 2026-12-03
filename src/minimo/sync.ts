@@ -340,6 +340,8 @@ async function runOutbound(context: StoreContext, state: SyncState | undefined, 
   const cursor = state?.config_hash === context.configHash && state.sweep_mode === context.mode ? state.next_date : null;
   if (cursor && state?.sweep_error) context.result.error = state.sweep_error;
   for (const staff of context.account.staff) {
+    // One read, with a login and the one re-login, ends within a fresh lease, so its failure can still be recorded.
+    if (!await renewStoreLease(context.db, context.lease, context.now())) throw new Error("minimo_lease_lost");
     // A read cut off by the store's own time would count as a provider failure; end the run as partial instead.
     if (context.now() + 10_000 >= Math.min(context.deadline, context.lease.expiresAt)) {
       context.result.outcome = "partial";
