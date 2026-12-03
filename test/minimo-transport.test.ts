@@ -487,6 +487,27 @@ describe("Minimo HTTP boundary", () => {
     }
   });
 
+  it("logs in again once when an expired session answers 401 with the login page and its empty badge", async () => {
+    for (const active of [false, true]) {
+      const sent: string[] = [];
+      const page = '<html><input name="csrf_token" value="csrf-test"><div id="JS_inline_recaptcha" class="recaptcha-badge">'
+        + (active ? '<iframe src="https://captcha.example.test/widget"></iframe>' : "") + "</div></html>";
+      const expired = answer(() => new Response(page, { status: 401, headers: { "content-type": "text/html" } }));
+      const answers = [expired, ...loginAnswers(), answer(() => Response.json(rawSchedule()))];
+      const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=old",
+        fetchImpl: ((input, init) => answers.shift()!(input, init)) as typeof fetch }, sent);
+      if (active) {
+        // Anything in the badge besides the observed empty placeholder is still a challenge.
+        await expect(client.getSchedule("2026-10-01")).rejects.toMatchObject({ code: "challenge", status: 401 });
+        expect(sent).toEqual(["GET /api/v1/salontool/accounts", "GET /api/v1/salontool/schedule"]);
+      } else {
+        await expect(client.getSchedule("2026-10-01")).resolves.toMatchObject({ date: "2026-10-01" });
+        expect(sent).toEqual(["GET /api/v1/salontool/accounts", "GET /api/v1/salontool/schedule", "GET /salontool/login",
+          "POST /salontool/login", "GET /api/v1/salontool/accounts", "GET /api/v1/salontool/schedule"]);
+      }
+    }
+  });
+
   it("keeps a 401 whose page is cut off auth_failed where a 401 stops: at login, after the one re-login and on a POST", async () => {
     const cut = cutOff(401, new TypeError("terminated"));
     const options = { account: { ...account, intervalMinutes: 30 } };
