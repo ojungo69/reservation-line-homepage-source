@@ -713,9 +713,19 @@ describe("Minimo four-store synchronization", () => {
     const f = fixture("apply");
     f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
     f.db.sqlite.prepare("UPDATE store_resources SET active = 0 WHERE id = ?").run(f.accounts[0].staff[0].resourceId);
-    expect((await runMinimoSync({ ...f, db: f.db as unknown as D1Database })).stores[0])
+    const db = f.db as unknown as D1Database;
+    expect((await runMinimoSync({ ...f, db })).stores[0])
       .toMatchObject({ outcome: "attention", error: "minimo_resource_invalid" });
     expect(f.requests).toHaveLength(0);
+    // On the store's first run the failure comes before any state row, and the operator status still shows it.
+    const status = await getAdminMinimoStatus({ db, env: f.env, now: f.now,
+      admin: { id: "operator", email: "operator@example.test", role: "system_admin", staff_member_id: null, store_id: null } });
+    expect(status.ok && status.stores).toEqual([expect.objectContaining({ storeId: "kyoto", inboundError: "minimo_resource_invalid",
+      pausedReason: null, nextAttemptAt: new Date(f.now()).toISOString() })]);
+    // Once the calendar is active again, the next run syncs the store from that row.
+    f.db.sqlite.exec("UPDATE store_resources SET active = 1");
+    f.advance(10 * 60_000);
+    expect((await runMinimoSync({ ...f, db })).stores[0]).toMatchObject({ outcome: "complete", imported: 1, closed: 1 });
     f.db.sqlite.close();
   });
 

@@ -1,5 +1,5 @@
 import { sha256Hex } from "../crypto-utils";
-import type { MinimoAccount } from "./config";
+import { minimoConnectionHash, type MinimoAccount } from "./config";
 import type { MinimoClientError } from "./client";
 
 export type SyncState = {
@@ -118,8 +118,11 @@ export async function recordMinimoLocalFailure(input: {
   const minutes = code === "aborted" ? 5 : phase === "inbound" ? account.inboundIntervalMinutes ?? 10 : account.intervalMinutes;
   const next = new Date(nowMs + minutes * 60_000).toISOString();
   const [error, due] = phase === "inbound" ? ["inbound_error", "next_inbound_at"] : ["last_error", "next_outbound_at"];
-  await fencedBatch(db, { ...lease, resourceIds: [] }, [db.prepare(`UPDATE minimo_sync_state SET ${error} = ?, ${due} = ?
-    WHERE store_id = ?`).bind(code, next, account.storeId)], nowMs);
+  // A store's first run can stop before its row exists; the row is then created, with no cooldown, so the error shows.
+  await fencedBatch(db, { ...lease, resourceIds: [] }, [db.prepare(`INSERT INTO minimo_sync_state
+    (store_id, config_hash, next_attempt_at, ${error}, ${due}) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(store_id) DO UPDATE SET ${error} = excluded.${error}, ${due} = excluded.${due}`)
+    .bind(account.storeId, await minimoConnectionHash(account), new Date(nowMs).toISOString(), code, next)], nowMs);
 }
 
 /** A provider delay is a lower bound; recovery and mode changes never shorten it. */
