@@ -258,7 +258,7 @@ Delta review of `a54cf23..HEAD` (OCR, ponytail) confirmed two findings, fixed te
 
 ## Readiness audit fixes against 13a53f6
 
-Date: 2026-12-04 (Asia/Tokyo). Branch `minimo-rebase-20261130`, continuing from `3552b54` (`13a53f6` plus a merge of public main `b5ec140`, which changes no Minimo file). A read-only readiness audit of `13a53f6` (six dimensions, each finding checked by a second agent, plus a panel of OCR, Codex, code-review, CodeRabbit and ponytail findings) confirmed the findings below (P020). Each fix has its own commit. Its new or changed test failed against the code before the fix, for the reason shown, and passes after the smallest change. The test-only commits name a deliberately broken implementation (not committed) that passed the old test and fails the new one. All provider calls in these tests are synthetic; no request went to any Minimo host.
+Date: 2026-12-04 (Asia/Tokyo). Branch `minimo-rebase-20261130`, continuing from `3552b54` (`13a53f6` plus a merge of public main `b5ec140`, which changes no Minimo file). A read-only readiness audit of `13a53f6` (six dimensions, each finding checked by a second agent, plus a panel of OCR, Codex, code-review, CodeRabbit and ponytail findings) confirmed the findings below (P020). Each fix has its own commit. Its new or changed test failed against the code before the fix, for the reason shown, and passes after the smallest change. The test-only commits name a deliberately broken implementation (not committed) that passed the old test and fails the new one. All provider calls in these tests are synthetic; no request went to any Minimo host. A review of the branch at `b3adda9` (OCR, Codex, code-review, CodeRabbit and ponytail findings, each checked against the code) confirmed four more and left one uncertain, which is adopted (the due allowance measured from the run's start, as the sync guide already said); all five are fixed the same way in the last five rows.
 
 | Fix | Commit | Before the fix |
 | --- | --- | --- |
@@ -279,6 +279,11 @@ Date: 2026-12-04 (Asia/Tokyo). Branch `minimo-rebase-20261130`, continuing from 
 | Search a 401 or 429 page for a challenge | `5a5c15a` | A challenge page served as a 401 logged in again before stopping (`auth_failed`), and one served as a 429 took a plain cooldown instead of the hold. An unreadable 429 page keeps its rate-limit cooldown, and an unreadable 401 page the single re-login |
 | Four sync and lease tests fail on the bugs they name | `37fae45` | The Retry-After test passed while ignoring Retry-After; 15 `every()` checks passed with no stores; the fence test passed with the check outside the batch; the uncertain-booking test passed with the locks deleted |
 | An expired session's 401 login page is a plain 401 | `be8a814` | Found in review of `5a5c15a`: a 401 answered with the login form matched its empty reCAPTCHA badge placeholder and held every store instead of the single re-login |
+| A 429 page's empty reCAPTCHA badge is ignored as on a 401 | `4b5a608` | A 429 (Retry-After 7200) answered with the login form, whose only match was the empty badge placeholder, was a `challenge` hold on every store instead of `rate_limited` with its cooldown. A badge with an iframe in it stays a challenge that keeps the 429's cooldown |
+| Renew the store lease before each bookable-menu read | `94853e6` | With three stylists, a fresh login and the one re-login for the third, each request taking nine seconds, the third's 429 page stalled until the lease claimed at the start expired; the fenced failure write was rejected, so `rate_limited_until` stayed empty and `next_attempt_at` unchanged |
+| An aborted outbound run counts toward the stall | `d85d0d8` | An outbound run that a cut-off request (`aborted`) ended without completing a date left `outbound_stalls` at 0, so repeated runs never reported `minimo_outbound_stalled`, and one that completed a date did not reset the count. The stall code now wins over `aborted`; other thrown failures still neither count nor reset the stalls |
+| Honor the retry time of a row a first-run local failure created | `51dcada` | That row's NULL `sweep_mode` read as a mode change, so a tick one minute after a deactivated calendar's first-run failure, the calendar active again, ran the store (13 requests) before its recorded `next_inbound_at`. NULL appears only on such rows |
+| Measure the due allowance from the run's start (uncertain in review, adopted) | `c9fb396` | A store checked 20 seconds into a run ran an inbound phase due 190 seconds after the run's start (4 requests), because the 180-second allowance was measured from its own check |
 
 Not changed, because the remedy changes documented behavior or needs the operator (P021):
 
@@ -288,16 +293,17 @@ Not changed, because the remedy changes documented behavior or needs the operato
 - Outbound divergence (spec item 6): any slot edit on a day with owned closures blocks the day until reconcile.
 - A store removed from the configuration still blocks the others with its hold or cooldown; Minimo blocks have no release path while synchronization is off or held; admin cancellation refuses Google and system blocks as well (pinned by tests).
 - `outbound.ts` sorts staff IDs with `localeCompare` alone; observed IDs are ASCII, so no tie occurs.
+- An inbound segment that a cut-off request ends (`aborted`) records `inbound_error`, so outbound waits until the pass finishes (usually one tick); a segment that stops at its own five-second check does not hold it. Holding availability writes is the conservative direction, and whether a time cut-off should hold them is the owner's decision (uncertain in the review of `b3adda9`).
 
 Unknown until a supervised preview (P015): the login redirect and session cookie, the POST status, the expired-session 401 body, the staff ID equality, reservation-ID reuse, the status meanings, whether `POST /schedule` replaces a day's slots, whether a booking that starts before midnight is listed on the next day (`schedule.ts:80`), and whether the remote D1 applies 0062 and its history row atomically.
 
 | Check | Result |
 | --- | --- |
-| `npx vitest run test/minimo- test/admin-minimo-sync.test.ts test/admin-external-blocks.test.ts test/admin-sync-recovery-atomic-external-block.test.ts test/sentry-hookup-scheduled.test.ts test/all-day-linked-cancellation.test.ts` | 15 files / 328 tests passed (307 before P020; 21 added) |
+| `npx vitest run test/minimo- test/admin-minimo-sync.test.ts test/admin-external-blocks.test.ts test/admin-sync-recovery-atomic-external-block.test.ts test/sentry-hookup-scheduled.test.ts test/all-day-linked-cancellation.test.ts` | 15 files / 332 tests passed (307 before P020; 25 added) |
 | `npm run test:worker` | 7 files / 40 tests passed |
 | `npm run typecheck` | Passed |
 | `npx knip` | Passed; existing configuration hints retained |
-| `npm run test:unit` | 206 files / 4712 tests passed (4691 before P020; 21 added) |
+| `npm run test:unit` | 206 files / 4716 tests passed (4691 before P020; 25 added) |
 | `git diff --check 3552b54..HEAD` | Passed |
 
-These checks ran at `be8a814`; the record commit changes only documentation. Node 24.22.3 with freshly installed dependencies. This stage includes no remote migration, remote Wrangler command or deployment.
+These checks ran at `c9fb396`; the record commit after it changes only documentation. Node 24.22.3 with the installed dependencies. This stage includes no remote migration, remote Wrangler command or deployment.
