@@ -229,6 +229,34 @@ describe("TodayReservations", () => {
     expect(document.activeElement).toBe(document.body);
   });
 
+  it("広い画面で取得に失敗したとき・選んだ項目が無いときは、列そのものへフォーカスを移す", () => {
+    const focus = HTMLElement.prototype.focus;
+    vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
+      if (!this.hasAttribute("aria-controls")) focus.call(this, options);
+    });
+    state.error = true;
+    const failed = renderColumn({ reservationId: "a", focusOnOpen: true });
+    expect(document.activeElement).toBe(screen.getByRole("complementary", { name: "今日の予約" }));
+    failed.unmount();
+    state.error = false;
+    state.reservations = [make({ id: "a", customerId: "c2", customerDisplayName: "他 客" })];
+    renderColumn({ reservationId: "gone", focusOnOpen: true });
+    expect(document.activeElement).toBe(screen.getByRole("complementary", { name: "今日の予約" }));
+  });
+
+  it("読み込みの間に利用者が別の所へ移ったら、フォーカスを奪わない", () => {
+    state.pending = true;
+    state.reservations = [make({ id: "a" })];
+    const { rerender } = renderColumn({ reservationId: "a", focusOnOpen: true });
+    const elsewhere = document.createElement("input");
+    document.body.append(elsewhere);
+    elsewhere.focus();
+    state.pending = false;
+    rerender(<TodayReservations customerId="c1" reservationId="a" onSelect={onSelect} focusOnOpen />);
+    expect(document.activeElement).toBe(elsewhere);
+    elsewhere.remove();
+  });
+
   it("ふつうに開いたときはフォーカスを動かさない", () => {
     state.reservations = [make({ id: "a" })];
     renderColumn({ reservationId: "a" });

@@ -45,13 +45,19 @@ export function TodayReservations({ customerId, reservationId, onSelect, focusOn
   const panelId = useId();
   const toggleRef = useRef<HTMLButtonElement>(null);
   const currentRef = useRef<HTMLButtonElement>(null);
+  const asideRef = useRef<HTMLElement>(null);
   const focusPending = useRef(focusOnOpen);
   useEffect(() => {
     if (!focusPending.current || isPending) return;
     focusPending.current = false;
-    // Below lg the toggle; from lg up it is hidden and focus() does nothing, so the picked (now current) item.
-    toggleRef.current?.focus();
-    if (document.activeElement !== toggleRef.current) currentRef.current?.focus();
+    // Only where focus fell with the old chart: never away from where the user went while the list loaded.
+    if (document.activeElement && document.activeElement !== document.body) return;
+    // Below lg the toggle. From lg up it is hidden and focus() does nothing, so the picked (now current) item,
+    // or the column itself when the list failed or does not hold that item.
+    for (const target of [toggleRef.current, currentRef.current, asideRef.current]) {
+      target?.focus();
+      if (target && document.activeElement === target) break;
+    }
   }, [isPending]);
 
   const items = (data?.reservations ?? [])
@@ -112,7 +118,7 @@ export function TodayReservations({ customerId, reservationId, onSelect, focusOn
   }
 
   return (
-    <aside aria-label="今日の予約" data-testid="today-reservations" className="mb-4 min-w-0 text-cal-text lg:sticky lg:top-4 lg:mb-0 lg:max-h-[calc(100dvh-2rem)] lg:w-64 lg:shrink-0 lg:overflow-y-auto">
+    <aside ref={asideRef} tabIndex={-1} aria-label="今日の予約" data-testid="today-reservations" className="mb-4 min-w-0 text-cal-text lg:sticky lg:top-4 lg:mb-0 lg:max-h-[calc(100dvh-2rem)] lg:w-64 lg:shrink-0 lg:overflow-y-auto">
       <Button ref={toggleRef} type="button" variant="outline" className="min-h-11 w-full justify-between border-cal-outline lg:hidden" aria-expanded={open} aria-controls={panelId} onClick={() => setOpen((v) => !v)}>
         {isPending || isError ? "今日の予約" : `今日の予約（${items.length}件）`}
         <ChevronDown aria-hidden="true" className={cn("size-4 shrink-0", open && "rotate-180")} />
