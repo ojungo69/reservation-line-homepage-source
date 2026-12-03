@@ -105,6 +105,12 @@ export default function CustomersPage() {
     returnRowId.current = customerId;
     setSelectedCustomerId(customerId);
   };
+  // Drop a pending focus return. It only writes refs, so the effects below can call it without
+  // listing it as a dependency.
+  const forgetFocusReturn = () => {
+    chartWasOpen.current = false;
+    returnRowId.current = null;
+  };
 
   // 予約管理の顧客名リンクから `/customers?customerId=<id>` で遷移してきたとき、
   // 詳細パネルを直接開く。パラメータは replace で消費し、戻る操作で再度開かない。
@@ -169,8 +175,7 @@ export default function CustomersPage() {
     const rowId = returnRowId.current;
     // Only a row needs the settled list; the heading is there already.
     if (rowId !== null && (isPending || isRefetching)) return;
-    chartWasOpen.current = false;
-    returnRowId.current = null;
+    forgetFocusReturn();
     if (document.activeElement !== null && document.activeElement !== document.body) return;
     const row = rowId === null ? undefined : [...(pageRef.current?.querySelectorAll<HTMLElement>("[data-customer-id]") ?? [])]
       .find((el) => el.dataset.customerId === rowId);
@@ -181,15 +186,11 @@ export default function CustomersPage() {
   // so focus that left again for <body> is not pulled back to the row.
   useEffect(() => {
     if (selectedCustomerId !== null) return;
-    const cancel = () => {
-      chartWasOpen.current = false;
-      returnRowId.current = null;
-    };
-    document.addEventListener("pointerdown", cancel, true);
-    document.addEventListener("focusin", cancel, true);
+    document.addEventListener("pointerdown", forgetFocusReturn, true);
+    document.addEventListener("focusin", forgetFocusReturn, true);
     return () => {
-      document.removeEventListener("pointerdown", cancel, true);
-      document.removeEventListener("focusin", cancel, true);
+      document.removeEventListener("pointerdown", forgetFocusReturn, true);
+      document.removeEventListener("focusin", forgetFocusReturn, true);
     };
   }, [selectedCustomerId]);
 
@@ -354,7 +355,13 @@ export default function CustomersPage() {
         // Today column: open that reservation's customer; 予約詳細に戻る then opens it in place (no history entry).
         onSwitchCustomer={(customerId, reservationId) => { setSelectedCustomerId(customerId); setOriginReservationId(reservationId); setFromSchedule(false); setTodaySwitchTo(customerId); }}
         focusToday={todaySwitchTo !== null && todaySwitchTo === selectedCustomerId}
-        onClose={() => { setSelectedCustomerId(null); setOriginReservationId(null); setTodaySwitchTo(null); }}
+        onClose={(options) => {
+          // 次回予約 left for the schedule: the list shows for a moment, but nothing on it takes focus.
+          if (options?.leavingPage) forgetFocusReturn();
+          setSelectedCustomerId(null);
+          setOriginReservationId(null);
+          setTodaySwitchTo(null);
+        }}
       />
 
       {/* 顧客の手動追加は全 role。スタッフが登録した顧客は自店舗の顧客として
