@@ -381,6 +381,44 @@ describe("Minimo HTTP boundary", () => {
       .getSchedule("2026-10-01")).rejects.toMatchObject({ code: "body_too_large" });
   });
 
+  // The first chunk arrives, then the connection drops while the body is read.
+  const cutOff = (status: number, reason: Error) => (async () => {
+    let started = false;
+    return new Response(new ReadableStream({ pull(controller) {
+      if (started) controller.error(reason);
+      else { started = true; controller.enqueue(new TextEncoder().encode('{"entries":[')); }
+    } }), { status });
+  }) as typeof fetch;
+
+  it("reports a body cut off mid-read as network_error, but keeps a complete body that is not UTF-8 a hold", async () => {
+    const options = (fetchImpl: typeof fetch) => ({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=test", fetchImpl });
+    // Node's fetch reports a dropped connection as TypeError("terminated"); workerd's error is not a TypeError.
+    for (const reason of [new TypeError("terminated"), new Error("Network connection lost.")]) {
+      for (const status of [200, 503]) {
+        await expect(testClient(options(cutOff(status, reason))).getSchedule("2026-10-01"))
+          .rejects.toMatchObject({ code: "network_error", status });
+      }
+    }
+    await expect(testClient(options((async () => new Response(new Uint8Array([0x83, 0x81, 0x83, 0x93]))) as typeof fetch))
+      .getSchedule("2026-10-01")).rejects.toMatchObject({ code: "invalid_response", status: 200 });
+  });
+
+  it("stops the client when a schedule POST's 200 answer is cut off, so the uncertain write is never sent again", async () => {
+    const requests: string[] = [];
+    const answer = cutOff(200, new TypeError("terminated"));
+    const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=test",
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        requests.push(`${init?.method} ${new URL(String(input)).pathname}`);
+        return answer(input, init);
+      }) as typeof fetch });
+    const schedule = parseMinimoSchedule(rawSchedule(), "2026-10-01");
+    // postSchedule must reject, never resolve: the sweep then leaves the day pending for operator reconcile.
+    await expect(client.postSchedule(schedule)).rejects.toMatchObject({ code: "network_error", status: 200 });
+    await expect(client.postSchedule(schedule)).rejects.toMatchObject({ code: "network_error", status: 200 });
+    await expect(client.getSchedule("2026-10-01")).rejects.toMatchObject({ code: "network_error", status: 200 });
+    expect(requests).toEqual(["POST /api/v1/salontool/schedule"]);
+  });
+
   it("rejects expired write and read-back deadlines before any login or HTTP dispatch", async () => {
     let calls = 0;
     for (const cookie of [undefined, "minimo_salontool=cached"]) {

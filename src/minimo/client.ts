@@ -78,14 +78,15 @@ async function boundedText(response: Response, limit: number, signal: AbortSigna
       bytes += value.byteLength;
     }
     signal.throwIfAborted();
-    return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, bytes));
   } catch (error) {
     void reader.cancel().catch(() => {});
-    throw error;
+    // A body cut off mid-read is a transport failure that a later run retries, not a malformed answer.
+    throw error instanceof MinimoClientError || signal.aborted ? error : new MinimoClientError("network_error", response.status);
   } finally {
     signal.removeEventListener("abort", abort);
     reader.releaseLock();
   }
+  return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, bytes));
 }
 
 // The login page carries the token; the observed anonymous `minimo` cookie is opaque and holds none.
