@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect, useRef, type KeyboardEvent } from "react";
+import { onlineManager } from "@tanstack/react-query";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useLocation, useSearchParams } from "react-router";
 import {
@@ -157,9 +158,12 @@ export default function CustomersPage() {
   const isPending = isSearchMode ? !shortPhoneQuery && (isDebouncing || searchResult.isPending) : listQuery.isPending;
   const isError = isSearchMode ? !shortPhoneQuery && !isDebouncing && searchResult.isError : listQuery.isError;
   const refetch = isSearchMode ? searchResult.refetch : listQuery.refetch;
-  const isFetching = isSearchMode ? searchResult.isFetching : listQuery.isFetching;
-  // A refetch paused while offline may not end soon, and its rows are the old ones.
+  // A paused refetch is still unsettled: TanStack Query pauses one while the tab is hidden too,
+  // and resumes it when the tab comes back. Only a pause while offline (onlineManager is what the
+  // retry checks) may not end soon, and its rows are the old ones.
   const isPaused = isSearchMode ? searchResult.isPaused : listQuery.isPaused;
+  const isFetching = (isSearchMode ? searchResult.isFetching : listQuery.isFetching) || isPaused;
+  const isOfflinePaused = isPaused && !onlineManager.isOnline();
 
   // After a chart closes, focus the row the chart was opened from, once the list is back and
   // settled (archive and delete refetch it without that customer). The heading takes focus when
@@ -174,24 +178,24 @@ export default function CustomersPage() {
     if (!chartWasOpen.current) return;
     const rowId = returnRowId.current;
     // Only a row needs the settled list; the heading is there already.
-    if (rowId !== null && !isPaused && (isPending || isFetching)) return;
+    if (rowId !== null && !isOfflinePaused && (isPending || isFetching)) return;
     forgetFocusReturn();
     if (document.activeElement !== null && document.activeElement !== document.body) return;
-    const row = rowId === null || isPaused ? undefined : [...(pageRef.current?.querySelectorAll<HTMLElement>("[data-customer-id]") ?? [])]
+    const row = rowId === null || isOfflinePaused ? undefined : [...(pageRef.current?.querySelectorAll<HTMLElement>("[data-customer-id]") ?? [])]
       .find((el) => el.dataset.customerId === rowId);
     (row ?? headingRef.current)?.focus();
-  }, [selectedCustomerId, isPending, isFetching, isPaused]);
+  }, [selectedCustomerId, isPending, isFetching, isOfflinePaused]);
 
   // While the list settles, the user acting anywhere cancels the move, so the list does not jump
-  // back to the row afterwards: the inputs schedule-v2's return uses (press, touch, key, wheel),
-  // plus focus moving. The repeats of a held key do not count.
+  // back to the row afterwards: the inputs schedule-v2's return uses (press, touch, key, wheel,
+  // click), plus focus moving. The repeats of a held key do not count.
   useEffect(() => {
     if (selectedCustomerId !== null) return;
     const cancel = (event: Event) => {
-      if (event instanceof KeyboardEvent && event.repeat) return;
+      if ("repeat" in event && event.repeat) return;
       forgetFocusReturn();
     };
-    const inputs = ["pointerdown", "touchstart", "keydown", "wheel", "focusin"] as const;
+    const inputs = ["pointerdown", "touchstart", "keydown", "wheel", "click", "focusin"] as const;
     for (const type of inputs) document.addEventListener(type, cancel, { capture: true, passive: true });
     return () => {
       for (const type of inputs) document.removeEventListener(type, cancel, { capture: true });
@@ -374,7 +378,7 @@ export default function CustomersPage() {
         open={addOpen}
         onClose={() => setAddOpen(false)}
         // 追加後は新規顧客の詳細パネルを開く (一覧/検索は invalidate 済み)。
-        onCreated={(id) => { returnRowId.current = null; setSelectedCustomerId(id); }}
+        onCreated={(id) => setSelectedCustomerId(id)}
       />
     </div>
   );
