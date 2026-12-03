@@ -1,4 +1,5 @@
-import { useState, useMemo, useEffect, useRef, type KeyboardEvent } from "react";
+import { useState, useMemo, useEffect, useRef, useSyncExternalStore, type KeyboardEvent } from "react";
+import { onlineManager } from "@tanstack/react-query";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useLocation, useSearchParams } from "react-router";
 import {
@@ -72,6 +73,10 @@ function pickBestMergeTarget(
 }
 
 const PAGE_SIZE = 200;
+
+// Re-render when the connection changes, so a wait for a paused refetch notices going offline.
+const subscribeOnline = (notify: () => void) => onlineManager.subscribe(notify);
+const isOnlineNow = () => onlineManager.isOnline();
 
 export default function CustomersPage() {
   const location = useLocation();
@@ -157,15 +162,19 @@ export default function CustomersPage() {
   const isPending = isSearchMode ? !shortPhoneQuery && (isDebouncing || searchResult.isPending) : listQuery.isPending;
   const isError = isSearchMode ? !shortPhoneQuery && !isDebouncing && searchResult.isError : listQuery.isError;
   const refetch = isSearchMode ? searchResult.refetch : listQuery.refetch;
-  // A refetch paused while offline is not "fetching", but its rows are still the old ones.
-  const isRefetching = isSearchMode
-    ? searchResult.isFetching || searchResult.isPaused
-    : listQuery.isFetching || listQuery.isPaused;
+  // A paused refetch is still unsettled: TanStack Query pauses one while the tab is hidden too,
+  // and resumes it when the tab comes back. Only a pause while offline (onlineManager is what the
+  // retry checks) may not end soon, and its rows are the old ones.
+  const isPaused = isSearchMode ? searchResult.isPaused : listQuery.isPaused;
+  const isFetching = (isSearchMode ? searchResult.isFetching : listQuery.isFetching) || isPaused;
+  const isOnline = useSyncExternalStore(subscribeOnline, isOnlineNow, () => true);
+  const isOfflinePaused = isPaused && !isOnline;
 
   // After a chart closes, focus the row the chart was opened from, once the list is back and
   // settled (archive and delete refetch it without that customer). The heading takes focus when
-  // no row opened the chart (a link, a new customer) or the row is not shown (archived, deleted,
-  // another page). Focus the user already put somewhere stays there.
+  // no row opened the chart (a link, a new customer), the row is not shown (archived, deleted,
+  // another page) or the list cannot settle now (a refetch paused offline). Focus the user already
+  // put somewhere stays there.
   useEffect(() => {
     if (selectedCustomerId !== null) {
       chartWasOpen.current = true;
@@ -174,23 +183,27 @@ export default function CustomersPage() {
     if (!chartWasOpen.current) return;
     const rowId = returnRowId.current;
     // Only a row needs the settled list; the heading is there already.
-    if (rowId !== null && (isPending || isRefetching)) return;
+    if (rowId !== null && !isOfflinePaused && (isPending || isFetching)) return;
     forgetFocusReturn();
     if (document.activeElement !== null && document.activeElement !== document.body) return;
-    const row = rowId === null ? undefined : [...(pageRef.current?.querySelectorAll<HTMLElement>("[data-customer-id]") ?? [])]
+    const row = rowId === null || isOfflinePaused ? undefined : [...(pageRef.current?.querySelectorAll<HTMLElement>("[data-customer-id]") ?? [])]
       .find((el) => el.dataset.customerId === rowId);
     (row ?? headingRef.current)?.focus();
-  }, [selectedCustomerId, isPending, isRefetching]);
+  }, [selectedCustomerId, isPending, isFetching, isOfflinePaused]);
 
-  // While the list settles, a click or focus anywhere cancels the move (as in today's column),
-  // so focus that left again for <body> is not pulled back to the row.
+  // While the list settles, the user acting anywhere cancels the move, so the list does not jump
+  // back to the row afterwards: the inputs schedule-v2's return uses (press, touch, key, wheel,
+  // click), plus focus moving. The repeats of a held key do not count.
   useEffect(() => {
     if (selectedCustomerId !== null) return;
-    document.addEventListener("pointerdown", forgetFocusReturn, true);
-    document.addEventListener("focusin", forgetFocusReturn, true);
+    const cancel = (event: Event) => {
+      if ("repeat" in event && event.repeat) return;
+      forgetFocusReturn();
+    };
+    const inputs = ["pointerdown", "touchstart", "keydown", "wheel", "click", "focusin"] as const;
+    for (const type of inputs) document.addEventListener(type, cancel, { capture: true, passive: true });
     return () => {
-      document.removeEventListener("pointerdown", forgetFocusReturn, true);
-      document.removeEventListener("focusin", forgetFocusReturn, true);
+      for (const type of inputs) document.removeEventListener(type, cancel, { capture: true });
     };
   }, [selectedCustomerId]);
 
@@ -370,7 +383,7 @@ export default function CustomersPage() {
         open={addOpen}
         onClose={() => setAddOpen(false)}
         // 追加後は新規顧客の詳細パネルを開く (一覧/検索は invalidate 済み)。
-        onCreated={(id) => { returnRowId.current = null; setSelectedCustomerId(id); }}
+        onCreated={(id) => setSelectedCustomerId(id)}
       />
     </div>
   );

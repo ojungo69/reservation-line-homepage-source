@@ -1,4 +1,5 @@
 import type { KeyboardEvent } from "react";
+import { onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CustomerListItem, CustomerSearchItem } from "@/types/api";
@@ -157,6 +158,7 @@ afterEach(() => {
   panelState.switchTo = "customer-9";
   mergeState.groups = [];
   vi.useRealTimers();
+  onlineManager.setOnline(true);
 });
 
 describe("customerRowProps", () => {
@@ -609,7 +611,25 @@ describe("CustomersPage", () => {
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "顧客" }));
   });
 
-  it("オフラインで止まった取り直し（isPaused）も待つ", () => {
+  it("オフラインで止まった取り直し（isPaused）は待たず、古い行が見えていても見出しへ移す", () => {
+    const { rerender } = render(<CustomersPage />);
+    fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+    onlineManager.setOnline(false);
+    listState.paused = true;
+
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+
+    expect(screen.getByLabelText("山田 花子の顧客詳細を開く")).toBeTruthy();
+    const heading = screen.getByRole("heading", { name: "顧客" });
+    expect(document.activeElement).toBe(heading);
+    // Back online, the refetch ends: focus stays where it went.
+    onlineManager.setOnline(true);
+    listState.paused = false;
+    rerender(<CustomersPage />);
+    expect(document.activeElement).toBe(heading);
+  });
+
+  it("オンラインのまま止まった取り直し（タブが隠れている間）は待ち、続きが終わったら行へ戻す", () => {
     const { rerender } = render(<CustomersPage />);
     fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
     listState.paused = true;
@@ -618,8 +638,19 @@ describe("CustomersPage", () => {
 
     expect(document.activeElement).toBe(document.body);
     listState.paused = false;
-    listState.without = "customer-1";
     rerender(<CustomersPage />);
+    expect(document.activeElement).toBe(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+  });
+
+  it("オンラインで止まった取り直しを待つ間に接続が切れたら、描き直しを待たずに見出しへ移す", () => {
+    render(<CustomersPage />);
+    fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+    listState.paused = true;
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+    expect(document.activeElement).toBe(document.body);
+
+    act(() => onlineManager.setOnline(false));
+
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "顧客" }));
   });
 
@@ -664,17 +695,36 @@ describe("CustomersPage", () => {
     expect(document.activeElement).toBe(document.body);
   });
 
-  it("取り直しを待つ間に画面を押したら、取り直しの後も行へ動かさない", () => {
+  it.each([
+    ["画面を押した", () => fireEvent.pointerDown(document.body)],
+    ["画面に触れた", () => fireEvent.touchStart(document.body)],
+    ["ホイールでスクロールした", () => fireEvent.wheel(document.body)],
+    ["キーを押した", () => fireEvent.keyDown(document.body, { key: "PageDown" })],
+    ["クリックした", () => fireEvent.click(document.body)],
+  ])("取り直しを待つ間に%sら、取り直しの後も行へ動かさない（予定表の戻しと同じ入力）", (_, input) => {
     const { rerender } = render(<CustomersPage />);
     fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
     listState.fetching = true;
     fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
 
-    fireEvent.pointerDown(document.body);
+    input();
     listState.fetching = false;
     rerender(<CustomersPage />);
 
     expect(document.activeElement).toBe(document.body);
+  });
+
+  it("押し続けたキーの繰り返しでは取りやめない（閉じるときに押したキーなど）", () => {
+    const { rerender } = render(<CustomersPage />);
+    fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+    listState.fetching = true;
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+
+    fireEvent.keyDown(document.body, { key: "Enter", repeat: true });
+    listState.fetching = false;
+    rerender(<CustomersPage />);
+
+    expect(document.activeElement).toBe(screen.getByLabelText("山田 花子の顧客詳細を開く"));
   });
 
   it("カルテが閉じる前（アーカイブの完了待ちなど）にほかへ移したフォーカスは、閉じた後も動かさない", () => {
