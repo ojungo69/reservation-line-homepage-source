@@ -642,6 +642,18 @@ describe("CustomersPage", () => {
     expect(document.activeElement).toBe(screen.getByLabelText("山田 花子の顧客詳細を開く"));
   });
 
+  it("オンラインで止まった取り直しを待つ間に接続が切れたら、描き直しを待たずに見出しへ移す", () => {
+    render(<CustomersPage />);
+    fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+    listState.paused = true;
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+    expect(document.activeElement).toBe(document.body);
+
+    act(() => onlineManager.setOnline(false));
+
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "顧客" }));
+  });
+
   it("取り直しを待つ間にリンクから別のカルテを開くと、それを閉じたときは前の行ではなく見出しへ移す", () => {
     const { rerender } = render(<CustomersPage />);
     fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));

@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useRef, type KeyboardEvent } from "react";
+import { useState, useMemo, useEffect, useRef, useSyncExternalStore, type KeyboardEvent } from "react";
 import { onlineManager } from "@tanstack/react-query";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useLocation, useSearchParams } from "react-router";
@@ -73,6 +73,10 @@ function pickBestMergeTarget(
 }
 
 const PAGE_SIZE = 200;
+
+// Re-render when the connection changes, so a wait for a paused refetch notices going offline.
+const subscribeOnline = (notify: () => void) => onlineManager.subscribe(notify);
+const isOnlineNow = () => onlineManager.isOnline();
 
 export default function CustomersPage() {
   const location = useLocation();
@@ -163,7 +167,8 @@ export default function CustomersPage() {
   // retry checks) may not end soon, and its rows are the old ones.
   const isPaused = isSearchMode ? searchResult.isPaused : listQuery.isPaused;
   const isFetching = (isSearchMode ? searchResult.isFetching : listQuery.isFetching) || isPaused;
-  const isOfflinePaused = isPaused && !onlineManager.isOnline();
+  const isOnline = useSyncExternalStore(subscribeOnline, isOnlineNow, () => true);
+  const isOfflinePaused = isPaused && !isOnline;
 
   // After a chart closes, focus the row the chart was opened from, once the list is back and
   // settled (archive and delete refetch it without that customer). The heading takes focus when
