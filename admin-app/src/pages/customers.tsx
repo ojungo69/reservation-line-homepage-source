@@ -354,7 +354,16 @@ export default function CustomersPage() {
         // Today column: open that reservation's customer; 予約詳細に戻る then opens it in place (no history entry).
         onSwitchCustomer={(customerId, reservationId) => { setSelectedCustomerId(customerId); setOriginReservationId(reservationId); setFromSchedule(false); setTodaySwitchTo(customerId); }}
         focusToday={todaySwitchTo !== null && todaySwitchTo === selectedCustomerId}
-        onClose={() => { setSelectedCustomerId(null); setOriginReservationId(null); setTodaySwitchTo(null); }}
+        onClose={(options) => {
+          // 次回予約 left for the schedule: the list shows for a moment, but nothing on it takes focus.
+          if (options?.leavingPage) {
+            chartWasOpen.current = false;
+            returnRowId.current = null;
+          }
+          setSelectedCustomerId(null);
+          setOriginReservationId(null);
+          setTodaySwitchTo(null);
+        }}
       />
 
       {/* 顧客の手動追加は全 role。スタッフが登録した顧客は自店舗の顧客として

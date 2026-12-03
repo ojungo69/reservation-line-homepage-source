@@ -222,6 +222,8 @@ describe("CustomerDetailPanel の書きかけ保護", () => {
     await user.click(screen.getByRole("button", { name: "破棄して閉じる" }));
     expect(navigateMock).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
+    // The page leaves for the schedule: the customers page must not move focus onto its list.
+    expect(onClose).toHaveBeenCalledWith({ leavingPage: true });
   });
 
   it("編集を開いただけで内容を変えていなければ Esc でそのまま閉じる", async () => {

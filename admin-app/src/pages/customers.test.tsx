@@ -118,13 +118,14 @@ vi.mock("@/components/customers/customer-detail-panel", () => ({
     returnToSchedule?: boolean;
     onSwitchCustomer?: (customerId: string, reservationId: string) => void;
     focusToday?: boolean;
-    onClose: () => void;
+    onClose: (options?: { leavingPage?: true }) => void;
   }) =>
     customerId ? (
       <>
         <p data-look={look} data-origin={originReservationId ?? ""} data-return={String(returnToSchedule)} data-focus-today={String(focusToday)}>顧客詳細: {customerId}</p>
         <button type="button" onClick={() => onSwitchCustomer?.(panelState.switchTo, "res-9")}>今日の予約を押す</button>
-        <button type="button" onClick={onClose}>カルテを閉じる</button>
+        <button type="button" onClick={() => onClose()}>カルテを閉じる</button>
+        <button type="button" onClick={() => onClose({ leavingPage: true })}>次回予約で予定表へ</button>
       </>
     ) : null,
 }));
@@ -651,6 +652,16 @@ describe("CustomersPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
 
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "顧客" }));
+  });
+
+  it("次回予約で予定表へ移るときは、一覧が一瞬出ても行へフォーカスを移さない", () => {
+    render(<CustomersPage />);
+    fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+
+    fireEvent.click(screen.getByRole("button", { name: "次回予約で予定表へ" }));
+
+    expect(screen.getByLabelText("山田 花子の顧客詳細を開く")).toBeTruthy();
+    expect(document.activeElement).toBe(document.body);
   });
 
   it("取り直しを待つ間に画面を押したら、取り直しの後も行へ動かさない", () => {
