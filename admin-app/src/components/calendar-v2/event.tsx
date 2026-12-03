@@ -11,10 +11,12 @@ export type EventLine = Readonly<{ part: "marker" | "title" | "time" | "detail";
 // on one line (the approved prototype's steps).
 const ONE_ROW_PX = 34;
 const TIGHT_PX = 52;
-// A line (leading-4), and a block's padding plus the 承認待ち border (py-0.5,
-// border): the menu line shows only where it fits below the others.
+// A line (leading-4), a block's padding (py-0.5) and the 承認待ち border: the
+// menu line shows only where it fits below the others. The line and the padding
+// are rem and grow with the text size; the 1px border does not.
 const LINE_PX = 16;
-const EDGE_PX = 6;
+const PAD_PX = 4;
+const BORDER_PX = 2;
 // Under this usable width a block keeps only the name, or only its marker.
 const NARROW_PX = 72;
 // A one-row block shows its start time (or a marked block its name) only from
@@ -77,7 +79,7 @@ export function eventLines({
       : [{ part: "marker", text: marker, wrap: narrow }, ...head];
   }
   const time: EventLine[] = marker && narrow ? [] : [{ part: "time", text: narrow ? start : range }];
-  const fitsMore = heightPx >= ((head.length + time.length + 1) * LINE_PX + EDGE_PX) * scale;
+  const fitsMore = heightPx >= ((head.length + time.length + 1) * LINE_PX + PAD_PX) * scale + BORDER_PX;
   const more: EventLine[] = fitsMore && !narrow && detail ? [{ part: "detail", text: detail }] : [];
   return { inline: false, lines: [...head, ...time, ...more] };
 }

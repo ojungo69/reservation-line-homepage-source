@@ -91,4 +91,10 @@ describe("text size", () => {
     expect(texts({ ...booking, heightPx: 54, widthPx: 140, scale })).toEqual(["山田 花子", "10:00–11:00"]);
     expect(eventLines({ ...booking, heightPx: 40, widthPx: 140, scale }).inline).toBe(true);
   });
+
+  it("grows the rem padding with the text size, but not the 1px border", () => {
+    // At a 32px root: three 32px lines, 8px of padding and the 2px border, 106px.
+    expect(texts({ ...booking, heightPx: 105, widthPx: 300, scale: 2 })).toHaveLength(2);
+    expect(texts({ ...booking, heightPx: 106, widthPx: 300, scale: 2 })).toEqual(["山田 花子", "10:00–11:00", "カット"]);
+  });
 });
