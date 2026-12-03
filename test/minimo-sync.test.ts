@@ -66,6 +66,30 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
+  it("measures a phase's due allowance from the tick, so a store checked late in it does not run early", async () => {
+    const f = fixture("apply");
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify(f.accounts.slice(0, 2));
+    const db = f.db as unknown as D1Database;
+    await runMinimoSync({ ...f, db });
+    f.advance(10 * 60_000);
+    // Osaka's inbound falls due ten seconds after this tick's run length; kyoto, checked first, takes 20 seconds.
+    f.db.sqlite.prepare("UPDATE minimo_sync_state SET next_inbound_at = ? WHERE store_id = 'osaka'")
+      .run(new Date(f.now() + 190_000).toISOString());
+    const fetchImpl: typeof fetch = async (input, init) => {
+      f.advance(5000);
+      return f.fetchImpl(input, init);
+    };
+    const osaka = () => f.requests.filter((request) => request.salon === "salon-osaka").length;
+    const before = osaka();
+    await runMinimoSync({ ...f, db, fetchImpl });
+    expect(osaka()).toBe(before);
+    // The next tick runs it.
+    f.advance(10 * 60_000);
+    await runMinimoSync({ ...f, db });
+    expect(osaka()).toBeGreaterThan(before);
+    f.db.sqlite.close();
+  });
+
   it.each([403, 429])("stops this run on HTTP %i even if restriction persistence fails", async status => {
     const f = fixture("apply");
     f.db.sqlite.exec(`CREATE TRIGGER reject_minimo_failure BEFORE UPDATE OF consecutive_failures ON minimo_sync_state

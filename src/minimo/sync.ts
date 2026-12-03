@@ -428,9 +428,10 @@ function skipReason(state: SyncState | undefined, phase: Phase, mode: string, no
     if ((state.inbound_error && unfinished) || !inboundAt || nowMs - Date.parse(inboundAt) > 20 * 60_000) return "inbound_not_ready";
   }
   const due = phase === "inbound" ? state.next_inbound_at : state.next_outbound_at;
-  // A phase sets its due time when it ends, up to one run length after its tick; allowing that much keeps the next ticks
-  // on the configured interval instead of one tick later. The provider cooldown above stays exact.
-  return Date.parse(due) > nowMs + RUN_MS ? "not_due" : null;
+  // A phase sets its due time when it ends, up to one run length after its tick; allowing that much after this tick, up to
+  // the run's deadline, keeps the next ticks on the configured interval instead of one tick later. The provider cooldown
+  // above stays exact.
+  return Date.parse(due) > deadline ? "not_due" : null;
 }
 
 function providerBlock(states: Map<string, SyncState>, nowMs: number): string | null {
