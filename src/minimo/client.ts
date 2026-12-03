@@ -315,7 +315,10 @@ export class MinimoClient {
     if (this.stopped) throw this.stopped;
     if (this.verifiedAccount) return this.verifiedAccount;
     const { text, response } = await this.scheduleRequest(accountsPath, "GET", undefined, deadlineMs).catch(error => {
-      if (error instanceof MinimoClientError && error.status === 404) throw new MinimoClientError("account_unavailable", 404);
+      // Only the account check's own 404 is invalid_response; a login page or POST 404 is auth_failed and stays so.
+      if (error instanceof MinimoClientError && error.code === "invalid_response" && error.status === 404) {
+        throw new MinimoClientError("account_unavailable", 404);
+      }
       throw error;
     });
     let current: { salon_id?: unknown; name?: unknown } | undefined;

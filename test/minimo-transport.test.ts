@@ -497,6 +497,26 @@ describe("Minimo HTTP boundary", () => {
     expect(client.sessionCookie).toBeNull();
   });
 
+  it("reports account_unavailable only for a 404 from the account check, not from the login page or its POST", async () => {
+    const page = () => new Response('<input name="csrf_token" value="csrf-test">');
+    const missing = () => new Response(null, { status: 404 });
+    const cases: [string | undefined, Response[], string][] = [
+      [undefined, [missing()], "auth_failed"],
+      [undefined, [page(), missing()], "auth_failed"],
+      // The single re-login after a cached session expired.
+      ["minimo_salontool=old", [new Response(null, { status: 401 }), missing()], "auth_failed"],
+      [undefined, [page(), new Response(null, { status: 302, headers: { location: "/salontool/home",
+        "set-cookie": "minimo_salontool=test" } }), missing()], "account_unavailable"]
+    ];
+    for (const [cookie, responses, code] of cases) {
+      // A raw client: testClient answers the account check itself.
+      const client = new MinimoClient({ account: { ...account, intervalMinutes: 30 }, cookie, pace: async () => {},
+        fetchImpl: (async () => responses.shift()!) as typeof fetch });
+      await expect(client.getAccount()).rejects.toMatchObject({ code, status: 404 });
+      expect(responses).toHaveLength(0);
+    }
+  });
+
   it("takes the login CSRF token only from the login page, never from a minimo cookie", async () => {
     const requests: string[] = [];
     // The observed anonymous cookie is opaque base64url; a page without the hidden token cannot log in.
