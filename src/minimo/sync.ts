@@ -419,7 +419,8 @@ function skipReason(state: SyncState | undefined, phase: Phase, mode: string, no
   if (nowMs + 10_000 >= deadline) return "not_due";
   if (!state) return phase === "outbound" ? "inbound_not_ready" : null;
   if (Date.parse(state.next_attempt_at) > nowMs) return "not_due";
-  if (state.sweep_mode !== mode) return phase === "outbound" ? "inbound_not_ready" : null;
+  // A row a first-run local failure created has no mode yet; that is not a mode change, so its retry time holds.
+  if (state.sweep_mode !== null && state.sweep_mode !== mode) return phase === "outbound" ? "inbound_not_ready" : null;
   if (phase === "outbound") {
     const inboundAt = mode === "apply" ? state.last_inbound_success_at : state.last_inbound_preview_at;
     // A thrown or unfinished pass leaves its attempt newer than the last complete pass; only then does its error hold outbound.

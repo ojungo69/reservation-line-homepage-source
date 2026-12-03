@@ -860,9 +860,12 @@ describe("Minimo four-store synchronization", () => {
       admin: { id: "operator", email: "operator@example.test", role: "system_admin", staff_member_id: null, store_id: null } });
     expect(status.ok && status.stores).toEqual([expect.objectContaining({ storeId: "kyoto", inboundError: "minimo_resource_invalid",
       pausedReason: null, nextAttemptAt: new Date(f.now()).toISOString() })]);
-    // Once the calendar is active again, the next run syncs the store from that row.
+    // Once the calendar is active again, the store waits for the inbound retry time that row recorded, then syncs from it.
     f.db.sqlite.exec("UPDATE store_resources SET active = 1");
-    f.advance(10 * 60_000);
+    f.advance(60_000);
+    await runMinimoSync({ ...f, db });
+    expect(f.requests).toHaveLength(0);
+    f.advance(9 * 60_000);
     expect((await runMinimoSync({ ...f, db })).stores[0]).toMatchObject({ outcome: "complete", imported: 1, closed: 1 });
     f.db.sqlite.close();
   });
