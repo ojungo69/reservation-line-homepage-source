@@ -608,6 +608,31 @@ describe("Minimo HTTP boundary", () => {
     await expect(aborted.getSchedule("2026-10-01")).rejects.toMatchObject({ code: "aborted", message: "aborted" });
   });
 
+  it("joins the abort to one race per body, so a body sent in many chunks piles no reaction per chunk on it", async () => {
+    const text = JSON.stringify(rawSchedule()).padEnd(2000);
+    // The most races any one promise joined; each race leaves a reaction on it until the read ends.
+    const mostJoined = async (chunks: number) => {
+      const joined = new Map<unknown, number>();
+      const race = Promise.race.bind(Promise);
+      const spy = vi.spyOn(Promise, "race").mockImplementation(((values: Iterable<unknown>) => {
+        const list = [...values];
+        for (const value of list) joined.set(value, (joined.get(value) ?? 0) + 1);
+        return race(list);
+      }) as typeof Promise.race);
+      const size = Math.ceil(text.length / chunks);
+      let offset = 0;
+      const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=test",
+        fetchImpl: (async () => new Response(new ReadableStream({ pull(controller) {
+          if (offset >= text.length) controller.close();
+          else controller.enqueue(new TextEncoder().encode(text.slice(offset, offset += size)));
+        } }))) as typeof fetch });
+      await expect(client.getSchedule("2026-10-01")).resolves.toMatchObject({ date: "2026-10-01" });
+      spy.mockRestore();
+      return Math.max(0, ...joined.values());
+    };
+    expect(await mostJoined(1000)).toBe(await mostJoined(10));
+  });
+
   it("rejects invalid session headers and sanitizes fetch exceptions", async () => {
     for (const cookie of ["minimo=csrf-only", "minimo_salontool=\r\nInjected: secret", "minimo_salontool=a; minimo_salontool=b",
       "minimo_salontool=", `minimo_salontool=a; ${Array.from({ length: 20 }, (_, n) => `extra${n}=b`).join("; ")}`,

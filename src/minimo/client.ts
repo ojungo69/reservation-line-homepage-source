@@ -70,13 +70,16 @@ async function boundedText(response: Response, limit: number, signal: AbortSigna
   let bytes = 0;
   const buffer = new Uint8Array(limit);
   try {
-    while (true) {
-      const { value, done } = await Promise.race([reader.read(), aborted]);
-      if (done) break;
-      if (bytes + value.byteLength > limit) throw new MinimoClientError("body_too_large", response.status);
-      buffer.set(value, bytes);
-      bytes += value.byteLength;
-    }
+    // One race for the whole read: a race per chunk would leave a reaction per chunk on the pending abort promise.
+    await Promise.race([(async () => {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        if (bytes + value.byteLength > limit) throw new MinimoClientError("body_too_large", response.status);
+        buffer.set(value, bytes);
+        bytes += value.byteLength;
+      }
+    })(), aborted]);
     signal.throwIfAborted();
   } catch (error) {
     void reader.cancel().catch(() => {});
