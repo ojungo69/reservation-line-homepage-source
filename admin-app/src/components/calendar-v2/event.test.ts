@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
+import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { eventLines, rootFontScale } from "./event";
+import { eventLines, rootFontScale, useRootFontScale } from "./event";
 
 const base = { title: "山田 花子", start: "10:00", range: "10:00–11:00", detail: "カット" } as const;
 const booking = { ...base, marker: null };
-const pending = { ...base, marker: "承認待ち" };
+const pending = { ...base, marker: "承認待ち", tone: "pending" } as const;
 const texts = (args: Parameters<typeof eventLines>[0]) => eventLines(args).lines.map((line) => line.text);
 
 describe("eventLines", () => {
@@ -53,11 +54,12 @@ describe("eventLines", () => {
   });
 
   it("shows the menu line only where it fits below the other lines", () => {
-    // Three 16px lines and the 6px padding and border: 54px.
-    expect(texts({ ...booking, heightPx: 53, widthPx: 140 })).toEqual(["山田 花子", "10:00–11:00"]);
-    expect(texts({ ...booking, heightPx: 54, widthPx: 140 })).toEqual(["山田 花子", "10:00–11:00", "カット"]);
-    // With a marker on its own line, four lines need 70px.
+    // Three 16px lines and the 4px padding: 52px.
+    expect(texts({ ...booking, heightPx: 51, widthPx: 140 })).toEqual(["山田 花子", "10:00–11:00"]);
+    expect(texts({ ...booking, heightPx: 52, widthPx: 140 })).toEqual(["山田 花子", "10:00–11:00", "カット"]);
+    // With a marker on its own line and the 承認待ち border (2px), four lines need 70px.
     expect(texts({ ...pending, heightPx: 69, widthPx: 140 })).toHaveLength(3);
+    expect(texts({ ...pending, heightPx: 70, widthPx: 140 })).toHaveLength(4);
   });
 
   it("gives every line a distinct part, so the parts can be keys", () => {
@@ -74,6 +76,7 @@ describe("text size", () => {
   afterEach(() => {
     document.documentElement.style.fontSize = "";
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("is 1 at a 16px root and where the size cannot be read", () => {
@@ -90,5 +93,38 @@ describe("text size", () => {
     expect(texts({ ...booking, heightPx: 54, widthPx: 140 })).toHaveLength(3);
     expect(texts({ ...booking, heightPx: 54, widthPx: 140, scale })).toEqual(["山田 花子", "10:00–11:00"]);
     expect(eventLines({ ...booking, heightPx: 40, widthPx: 140, scale }).inline).toBe(true);
+  });
+
+  it("grows the rem padding with the text size, but not the 承認待ち border", () => {
+    // At a 32px root: three 32px lines and 8px of padding, 104px; a 承認待ち block's four
+    // lines also take its 2px border, which stays 2px: 138px.
+    expect(texts({ ...booking, heightPx: 103, widthPx: 300, scale: 2 })).toHaveLength(2);
+    expect(texts({ ...booking, heightPx: 104, widthPx: 300, scale: 2 })).toEqual(["山田 花子", "10:00–11:00", "カット"]);
+    expect(texts({ ...pending, heightPx: 137, widthPx: 300, scale: 2 })).toHaveLength(3);
+    expect(texts({ ...pending, heightPx: 138, widthPx: 300, scale: 2 })).toHaveLength(4);
+  });
+
+  it("is read again for every column, from one hidden probe, when the text size changes", () => {
+    // No event reports a new browser text size, so a hidden 1rem box is watched for it.
+    const callbacks: Array<() => void> = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) {
+        callbacks.push(callback);
+      }
+      observe() {}
+      disconnect() {}
+    });
+    document.documentElement.style.fontSize = "16px";
+    const one = renderHook(() => useRootFontScale());
+    const two = renderHook(() => useRootFontScale());
+    expect(callbacks).toHaveLength(1);
+    expect(document.querySelectorAll("[data-root-font-probe]")).toHaveLength(1);
+    expect([one.result.current, two.result.current]).toEqual([1, 1]);
+    document.documentElement.style.fontSize = "24px";
+    act(() => callbacks[0]());
+    expect([one.result.current, two.result.current]).toEqual([1.5, 1.5]);
+    one.unmount();
+    two.unmount();
+    expect(document.querySelectorAll("[data-root-font-probe]")).toHaveLength(0);
   });
 });

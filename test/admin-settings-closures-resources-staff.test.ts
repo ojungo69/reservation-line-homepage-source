@@ -141,7 +141,10 @@ const adminRequest = (
 
 const readJson = async (response: Response) => response.json() as Promise<Record<string, unknown>>;
 
-const futureSlot = "2026-12-01T01:00:00.000Z";
+// The has_future_reservations guard compares with the real clock, so this must
+// never become the past (2026-12-01 did, and broke CI on 2026-12-03). Keep the
+// T01 hour: seedFutureReservationOnResource ends the booking at T02.
+const futureSlot = "2099-12-01T01:00:00.000Z";
 
 describe("admin settings — store_resources endpoints", () => {
   afterEach(() => vi.unstubAllGlobals());

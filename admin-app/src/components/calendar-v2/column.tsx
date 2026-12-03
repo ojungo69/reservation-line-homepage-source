@@ -6,7 +6,7 @@ import { formatTime, statusLabel } from "@/lib/timeline";
 import { cn } from "@/lib/utils";
 import type { ExternalBlock, Reservation } from "@/types/api";
 import type { CalendarColumn } from "./columns";
-import { CalendarEvent, eventLines, rootFontScale, type EventTone } from "./event";
+import { CalendarEvent, eventLines, useRootFontScale, type EventTone } from "./event";
 import { CLEANING_MINUTES, DAY_MINUTES, MIN_EVENT_PX, SLOT_MINUTES, clipToDay, drawnSpan, layoutLanes, type Span } from "./geometry";
 import { useCalendarScale } from "./density";
 import { gridTime, spanLabel } from "./labels";
@@ -158,7 +158,7 @@ export function CalendarColumnView({
 }: ColumnProps) {
   const { pxPerMinute } = useCalendarScale();
   const dayPx = DAY_MINUTES * pxPerMinute;
-  const scale = rootFontScale();
+  const scale = useRootFontScale();
   const minEventMinutes = MIN_EVENT_PX / pxPerMinute;
   // Roving tab stop: the slot last focused keeps Tab, so Shift+Tab leaves the grid
   // instead of jumping back to the opening time.
@@ -274,6 +274,7 @@ export function CalendarColumnView({
           start: shown.start,
           range: shown.range,
           detail: shown.detail,
+          tone: shown.tone,
           scale,
         });
         // At its true time: a short booking drawn taller keeps its band where the

@@ -1,4 +1,4 @@
-import type { CSSProperties, MouseEvent, PointerEventHandler } from "react";
+import { useSyncExternalStore, type CSSProperties, type MouseEvent, type PointerEventHandler } from "react";
 import { cn } from "@/lib/utils";
 
 export type EventTone = "confirmed" | "pending" | "external";
@@ -11,10 +11,13 @@ export type EventLine = Readonly<{ part: "marker" | "title" | "time" | "detail";
 // on one line (the approved prototype's steps).
 const ONE_ROW_PX = 34;
 const TIGHT_PX = 52;
-// A line (leading-4), and a block's padding plus the 承認待ち border (py-0.5,
-// border): the menu line shows only where it fits below the others.
+// A line (leading-4), a block's padding (py-0.5) and, on a 承認待ち block only
+// (TONE_CLASSES), its border: the menu line shows only where it fits below the
+// others. The line and the padding are rem and grow with the text size; the 1px
+// border does not.
 const LINE_PX = 16;
-const EDGE_PX = 6;
+const PAD_PX = 4;
+const BORDER_PX = 2;
 // Under this usable width a block keeps only the name, or only its marker.
 const NARROW_PX = 72;
 // A one-row block shows its start time (or a marked block its name) only from
@@ -31,6 +34,46 @@ export function rootFontScale(): number {
   if (typeof document === "undefined") return 1;
   const px = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
   return Number.isFinite(px) && px > 0 ? px / BASE_FONT_PX : 1;
+}
+
+// No event reports a new browser text size (zoom fires resize, but keeps the
+// scale), so one hidden 1rem box, shared by every column, is watched for it.
+let sharedScale: number | undefined;
+const scaleListeners = new Set<() => void>();
+let stopProbe: (() => void) | undefined;
+
+function watchRootFontScale(listener: () => void) {
+  scaleListeners.add(listener);
+  if (!stopProbe && typeof ResizeObserver !== "undefined") {
+    sharedScale = rootFontScale();
+    const probe = document.createElement("div");
+    probe.setAttribute("aria-hidden", "true");
+    probe.dataset.rootFontProbe = "";
+    probe.style.cssText = "position:fixed;top:0;left:0;width:1rem;height:0;visibility:hidden;pointer-events:none";
+    document.body.append(probe);
+    const observer = new ResizeObserver(() => {
+      const next = rootFontScale();
+      if (next === sharedScale) return;
+      sharedScale = next;
+      for (const notify of scaleListeners) notify();
+    });
+    observer.observe(probe);
+    stopProbe = () => {
+      observer.disconnect();
+      probe.remove();
+      stopProbe = undefined;
+      sharedScale = undefined;
+    };
+  }
+  return () => {
+    scaleListeners.delete(listener);
+    if (scaleListeners.size === 0) stopProbe?.();
+  };
+}
+
+/** rootFontScale(), read once for every column and again when the text size changes. */
+export function useRootFontScale(): number {
+  return useSyncExternalStore(watchRootFontScale, () => sharedScale ?? rootFontScale(), () => 1);
 }
 
 // One row: the marker and, when wide enough, the name; else the start time and
@@ -54,6 +97,7 @@ export function eventLines({
   start,
   range,
   detail,
+  tone = "confirmed",
   scale = 1,
 }: Readonly<{
   marker: string | null;
@@ -63,6 +107,7 @@ export function eventLines({
   start: string;
   range: string;
   detail: string;
+  tone?: EventTone;
   // rootFontScale(): the thresholds are for 16px text.
   scale?: number;
 }>): { inline: boolean; lines: EventLine[] } {
@@ -77,7 +122,7 @@ export function eventLines({
       : [{ part: "marker", text: marker, wrap: narrow }, ...head];
   }
   const time: EventLine[] = marker && narrow ? [] : [{ part: "time", text: narrow ? start : range }];
-  const fitsMore = heightPx >= ((head.length + time.length + 1) * LINE_PX + EDGE_PX) * scale;
+  const fitsMore = heightPx >= ((head.length + time.length + 1) * LINE_PX + PAD_PX) * scale + (tone === "pending" ? BORDER_PX : 0);
   const more: EventLine[] = fitsMore && !narrow && detail ? [{ part: "detail", text: detail }] : [];
   return { inline: false, lines: [...head, ...time, ...more] };
 }

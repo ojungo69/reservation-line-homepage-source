@@ -2685,9 +2685,18 @@ it("掴む動きが最小の幅に満たなければ、確認も preview も出�
   const { booking, scroller } = await openTimeGrid();
   pointer("pointerDown", booking, 250);
   pointer("pointerMove", booking, 251);
+  // Checked before the release, which would clear a candidate anyway.
+  expect(scroller.querySelector("[data-calendar-candidate]")).toBeNull();
   pointer("pointerUp", booking, 251);
   expect(scroller.querySelector("[data-calendar-candidate]")).toBeNull();
   expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(posts()).toHaveLength(0);
+  // Control: past the 4px threshold the same press draws a candidate.
+  pointer("pointerDown", booking, 250);
+  pointer("pointerMove", booking, 256);
+  expect(scroller.querySelector("[data-calendar-candidate]")).not.toBeNull();
+  fireEvent.pointerCancel(booking, { pointerId: 1, pointerType: "mouse" });
+  expect(scroller.querySelector("[data-calendar-candidate]")).toBeNull();
   expect(posts()).toHaveLength(0);
 });
 
@@ -2697,6 +2706,7 @@ it("pointercancel・ほかの指・ウィンドウの blur・画面が隠れる�
   let move: HTMLElement;
   const aborts: Array<[string, () => void]> = [
     ["pointercancel", () => fireEvent.pointerCancel(move, { pointerId: 1, pointerType: "touch" })],
+    ["ほかの指", () => fireEvent.pointerDown(move, { pointerId: 2, isPrimary: false, pointerType: "touch", button: 0, clientX: 150, clientY: 330 })],
     ["blur", () => act(() => { window.dispatchEvent(new Event("blur")); })],
     ["hidden", () => {
       vi.spyOn(document, "hidden", "get").mockReturnValue(true);
@@ -2712,7 +2722,9 @@ it("pointercancel・ほかの指・ウィンドウの blur・画面が隠れる�
   for (const [label, abort] of aborts) {
     pointer("pointerDown", move, 290, 150, "touch");
     pointer("pointerMove", move, 314, 150, "touch");
+    expect(scroller.querySelector("[data-calendar-candidate]"), label).not.toBeNull();
     abort();
+    expect(scroller.querySelector("[data-calendar-candidate]"), label).toBeNull();
     pointer("pointerUp", move, 314, 150, "touch");
     expect(scroller.querySelector("[data-calendar-candidate]"), label).toBeNull();
     expect(posts(), label).toHaveLength(0);
