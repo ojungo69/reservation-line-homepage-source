@@ -92,7 +92,8 @@ export type MinimoStaffPair = Pick<MinimoStaffMapping, "rimaUserId" | "resourceI
 
 export function minimoStaffPairs(staff: MinimoStaffPair[]): MinimoStaffPair[] {
   return staff.map(({ rimaUserId, resourceId }) => ({ rimaUserId, resourceId }))
-    .sort((a, b) => a.rimaUserId.localeCompare(b.rimaUserId));
+    // localeCompare ties canonically equivalent IDs, so a code-unit tie-break keeps the hash independent of input order.
+    .sort((a, b) => a.rimaUserId.localeCompare(b.rimaUserId) || (a.rimaUserId < b.rimaUserId ? -1 : a.rimaUserId > b.rimaUserId ? 1 : 0));
 }
 
 export function minimoConnectionHash(account: { salonId: string; staff: MinimoStaffPair[] }): Promise<string> {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createMigratedSqliteD1 } from "./helpers/sqlite-d1";
+import { minimoConnectionHash } from "../src/minimo/config";
 import { applyInboundDay } from "../src/minimo/inbound";
 import { claimStoreLease } from "../src/minimo/state";
 
@@ -180,5 +181,16 @@ describe("Minimo imported bookings", () => {
     expect(db.sqlite.prepare("SELECT status FROM external_blocks WHERE source = 'minimo'").all()).toEqual([{ status: "active" }]);
     expect(locks()).toBe(before);
     db.sqlite.close();
+  });
+
+  it("hashes a connection the same whatever order canonically equivalent staff IDs arrive in", async () => {
+    const pair = (rimaUserId: string, resourceId: string) => ({ rimaUserId, resourceId });
+    // 'é' as one code point and as 'e' plus a combining accent: localeCompare calls them equal.
+    const [composed, decomposed] = ["\u00e9", "e\u0301"];
+    expect(composed.localeCompare(decomposed)).toBe(0);
+    const a = pair(composed, "resource-1");
+    const b = pair(decomposed, "resource-2");
+    expect(await minimoConnectionHash({ salonId: "salon", staff: [a, b] }))
+      .toBe(await minimoConnectionHash({ salonId: "salon", staff: [b, a] }));
   });
 });
