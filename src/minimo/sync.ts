@@ -381,11 +381,14 @@ async function runStore(input: RunStoreInput): Promise<MinimoStoreResult> {
     await saveSession(context);
   } catch (error) {
     result.error = safeError(error);
+    // A request cut off by the store's own time says nothing about the provider: the phase ends partial and resumes.
+    const aborted = error instanceof MinimoClientError && error.code === "aborted";
     // A hold that waits for review is reported, not failed, so it does not keep the shared cron monitor red.
-    result.outcome = !(error instanceof MinimoClientError) && reviewCodes.has(result.error) ? "attention" : "failed";
+    result.outcome = aborted ? "partial"
+      : !(error instanceof MinimoClientError) && reviewCodes.has(result.error) ? "attention" : "failed";
     try {
       // Only a provider error takes the shared cooldown; a local one retries its phase after that phase's interval.
-      if (error instanceof MinimoClientError) await recordMinimoFailure({ db, lease, account, state, nowMs: now(), phase, error });
+      if (error instanceof MinimoClientError && !aborted) await recordMinimoFailure({ db, lease, account, state, nowMs: now(), phase, error });
       else await recordMinimoLocalFailure({ db, lease, account, code: result.error, nowMs: now(), phase });
     } catch { /* Lost ownership cannot overwrite the replacement worker's health or session. */ }
   } finally {

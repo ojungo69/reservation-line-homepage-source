@@ -108,13 +108,15 @@ export async function recordSyncConflict(
 /**
  * A local or consistency error (a catalogue race, a missing staff entry, a database failure) says nothing about the
  * provider, so it records its phase's error and retries only that phase after its own interval. The shared provider
- * cooldown and the failure count stay as they are.
+ * cooldown and the failure count stay as they are. A request cut off by the store's own time (`aborted`) retries
+ * after five minutes, as a partial run does; the phase's cursor stays, so that run resumes where this one stopped.
  */
 export async function recordMinimoLocalFailure(input: {
   db: D1Database; lease: StoreLease; account: MinimoAccount; code: string; nowMs: number; phase: "inbound" | "outbound";
 }): Promise<void> {
   const { db, lease, account, code, nowMs, phase } = input;
-  const next = new Date(nowMs + (phase === "inbound" ? account.inboundIntervalMinutes ?? 10 : account.intervalMinutes) * 60_000).toISOString();
+  const minutes = code === "aborted" ? 5 : phase === "inbound" ? account.inboundIntervalMinutes ?? 10 : account.intervalMinutes;
+  const next = new Date(nowMs + minutes * 60_000).toISOString();
   const [error, due] = phase === "inbound" ? ["inbound_error", "next_inbound_at"] : ["last_error", "next_outbound_at"];
   await fencedBatch(db, { ...lease, resourceIds: [] }, [db.prepare(`UPDATE minimo_sync_state SET ${error} = ?, ${due} = ?
     WHERE store_id = ?`).bind(code, next, account.storeId)], nowMs);
