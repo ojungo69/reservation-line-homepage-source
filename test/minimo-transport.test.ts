@@ -385,12 +385,12 @@ describe("Minimo HTTP boundary", () => {
   });
 
   // The first chunk arrives, then the connection drops while the body is read.
-  const cutOff = (status: number, reason: Error) => (async () => {
+  const cutOff = (status: number, reason: Error, headers: Record<string, string> = {}) => (async () => {
     let started = false;
     return new Response(new ReadableStream({ pull(controller) {
       if (started) controller.error(reason);
       else { started = true; controller.enqueue(new TextEncoder().encode('{"entries":[')); }
-    } }), { status });
+    } }), { status, headers });
   }) as typeof fetch;
 
   it("reports a body cut off mid-read as network_error, but keeps a complete body that is not UTF-8 a hold", async () => {
@@ -416,6 +416,95 @@ describe("Minimo HTTP boundary", () => {
     await expect(client.postSchedule(schedule)).rejects.toMatchObject({ code: "network_error", status: 200 });
     await expect(client.getSchedule("2026-10-01")).rejects.toMatchObject({ code: "network_error", status: 200 });
     expect(sent).toEqual(["GET /api/v1/salontool/accounts", "POST /api/v1/salontool/schedule"]);
+  });
+
+  // A challenge page without the cf-mitigated header.
+  const challengePage = (status: number, headers: Record<string, string> = {}) => (async () => new Response(
+    '<html><script src="/cdn-cgi/challenge-platform/h/b/orchestrate"></script></html>',
+    { status, headers: { "content-type": "text/html", ...headers } })) as typeof fetch;
+
+  it("stops on a challenge page served as a 401 after one request, without logging in again", async () => {
+    const sent: string[] = [];
+    const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=old",
+      fetchImpl: challengePage(401) }, sent);
+    await expect(client.getSchedule("2026-10-01")).rejects.toMatchObject({ code: "challenge", status: 401 });
+    expect(sent).toEqual(["GET /api/v1/salontool/accounts", "GET /api/v1/salontool/schedule"]);
+  });
+
+  it("stops on a challenge page served as a 429, keeping the 429's cooldown", async () => {
+    const sent: string[] = [];
+    const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=old",
+      fetchImpl: challengePage(429, { "retry-after": "7200" }) }, sent);
+    await expect(client.getSchedule("2026-10-01")).rejects.toMatchObject({ code: "challenge", status: 429, retryAfterMs: 7_200_000 });
+    expect(sent).toEqual(["GET /api/v1/salontool/accounts", "GET /api/v1/salontool/schedule"]);
+  });
+
+  it("keeps a 429 whose page is too large, not UTF-8, cut off, slow, aborted or late a rate limit with its cooldown", async () => {
+    const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(() => nativeTimeout(20));
+    const headers = { "retry-after": "7200" };
+    const controller = new AbortController();
+    let clock = 1000;
+    for (const [fetchImpl, options] of [
+      [async () => new Response("x", { status: 429, headers: { ...headers, "content-length": "2000000" } }), {}],
+      [async () => new Response("x".repeat(1_048_577), { status: 429, headers }), {}],
+      [async () => new Response(new Uint8Array([0x83, 0x81, 0x83, 0x93]), { status: 429, headers }), {}],
+      [cutOff(429, new TypeError("terminated"), headers), {}],
+      [async () => new Response(new ReadableStream(), { status: 429, headers }), {}],
+      [async () => { controller.abort("run-abort"); return new Response(new ReadableStream(), { status: 429, headers }); },
+        { signal: controller.signal }],
+      // The page arrives after the store's deadline.
+      [async () => { clock = 6000; return new Response("slow down", { status: 429, headers }); }, { now: () => clock, deadline: 6000 }]
+    ] as [typeof fetch, { signal?: AbortSignal; now?: () => number; deadline?: number }][]) {
+      const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=old",
+        signal: options.signal, now: options.now, fetchImpl });
+      await expect(client.getSchedule("2026-10-01", options.deadline))
+        .rejects.toMatchObject({ code: "rate_limited", status: 429, retryAfterMs: 7_200_000 });
+    }
+  });
+
+  const answer = (response: () => Response) => (async () => response()) as typeof fetch;
+  const loginAnswers = () => [answer(() => new Response('<input name="csrf_token" value="csrf-test">')),
+    answer(() => new Response(null, { status: 302, headers: { location: "/salontool/home", "set-cookie": "minimo_salontool=renewed" } }))];
+
+  it("still logs in again once after a 401 whose page is too large, not UTF-8, cut off or slow", async () => {
+    const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(() => nativeTimeout(20));
+    for (const expired of [
+      answer(() => new Response("x", { status: 401, headers: { "content-length": "2000000" } })),
+      answer(() => new Response("x".repeat(1_048_577), { status: 401 })),
+      answer(() => new Response(new Uint8Array([0x83, 0x81, 0x83, 0x93]), { status: 401 })),
+      cutOff(401, new TypeError("terminated")),
+      answer(() => new Response(new ReadableStream(), { status: 401 }))
+    ]) {
+      const sent: string[] = [];
+      const answers = [expired, ...loginAnswers(), answer(() => Response.json(rawSchedule()))];
+      const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=old",
+        fetchImpl: ((input, init) => answers.shift()!(input, init)) as typeof fetch }, sent);
+      await expect(client.getSchedule("2026-10-01")).resolves.toMatchObject({ date: "2026-10-01" });
+      expect(sent).toEqual(["GET /api/v1/salontool/accounts", "GET /api/v1/salontool/schedule", "GET /salontool/login",
+        "POST /salontool/login", "GET /api/v1/salontool/accounts", "GET /api/v1/salontool/schedule"]);
+    }
+  });
+
+  it("keeps a 401 whose page is cut off auth_failed where a 401 stops: at login, after the one re-login and on a POST", async () => {
+    const cut = cutOff(401, new TypeError("terminated"));
+    const options = { account: { ...account, intervalMinutes: 30 } };
+    const login: string[] = [];
+    await expect(testClient({ ...options, fetchImpl: cut }, login).getSchedule("2026-10-01"))
+      .rejects.toMatchObject({ code: "auth_failed", status: 401 });
+    expect(login).toEqual(["GET /salontool/login"]);
+    const again: string[] = [];
+    const answers = [answer(() => new Response("expired", { status: 401 })), ...loginAnswers(), cut];
+    await expect(testClient({ ...options, cookie: "minimo_salontool=old",
+      fetchImpl: ((input, init) => answers.shift()!(input, init)) as typeof fetch }, again).getSchedule("2026-10-01"))
+      .rejects.toMatchObject({ code: "auth_failed", status: 401 });
+    expect(again).toEqual(["GET /api/v1/salontool/accounts", "GET /api/v1/salontool/schedule", "GET /salontool/login",
+      "POST /salontool/login", "GET /api/v1/salontool/accounts", "GET /api/v1/salontool/schedule"]);
+    const post: string[] = [];
+    await expect(testClient({ ...options, cookie: "minimo_salontool=old", fetchImpl: cut }, post)
+      .postSchedule(parseMinimoSchedule(rawSchedule(), "2026-10-01"))).rejects.toMatchObject({ code: "auth_failed", status: 401 });
+    expect(post).toEqual(["GET /api/v1/salontool/accounts", "POST /api/v1/salontool/schedule"]);
   });
 
   it("rejects expired write and read-back deadlines before any login or HTTP dispatch", async () => {

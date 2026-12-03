@@ -147,12 +147,12 @@ function validateLoginRedirect(response: Response, method: string | undefined, l
   }
 }
 
-function validateChallenge(response: Response, text: string, login: boolean): void {
+function validateChallenge(response: Response, text: string, login: boolean, cooldown: number | null): void {
   // The live login form includes this empty, inactive badge placeholder.
   // An iframe/script or any content in it remains subject to the challenge stop.
   const inspected = login ? text.replace(/<div\s+id=["']JS_inline_recaptcha["']\s+class=["']recaptcha-badge["']\s*>\s*<\/div>/g, "") : text;
   if ((login || response.headers.get("content-type")?.includes("text/html") || text.trimStart().startsWith("<"))
-    && /(?:captcha|cf-chl|challenge-platform)/i.test(inspected)) throw new MinimoClientError("challenge", response.status);
+    && /(?:captcha|cf-chl|challenge-platform)/i.test(inspected)) throw new MinimoClientError("challenge", response.status, cooldown);
 }
 
 export class MinimoClient {
@@ -217,17 +217,15 @@ export class MinimoClient {
     if (this.sessionCookie !== previousCookie) this.verifiedAccount = null;
   }
 
-  private validateStatus(response: Response, method: string | undefined, login: boolean): void {
-    const cooldown = response.status === 429 ? retryAfter(response.headers.get("retry-after"), this.now()) : null;
+  private validateStatus(response: Response, method: string | undefined, login: boolean, cooldown: number | null): void {
     // A challenge needs operator review, so it outranks a rate limit; a 429's cooldown still applies after that review.
     if (response.headers.get("cf-mitigated") === "challenge") throw new MinimoClientError("challenge", response.status, cooldown);
-    if (response.status === 429) throw new MinimoClientError("rate_limited", 429, cooldown);
+    // A rate limit, a 401 or a server error is read below, so a challenge page served as one still stops every account.
+    if (response.status === 429) return;
     if (response.status === 403) throw new MinimoClientError("forbidden", 403);
     if (response.redirected) throw new MinimoClientError("redirect", response.status);
     if (response.status >= 300 && response.status < 400) validateLoginRedirect(response, method, login);
-    else if (response.status === 401) throw new MinimoClientError("auth_failed", 401);
-    // A server error is read below, so a challenge page served as one still stops every account.
-    else if (response.status >= 500) return;
+    else if (response.status === 401 || response.status >= 500) return;
     // A schedule POST may answer 204, or 200 as the salon tool's other writes do; postSchedule checks the
     // 200 body, and the day's read-back, not the status, decides whether the write applied.
     else if (response.status !== 200 && !(response.status === 204 && method === "POST" && !login)) {
@@ -248,28 +246,36 @@ export class MinimoClient {
     const timeout = AbortSignal.timeout(Math.min(10_000, Math.floor(remaining)));
     const signal = this.signal ? AbortSignal.any([this.signal, timeout]) : timeout;
     let response: Response | undefined;
+    // What a 429, a 401 or a server error means when its page holds no challenge.
+    let plain: MinimoClientError | null = null;
     try {
       signal.throwIfAborted();
       await this.pace(signal);
       signal.throwIfAborted();
       if (deadlineMs !== undefined && this.now() >= deadlineMs) throw new MinimoClientError("aborted", 0);
       response = await this.fetchImpl(`${origin}${path}`, { ...init, redirect: "manual", signal });
-      this.validateStatus(response, init.method, login);
       const status = response.status;
+      const cooldown = status === 429 ? retryAfter(response.headers.get("retry-after"), this.now()) : null;
+      this.validateStatus(response, init.method, login, cooldown);
+      plain = status === 429 ? new MinimoClientError("rate_limited", 429, cooldown)
+        : status === 401 ? new MinimoClientError("auth_failed", 401)
+        : status >= 500 ? new MinimoClientError("server_error", status) : null;
       const text = await boundedText(response, login ? 262_144 : 1_048_576, signal).catch((error: unknown) => {
-        // An error page too large or not UTF-8 cannot be searched for a challenge, but it is still a plain server error.
+        // An error page too large or not UTF-8 cannot be searched for a challenge, but it is still a plain error.
         const unreadable = error instanceof TypeError || (error instanceof MinimoClientError && error.code === "body_too_large");
-        throw status >= 500 && !signal.aborted && unreadable ? new MinimoClientError("server_error", status) : error;
+        throw plain && !signal.aborted && unreadable ? plain : error;
       });
       signal.throwIfAborted();
       if (deadlineMs !== undefined && this.now() >= deadlineMs) throw new MinimoClientError("aborted", response.status);
-      validateChallenge(response, text, login);
+      validateChallenge(response, text, login, cooldown);
       // A plain server error (maintenance, overload) takes the store's cooldown, not a hold on every account.
-      if (response.status >= 500) throw new MinimoClientError("server_error", response.status);
+      if (plain) throw plain;
       this.absorb(response);
       return { response, text };
     } catch (error) {
       void response?.body?.cancel().catch(() => {});
+      // A 429 or a 401 keeps its meaning however its page fails (cut off, slow, aborted, late); only a challenge outranks it.
+      if (plain && plain.code !== "server_error" && !(error instanceof MinimoClientError && error.code === "challenge")) throw plain;
       throw this.requestError(error, response, signal, deadlineLimited);
     }
   }
