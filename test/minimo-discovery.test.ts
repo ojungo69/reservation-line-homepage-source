@@ -222,6 +222,25 @@ describe("Minimo catalogue reconciliation", () => {
     f.sqlite.close();
   });
 
+  it("releases the lock when the active list still returns a cancelled row and the detail confirms the cancellation", async () => {
+    const f = fixture();
+    await runMinimoSync(f);
+    f.advance(11 * 60_000);
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/reservations")) return Response.json({
+        reservations: [index("shared-booking", "2026-09-29", 12)],
+        _page: { current_page: 1, entities: 1, entities_by_page: 100, max_page: 1 } });
+      if (url.pathname.endsWith("/reservations/shared-booking")) return Response.json({ reservation: {
+        reservation_id: "shared-booking", staff_id: "artist-kyoto", status: 12 } });
+      return f.fetchImpl(input, init);
+    };
+    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ cancelled: 1 });
+    expect(f.sqlite.prepare("SELECT status FROM external_blocks WHERE source='minimo'").get()).toEqual({ status: "cancelled" });
+    expect(f.sqlite.prepare("SELECT COUNT(*) AS n FROM slot_locks WHERE owner_type = 'external_block'").get()).toEqual({ n: 0 });
+    f.sqlite.close();
+  });
+
   it("checks detail before a stale future view can reactivate an expired cancellation tombstone", async () => {
     const f = fixture();
     await runMinimoSync(f);
@@ -533,13 +552,21 @@ describe("Minimo catalogue reconciliation", () => {
   it("works through a pass in day order, so each day's schedule is read once", async () => {
     const f = fixture();
     // 60 bookings on 30 days, numbered so that ID order visits every day twice, 30 bookings apart.
-    const { fetchImpl, reads } = paced(f, october(60, (n) => `d-${String(n).padStart(2, "0")}`, (n) => n % 30));
+    // The second booking on each day is at 14:00, so the two never compete for the stylist's 10:00.
+    const rows = october(60, (n) => `d-${String(n).padStart(2, "0")}`, (n) => n % 30)
+      .map((row, n) => n < 30 ? row : { ...row, visit_datetime: row.visit_datetime.replace("10:00", "14:00") });
+    const { fetchImpl, reads } = paced(f, rows);
+    const runs = [];
     for (let run = 0; run < 4 && (run === 0 || (f.sqlite.prepare("SELECT next_inbound_id FROM minimo_sync_state").get() as
       { next_inbound_id: string | null }).next_inbound_id); run += 1) {
-      await runMinimoSync({ ...f, fetchImpl });
+      runs.push((await runMinimoSync({ ...f, fetchImpl })).stores[0]);
       f.advance(10 * 60_000);
     }
+    expect(runs.at(-1)).toMatchObject({ outcome: "complete" });
+    expect(runs.map((run) => run.conflicts ?? 0)).toEqual(runs.map(() => 0));
+    expect(runs.map((run) => run.error)).toEqual(runs.map(() => undefined));
     expect(f.sqlite.prepare("SELECT COUNT(*) AS n FROM external_blocks WHERE source = 'minimo'").get()).toEqual({ n: 60 });
+    expect(f.sqlite.prepare("SELECT COUNT(*) AS n FROM slot_locks WHERE owner_type = 'external_block'").get()).toEqual({ n: 60 * 12 });
     // Thirty days, plus at most the one day the two segments split.
     expect(reads.days.filter((date) => date >= "2026-10-01").length).toBeLessThanOrEqual(31);
     f.sqlite.close();
@@ -560,14 +587,16 @@ describe("Minimo catalogue reconciliation", () => {
     const { fetchImpl } = paced(f, rows);
     await runMinimoSync({ ...f, fetchImpl });
     // It sorts before every saved entry; the running pass keeps checking the snapshot it started with.
-    rows.unshift(index("a-added", "2026-10-01"));
+    rows.unshift({ ...index("a-added", "2026-10-01"), visit_datetime: "2026-10-01 14:00:00" });
     const added = () => f.sqlite.prepare("SELECT COUNT(*) AS n FROM external_blocks WHERE minimo_reservation_id = 'a-added'").get();
     f.advance(10 * 60_000);
     expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ outcome: "complete" });
     expect(added()).toEqual({ n: 0 });
     f.advance(11 * 60_000);
-    await runMinimoSync({ ...f, fetchImpl });
+    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ imported: 1, conflicts: 0, error: undefined });
     expect(added()).toEqual({ n: 1 });
+    expect(f.sqlite.prepare(`SELECT COUNT(*) AS n FROM slot_locks WHERE owner_id =
+      (SELECT id FROM external_blocks WHERE minimo_reservation_id = 'a-added')`).get()).toEqual({ n: 12 });
     f.sqlite.close();
   });
 
