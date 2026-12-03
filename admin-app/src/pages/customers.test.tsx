@@ -1,4 +1,5 @@
 import type { KeyboardEvent } from "react";
+import { onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CustomerListItem, CustomerSearchItem } from "@/types/api";
@@ -22,7 +23,9 @@ vi.mock("react-router", () => ({
 
 const authState = vi.hoisted(() => ({ isPrivileged: true, storeId: null as string | null, calendarV2: false }));
 const searchState = vi.hoisted(() => ({ empty: false, error: false, noData: false, truncated: false, pending: false, refetch: vi.fn() }));
-const listState = vi.hoisted(() => ({ error: false, noData: false, refetch: vi.fn() }));
+const listState = vi.hoisted(() => ({ error: false, noData: false, fetching: false, paused: false, without: null as string | null, refetch: vi.fn() }));
+// The customer the mocked today column switches to.
+const panelState = vi.hoisted(() => ({ switchTo: "customer-9" }));
 // 既定は空 (=セクションは描画されない)。role で出し分けていることを確かめるテストだけが
 // 非空にする。空のままだと `groups.length === 0 → null` で owner でも消えるので、
 // 「staff には出ない」という assert が role と無関係に通ってしまう。
@@ -44,7 +47,7 @@ vi.mock("@/hooks/use-customers", () => ({
   useCustomerList: (offset: number, archivedOnly: boolean, _storeId: string | null) => {
     return {
     data: listState.noData ? undefined : {
-      customers: archivedOnly
+      customers: (archivedOnly
         ? [{
             id: "archived-customer",
             displayName: "保管 花子",
@@ -75,10 +78,12 @@ vi.mock("@/hooks/use-customers", () => ({
               visitCount: 3,
               lastVisitAt: null,
               memo: null,
-            }],
+            }]).filter((c) => c.id !== listState.without),
       total: 201,
     },
     isPending: false,
+    isFetching: listState.fetching,
+    isPaused: listState.paused,
     isError: listState.error,
     refetch: listState.refetch,
     };
@@ -114,19 +119,21 @@ vi.mock("@/components/customers/customer-detail-panel", () => ({
     returnToSchedule?: boolean;
     onSwitchCustomer?: (customerId: string, reservationId: string) => void;
     focusToday?: boolean;
-    onClose: () => void;
+    onClose: (options?: { leavingPage?: true }) => void;
   }) =>
     customerId ? (
       <>
         <p data-look={look} data-origin={originReservationId ?? ""} data-return={String(returnToSchedule)} data-focus-today={String(focusToday)}>顧客詳細: {customerId}</p>
-        <button type="button" onClick={() => onSwitchCustomer?.("customer-9", "res-9")}>今日の予約を押す</button>
-        <button type="button" onClick={onClose}>カルテを閉じる</button>
+        <button type="button" onClick={() => onSwitchCustomer?.(panelState.switchTo, "res-9")}>今日の予約を押す</button>
+        <button type="button" onClick={() => onClose()}>カルテを閉じる</button>
+        <button type="button" onClick={() => onClose({ leavingPage: true })}>次回予約で予定表へ</button>
       </>
     ) : null,
 }));
 
 vi.mock("@/components/customers/add-customer-dialog", () => ({
-  AddCustomerDialog: () => null,
+  AddCustomerDialog: ({ open, onCreated }: { open: boolean; onCreated: (id: string) => void }) =>
+    open ? <button type="button" onClick={() => onCreated("customer_new")}>追加を終える</button> : null,
 }));
 
 afterEach(() => {
@@ -144,9 +151,14 @@ afterEach(() => {
   searchState.refetch.mockClear();
   listState.error = false;
   listState.noData = false;
+  listState.fetching = false;
+  listState.paused = false;
+  listState.without = null;
   listState.refetch.mockClear();
+  panelState.switchTo = "customer-9";
   mergeState.groups = [];
   vi.useRealTimers();
+  onlineManager.setOnline(true);
 });
 
 describe("customerRowProps", () => {
@@ -161,6 +173,7 @@ describe("customerRowProps", () => {
 
     expect(props.tabIndex).toBe(0);
     expect(props["aria-label"]).toBe("山田 花子の顧客詳細を開く");
+    expect(props["data-customer-id"]).toBe("customer-1");
     expect(onSelect).toHaveBeenCalledWith("customer-1");
   });
 
@@ -522,17 +535,240 @@ describe("CustomersPage", () => {
   it("今日の予約から切り替えたカルテにだけ、今日の予約へフォーカスを戻させる（閉じたら消える）", () => {
     customerState.params = new URLSearchParams("customerId=customer_42&reservationId=res_1");
     customerState.fromSchedule = true;
-    const { unmount } = render(<CustomersPage />);
+    panelState.switchTo = "customer-1";
+    render(<CustomersPage />);
     const shown = () => screen.getByText(/顧客詳細:/);
     expect(shown().getAttribute("data-focus-today")).toBe("false");
     fireEvent.click(screen.getByRole("button", { name: "今日の予約を押す" }));
+    expect(shown().textContent).toContain("customer-1");
     expect(shown().getAttribute("data-focus-today")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
     expect(screen.queryByText(/顧客詳細:/)).toBeNull();
-    unmount();
-    // Opening that customer again some other way does not move focus.
-    customerState.params = new URLSearchParams("customerId=customer-9");
+    // Opening that customer again from the list, on the same page, does not move focus:
+    // closing the chart forgot the switch.
+    fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+    expect(shown().textContent).toContain("customer-1");
+    expect(shown().getAttribute("data-focus-today")).toBe("false");
+  });
+
+  // UX-22: the list unmounts while a chart is open; closing the chart must not leave focus on <body>.
+  it("一覧の行から開いたカルテを閉じると、その行へフォーカスを戻す", () => {
     render(<CustomersPage />);
-    expect(screen.getByText(/顧客詳細:/).getAttribute("data-focus-today")).toBe("false");
+    fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+    expect(screen.getByText("顧客詳細: customer-1")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+
+    expect(document.activeElement).toBe(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+  });
+
+  it("検索結果の行から開いたカルテを閉じると、その行へフォーカスを戻す", () => {
+    vi.useFakeTimers();
+    render(<CustomersPage />);
+    fireEvent.change(screen.getByRole("textbox", { name: "顧客を検索" }), { target: { value: "検索" } });
+    act(() => vi.advanceTimersByTime(300));
+    fireEvent.click(screen.getByLabelText("検索 花子の顧客詳細を開く"));
+
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+
+    expect(document.activeElement).toBe(screen.getByLabelText("検索 花子の顧客詳細を開く"));
+  });
+
+  it("行から開いていないカルテ（リンクから）を閉じると、一覧にその顧客がいても見出しへフォーカスを移す", () => {
+    customerState.params = new URLSearchParams("customerId=customer-1");
+    render(<CustomersPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+
+    expect(screen.getByLabelText("山田 花子の顧客詳細を開く")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "顧客" }));
+  });
+
+  it("一覧の取り直しを待ち、取り直した一覧にその行が無ければ見出しへフォーカスを移す（アーカイブ・削除）", () => {
+    const { rerender } = render(<CustomersPage />);
+    fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+    listState.fetching = true;
+
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+
+    // The stale row is still drawn while the list refetches: focus waits.
+    expect(screen.getByLabelText("山田 花子の顧客詳細を開く")).toBeTruthy();
+    expect(document.activeElement).toBe(document.body);
+    listState.fetching = false;
+    listState.without = "customer-1";
+    rerender(<CustomersPage />);
+    expect(screen.queryByLabelText("山田 花子の顧客詳細を開く")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "顧客" }));
+  });
+
+  it("行から開いていないカルテは、一覧の取り直しを待たずに見出しへフォーカスを移す", () => {
+    customerState.params = new URLSearchParams("customerId=customer-1");
+    render(<CustomersPage />);
+    listState.fetching = true;
+
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "顧客" }));
+  });
+
+  it("オフラインで止まった取り直し（isPaused）は待たず、古い行が見えていても見出しへ移す", () => {
+    const { rerender } = render(<CustomersPage />);
+    fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+    onlineManager.setOnline(false);
+    listState.paused = true;
+
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+
+    expect(screen.getByLabelText("山田 花子の顧客詳細を開く")).toBeTruthy();
+    const heading = screen.getByRole("heading", { name: "顧客" });
+    expect(document.activeElement).toBe(heading);
+    // Back online, the refetch ends: focus stays where it went.
+    onlineManager.setOnline(true);
+    listState.paused = false;
+    rerender(<CustomersPage />);
+    expect(document.activeElement).toBe(heading);
+  });
+
+  it("オンラインのまま止まった取り直し（タブが隠れている間）は待ち、続きが終わったら行へ戻す", () => {
+    const { rerender } = render(<CustomersPage />);
+    fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+    listState.paused = true;
+
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+
+    expect(document.activeElement).toBe(document.body);
+    listState.paused = false;
+    rerender(<CustomersPage />);
+    expect(document.activeElement).toBe(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+  });
+
+  it("オンラインで止まった取り直しを待つ間に接続が切れたら、描き直しを待たずに見出しへ移す", () => {
+    render(<CustomersPage />);
+    fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+    listState.paused = true;
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+    expect(document.activeElement).toBe(document.body);
+
+    act(() => onlineManager.setOnline(false));
+
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "顧客" }));
+  });
+
+  it("取り直しを待つ間にリンクから別のカルテを開くと、それを閉じたときは前の行ではなく見出しへ移す", () => {
+    const { rerender } = render(<CustomersPage />);
+    fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+    listState.fetching = true;
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+    customerState.params = new URLSearchParams("customerId=customer_42");
+    rerender(<CustomersPage />);
+    expect(screen.getByText("顧客詳細: customer_42")).toBeTruthy();
+    listState.fetching = false;
+
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+
+    expect(screen.getByLabelText("山田 花子の顧客詳細を開く")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "顧客" }));
+  });
+
+  it("取り直しを待つ間に顧客を追加して開いたカルテを閉じると、前の行ではなく見出しへ移す", () => {
+    render(<CustomersPage />);
+    fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+    listState.fetching = true;
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+    fireEvent.click(screen.getByRole("button", { name: "顧客を追加" }));
+    fireEvent.click(screen.getByRole("button", { name: "追加を終える" }));
+    expect(screen.getByText("顧客詳細: customer_new")).toBeTruthy();
+    listState.fetching = false;
+
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "顧客" }));
+  });
+
+  it("次回予約で予定表へ移るときは、一覧が一瞬出ても行へフォーカスを移さない", () => {
+    render(<CustomersPage />);
+    fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+
+    fireEvent.click(screen.getByRole("button", { name: "次回予約で予定表へ" }));
+
+    expect(screen.getByLabelText("山田 花子の顧客詳細を開く")).toBeTruthy();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it.each([
+    ["画面を押した", () => fireEvent.pointerDown(document.body)],
+    ["画面に触れた", () => fireEvent.touchStart(document.body)],
+    ["ホイールでスクロールした", () => fireEvent.wheel(document.body)],
+    ["キーを押した", () => fireEvent.keyDown(document.body, { key: "PageDown" })],
+    ["クリックした", () => fireEvent.click(document.body)],
+  ])("取り直しを待つ間に%sら、取り直しの後も行へ動かさない（予定表の戻しと同じ入力）", (_, input) => {
+    const { rerender } = render(<CustomersPage />);
+    fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+    listState.fetching = true;
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+
+    input();
+    listState.fetching = false;
+    rerender(<CustomersPage />);
+
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("押し続けたキーの繰り返しでは取りやめない（閉じるときに押したキーなど）", () => {
+    const { rerender } = render(<CustomersPage />);
+    fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+    listState.fetching = true;
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+
+    fireEvent.keyDown(document.body, { key: "Enter", repeat: true });
+    listState.fetching = false;
+    rerender(<CustomersPage />);
+
+    expect(document.activeElement).toBe(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+  });
+
+  it("カルテが閉じる前（アーカイブの完了待ちなど）にほかへ移したフォーカスは、閉じた後も動かさない", () => {
+    const { rerender } = render(<CustomersPage />);
+    fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    outside.focus();
+    listState.fetching = true;
+
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+    listState.fetching = false;
+    rerender(<CustomersPage />);
+
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
+  });
+
+  it("取り直しを待つ間にフォーカスを移して外しても（キーボードで移って空白を押すなど）、行へ戻さない", () => {
+    const { rerender } = render(<CustomersPage />);
+    fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+    listState.fetching = true;
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+    const search = screen.getByRole("textbox", { name: "顧客を検索" });
+    search.focus();
+    search.blur();
+
+    listState.fetching = false;
+    rerender(<CustomersPage />);
+
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("取り直しを待つ間に利用者がほかへフォーカスを移したら、動かさない", () => {
+    const { rerender } = render(<CustomersPage />);
+    fireEvent.click(screen.getByLabelText("山田 花子の顧客詳細を開く"));
+    listState.fetching = true;
+    fireEvent.click(screen.getByRole("button", { name: "カルテを閉じる" }));
+    const search = screen.getByRole("textbox", { name: "顧客を検索" });
+    search.focus();
+
+    listState.fetching = false;
+    rerender(<CustomersPage />);
+
+    expect(document.activeElement).toBe(search);
   });
 });

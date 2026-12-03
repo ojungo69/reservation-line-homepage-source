@@ -62,7 +62,8 @@ import { TodayReservations } from "./today-reservations";
 
 type Props = {
   customerId: string | null;
-  onClose: () => void;
+  // `leavingPage`: the panel also navigated away (次回予約), so nothing on this page should take focus.
+  onClose: (options?: { leavingPage?: true }) => void;
   originReservationId?: string | null;
   returnToSchedule?: boolean;
   // Only the new calendar passes it (spec 008 T015b): the chart keeps its fields and behaviour.
@@ -787,7 +788,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
         },
       },
     });
-    onClose();
+    onClose({ leavingPage: true });
   };
 
 

@@ -1,4 +1,5 @@
-import { useState, useMemo, useEffect, type KeyboardEvent } from "react";
+import { useState, useMemo, useEffect, useRef, useSyncExternalStore, type KeyboardEvent } from "react";
+import { onlineManager } from "@tanstack/react-query";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useLocation, useSearchParams } from "react-router";
 import {
@@ -73,6 +74,10 @@ function pickBestMergeTarget(
 
 const PAGE_SIZE = 200;
 
+// Re-render when the connection changes, so a wait for a paused refetch notices going offline.
+const subscribeOnline = (notify: () => void) => onlineManager.subscribe(notify);
+const isOnlineNow = () => onlineManager.isOnline();
+
 export default function CustomersPage() {
   const location = useLocation();
   const [fromSchedule, setFromSchedule] = useState(() => location.state?.fromSchedule === true);
@@ -95,6 +100,22 @@ export default function CustomersPage() {
   const [todaySwitchTo, setTodaySwitchTo] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
+  // UX-22: the list unmounts while a chart is open, so closing the chart would leave focus on <body>.
+  // The row the chart was opened from (or the heading) takes it back: see the effect below.
+  const returnRowId = useRef<string | null>(null);
+  const chartWasOpen = useRef(false);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const openFromRow = (customerId: string) => {
+    returnRowId.current = customerId;
+    setSelectedCustomerId(customerId);
+  };
+  // Drop a pending focus return. It only writes refs, so the effects below can call it without
+  // listing it as a dependency.
+  const forgetFocusReturn = () => {
+    chartWasOpen.current = false;
+    returnRowId.current = null;
+  };
 
   // 予約管理の顧客名リンクから `/customers?customerId=<id>` で遷移してきたとき、
   // 詳細パネルを直接開く。パラメータは replace で消費し、戻る操作で再度開かない。
@@ -105,6 +126,8 @@ export default function CustomersPage() {
     const customerId = searchParams.get("customerId");
     if (customerId === null) return;
     if (/^[A-Za-z0-9_-]{1,128}$/.test(customerId)) {
+      // A link opened this chart, not a row: closing it focuses the heading.
+      returnRowId.current = null;
       setSelectedCustomerId(customerId);
       setTodaySwitchTo(null);
       const reservationId = searchParams.get("reservationId");
@@ -139,6 +162,50 @@ export default function CustomersPage() {
   const isPending = isSearchMode ? !shortPhoneQuery && (isDebouncing || searchResult.isPending) : listQuery.isPending;
   const isError = isSearchMode ? !shortPhoneQuery && !isDebouncing && searchResult.isError : listQuery.isError;
   const refetch = isSearchMode ? searchResult.refetch : listQuery.refetch;
+  // A paused refetch is still unsettled: TanStack Query pauses one while the tab is hidden too,
+  // and resumes it when the tab comes back. Only a pause while offline (onlineManager is what the
+  // retry checks) may not end soon, and its rows are the old ones.
+  const isPaused = isSearchMode ? searchResult.isPaused : listQuery.isPaused;
+  const isFetching = (isSearchMode ? searchResult.isFetching : listQuery.isFetching) || isPaused;
+  const isOnline = useSyncExternalStore(subscribeOnline, isOnlineNow, () => true);
+  const isOfflinePaused = isPaused && !isOnline;
+
+  // After a chart closes, focus the row the chart was opened from, once the list is back and
+  // settled (archive and delete refetch it without that customer). The heading takes focus when
+  // no row opened the chart (a link, a new customer), the row is not shown (archived, deleted,
+  // another page) or the list cannot settle now (a refetch paused offline). Focus the user already
+  // put somewhere stays there.
+  useEffect(() => {
+    if (selectedCustomerId !== null) {
+      chartWasOpen.current = true;
+      return;
+    }
+    if (!chartWasOpen.current) return;
+    const rowId = returnRowId.current;
+    // Only a row needs the settled list; the heading is there already.
+    if (rowId !== null && !isOfflinePaused && (isPending || isFetching)) return;
+    forgetFocusReturn();
+    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    const row = rowId === null || isOfflinePaused ? undefined : [...(pageRef.current?.querySelectorAll<HTMLElement>("[data-customer-id]") ?? [])]
+      .find((el) => el.dataset.customerId === rowId);
+    (row ?? headingRef.current)?.focus();
+  }, [selectedCustomerId, isPending, isFetching, isOfflinePaused]);
+
+  // While the list settles, the user acting anywhere cancels the move, so the list does not jump
+  // back to the row afterwards: the inputs schedule-v2's return uses (press, touch, key, wheel,
+  // click), plus focus moving. The repeats of a held key do not count.
+  useEffect(() => {
+    if (selectedCustomerId !== null) return;
+    const cancel = (event: Event) => {
+      if ("repeat" in event && event.repeat) return;
+      forgetFocusReturn();
+    };
+    const inputs = ["pointerdown", "touchstart", "keydown", "wheel", "click", "focusin"] as const;
+    for (const type of inputs) document.addEventListener(type, cancel, { capture: true, passive: true });
+    return () => {
+      for (const type of inputs) document.removeEventListener(type, cancel, { capture: true });
+    };
+  }, [selectedCustomerId]);
 
   const listRows: CustomerListItem[] = useMemo(
     () => listData?.customers ?? [],
@@ -160,13 +227,13 @@ export default function CustomersPage() {
   }
 
   return (
-    <div className="space-y-4 p-4 sm:p-6">
+    <div ref={pageRef} className="space-y-4 p-4 sm:p-6">
       <div className="space-y-4">
       {selectedCustomerId === null && <>
       {isPrivileged && <MergeCandidatesSection />}
 
       <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-2xl font-bold">顧客</h1>
+        <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-bold outline-hidden">顧客</h1>
         {!isStoreFixed && (
           <Select
             value={selectedStoreId ?? "all"}
@@ -245,7 +312,7 @@ export default function CustomersPage() {
           rows={searchRows}
           showFullPhoneHint={needsFullPhoneHint(debouncedQuery, !isPrivileged)}
           truncated={searchData?.truncated}
-          onSelect={setSelectedCustomerId}
+          onSelect={openFromRow}
         />
       )}
 
@@ -253,7 +320,7 @@ export default function CustomersPage() {
         <>
           <CustomerListTable
             rows={listRows}
-            onSelect={setSelectedCustomerId}
+            onSelect={openFromRow}
             showArchived={showArchived}
             isStoreFiltered={storeFilter !== null || isStoreFixed}
           />
@@ -301,7 +368,13 @@ export default function CustomersPage() {
         // Today column: open that reservation's customer; 予約詳細に戻る then opens it in place (no history entry).
         onSwitchCustomer={(customerId, reservationId) => { setSelectedCustomerId(customerId); setOriginReservationId(reservationId); setFromSchedule(false); setTodaySwitchTo(customerId); }}
         focusToday={todaySwitchTo !== null && todaySwitchTo === selectedCustomerId}
-        onClose={() => { setSelectedCustomerId(null); setOriginReservationId(null); setTodaySwitchTo(null); }}
+        onClose={(options) => {
+          // 次回予約 left for the schedule: the list shows for a moment, but nothing on it takes focus.
+          if (options?.leavingPage) forgetFocusReturn();
+          setSelectedCustomerId(null);
+          setOriginReservationId(null);
+          setTodaySwitchTo(null);
+        }}
       />
 
       {/* 顧客の手動追加は全 role。スタッフが登録した顧客は自店舗の顧客として
@@ -324,6 +397,7 @@ export function customerRowProps(c: { id: string; displayName: string }, onSelec
   return {
     tabIndex: 0,
     "aria-label": `${c.displayName}の顧客詳細を開く`,
+    "data-customer-id": c.id,
     className: "cursor-pointer hover:bg-muted/50 active:bg-muted/70",
     onClick: () => onSelect(c.id),
     onKeyDown: (e: KeyboardEvent<HTMLTableRowElement>) => {
