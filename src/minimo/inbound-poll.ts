@@ -158,7 +158,6 @@ export async function pollMinimoInbound(context: PollContext): Promise<PollResul
     const applied = await applyIndexed(context, entry.row ?? undefined, retained.get(entry.id), days);
     for (const key of ["imported", "updated", "cancelled", "conflicts"] as const) result[key] += applied[key];
     result.error = applied.error ?? result.error;
-    await saveCursor(context, entries[index + 1]?.id ?? null, result.error);
   }
   return result;
 }

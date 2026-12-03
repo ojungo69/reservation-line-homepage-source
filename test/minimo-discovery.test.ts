@@ -519,6 +519,17 @@ describe("Minimo catalogue reconciliation", () => {
     f.sqlite.close();
   });
 
+  it("saves the inbound cursor once per entry, since the next entry's save repeats the one after it", async () => {
+    const f = fixture();
+    f.sqlite.exec(`CREATE TABLE cursor_writes (n INTEGER);
+      CREATE TRIGGER count_cursor_writes AFTER UPDATE OF next_inbound_id ON minimo_sync_state BEGIN INSERT INTO cursor_writes VALUES (1); END`);
+    const { fetchImpl } = paced(f, october(5, (n) => `w-${n}`));
+    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ outcome: "complete", imported: 5 });
+    // One save before each of the 5 entries (the old after-entry save made it 10), plus two from outside the entry loop.
+    expect(f.sqlite.prepare("SELECT COUNT(*) AS n FROM cursor_writes").get()).toEqual({ n: 7 });
+    f.sqlite.close();
+  });
+
   it("works through a pass in day order, so each day's schedule is read once", async () => {
     const f = fixture();
     // 60 bookings on 30 days, numbered so that ID order visits every day twice, 30 bookings apart.
