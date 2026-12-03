@@ -4,11 +4,14 @@ import { sha256Hex } from "../src/admin/settings-common";
 import { createAccessJwtFixture, createAccessJwksFetchMock, insertAdminUser, type AdminRole } from "./helpers/admin-access";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
+// Both the Access JWT and the LINE ID token are checked against the real clock, so they
+// expire far ahead (the old 2_000_000_000 is 2033-05-18).
+const TOKEN_EXP = 4_102_444_800; // 2100-01-01
 const team = "https://phone-policy.cloudflareaccess.com";
 const audience = "phone-policy";
 const friend = "U" + "a".repeat(32);
 const access = createAccessJwtFixture({ issuer: team, audience, keyId: "phone-policy", claims: {
-  email: "phone@example.com", sub: "phone-policy", iat: 1_700_000_000, nbf: 1_700_000_000, exp: 2_000_000_000
+  email: "phone@example.com", sub: "phone-policy", iat: 1_700_000_000, nbf: 1_700_000_000, exp: TOKEN_EXP
 } });
 
 describe("new phone input policy at authenticated admin APIs", () => {
@@ -100,7 +103,7 @@ describe("new phone input policy at authenticated admin APIs", () => {
   const publicBooking = (phone?: string) => {
     vi.stubGlobal("fetch", vi.fn()
       .mockResolvedValueOnce(Response.json({ success: true }))
-      .mockResolvedValueOnce(Response.json({ sub: "phone-line-user", aud: "phone-channel", exp: 2_000_000_000, iat: 1_700_000_000 }))
+      .mockResolvedValueOnce(Response.json({ sub: "phone-line-user", aud: "phone-channel", exp: TOKEN_EXP, iat: 1_700_000_000 }))
       .mockResolvedValueOnce(Response.json({ userId: "phone-line-user" }))
       .mockResolvedValueOnce(Response.json({ friendFlag: true })));
     return createApp().request("/api/public/reservations", {
