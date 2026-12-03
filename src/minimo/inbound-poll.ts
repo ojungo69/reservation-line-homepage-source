@@ -105,7 +105,9 @@ async function applyIndexed(context: PollContext, row: MinimoReservationIndex | 
   // A move is followed only to a mapped stylist; otherwise the old block keeps occupying its time.
   const staffId = row.staffId;
   if (retained && staffId !== retained.staffId && !context.account.staff.some((staff) => staff.rimaUserId === staffId)) {
-    return { ...result, error: "minimo_reservation_unresolved" };
+    if (row.status !== "cancelled") return { ...result, error: "minimo_reservation_unresolved" };
+    // An explicit cancellation frees the block whichever stylist Minimo last showed it under.
+    row = { ...row, staffId: retained.staffId };
   }
   const observed = await reservationSnapshot(context, row, days);
   if (!observed) return { ...result, error: "minimo_catalogue_changed" };

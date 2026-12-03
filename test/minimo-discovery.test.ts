@@ -455,6 +455,8 @@ describe("Minimo catalogue reconciliation", () => {
   it.each([
     // An explicit detail cancellation releases the block whichever mapped stylist it names.
     { kind: "a cancellation naming the other stylist", staffId: "artist-kyoto-second", status: 12, cancelled: 1, locks: 0, error: undefined },
+    // A cancellation frees the block even when the booking was first moved to a stylist outside the mapping.
+    { kind: "a cancellation naming an unmapped stylist", staffId: "artist-unmapped", status: 12, cancelled: 1, locks: 0, error: undefined },
     // A stylist outside the mapping cannot be followed, so the old block keeps occupying its time.
     { kind: "a move to an unmapped stylist", staffId: "artist-unmapped", status: 1, cancelled: 0, locks: 18, error: "minimo_reservation_unresolved" }
   ])("follows the detail for $kind", async ({ staffId, status, cancelled, locks, error }) => {
