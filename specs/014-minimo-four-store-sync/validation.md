@@ -255,3 +255,49 @@ Delta review of `a54cf23..HEAD` (OCR, ponytail) confirmed two findings, fixed te
 - A 5xx page over the read limit (1 MiB; 256 KiB on login) or not UTF-8 threw `body_too_large` or `invalid_response`, both holds, before the `server_error` classification. `request()` now maps a failed read of a 5xx body (not an abort or timeout) to `server_error`. An oversized 200 and an outgoing oversized body keep `body_too_large`. A page that cannot be read cannot be searched for challenge markup; only the `cf-mitigated` header still catches such a challenge. Transport test added.
 - The stall code replaced a carried `sweep_error` in `last_error`. It now applies only when the run has no error; `outbound_stalls` still counts. Sync test extended. Not changed: a thrown run does not reset `outbound_stalls`, so stall, failure, stall counts as consecutive (the failure is reported separately).
 - Refuted and not changed: editing unshipped migration 0062 (no database has applied it), and `reviewCodes` being a subset of `safeCodes`.
+
+## Readiness audit fixes against 13a53f6
+
+Date: 2026-12-04 (Asia/Tokyo). Branch `minimo-rebase-20261130`, continuing from `3552b54` (`13a53f6` plus a merge of public main `b5ec140`, which changes no Minimo file). A read-only readiness audit of `13a53f6` (six dimensions, each finding checked by a second agent, plus a panel of OCR, Codex, code-review, CodeRabbit and ponytail findings) confirmed the findings below (P020). Each fix has its own commit. Its new or changed test failed against the code before the fix, for the reason shown, and passes after the smallest change. The test-only commits name a deliberately broken implementation (not committed) that passed the old test and fails the new one. All provider calls in these tests are synthetic; no request went to any Minimo host.
+
+| Fix | Commit | Before the fix |
+| --- | --- | --- |
+| A block's interval locks count only on its own resource | `f87dae8` | After a conflicted move to another stylist and back, 9 partial locks on each resource added up to the interval's 18, so the move back reported conflicts 0 and the first stylist stayed short |
+| Release a booking moved to an unmapped stylist, then cancelled | `8e89f87` | The cancelled detail hit the unmapped-move guard: `minimo_reservation_unresolved` on every pass, block and locks kept until the end time. A confirmed detail on an unmapped stylist is still held |
+| Save the inbound cursor once per entry | `f394e90` | A five-entry pass wrote the cursor 12 times (two fenced batches per entry); now 7 |
+| Staff-pair order independent of input order | `0465ad5` | The composed and decomposed forms of `é`, which `localeCompare` ties, gave a different connection hash in each input order |
+| Discovery fixtures without hidden conflicts | `5eccaf0` | Two bookings on each day shared a stylist and time, so imports conflicted behind a row count of 60 (the last run ended in attention, not complete), and the added booking conflicted with an existing one (conflicts 1). Also covers a listed status-12 row with a cancelled detail |
+| A body cut off mid-read is a network error | `19cf753` | A 200 whose body dropped mid-read gave `invalid_response`, a hold on every store. A fully read body that is not UTF-8 stays `invalid_response`. A cut-off POST answer still stops the client, so the day stays pending and the POST is not resent. A cut-off 5xx body is now `network_error` instead of `server_error` (the same cooldown) |
+| `account_unavailable` only from the account check | `77b1f71` | A 404 on the login page or the login POST was reported as `account_unavailable` instead of `auth_failed` (both holds; only the reason was wrong) |
+| One abort race per body | `402e354` | One promise joined 1001 races for a 1000-chunk body (a reaction kept per chunk); now 1 |
+| Whole configuration error message | `9dcca47` | `toThrow(string)` matched a substring, so a message with appended input passed the no-disclosure tests |
+| The transport test client records the account check | `2cfa6e1` | A client that sent six account GETs where no request is allowed passed `calls === 0` |
+| A request cut off by the store's own time is partial | `fc12266` | A day read or a re-read before a write slower than the store's remaining time failed with `aborted`: a provider failure, the shared cooldown moved 30 minutes and the failure count rose. A POST cut off this way keeps its pending marker and is not resent; a full ten-second `timeout` stays a provider failure |
+| Keep a fresh login's session after a non-restriction error | `85c0684` | Inbound stopping on `minimo_staff_missing` logged in again on every attempt (one credential POST per run). A restriction still discards the session |
+| Record a first-run local failure before the state row exists | `c22228e` | A deactivated calendar on a store's first run wrote no row, so the operator status listed no store |
+| Phases keep their interval under the ten-minute cron | `97b06b1` | With two seconds per request and a tick five seconds late, inbound ran on 2 of 4 ticks (interval 10 behaved as 20, outbound 30 as 40). The provider cooldown stays exact |
+| Search a 401 or 429 page for a challenge | `5a5c15a` | A challenge page served as a 401 logged in again before stopping (`auth_failed`), and one served as a 429 took a plain cooldown instead of the hold. An unreadable 429 page keeps its rate-limit cooldown, and an unreadable 401 page the single re-login |
+| Four sync and lease tests fail on the bugs they name | `37fae45` | The Retry-After test passed while ignoring Retry-After; 15 `every()` checks passed with no stores; the fence test passed with the check outside the batch; the uncertain-booking test passed with the locks deleted |
+| An expired session's 401 login page is a plain 401 | `be8a814` | Found in review of `5a5c15a`: a 401 answered with the login form matched its empty reCAPTCHA badge placeholder and held every store instead of the single re-login |
+
+Not changed, because the remedy changes documented behavior or needs the operator (P021):
+
+- A day or booking that fails every time wedges the sweep cursor (`sync.ts:273`) or the inbound cursor (`inbound-poll.ts:154`), so later days are not processed. A per-day hold needs the client's stop latch on `duration_mismatch` to change.
+- Retry-After has no ceiling, a 5xx Retry-After is ignored, and a store skipped for a long cooldown or as `inbound_not_ready` raises no event.
+- A catalogue over 2000 rows, or one unparsable row, is `invalid_response`, a hold on every store, and recurs after resume. Any unlisted 4xx (408 and 425 included) is also a hold.
+- Outbound divergence (spec item 6): any slot edit on a day with owned closures blocks the day until reconcile.
+- A store removed from the configuration still blocks the others with its hold or cooldown; Minimo blocks have no release path while synchronization is off or held; admin cancellation refuses Google and system blocks as well (pinned by tests).
+- `outbound.ts` sorts staff IDs with `localeCompare` alone; observed IDs are ASCII, so no tie occurs.
+
+Unknown until a supervised preview (P015): the login redirect and session cookie, the POST status, the expired-session 401 body, the staff ID equality, reservation-ID reuse, the status meanings, whether `POST /schedule` replaces a day's slots, whether a booking that starts before midnight is listed on the next day (`schedule.ts:80`), and whether the remote D1 applies 0062 and its history row atomically.
+
+| Check | Result |
+| --- | --- |
+| `npx vitest run test/minimo- test/admin-minimo-sync.test.ts test/admin-external-blocks.test.ts test/admin-sync-recovery-atomic-external-block.test.ts test/sentry-hookup-scheduled.test.ts test/all-day-linked-cancellation.test.ts` | 15 files / 328 tests passed (307 before P020; 21 added) |
+| `npm run test:worker` | 7 files / 40 tests passed |
+| `npm run typecheck` | Passed |
+| `npx knip` | Passed; existing configuration hints retained |
+| `npm run test:unit` | 206 files / 4712 tests passed (4691 before P020; 21 added) |
+| `git diff --check 3552b54..HEAD` | Passed |
+
+These checks ran at `be8a814`; the record commit changes only documentation. Node 24.22.3 with freshly installed dependencies. This stage includes no remote migration, remote Wrangler command or deployment.
