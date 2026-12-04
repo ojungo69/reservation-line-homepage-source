@@ -855,7 +855,8 @@ describe("URL parts read once decoded", () => {
 
   it.each([
     ["a path segment", `https://x.test/${"a".repeat(228)}/%2209012345678%22/z`, "0901234"],
-    ["a query key", `https://x.test/p?${"a".repeat(222)}=1&taro%40example.com`, "taro"]
+    ["a query key", `https://x.test/p?${"a".repeat(222)}=1&taro%40example.com`, "taro"],
+    ["a fragment", `https://x.test/${"a".repeat(225)}#090%2F1234/5678/more-stuff`, "090%2F1234"]
   ])("takes out %s that a long URL is cut in", (_name, url, secret) => {
     const result = urlOf(url);
     expect(result.endsWith("[REDACTED]…(truncated)")).toBe(true);
@@ -864,7 +865,8 @@ describe("URL parts read once decoded", () => {
 
   it.each([
     ["a token after a zero-width no-break space", `https://x.test/c/${["Bea", "rer"].join("")}%EF%BB%BFabcdef123456/r`, "abcdef123456"],
-    ["an address with a zero-width no-break space in it", "https://x.test/c/taro%EF%BB%BF%40example.com/r", "taro"]
+    ["an address with a zero-width no-break space in it", "https://x.test/c/taro%EF%BB%BF%40example.com/r", "taro"],
+    ["a token after zero-width no-break spaces, one inside its scheme", "https://x.test/c/Bea%EF%BB%BFre%72%EF%BB%BFabcdef123456/r", "abcdef123456"]
   ])("reads %s in a path segment", (_name, url, secret) => {
     expect(urlOf(url)).not.toContain(secret);
   });
@@ -874,6 +876,16 @@ describe("URL parts read once decoded", () => {
     ["a URL whose slashes the pass over it took", "https://09012345678@x.test/c/%2209012345678%22"]
   ])("reads the path of %s decoded", (_name, url) => {
     expect(shown(urlOf(url))).not.toContain("12345678");
+  });
+
+  it.each([
+    ["the user of an absolute URL", "https://alice%40example.com:pw@x.test/"],
+    ["the first segment of a relative URL", "alice%40example.com/profile"],
+    ["a URL with no path", "mailto:alice%40example.com"],
+    ["a query value of a relative URL", "/?contact=alice%40example.com"],
+    ["a query value of a URL that cannot be parsed", "https://x.test:bad/?contact=alice%40example.com"]
+  ])("reads an address in %s decoded", (_name, url) => {
+    expect(shown(urlOf(url))).not.toContain("alice");
   });
 
   it("keeps the keys of a query given as an object apart, with addresses out of the event", () => {

@@ -120,12 +120,14 @@ function scrubQuery(query: SentryRequest["query_string"], keepKeys = false): Sen
   return Object.entries(query).map(scrubPair);
 }
 
-// A byte order mark in an escape is a character like any other (see holdsPii).
-const UTF8 = new TextDecoder("utf-8", { ignoreBOM: true });
+// One decoder keeps a byte order mark that starts an escape run, the other drops it; a part is read both ways, and
+// holdsPii reads each with and without the marks.
+const DECODERS = [new TextDecoder("utf-8", { ignoreBOM: true }), new TextDecoder()];
 
-/** Percent-encoded text with its escapes decoded. Bytes that are no UTF-8 read as U+FFFD, so this never fails. */
-function decodeLeniently(text: string): string {
-  return text.replace(/(?:%[\da-f]{2})+/gi, (run) => UTF8.decode(Uint8Array.from(run.slice(1).split("%"), (hex) => parseInt(hex, 16))));
+/** What percent-encoded text decodes to. Bytes that are no UTF-8 read as U+FFFD, so this never fails. */
+function decodings(text: string): Set<string> {
+  const escapes = (decoder: TextDecoder) => (run: string) => decoder.decode(Uint8Array.from(run.slice(1).split("%"), (hex) => parseInt(hex, 16)));
+  return new Set(DECODERS.map((decoder) => text.replace(/(?:%[\da-f]{2})+/gi, escapes(decoder))));
 }
 
 /**
@@ -136,36 +138,44 @@ function decodeLeniently(text: string): string {
  * back.
  */
 function redactDecodedParts(url: string): string {
-  // A part the pass over the whole URL cut short is no whole part to read: it is taken out.
-  if (url.endsWith(TRUNCATED_MARK)) url = url.slice(0, -TRUNCATED_MARK.length).replace(/[^/?&#]*$/, "[REDACTED]") + TRUNCATED_MARK;
-  // The path starts at the first "/", "?" or "#" after "scheme://"; in a relative URL, or one whose slashes the pass
-  // took ("https://09012345678@x.test/…" reads "https:[REDACTED_EMAIL]/…"), at the first of them.
+  // A part the pass over the whole URL cut short is no whole part to read: it is taken out, and a fragment, read
+  // whole below, whole.
+  if (url.endsWith(TRUNCATED_MARK)) {
+    const cut = url.slice(0, -TRUNCATED_MARK.length);
+    url = (cut.includes("#") ? cut.replace(/#.*$/s, "#[REDACTED]") : cut.replace(/[^/?&#]*$/, "[REDACTED]")) + TRUNCATED_MARK;
+  }
+  // A part that decodes to itself was read as it is by the passes over the whole URL. `text` is what the part
+  // stands for before it is decoded.
+  const scrub = (part: string, text = part): string =>
+    [...decodings(text)].some((decoded) => decoded !== part && holdsPii(decoded)) ? "[REDACTED]" : part;
+  // The authority, or a relative URL's first segment, is read like a path segment. The path starts at the first
+  // "/", "?" or "#" after it: in a URL whose slashes the pass took ("https://09012345678@x.test/…" reads
+  // "https:[REDACTED_EMAIL]/…"), at the first of them.
   const scheme = url.indexOf("://");
   const from = scheme < 0 ? 0 : scheme + 3;
   const path = url.slice(from).search(/[/?#]/);
-  if (path < 0) return url;
+  if (path < 0) return url.slice(0, from) + scrub(url.slice(from));
   const start = from + path;
   const hash = url.indexOf("#", start);
   const beforeHash = url.slice(start, hash < 0 ? url.length : hash);
   const question = beforeHash.indexOf("?");
-  // A part that decodes to itself was read as it is by the passes over the whole URL.
-  const scrub = (part: string, decoded: string): string => (decoded !== part && holdsPii(decoded) ? "[REDACTED]" : part);
   const pathname = question < 0 ? beforeHash : beforeHash.slice(0, question);
-  const segments = pathname.split("/").map((segment) => scrub(segment, decodeLeniently(segment))).join("/");
+  const segments = pathname.split("/").map((segment) => scrub(segment)).join("/");
   // A number can run over a slash with only part of it escaped ("/090%2F1234/5678"), so the path is read whole too.
-  let result = url.slice(0, start) + (scrub(segments, decodeLeniently(segments)) === segments ? segments : "/[REDACTED]");
+  let result = url.slice(0, from) + scrub(url.slice(from, start)) + (scrub(segments) === segments ? segments : "/[REDACTED]");
   if (question >= 0) {
+    // The query is form-encoded, where "+" stands for a space. Its values are read too: a relative URL's were not
+    // decoded before.
+    const form = (part: string): string => scrub(part, part.replaceAll("+", " "));
     const params = beforeHash.slice(question + 1).split("&").map((param) => {
       const equals = param.indexOf("=");
-      const key = equals < 0 ? param : param.slice(0, equals);
-      // The query is form-encoded, where "+" stands for a space.
-      return scrub(key, decodeLeniently(key.replaceAll("+", " "))) + param.slice(key.length);
+      return equals < 0 ? form(param) : `${form(param.slice(0, equals))}=${form(param.slice(equals + 1))}`;
     });
     result += `?${params.join("&")}`;
   }
   if (hash >= 0) {
     const fragment = url.slice(hash + 1);
-    result += `#${holdsPii(`?${decodeLeniently(fragment)}`) ? "[REDACTED]" : fragment}`;
+    result += `#${[...decodings(fragment)].some((decoded) => holdsPii(`?${decoded}`)) ? "[REDACTED]" : fragment}`;
   }
   return result;
 }
