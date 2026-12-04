@@ -118,8 +118,8 @@ function redactQueryParameter(match: string, separator: string, key: string, lab
  */
 function rawQueryValueEnd(value: string, start: number): number {
   // An empty value right before the closing quote of the JSON string around it ('?access_token=","x":1')
-  // ends there: the quote is followed by a closing bracket, or by a comma and the next key or value.
-  if (/^\\*"\s*(?:[}\]]|,\s*(?:\\*"|[-\d[{]|true|false|null))/.test(value.slice(start, start + 64))) return start;
+  // ends there: the quote is followed by the next key or a closing bracket.
+  if (/^\\*"\s*(?:,\s*\\*"|[}\]])/.test(value.slice(start, start + 64))) return start;
   let first = start;
   while (value[first] === "\\") first += 1;
   if (!value.startsWith("[REDACTED", first) && /^["'{[]/.test(normalizeForPii(value[first] ?? ""))) return value.length;
