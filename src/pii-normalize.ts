@@ -252,14 +252,15 @@ function isIpv4(text: string, groups: readonly DigitGroup[], k: number): boolean
 
 /**
  * Whether the digits before the ":" at `colon` read as an hour: one or two digits after no letter, or after the
- * "T" of an ISO 8601 date ("2026-12-04T10:00"). After another letter they number a label ("TEL1:03 …").
+ * "T" of an ISO 8601 date ("2026-12-04T10:00"). After another letter they number a label ("TEL1:03 …",
+ * "電話3:03 …").
  */
 function isHour(text: string, colon: number): boolean {
   let start = colon;
   while (start > 0 && isDigit(text[start - 1])) start--;
   if (colon - start < 1 || colon - start > 2) return false;
   const before = text[start - 1] ?? "";
-  return !/[A-Za-z]/.test(before) || (before === "T" && isDigit(text[start - 2] ?? ""));
+  return !/\p{L}/u.test(before) || (before === "T" && isDigit(text[start - 2] ?? ""));
 }
 
 /**
@@ -309,6 +310,7 @@ function phoneSpans(text: string, lineIds: readonly Range[] = []): Range[] {
   };
 
   const redactRun = () => {
+    if (groups.length === 0) return;
     const { held, dates, time } = heldStarts(text, groups, insideLineId);
     let spanFirst = -1;
     let spanLast = -1;

@@ -640,7 +640,8 @@ describe("sanitize", () => {
       ["SLOT1:03-2026-12-31 55", "SLOT1:[REDACTED] 55"],
       ["123:03-2026-12-31 55", "123:[REDACTED] 55"],
       ["1#03-2026-12-31 55", "1#[REDACTED] 55"],
-      ["電話3:03 1234 2026-12-01", "電話3:[REDACTED]-12-01"]
+      ["電話3:03 1234 2026-12-01", "電話3:[REDACTED]-12-01"],
+      ["電話3:03-2026-12-31 55", "電話3:[REDACTED] 55"]
     ])("redacts the phone number in %s", (input, expected) => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
     });
