@@ -848,7 +848,8 @@ describe("URL parts read once decoded", () => {
 
   it.each([
     ["an encoded slash", "https://x.test/090%2F1234/5678"],
-    ["an encoded full-width number", "https://x.test/c/%EF%BC%90%EF%BC%99%EF%BC%90/1234/5678"]
+    ["an encoded full-width number", "https://x.test/c/%EF%BC%90%EF%BC%99%EF%BC%90/1234/5678"],
+    ["an encoded slash in a relative URL with no leading slash", "090%2F1234/5678"]
   ])("keeps a phone number that runs over a slash and %s out of the event", (_name, url) => {
     expect(shown(urlOf(url)).replace(/[-/]/g, "")).not.toContain("12345678");
   });
@@ -883,9 +884,30 @@ describe("URL parts read once decoded", () => {
     ["the first segment of a relative URL", "alice%40example.com/profile"],
     ["a URL with no path", "mailto:alice%40example.com"],
     ["a query value of a relative URL", "/?contact=alice%40example.com"],
-    ["a query value of a URL that cannot be parsed", "https://x.test:bad/?contact=alice%40example.com"]
+    ["a query value of a URL that cannot be parsed", "https://x.test:bad/?contact=alice%40example.com"],
+    ["a relative URL before an absolute one in its query", "/x?contact=alice%40example.com&next=https://host/"],
+    ["a relative URL before an absolute one in its fragment", "/x?contact=alice%40example.com#https://host/"],
+    ["a URL with no path before an absolute one in its fragment", "mailto:alice%40example.com#https://x.test/"]
   ])("reads an address in %s decoded", (_name, url) => {
     expect(shown(urlOf(url))).not.toContain("alice");
+  });
+
+  it.each([
+    ["a key whose equals sign is escaped", "/?access_token%3DTOKSECRET"],
+    ["a key whose equals sign is escaped in an absolute URL", "https://x.test/?access_token%3DTOKSECRET"],
+    ["a query value that is a sensitive key and its value", "https://x.test/?state=access_token%3DTOKSECRET"],
+    ["a query value of a relative URL that is a sensitive key and its value", "/?state=access_token%3DTOKSECRET"]
+  ])("keeps the value of %s out of the event", (_name, url) => {
+    expect(urlOf(url)).not.toContain("TOKSECRET");
+  });
+
+  it("keeps a sensitive value written as a query string key or value out of the event", () => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string: "access_token%3DTOKSECRET&state=id_token%3DTOKSECRET" } });
+    expect(JSON.stringify(result)).not.toContain("TOKSECRET");
+  });
+
+  it("reads a space in a query value of a URL it cannot parse, which the query writes as a plus", () => {
+    expect(urlOf(`/?auth=${["Bea", "rer"].join("")}+abcdef123456`)).not.toContain("abcdef123456");
   });
 
   it("keeps the keys of a query given as an object apart, with addresses out of the event", () => {

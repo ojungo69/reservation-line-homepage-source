@@ -89,24 +89,27 @@ function scrubPathSegment(segment: string): string {
 
 /**
  * Whether decoded text holds PII. Normalising alone (a full-width letter, a long vowel mark read as a dash) is no
- * redaction; text too long to log whole counts. A zero-width no-break space (U+FEFF) is read as the space the passes
- * take it for between a scheme and a token, and as nothing, which it is inside an address.
+ * redaction, nor is the cut of text too long to log whole, which comes after it. A zero-width no-break space
+ * (U+FEFF) is read as the space the passes take it for between a scheme and a token, and as nothing, which it is
+ * inside an address.
  */
 function holdsPii(decoded: string): boolean {
-  if (redactStringExtended(decoded) !== normalizeForPii(decoded)) return true;
+  const plain = normalizeForPii(decoded);
+  const clean = redactStringExtended(decoded);
+  const cutOnly = clean.endsWith(TRUNCATED_MARK) && plain.startsWith(clean.slice(0, -TRUNCATED_MARK.length));
+  if (clean !== plain && !cutOnly) return true;
   return decoded.includes("\uFEFF") && holdsPii(decoded.replaceAll("\uFEFF", ""));
 }
 
 /**
- * A query with its values scrubbed. Each key that holds PII is taken out whole, unless `keepKeys`: the URL's own
- * query keeps its keys for the passes over the whole URL.
+ * A query with its values scrubbed. Each key and value that holds PII, read as a query itself ("access_token=…"), is
+ * then taken out whole, unless `inUrl`: redactDecodedParts reads the URL's own query after the passes over the whole
+ * URL.
  */
-function scrubQuery(query: SentryRequest["query_string"], keepKeys = false): SentryRequest["query_string"] {
+function scrubQuery(query: SentryRequest["query_string"], inUrl = false): SentryRequest["query_string"] {
   // A key with no value is still text ("&{"phone":"0901234…"}").
-  const scrubPair = ([key, value]: [string, unknown]): [string, string] => [
-    !keepKeys && holdsPii(key) ? "[REDACTED]" : key,
-    String(deepScrub(value, key))
-  ];
+  const read = (text: string): string => (!inUrl && holdsPii(`?${text}`) ? "[REDACTED]" : text);
+  const scrubPair = ([key, value]: [string, unknown]): [string, string] => [read(key), read(String(deepScrub(value, key)))];
   if (typeof query === "string") {
     const params = new URLSearchParams(query);
     const clean = new URLSearchParams();
@@ -144,25 +147,24 @@ function redactDecodedParts(url: string): string {
     const cut = url.slice(0, -TRUNCATED_MARK.length);
     url = (cut.includes("#") ? cut.replace(/#.*$/s, "#[REDACTED]") : cut.replace(/[^/?&#]*$/, "[REDACTED]")) + TRUNCATED_MARK;
   }
-  // A part that decodes to itself was read as it is by the passes over the whole URL. `text` is what the part
-  // stands for before it is decoded.
+  // A part that decodes to itself was read as it is by the passes over the whole URL. A part is read as a query, so
+  // a sensitive key with an escaped "=" ("access_token%3D…") is found. `text` is what it stands for before decoding.
   const scrub = (part: string, text = part): string =>
-    [...decodings(text)].some((decoded) => decoded !== part && holdsPii(decoded)) ? "[REDACTED]" : part;
-  // The authority, or a relative URL's first segment, is read like a path segment. The path starts at the first
-  // "/", "?" or "#" after it: in a URL whose slashes the pass took ("https://09012345678@x.test/…" reads
-  // "https:[REDACTED_EMAIL]/…"), at the first of them.
-  const scheme = url.indexOf("://");
-  const from = scheme < 0 ? 0 : scheme + 3;
-  const path = url.slice(from).search(/[/?#]/);
-  if (path < 0) return url.slice(0, from) + scrub(url.slice(from));
-  const start = from + path;
+    [...decodings(text)].some((decoded) => decoded !== part && holdsPii(`?${decoded}`)) ? "[REDACTED]" : part;
+  // An absolute URL's path starts at the first "/", "?" or "#" after its authority, which is read like a path
+  // segment. A relative URL ("/api/…", "alice%40example.com/profile"), or one whose slashes the pass took
+  // ("https://09012345678@x.test/…" reads "https:[REDACTED_EMAIL]/…"), is path from its start.
+  const from = /^[a-z][\da-z+.-]*:\/\//i.exec(url)?.[0].length ?? 0;
+  const authority = from === 0 ? 0 : url.slice(from).search(/[/?#]/);
+  const start = authority < 0 ? url.length : from + authority;
   const hash = url.indexOf("#", start);
   const beforeHash = url.slice(start, hash < 0 ? url.length : hash);
   const question = beforeHash.indexOf("?");
   const pathname = question < 0 ? beforeHash : beforeHash.slice(0, question);
   const segments = pathname.split("/").map((segment) => scrub(segment)).join("/");
   // A number can run over a slash with only part of it escaped ("/090%2F1234/5678"), so the path is read whole too.
-  let result = url.slice(0, from) + scrub(url.slice(from, start)) + (scrub(segments) === segments ? segments : "/[REDACTED]");
+  const path = scrub(segments) === segments ? segments : pathname.replace(/^(\/?)[\s\S]*$/, "$1[REDACTED]");
+  let result = url.slice(0, from) + scrub(url.slice(from, start)) + path;
   if (question >= 0) {
     // The query is form-encoded, where "+" stands for a space. Its values are read too: a relative URL's were not
     // decoded before.
