@@ -283,7 +283,7 @@ describe("sanitize", () => {
       ["a zero-led group before it", "order 0123 090-1234-5678", "order [REDACTED]"],
       ["a longer zero-led group before it", "order 01234567 090-1234-5678", "order [REDACTED]"],
       ["a stray zero after another number", "0751234567 0 90 1234 5678", "[REDACTED]"],
-      ["a date before it", "2026-01-23-075-123-4567", "2026-[REDACTED]"],
+      ["a date before it", "2026-01-23-075-123-4567", "2026-01-23-[REDACTED]"],
       ["one digit after it, which also gives a phone shape", "called 0901234567 1 times", "called [REDACTED] times"]
     ])("leaves no digit of a phone number with %s", (_name, input, expected) => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
@@ -323,22 +323,27 @@ describe("sanitize", () => {
     const pad = "x".repeat(REDACTOR_INPUT_MAX_LEN);
 
     it("drops everything past the scanned part", () => {
-      expect(redactEmailsAndPhones(`${pad} 09012345678 victim@example.com`, "[E]", "[R]")).toBe(`${pad}…(truncated)`);
+      expect(redactEmailsAndPhones(`${pad} 09012345678 victim@example.com`, "[E]", "[R]", "[L]")).toBe(`${pad}…(truncated)`);
     });
 
     it("redacts a phone number that crosses that point whole", () => {
       const head = "x".repeat(REDACTOR_INPUT_MAX_LEN - 6);
-      expect(redactEmailsAndPhones(`${head} 090-1234-5678 end`, "[E]", "[R]")).toBe(`${head} [R]`);
+      expect(redactEmailsAndPhones(`${head} 090-1234-5678 end`, "[E]", "[R]", "[L]")).toBe(`${head} [R]…(truncated)`);
+    });
+
+    it("redacts a LINE userId that crosses that point whole", () => {
+      const head = "x".repeat(REDACTOR_INPUT_MAX_LEN - 10);
+      expect(redactEmailsAndPhones(`${head} Ua1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6 end`, "[E]", "[R]", "[L]")).toBe(`${head} [L]…(truncated)`);
     });
 
     it("cuts a run with no @ where it crosses that point", () => {
-      const result = redactEmailsAndPhones(`Error: ${"A".repeat(5000)}`, "[E]", "[R]");
+      const result = redactEmailsAndPhones(`Error: ${"A".repeat(5000)}`, "[E]", "[R]", "[L]");
       expect(result).toBe(`Error: ${"A".repeat(REDACTOR_INPUT_MAX_LEN - 7)}…(truncated)`);
     });
 
     it("drops an address that crosses that point whole", () => {
       const head = "x".repeat(REDACTOR_INPUT_MAX_LEN - 4);
-      expect(redactEmailsAndPhones(`${head} victim@example.com`, "[E]", "[R]")).toBe(`${head} …(truncated)`);
+      expect(redactEmailsAndPhones(`${head} victim@example.com`, "[E]", "[R]", "[L]")).toBe(`${head} …(truncated)`);
     });
 
     it("drops a long run with an address in it whole", () => {
@@ -557,6 +562,149 @@ describe("sanitize", () => {
       ["a key that a sensitive JSON value only opens", '"nonce":"-----BEGIN A PRIVATE KEY-----",SECRETZQX123-----END A PRIVATE KEY-----', "SECRETZQX123"]
     ])("keeps %s out of the log", (_name, input, fragment) => {
       expect(sanitizeValue("error_message", input)).not.toContain(fragment);
+    });
+  });
+
+  // LINE userIds, addresses and phone numbers are found on the same text: a hex run that reads as an ID cannot
+  // leave the rest of a number whose first digits it takes, and a number right after an ID still goes.
+  describe("text next to LINE userIds, dates and service accounts", () => {
+    it.each([
+      ["a phone number glued to a hex run that reads as a LINE userId", `id U${"a".repeat(29)}09012345678 end`, "id [REDACTED] end"],
+      ["a phone number with dashes glued to a hex run that reads as a LINE userId", `id U${"a".repeat(30)}090-1234-5678`, "id [REDACTED]"],
+      ["a full-width phone number glued to a hex run that reads as a LINE userId", "err: SKU94dcfc5b9fa2d1ea501d94844227e０７５ー４９２-７８４４", "err: SK[REDACTED]"],
+      ["a phone number with a word joiner glued to a hex run that reads as a LINE userId", "err: SKU171829a9941ead71e6a8ab8174e57e03 2707⁠5887", "err: SK[REDACTED]"],
+      ["a phone number right after a LINE userId that ends in digits", "U7d2a03E89Bd0717E7CEeABCaeB281707090-7553-7384 end", "[REDACTED][REDACTED] end"],
+      ["a LINE userId that ends in digits, then a date", "user Ua1b2c3d4e5f6a7b8c9d0e1f2a3b4cd01 2026-12-04", "user [REDACTED] 2026-12-04"],
+      ["a LINE userId that ends in a digit, then a date and a time", "user U0123456789abcdef0123456789abcdf0 2026-12-04 10:00", "user [REDACTED] 2026-12-04 10:00"],
+      ["an address whose local part is a LINE userId", "Uabcdef12abcdef34abcdef56abcdef78@example.com", "[REDACTED]"]
+    ])("redacts %s", (_name, input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    // Two dates, a time and a date, or a time and an IPv4 address, joined by separators are no phone number.
+    // A number whose last groups only look like a date still is, and so are a number right after a date and
+    // one that starts on the minutes of what looks like a time, as after a label that ends in a digit.
+    it.each([
+      "sync window 2026-12-01 - 2026-12-31 failed",
+      "interval 2026-12-01/2026-12-31",
+      "slot 2026-12-01 09:00 - 2026-12-01 10:00",
+      "range 2026-01-15 2026-01-20",
+      "created 2026-12-04 2026-12-05 2026-12-06",
+      "GET /admin/api/x/2026-12-01/2026-12-07 500",
+      "2026-12-03 1234 5678",
+      "2026-12-03-1234-5678",
+      "2026.01.04/9657907",
+      "81.127.185.214 2021-05-24",
+      "2025-10-09 - 211.95.225.231",
+      "2027-02-20T01:34:33+09:00 - 10.207.179.227:55727",
+      "2026-12-04T09:00 - 2026-12-01 10:00"
+    ])("keeps the dates in %s", (input) => {
+      expect(sanitizeValue("error_message", input)).toBe(input);
+    });
+
+    it.each([
+      ["tel 090 2012-12-31", "tel [REDACTED]"],
+      ["03-2026-12-31", "[REDACTED]"],
+      ["+81-3-2026-12-31", "[REDACTED]"],
+      ["080-1999-10-05", "[REDACTED]"],
+      ["10:05 1234 5678", "10:[REDACTED]"],
+      ["id 5678-01-02 3456 7890", "id 5678-01-[REDACTED]"],
+      ["2026-13-01 2026 5678", "2026-13-[REDACTED]"],
+      ["2026-12-00 2026 5678", "2026-12-[REDACTED]"],
+      ["2026-12/03 2026 5678", "2026-12/[REDACTED]"],
+      ["tel:03-1234-5678 12", "tel:[REDACTED] 12"],
+      ["12:81 90 1234 5678 12", "12:[REDACTED] 12"],
+      ["at 12:0312345678 12", "at 12:[REDACTED] 12"],
+      ["090.123.123.12 1", "[REDACTED] 1"],
+      ["81.256.123.123 4 5", "[REDACTED] 5"],
+      ["81-127-185-214 4 5", "[REDACTED] 5"],
+      ["電話3:03 7567 5229 22:00", "電話3:[REDACTED] 22:00"],
+      ["TEL1:03 9233 0664 123", "TEL1:[REDACTED] 123"],
+      ["No.1:06-1234-5678 22", "No.1:[REDACTED] 22"],
+      ["12:06 3134 7872 2026-12-04", "12:[REDACTED] 2026-12-04"],
+      ["12:03 1234 5678 10.1.1.1", "12:[REDACTED] 10.1.1.1"],
+      ["1:090 2012-12-31 5", "1:[REDACTED] 5"],
+      ["1:81 3 2012-12-31 55", "1:[REDACTED] 55"],
+      ["tel:03 2026-12-31 55", "tel:[REDACTED] 55"],
+      ["id1x03 2026-12-31 55", "id1x[REDACTED] 55"],
+      ["TEL1:03-2026-12-31", "TEL1:[REDACTED]"],
+      ["slot 09:00 - 2026-12-01", "slot 09:[REDACTED]"],
+      ["TEL1:03 1234 2026-12-01", "TEL1:[REDACTED]-12-01"],
+      ["81.1.2.3.456789 77", "[REDACTED] 77"],
+      ["9.81.1.2.3 456789 77", "9.[REDACTED] 77"],
+      ["tel +81.90.123.45.678 99", "tel [REDACTED] 99"],
+      ["tel +81.90.123.45 678 99", "tel [REDACTED] 99"],
+      ["TEL1:03-2026-12-31 55", "TEL1:[REDACTED] 55"],
+      ["12:00 2026-12-04 0312345678", "12:00 2026-12-04 [REDACTED]"],
+      ["No1:06 2026-12-31 77", "No1:[REDACTED] 77"],
+      ["SLOT1:03-2026-12-31 55", "SLOT1:[REDACTED] 55"],
+      ["123:03-2026-12-31 55", "123:[REDACTED] 55"],
+      ["1#03-2026-12-31 55", "1#[REDACTED] 55"],
+      ["電話3:03 1234 2026-12-01", "電話3:[REDACTED]-12-01"]
+    ])("redacts the phone number in %s", (input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    // A service account's domain is one project ID: an address that more domains or digits run into is no
+    // service account.
+    it.each([
+      "zqk3hcx@zqk3hdx.co.jp09088981367.iam.gserviceaccount.com",
+      "svc@prj-abc.iam.gserviceaccount.com09022912318.iam.gserviceaccount.com",
+      "09012345678@zqk5zix.com09019707688.iam.gserviceaccount.com",
+      "svc@abc.iam.gserviceaccount.com"
+    ])("redacts %s, which only ends like a service account", (input) => {
+      expect(sanitizeValue("error_message", input)).toBe("[REDACTED]");
+    });
+
+    // Normalising composes a letter and a combining mark after it into one letter, which the token takes, as it
+    // takes a mark that composes with nothing.
+    it.each([
+      ["Bearer abcÉdef", "[REDACTED]"],
+      ["Bearer Éabc123 end", "[REDACTED] end"],
+      ["Bearer abc\u0483def end", "[REDACTED] end"]
+    ])("redacts a token with a composed letter: %j", (input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    // An empty sensitive query value before a number or a literal in a JSON array ends at the quote that closes
+    // the array element. A quote and a number in other text still have no end to trust, nor has a quote whose
+    // string a string around it has closed.
+    it.each([
+      ['["https://x.test/?access_token=",403]', '["https://x.test/?access_token=[REDACTED]",403]'],
+      ['["a","https://x.test/?access_token=", null, "y"]', '["a","https://x.test/?access_token=[REDACTED]", null, "y"]'],
+      ['{"m":"[\\"https://x.test/?access_token=\\",-1.5e3]"}', '{"m":"[\\"https://x.test/?access_token=[REDACTED]\\",-1.5e3]"}'],
+      ['"x ?access_token=",403]SECRET"', '"x ?access_token=[REDACTED]'],
+      ['a?access_token=",403]SECRET', "a?access_token=[REDACTED]"],
+      ['[","] x?access_token=",403]SECRET', '[","] x?access_token=[REDACTED]'],
+      ['[\\\\"https://x.test/?access_token=\\\\",403]SECRET', '[\\\\"https://x.test/?access_token=[REDACTED]'],
+      ['{"a":"[\\"unfinished","b":"https://x.test/?access_token=\\",403]SECRET"}', '{"a":"[\\"unfinished","b":"https://x.test/?access_token=[REDACTED]'],
+      ['{"a":"https://x.test/?access_token=",403}', '{"a":"https://x.test/?access_token=[REDACTED]'],
+      ["a?access_token=abc HTTPS://fcm.googleapis.com/fcm/send/TOK&EN end", "a?access_token=[REDACTED]"]
+    ])("redacts the empty sensitive query value in %s", (input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    // An ampersand written as an HTML character reference still starts a query parameter.
+    it.each([
+      ["?a=1&amp;email=SECRET&x=1", "?a=1&amp;email=[REDACTED]&x=1"],
+      ["?a=1&#38;customer_name=SECRET&x=1", "?a=1&#38;customer_name=[REDACTED]&x=1"],
+      ["?a=1&#x26;phone=SECRET&x=1", "?a=1&#x26;phone=[REDACTED]&x=1"],
+      ["?a=1&amp;amp;access_token=SECRET&x=1", "?a=1&amp;amp;access_token=[REDACTED]&x=1"],
+      ["GET https://fcm.googleapis.com/fcm/send/abc/ 090 1234 5678&amp;email=SECRET&x=1", "GET https://fcm.googleapis.com/fcm/send/abc/ [REDACTED]&amp;email=[REDACTED]&x=1"]
+    ])("redacts the value of a sensitive key after an escaped ampersand in %s", (input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    it("reads many empty sensitive query values in JSON arrays in linear time", () => {
+      const started = performance.now();
+      sanitizeValue("error_message", '["https://x.test/?access_token=",1]'.repeat(16_000));
+      expect(performance.now() - started).toBeLessThan(1000);
+    });
+
+    it("reads many full-width sensitive query keys in linear time", () => {
+      const started = performance.now();
+      expect(sanitizeValue("error_message", "&ｐhone=x".repeat(16_000))).not.toContain("=x");
+      expect(performance.now() - started).toBeLessThan(1000);
     });
   });
 

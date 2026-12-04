@@ -14,7 +14,6 @@ import type { ErrorEvent, Breadcrumb } from "@sentry/cloudflare";
 import { redactSecretsAndNormalise, sanitizeValue } from "./logging";
 import {
   isSensitiveContextKey,
-  LINE_USER_ID_PATTERN,
   redactEmailsAndPhones,
   redactEmailsInString,
   redactPushEndpoints
@@ -22,16 +21,14 @@ import {
 
 function redactStringExtended(value: string): string {
   // Phase 1, in redactString's order: the raw-text passes and normalisation
-  // (redactSecretsAndNormalise in logging.ts), LINE userIds before the phones
-  // (a phone shape could otherwise take the digits at the end of an ID), and
-  // addresses and phone numbers together (a number in an address takes the
-  // address). They are redacted here so the [REDACTED_EMAIL] and
-  // [REDACTED_PHONE] labels survive: sanitizeValue would otherwise replace
-  // them with the generic [REDACTED] sentinel from logging.ts.
+  // (redactSecretsAndNormalise in logging.ts), then LINE userIds, addresses
+  // and phone numbers together (a number in an address takes the address,
+  // and a LINE userId cannot leave part of a number). They are redacted here
+  // so the [REDACTED_EMAIL], [REDACTED_PHONE] and [REDACTED_LINE_USER_ID]
+  // labels survive: sanitizeValue would otherwise replace them with the
+  // generic [REDACTED] sentinel from logging.ts.
   let result = redactSecretsAndNormalise(value);
-  LINE_USER_ID_PATTERN.lastIndex = 0;
-  result = result.replace(LINE_USER_ID_PATTERN, "[REDACTED_LINE_USER_ID]");
-  result = redactEmailsAndPhones(result, "[REDACTED_EMAIL]", "[REDACTED_PHONE]");
+  result = redactEmailsAndPhones(result, "[REDACTED_EMAIL]", "[REDACTED_PHONE]", "[REDACTED_LINE_USER_ID]");
   // Web Push endpoints are bearer-equivalent: sanitizeValue below only knows
   // about Bearer headers and `?access_token=`, and the token here is a path
   // segment, so it needs its own pass.
