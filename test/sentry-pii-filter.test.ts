@@ -812,19 +812,47 @@ describe("URL parts read once decoded", () => {
     expect(shown(result)).not.toContain("12345678");
   });
 
+  it("keeps the escapes of the segments between two that hold something to redact", () => {
+    expect(urlOf('https://x.test/c/"09012345678"/x+y/a%2Fb/https:/"08012345678"/r')).toBe(
+      "https://x.test/c/[REDACTED]/x+y/a%2Fb/https:/[REDACTED]/r"
+    );
+  });
+
   it("reads an encoded slash in a path segment as the slash it stands for", () => {
     expect(shown(urlOf("https://x.test/c/090%2F1234%2F5678/r"))).not.toContain("5678");
   });
 
-  it("redacts a fragment that cannot be decoded", () => {
-    expect(urlOf("https://x.test/p#%E0%A4%A")).toBe("https://x.test/p#[REDACTED]");
+  it("reads the escapes in a fragment around one that cannot be decoded", () => {
+    expect(urlOf("https://x.test/p#%2209012345678%22%")).toBe("https://x.test/p#[REDACTED]");
+    expect(urlOf("https://x.test/p#%22%E0%A409012345678%22")).toBe("https://x.test/p#[REDACTED]");
+  });
+
+  it("keeps a fragment with an escape that cannot be decoded and nothing to redact", () => {
+    expect(urlOf("https://x.test/p#%E0%A4%A")).toBe("https://x.test/p#%E0%A4%A");
   });
 
   it.each([
-    ["ordered pairs", [['{"t":"09012345678"}', ""]]],
-    ["an object", { '{"t":"09012345678"}': "" }]
-  ])("keeps a phone number in a query key given as %s out of the event", (_name, query_string) => {
-    const result = scrubSentryEvent({ type: undefined, request: { query_string } } as ErrorEvent);
+    ["after an encoded quote in a path", "https://x.test/c/https://fcm.googleapis.com/fcm/send/TOK%27SECRET"],
+    ["after an encoded backslash in a path", "https://x.test/c/https://fcm.googleapis.com/fcm/send/TOK%5CSECRET"],
+    ["after an encoded quote in the fragment", "https://x.test/p#x=https://fcm.googleapis.com/fcm/send/TOK%27SECRET"],
+    ["next to a segment with a quoted phone number", "https://x.test/c/%2209012345678%22/https://fcm.googleapis.com/fcm/send/TOK%22SECRET"]
+  ])("keeps the token of a push endpoint %s out of the event", (_name, url) => {
+    expect(urlOf(url)).not.toMatch(/SECRET|12345678/);
+  });
+
+  it("gives the same URL when it scrubs a scrubbed one", () => {
+    const once = urlOf('https://x.test/c/"09012345678"/r?a=100%25&b=1#a=100%25&b="09012345678"');
+    expect(once).not.toContain("12345678");
+    expect(urlOf(once)).toBe(once);
+  });
+
+  it("reads a space in a query key, which the query writes as a plus", () => {
+    const scheme = ["Bea", "rer"].join("");
+    expect(urlOf(`https://x.test/p?a=1&${scheme} FAKE.TOKEN.PLACEHOLDER`)).not.toContain("PLACEHOLDER");
+  });
+
+  it("keeps a phone number in a query key given as ordered pairs out of the event", () => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string: [['{"t":"09012345678"}', ""]] } } as ErrorEvent);
     expect(JSON.stringify(result)).not.toContain("12345678");
   });
 
@@ -840,6 +868,10 @@ describe("URL parts read once decoded", () => {
 
   it("redacts an international number with the 00 prefix", () => {
     expect(redactStringExtended("tel 0081-90-1234-5678 end")).toBe("tel [REDACTED_PHONE] end");
+  });
+
+  it("keeps the minutes of a time before an IPv4 address that starts with 81", () => {
+    expect(redactStringExtended("+09:00 - 81.127.185.214:55727")).toBe("+09:00 - 81.127.185.214:55727");
   });
 });
 

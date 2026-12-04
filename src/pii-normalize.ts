@@ -339,6 +339,8 @@ function phoneSpans(text: string, lineIds: readonly Range[] = []): Range[] {
         if (!PHONE_DIGITS.test(joined)) continue;
         if (held[first] && (!isWholeRun(text, groups, first, last) || dates.slice(first, last - 1).includes(true))) continue;
         if (first === 0 && time && !isWholeRun(text, groups, first, last) && held.slice(1, last + 1).includes(true)) continue;
+        // Nor are a time's minutes the 00 prefix of an international number ("+09:00 - 81.127.185.214:55727").
+        if (first === 0 && time && /^0081\d{9,10}$/.test(joined)) continue;
         if (spanFirst >= 0 && first > spanLast) flush();
         if (spanFirst < 0) {
           spanFirst = first;
@@ -410,6 +412,17 @@ const EMAIL_EXEMPT_DOMAINS: ReadonlySet<string> = new Set([
   "resource.calendar.google.com",
   "calendar.google.com"
 ]);
+
+/**
+ * Replace customer-shaped email addresses with `label`, preserving
+ * Google Calendar service-domain identifiers and iam service-account
+ * addresses (non-PII).
+ */
+export function redactEmailsInString(value: string, label: string): string {
+  const cut = scanLimit(value);
+  const redacted = value.slice(0, cut).replace(new RegExp(EMAIL_PATTERN), (match) => (isExemptEmail(match) ? match : label));
+  return cut < value.length ? redacted + TRUNCATED_MARK : redacted;
+}
 
 const ADDRESS_CHAR = /[A-Za-z0-9._%+@-]/;
 

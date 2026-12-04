@@ -700,6 +700,7 @@ describe("sanitize", () => {
       ["GET https://fcm.googleapis.com/fcm/send/abc/ 090 1234 5678&amp;email=SECRET&x=1", "GET https://fcm.googleapis.com/[REDACTED_PUSH_ENDPOINT] [REDACTED]&amp;email=[REDACTED]&x=1"],
       ["?a=1\\u0026email=SECRET&x=1", "?a=1\\u0026email=[REDACTED]&x=1"],
       ["?flag\\u0026email=SECRET&x=1", "?flag\\u0026email=[REDACTED]&x=1"],
+      ["?a=1\\\\u0026email=SECRET&x=1", "?a=1\\\\u0026email=[REDACTED]&x=1"],
       ["{\"url\":\"https://x.test/?a=1\\u0026access_token=SECRET\\u0026x=1\"}", "{\"url\":\"https://x.test/?a=1\\u0026access_token=[REDACTED]\"}"],
       ["?a=1%26email=SECRET&x=1", "?a=1%26email=[REDACTED]&x=1"],
       ["?a%26email=SECRET&x=1", "?a%26email=[REDACTED]&x=1"],
@@ -734,6 +735,10 @@ describe("sanitize", () => {
 
     it("keeps a 14-digit number that does not start with 0081", () => {
       expect(sanitizeValue("error_message", "order 12345678901234 end")).toBe("order 12345678901234 end");
+    });
+
+    it("keeps the minutes of a time before an IPv4 address that starts with 81", () => {
+      expect(sanitizeValue("error_message", "+09:00 - 81.127.185.214:55727")).toBe("+09:00 - 81.127.185.214:55727");
     });
   });
 
