@@ -227,6 +227,9 @@ describe("phone number redaction", () => {
     ["a key whose body ends in a phone shape", "-----BEGIN PRIVATE KEY-----\nMIIE09012345678-----END PRIVATE KEY-----", "[REDACTED]"],
     ["a bearer token with full-width characters", "Authorization: Bearer abcｄ＋def end", "Authorization: [REDACTED] end"],
     ["a full-width bearer token in a sensitive query value", "https://x.test/cb?authorization=Ｂearer abcdef&a=1", "https://x.test/cb?authorization=[REDACTED]&a=1"],
+    ["a phone number that starts in a bearer token", "Authorization: Bearer 090 1234 5678 end", "Authorization: [REDACTED] end"],
+    ["a phone number with brackets and invisible separators that goes on from a bearer token", "bearer abc+81- (90)\u200b1234-5678 end", "[REDACTED] end"],
+    ["numbers after a bearer token that ends in a letter", "Authorization: Bearer abc 200 OK", "Authorization: [REDACTED] 200 OK"],
     ["a full-width key with a full-width quote in its value", '{"ａｃｃｅｓｓｔｏｋｅｎ":"prefix＂,secret"}', '{"[REDACTED]":"[REDACTED]"']
   ])("redacts %s", (_name, input, expected) => {
     expect(redactStringExtended(input)).toBe(expected);

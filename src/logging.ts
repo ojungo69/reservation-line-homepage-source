@@ -73,11 +73,17 @@ import {
   isSensitiveContextKey,
   LINE_USER_ID_PATTERN,
   normalizeForPii,
+  PHONE_SEPARATOR,
   redactEmailsAndPhones,
   SERVICE_IDENTIFIER_KEY_PATTERN
 } from "./pii-normalize";
 
-const BEARER_PATTERN = /Bearer\s+[A-Z0-9._~+/-]+=*/gi;
+// A token that ends inside a phone number ("Bearer 090 1234 5678") takes the rest of the number too:
+// once the token is gone, the digit groups left after it no longer look like a phone number.
+const BEARER_PATTERN = new RegExp(
+  String.raw`Bearer\s+[A-Z0-9._~+/-]+=*(?:(?<=\d[./+-]*)(?:${PHONE_SEPARATOR.source}+\d+)+)?`,
+  "gi"
+);
 const QUERY_TOKEN_PATTERN = /([?&])([^?=&\s"']+)=/g;
 // The algorithm word is optional: PKCS#8 keys, such as Google service-account keys, say only
 // `BEGIN PRIVATE KEY`. A key with no END line takes the rest of the string: its first lines can
