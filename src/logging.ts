@@ -108,16 +108,20 @@ function redactQueryParameters(value: string, normalised = false): string {
     const start = queries.lastIndex;
     let first = start;
     while (value[first] === "\\") first += 1;
-    // On the raw text a value runs to the next ampersand or quote, not to a space: a phone number, a name,
-    // a key or a token can hold spaces. One that opens with a quote or a bracket has no end to trust, unless
-    // the bracket opens a label an earlier pass wrote. On the normalised text, a value the patterns did not
-    // redact has no raw end to trust either, and one they redacted ends at the next delimiter.
-    const untilEnd = normalised
-      ? !value.startsWith("[REDACTED]", start)
-      : !value.startsWith("[REDACTED", first) && /^["'{[]/.test(normalizeForPii(value[first] ?? ""));
-    const delimiter = normalised ? /[&\s"']/g : /[&"']/g;
-    delimiter.lastIndex = start;
-    const end = untilEnd ? value.length : (delimiter.exec(value)?.index ?? value.length);
+    let end: number;
+    if (normalised) {
+      // A value the raw pass redacted is its label: only the label is skipped, so a key or token after it is
+      // left for the patterns. Any other value shows only once normalised and has no raw end to trust.
+      end = value.startsWith("[REDACTED]", start) ? start + "[REDACTED]".length : value.length;
+    } else {
+      // A value runs to the next ampersand or quote, not to a space: a phone number, a name, a key or a token
+      // can hold spaces. One that opens with a quote or a bracket has no end to trust, unless the bracket
+      // opens a label an earlier pass wrote.
+      const delimiter = /[&"']/g;
+      delimiter.lastIndex = start;
+      end = !value.startsWith("[REDACTED", first) && /^["'{[]/.test(normalizeForPii(value[first] ?? ""))
+        ? value.length : (delimiter.exec(value)?.index ?? value.length);
+    }
     parts.push(value.slice(copiedUntil, match.index), replacement);
     copiedUntil = end;
     queries.lastIndex = end;

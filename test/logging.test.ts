@@ -427,6 +427,13 @@ describe("sanitize", () => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
     });
 
+    it.each([
+      ["a key", "https://x.test/cb?access_token＝[REDACTED]-----BEGIN PRIVATE KEY-----\nMIIbodySECRET\n-----END PRIVATE KEY-----&a=1"],
+      ["a token", "https://x.test/cb?access_token＝[REDACTED]Bearer tokenSECRET&a=1"]
+    ])("redacts %s after a label in a value that shows only once normalised", (_name, input) => {
+      expect(sanitizeValue("error_message", input)).not.toContain("SECRET");
+    });
+
     it("redacts the value of a full-width sensitive key", () => {
       expect(sanitizeValue("ａccess_token", "abcSECRET")).toBe("[REDACTED]");
     });
