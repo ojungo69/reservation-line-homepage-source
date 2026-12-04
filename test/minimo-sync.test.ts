@@ -27,6 +27,30 @@ function slowDatabase(f: ReturnType<typeof fixture>): D1Database {
   } as unknown as D1Database;
 }
 
+/**
+ * Kyoto with three mapped stylists, outbound every 10 minutes and inbound every 20, so a second run is outbound alone with the
+ * store's whole 180 seconds. `serve` answers as the salon would for all three.
+ */
+function threeStylists(f: ReturnType<typeof fixture>) {
+  f.db.sqlite.exec(`INSERT INTO store_resources (id, store_id, name, resource_type) VALUES
+    ('resource_kyoto_second', 'kyoto', 'Second calendar', 'staff_calendar'),
+    ('resource_kyoto_third', 'kyoto', 'Third calendar', 'staff_calendar')`);
+  const staff = [f.accounts[0].staff[0], ...["second", "third"].map((name) =>
+    ({ rimaUserId: `artist-kyoto-${name}`, resourceId: `resource_kyoto_${name}`, maxDurationMinutes: 90 }))];
+  f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([{ ...f.accounts[0], staff, intervalMinutes: 10, inboundIntervalMinutes: 20 }]);
+  const serve: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/staffs")) return Response.json({ staffs: staff.map((item) => ({ staff_id: item.rimaUserId })) });
+    const response = await f.fetchImpl(input, init);
+    if (!url.pathname.endsWith("/schedule") || init?.method !== "GET") return response;
+    const body = await response.json() as { entries: unknown[] };
+    for (const item of staff.slice(1)) body.entries.push({ staff: { rima_user_id: item.rimaUserId }, schedule: [], reservation: [] });
+    return Response.json(body);
+  };
+  const menuReads = () => f.requests.filter((request) => request.path.endsWith("/recruitment/menus")).length;
+  return { staff, serve, menuReads };
+}
+
 describe("Minimo four-store synchronization", () => {
   it("imports a change on the ten-minute inbound cadence and confirms missing daily cancellations through detail", async () => {
     const f = fixture("apply");
@@ -161,20 +185,29 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
-  it.each(["forbidden", "challenge", "invalid_response"])("persists %s across runs and mode changes and stops other salons", async (code) => {
+  // Each restriction the account check can end in, with the first API answer that causes it and the requests the run then sent.
+  // (invalid_session needs a damaged saved cookie, which a fresh login does not have.)
+  const restrictions: [string, () => Response, number][] = [
+    ["forbidden", () => new Response(null, { status: 403 }), 3],
+    ["challenge", () => new Response("<html>captcha</html>"), 3],
+    ["invalid_response", () => new Response("broken-json"), 3],
+    ["redirect", () => new Response(null, { status: 302, headers: { Location: "/elsewhere" } }), 3],
+    ["body_too_large", () => new Response("x".repeat(1_048_577)), 3],
+    ["account_unavailable", () => new Response(null, { status: 404 }), 3],
+    ["account_mismatch", () => Response.json({ current_account: { salon_id: "salon-other" } }), 3],
+    // A 401 on the read makes the one re-login (two more requests) and its repeat ends the run.
+    ["auth_failed", () => new Response(null, { status: 401 }), 6]
+  ];
+  it.each(restrictions)("persists %s across runs and mode changes and stops other salons", async (code, answer, sent) => {
     const f = fixture("apply");
     let requests = 0;
     const fetchImpl: typeof fetch = async (input, init) => {
       requests += 1;
-      if (String(input).includes("/api/")) {
-        if (code === "forbidden") return new Response(null, { status: 403 });
-        return new Response(code === "challenge" ? "<html>captcha</html>" : "broken-json");
-      }
-      return f.fetchImpl(input, init);
+      return String(input).includes("/api/") ? answer() : f.fetchImpl(input, init);
     };
     const first = await runMinimoSync({ ...f, fetchImpl, db: f.db as unknown as D1Database });
     expect(first.stores[0]).toMatchObject({ outcome: "failed", error: code });
-    expect(requests).toBe(3);
+    expect(requests).toBe(sent);
     // The session the login just made is not kept past a restriction.
     expect(f.db.sqlite.prepare("SELECT session_ciphertext FROM minimo_sync_state WHERE store_id = 'kyoto'").get())
       .toEqual({ session_ciphertext: null });
@@ -182,7 +215,7 @@ describe("Minimo four-store synchronization", () => {
     const second = await runMinimoSync({ ...f, fetchImpl, db: f.db as unknown as D1Database,
       env: { ...f.env, MINIMO_SYNC_MODE: "preview" } });
     expect(allStores(second).every((store) => store.outcome === "attention" && store.error === "provider_paused")).toBe(true);
-    expect(requests).toBe(3);
+    expect(requests).toBe(sent);
     f.db.sqlite.close();
   });
 
@@ -199,6 +232,23 @@ describe("Minimo four-store synchronization", () => {
     f.advance(10 * 60_000);
     await run();
     expect(f.requests.filter((request) => request.path === "/salontool/login" && request.method === "POST")).toHaveLength(1);
+    f.db.sqlite.close();
+  });
+
+  it("keeps a fresh login's session when an outbound request then fails without restricting the account", async () => {
+    const f = fixture("apply");
+    // Outbound every 10 minutes and inbound every 20, so the second run is outbound alone.
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([{ ...f.accounts[0], intervalMinutes: 10, inboundIntervalMinutes: 20 }]);
+    const db = f.db as unknown as D1Database;
+    await runMinimoSync({ ...f, db });
+    f.advance(10 * 60_000);
+    // Without a saved session, outbound logs in afresh and then meets a server error on the menu read.
+    f.db.sqlite.exec("UPDATE minimo_sync_state SET session_ciphertext = NULL, session_expires_at = NULL");
+    const fetchImpl: typeof fetch = async (input, init) => new URL(String(input)).pathname.endsWith("/recruitment/menus")
+      ? new Response("maintenance", { status: 503 }) : f.fetchImpl(input, init);
+    expect((await runMinimoSync({ ...f, db, fetchImpl })).stores[0]).toMatchObject({ outcome: "failed", error: "server_error" });
+    expect(f.requests.filter((request) => request.path === "/salontool/login" && request.method === "POST")).toHaveLength(2);
+    expect(f.db.sqlite.prepare("SELECT session_ciphertext IS NOT NULL AS kept FROM minimo_sync_state").get()).toEqual({ kept: 1 });
     f.db.sqlite.close();
   });
 
@@ -219,6 +269,13 @@ describe("Minimo four-store synchronization", () => {
     f.advance(29 * 60_000);
     await runMinimoSync({ ...f, fetchImpl, db: f.db as unknown as D1Database });
     expect(calls).toBe(sent);
+    // The cooldown is exact: a second before its end still sends nothing, and at its end the store runs again.
+    f.advance(59_000);
+    await runMinimoSync({ ...f, fetchImpl, db: f.db as unknown as D1Database });
+    expect(calls).toBe(sent);
+    f.advance(1000);
+    await runMinimoSync({ ...f, fetchImpl, db: f.db as unknown as D1Database });
+    expect(calls).toBeGreaterThan(sent);
     f.db.sqlite.close();
   });
 
@@ -438,7 +495,9 @@ describe("Minimo four-store synchronization", () => {
     expect(first.stores[0]).toMatchObject({ storeId: "kyoto", outcome: "partial", dates: 0 });
     expect(kyotoPosts()).toBe(0);
     expect(f.db.sqlite.prepare("SELECT COUNT(*) AS n FROM minimo_schedule_state WHERE store_id = 'kyoto'").get()).toEqual({ n: 0 });
-    expect(f.db.sqlite.prepare("SELECT next_date FROM minimo_sync_state WHERE store_id = 'kyoto'").get()).toEqual({ next_date: "2026-09-29" });
+    // The five-minute retry counts from when the run stopped, not from when it began.
+    expect(f.db.sqlite.prepare("SELECT next_date, next_outbound_at FROM minimo_sync_state WHERE store_id = 'kyoto'").get())
+      .toEqual({ next_date: "2026-09-29", next_outbound_at: new Date(f.now() + 5 * 60_000).toISOString() });
     f.advance(5 * 60_000);
     const resumed = await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
     expect(resumed.stores[0]).toMatchObject({ outcome: "complete", closed: 1 });
@@ -466,12 +525,38 @@ describe("Minimo four-store synchronization", () => {
       next_inbound_id, inbound_pass_json IS NOT NULL AS saved FROM minimo_sync_state`).get()).toEqual({
       next_attempt_at: new Date(start).toISOString(), consecutive_failures: 0, rate_limited_until: null, inbound_error: "aborted",
       next_inbound_at: new Date(start + 36_000 + 5 * 60_000).toISOString(), next_inbound_id: "shared-booking", saved: 1 });
+    // Outbound is not touched: its due time, error and stall count stay as the row began.
+    expect(f.db.sqlite.prepare("SELECT next_outbound_at, last_error, outbound_stalls FROM minimo_sync_state").get())
+      .toEqual({ next_outbound_at: "1970-01-01T00:00:00.000Z", last_error: null, outbound_stalls: 0 });
     // The next tick resumes the saved pass at that booking without reading the catalogue again.
     const pages = () => f.requests.filter((request) => request.path === "/api/v1/salontool/reservations").length;
     const read = pages();
     f.advance(5 * 60_000);
     expect((await runMinimoSync({ ...f, db })).stores[0]).toMatchObject({ outcome: "complete", imported: 1 });
     expect(pages()).toBe(read);
+    f.db.sqlite.close();
+  });
+
+  it("ends inbound partial, without an error, when the pass's first booking leaves no time for the next, and retries five minutes after it stopped", async () => {
+    const f = fixture("apply");
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+    const start = f.now();
+    // The catalogue lists a second booking, which sorts after the first and is never reached in the store's segment.
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const response = await f.fetchImpl(input, init);
+      // The first booking's day read answers 31 seconds in, inside the 35-second segment but past its last five seconds.
+      if (url.pathname.endsWith("/schedule")) f.advance(31_000);
+      if (url.pathname !== "/api/v1/salontool/reservations") return response;
+      const body = await response.json() as { reservations: { reservation_id: string }[]; _page: { entities: number } };
+      body.reservations.push({ ...body.reservations[0], reservation_id: "shared-booking-2" });
+      body._page.entities = 2;
+      return Response.json(body);
+    };
+    expect((await runMinimoSync({ ...f, fetchImpl, db: f.db as unknown as D1Database })).stores[0])
+      .toMatchObject({ outcome: "partial", imported: 1, error: undefined });
+    expect(f.db.sqlite.prepare("SELECT next_inbound_at, inbound_error, next_inbound_id FROM minimo_sync_state").get()).toEqual({
+      next_inbound_at: new Date(start + 31_000 + 5 * 60_000).toISOString(), inbound_error: null, next_inbound_id: "shared-booking-2" });
     f.db.sqlite.close();
   });
 
@@ -498,6 +583,9 @@ describe("Minimo four-store synchronization", () => {
       FROM minimo_sync_state WHERE store_id = 'kyoto'`).get()).toEqual({ next_attempt_at: new Date(start).toISOString(),
       consecutive_failures: 0, last_error: "aborted", next_date: "2026-09-29",
       next_outbound_at: new Date(start + 50_000 + 5 * 60_000).toISOString() });
+    // Inbound is not touched: it completed at the start of the run and keeps its interval and a clean record.
+    expect(f.db.sqlite.prepare("SELECT next_inbound_at, inbound_error FROM minimo_sync_state WHERE store_id = 'kyoto'").get())
+      .toEqual({ next_inbound_at: new Date(start + 10 * 60_000).toISOString(), inbound_error: null });
     f.advance(5 * 60_000);
     expect((await runMinimoSync({ ...f, db })).stores[0]).toMatchObject({ storeId: "kyoto", outcome: "complete", closed: 1 });
     expect(kyotoPosts()).toBe(1);
@@ -533,23 +621,44 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
-  it("keeps a request with no answer within its full ten seconds a provider failure with the shared cooldown", async () => {
+  it.each([["inbound", "/schedule"], ["outbound", "/recruitment/menus"]])(
+    "keeps a request with no answer within its full ten seconds a provider failure with the shared cooldown (%s)", async (_phase, path) => {
+      const f = fixture("apply");
+      f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+      const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+      // Each request's own 10-second timeout fires early; the run's 180-second signal keeps its length.
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => nativeTimeout(ms === 10_000 ? 200 : ms));
+      // The phase's read body never arrives, with most of the store's segment still left; inbound's day reads come first.
+      const fetchImpl: typeof fetch = async (input, init) => new URL(String(input)).pathname.endsWith(path)
+        ? new Response(new ReadableStream()) : f.fetchImpl(input, init);
+      try {
+        expect((await runMinimoSync({ ...f, fetchImpl, db: f.db as unknown as D1Database })).stores[0])
+          .toMatchObject({ outcome: "failed", error: "timeout" });
+      } finally {
+        timeout.mockRestore();
+      }
+      expect(f.db.sqlite.prepare("SELECT next_attempt_at, consecutive_failures FROM minimo_sync_state").get())
+        .toEqual({ next_attempt_at: new Date(f.now() + 30 * 60_000).toISOString(), consecutive_failures: 1 });
+      f.db.sqlite.close();
+    });
+
+  it("ends a run the run's own time cuts off partial, without a provider cooldown", async () => {
     const f = fixture("apply");
     f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+    const start = f.now();
     const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
-    // Each request's own 10-second timeout fires early; the run's 180-second signal keeps its length.
-    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => nativeTimeout(ms === 10_000 ? 200 : ms));
-    // The day read's body never arrives, with most of the store's inbound segment still left.
+    // The run's 180-second signal fires early, while no store segment has ended: the clock does not move.
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => nativeTimeout(ms === 180_000 ? 200 : ms));
     const fetchImpl: typeof fetch = async (input, init) => new URL(String(input)).pathname.endsWith("/schedule")
       ? new Response(new ReadableStream()) : f.fetchImpl(input, init);
     try {
       expect((await runMinimoSync({ ...f, fetchImpl, db: f.db as unknown as D1Database })).stores[0])
-        .toMatchObject({ outcome: "failed", error: "timeout" });
+        .toMatchObject({ outcome: "partial", error: "aborted" });
     } finally {
       timeout.mockRestore();
     }
-    expect(f.db.sqlite.prepare("SELECT next_attempt_at, consecutive_failures FROM minimo_sync_state").get())
-      .toEqual({ next_attempt_at: new Date(f.now() + 30 * 60_000).toISOString(), consecutive_failures: 1 });
+    expect(f.db.sqlite.prepare("SELECT next_attempt_at, consecutive_failures, rate_limited_until, inbound_error FROM minimo_sync_state").get())
+      .toEqual({ next_attempt_at: new Date(start).toISOString(), consecutive_failures: 0, rate_limited_until: null, inbound_error: "aborted" });
     f.db.sqlite.close();
   });
 
@@ -606,6 +715,45 @@ describe("Minimo four-store synchronization", () => {
     const until = new Date(f.now() + 7_200_000).toISOString();
     expect(f.db.sqlite.prepare("SELECT rate_limited_until, next_attempt_at FROM minimo_sync_state").get())
       .toEqual({ rate_limited_until: until, next_attempt_at: until });
+    f.db.sqlite.close();
+  });
+
+  it("renews the store's lease before each stylist's menu read, so earlier slow steps do not cut the later reads short", async () => {
+    const f = fixture("apply");
+    const { serve, menuReads } = threeStylists(f);
+    await runMinimoSync({ ...f, db: f.db as unknown as D1Database, fetchImpl: serve });
+    const before = menuReads();
+    f.advance(10 * 60_000);
+    // The store's 90-second lease is claimed at the start; its setup then takes 80 seconds, and the first stylist's read 80 more.
+    let setup = true;
+    const db = { prepare: f.db.prepare.bind(f.db), batch: async (statements: D1PreparedStatement[]) => {
+      const result = await f.db.batch(statements);
+      if (setup) f.advance(80_000);
+      setup = false;
+      return result;
+    } } as unknown as D1Database;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      if (new URL(String(input)).pathname.endsWith("/recruitment/menus") && menuReads() === before) f.advance(80_000);
+      return serve(input, init);
+    };
+    expect((await runMinimoSync({ ...f, db, fetchImpl })).stores[0]).toMatchObject({ outcome: "complete" });
+    expect(menuReads() - before).toBe(3);
+    f.db.sqlite.close();
+  });
+
+  it("ends a store's run when its lease cannot be renewed before a stylist's menu read, and reads no further", async () => {
+    const f = fixture("apply");
+    const { serve, menuReads } = threeStylists(f);
+    const fetchImpl: typeof fetch = async (input, init) => {
+      // Another worker takes the store's lease during the first stylist's read.
+      if (new URL(String(input)).pathname.endsWith("/recruitment/menus") && menuReads() === 0) {
+        f.db.sqlite.prepare("UPDATE job_leases SET locked_by = 'another-worker' WHERE lease_key = 'minimo:kyoto'").run();
+      }
+      return serve(input, init);
+    };
+    expect((await runMinimoSync({ ...f, db: f.db as unknown as D1Database, fetchImpl })).stores[0])
+      .toMatchObject({ outcome: "failed", error: "minimo_lease_lost" });
+    expect(menuReads()).toBe(1);
     f.db.sqlite.close();
   });
 
@@ -719,6 +867,53 @@ describe("Minimo four-store synchronization", () => {
     staffMissing = false;
     reads = 0;
     expect((await runMinimoSync({ ...f, fetchImpl, db })).stores[0]).toMatchObject({ outcome: "partial", dates: 0, error: "aborted" });
+    expect(kyoto()).toEqual({ outbound_stalls: 1, last_error: "aborted" });
+    f.db.sqlite.close();
+  });
+
+  it("keeps the outbound stall count through a provider failure, and resets it on any local error", async () => {
+    const f = fixture("apply");
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+    f.booking("10:00", 1, false);
+    let reads = 0;
+    let menusDown = false;
+    let broken = false;
+    // As above, inbound (30 s) and a slow menu read (75 s) leave the changed day 75 seconds, so its re-read (80 s) is cut off.
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (menusDown && url.pathname.endsWith("/recruitment/menus")) return new Response("maintenance", { status: 503 });
+      const response = await f.fetchImpl(input, init);
+      if (url.pathname === "/api/v1/salontool/reservations") f.advance(30_000);
+      if (url.pathname.endsWith("/recruitment/menus")) f.advance(75_000);
+      if (init?.method !== "POST" && url.searchParams.get("date") === "2026-09-29" && ++reads === 2) f.advance(80_000);
+      return response;
+    };
+    // A database failure while planning the day: a local error that is not one of the review codes.
+    const db = { batch: f.db.batch.bind(f.db), prepare: (sql: string) => {
+      if (broken && sql.includes("FROM minimo_schedule_state WHERE store_id = ? AND date = ?")) throw new Error("synthetic database failure");
+      return f.db.prepare(sql);
+    } } as unknown as D1Database;
+    const kyoto = () => f.db.sqlite.prepare("SELECT outbound_stalls, last_error FROM minimo_sync_state WHERE store_id = 'kyoto'").get();
+    const run = async (minutes: number) => {
+      f.advance(minutes * 60_000);
+      reads = 0;
+      return (await runMinimoSync({ ...f, fetchImpl, db })).stores[0];
+    };
+    expect(await run(0)).toMatchObject({ outcome: "partial", error: "aborted" });
+    expect(kyoto()).toEqual({ outbound_stalls: 1, last_error: "aborted" });
+    // A provider failure is not a run's end: the count stays, so the next cut-off run is the second in a row.
+    menusDown = true;
+    expect(await run(10)).toMatchObject({ outcome: "failed", error: "server_error" });
+    expect(kyoto()).toEqual({ outbound_stalls: 1, last_error: "server_error" });
+    menusDown = false;
+    expect(await run(31)).toMatchObject({ outcome: "partial", error: "minimo_outbound_stalled" });
+    expect(kyoto()).toEqual({ outbound_stalls: 2, last_error: "minimo_outbound_stalled" });
+    // A local error ends the count whichever code it carries.
+    broken = true;
+    expect(await run(10)).toMatchObject({ outcome: "failed", error: "internal_error" });
+    expect(kyoto()).toEqual({ outbound_stalls: 0, last_error: "internal_error" });
+    broken = false;
+    expect(await run(31)).toMatchObject({ outcome: "partial", error: "aborted" });
     expect(kyoto()).toEqual({ outbound_stalls: 1, last_error: "aborted" });
     f.db.sqlite.close();
   });
