@@ -259,8 +259,9 @@ function isHour(text: string, colon: number): boolean {
   let start = colon;
   while (start > 0 && isDigit(text[start - 1])) start--;
   if (colon - start < 1 || colon - start > 2) return false;
-  const before = text[start - 1] ?? "";
-  return !/\p{L}/u.test(before) || (before === "T" && isDigit(text[start - 2] ?? ""));
+  // The character before them, a surrogate pair whole.
+  const before = text.slice(Math.max(0, start - 2), start);
+  return !/\p{L}$/u.test(before) || (before.endsWith("T") && isDigit(text[start - 2] ?? ""));
 }
 
 /**
