@@ -208,6 +208,16 @@ describe("phone number redaction", () => {
   ])("redacts %s", (_name, input, expected) => {
     expect(redactStringExtended(input)).toBe(expected);
   });
+
+  // JSON values are bounded on the raw text, and addresses and phone numbers are joined where they
+  // overlap, under the email label (see logging.test.ts).
+  it.each([
+    ["a full-width quote in a sensitive JSON value", '{"customer_name":"田中＂,太郎","store_id":"s1"}', '{"[REDACTED]":"[REDACTED]","store_id":"s1"}'],
+    ["email addresses whose local part holds a phone number", "user.0901234567@example.com and a090-1234-5678@x.jp", "[REDACTED_EMAIL] and [REDACTED_EMAIL]"],
+    ["a phone number that ends at an address's @", "tel 090 1234 5678@x.jp", "tel [REDACTED_EMAIL]"]
+  ])("redacts %s", (_name, input, expected) => {
+    expect(redactStringExtended(input)).toBe(expected);
+  });
 });
 
 // ── Email ────────────────────────────────────────────────────────────

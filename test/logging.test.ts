@@ -330,6 +330,37 @@ describe("sanitize", () => {
     });
   });
 
+  // Each pattern sees the text it needs: JSON values are bounded on the raw text, where a full-width
+  // quote inside a value cannot end it; Bearer, PEM and query keys are matched after normalising, so
+  // full-width ones match too; addresses and phone numbers are found together and joined where they
+  // overlap, so neither can leave part of the other; and invisible format characters join a phone
+  // number's digit groups.
+  describe("redaction order and separators", () => {
+    it.each([
+      ["a full-width quote in a sensitive JSON value", '{"customer_name":"田中＂,太郎","store_id":"s1"}', '{"[REDACTED]":"[REDACTED]","store_id":"s1"}'],
+      ["a full-width quote and comma in a sensitive JSON value", '{"displayName":"たろう＂，山田花子","x":"y"}', '{"[REDACTED]":"[REDACTED]","x":"y"}'],
+      ["a full-width Bearer token", "Ｂｅａｒｅｒ abcdefghijklmnop", "[REDACTED]"],
+      ["a full-width query key", "https://x.test/cb?ａｃｃｅｓｓ＿ｔｏｋｅｎ=secret123&a=1", "https://x.test/cb?access_token=[REDACTED]&a=1"],
+      ["a PEM key written with full-width dashes", "key: －－－－－BEGIN PRIVATE KEY－－－－－\nabc\n－－－－－END PRIVATE KEY－－－－－ done", "key: [REDACTED] done"],
+      ["email addresses whose local part holds a phone number", "user.0901234567@example.com and a090-1234-5678@x.jp", "[REDACTED] and [REDACTED]"],
+      ["a carrier email address", "yamada.taro.09012345678@gmail.com", "[REDACTED]"],
+      ["a phone number that ends at an address's @", "tel 090 1234 5678@x.jp", "tel [REDACTED]"],
+      ["a bracketed phone number that ends at an address's @", "(090) 1234-5678@x.jp", "[REDACTED]"],
+      ["an international phone number that ends at an address's @", "+81 90 1234 5678@x.jp", "[REDACTED]"]
+    ])("redacts %s", (_name, input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    it.each([
+      ["bidi embedding controls", "tel 090\u202A1234\u202C5678", "tel [REDACTED]"],
+      ["bidi isolates", "tel 090\u20661234\u20695678", "tel [REDACTED]"],
+      ["soft hyphens", "tel 090\u00AD1234\u00AD5678", "tel [REDACTED]"],
+      ["control characters", "tel 090\u00001234\u007F5678", "tel [REDACTED]"]
+    ])("redacts a phone number whose digit groups are split by %s", (_name, input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+  });
+
   describe("LINE userId redaction", () => {
     it("redacts a LINE userId in free-form error_message", () => {
       const result = sanitize({
@@ -442,6 +473,11 @@ describe("sanitize", () => {
       const value = result.dedupe_key as string;
       expect(value).not.toContain("MIIBogIBAAJBALR");
       expect(value).toContain("[REDACTED]");
+    });
+
+    it("redacts a PKCS#8 key, which has no algorithm word (the Google service-account format)", () => {
+      const pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEF\n-----END PRIVATE KEY-----";
+      expect(sanitizeValue("error_message", `key: ${pem} done`)).toBe("key: [REDACTED] done");
     });
   });
 

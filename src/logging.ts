@@ -73,15 +73,16 @@ import {
   isSensitiveContextKey,
   LINE_USER_ID_PATTERN,
   normalizeForPii,
-  redactEmailsInString,
-  redactPhonesInString,
+  redactEmailsAndPhones,
   SERVICE_IDENTIFIER_KEY_PATTERN
 } from "./pii-normalize";
 
 const BEARER_PATTERN = /Bearer\s+[A-Z0-9._~+/-]+=*/gi;
 const QUERY_TOKEN_PATTERN = /([?&])([^?=&\s"']+)=/g;
+// The algorithm word is optional: PKCS#8 keys, such as Google service-account keys, say only
+// `BEGIN PRIVATE KEY`.
 const PRIVATE_KEY_PATTERN =
-  /-----BEGIN [A-Z ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+PRIVATE KEY-----/g;
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g;
 const INLINE_JSON_KEY_PATTERN = /"((?:[a-z0-9_-]|\\u[\da-f]{4}){1,64})"\s*:\s*/gi;
 const JSON_VALUE_CLOSERS: Readonly<Record<string, string>> = { "{": "}", "[": "]" };
 
@@ -143,7 +144,7 @@ function jsonValueEnd(value: string, start: number): number {
   return value.length;
 }
 
-function redactJsonFields(value: string): string {
+export function redactJsonFields(value: string): string {
   const fields = new RegExp(INLINE_JSON_KEY_PATTERN);
   const boundary = /\S/g;
   const parts: string[] = [];
@@ -183,16 +184,20 @@ const VALID_ERROR_CLASSES: ReadonlySet<string> = new Set<GoogleErrorClass>([
 ]);
 
 function redactString(value: string): string {
-  let result = redactQueryParameters(value
+  // Bound JSON values on the raw text: normalising turns a full-width quote inside a sensitive value
+  // into `"`, which would end the value early and log the rest of it.
+  let result = normalizeForPii(redactJsonFields(value));
+  // The ASCII-only patterns run on the normalised text, so full-width Bearer tokens, PEM keys, query
+  // keys, LINE userIds and addresses match too. LINE userIds go before the phones: a phone shape could
+  // otherwise take the digits at the end of an ID. Addresses and phone numbers are found together, so
+  // a number in an address takes the whole address and an address cannot leave part of a number.
+  result = redactQueryParameters(result
     .replace(PRIVATE_KEY_PATTERN, "[REDACTED]")
     .replace(BEARER_PATTERN, "[REDACTED]"));
-  // Normalise for the ASCII-only patterns (full-width IDs and addresses), and take LINE userIds out
-  // before the phones: a phone shape could otherwise take the digits at the end of an ID.
-  result = normalizeForPii(result);
   LINE_USER_ID_PATTERN.lastIndex = 0;
   result = result.replace(LINE_USER_ID_PATTERN, "[REDACTED]");
-  result = redactPhonesInString(result, "[REDACTED]");
-  result = redactEmailsInString(result, "[REDACTED]");
+  result = redactEmailsAndPhones(result, "[REDACTED]", "[REDACTED]");
+  // Again for keys that are ASCII only once normalised.
   result = redactJsonFields(result);
   // Code-point aware truncate so surrogate pairs (emoji / CJK Extension B+)
   // aren't split mid-character — preserves valid Unicode in Cloudflare Logs.

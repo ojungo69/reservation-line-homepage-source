@@ -37,8 +37,11 @@ export const REDACTOR_INPUT_MAX_LEN = 4096;
 const NON_ASCII_DASHES = /[\u2010-\u2015\u2212\u30FC]/g;
 
 // Phone-separator characters that humans insert: whitespace, parens, period,
-// slash, dash/hyphen, plus, zero-width chars (U+200B..U+200F, U+2060).
-const PHONE_SEPARATORS = /^[\s()./\\\-+\u200B-\u200F\u2060]+$/;
+// slash, dash/hyphen, plus, zero-width chars (U+200B..U+200F, U+2060), and
+// invisible characters that can split a number: control characters
+// (U+0000..U+001F, U+007F), the soft hyphen (U+00AD) and the bidi controls
+// (U+202A..U+202E, U+2066..U+2069).
+const PHONE_SEPARATORS = /^[\s()./\\\-+\u0000-\u001F\u007F\u00AD\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069]+$/;
 
 // Digits we recognise as a phone number once its separators are gone:
 //   - 10-11 digit 0-prefixed domestic (0751234567 Kyoto / 09012345678 mobile / 0312345678 Tokyo)
@@ -163,8 +166,46 @@ interface DigitGroup {
  */
 export function redactPhonesInString(value: string, label: string): string {
   const text = normalizeForPii(value);
+  return replaceSpans(text, phoneSpans(text).map((span) => ({ ...span, label })));
+}
+
+/** A stretch of normalised text to replace with `label`. */
+interface Span {
+  start: number;
+  end: number;
+  label: string;
+}
+
+/**
+ * Replaces each span of `text` by its label. A span that overlaps the one
+ * before it joins it; the joined span takes `prefer` if any part has it,
+ * otherwise the first label.
+ */
+function replaceSpans(text: string, spans: readonly Span[], prefer?: string): string {
   let out = "";
   let copied = 0;
+  let current: Span | null = null;
+  const write = () => {
+    if (current === null) return;
+    out += text.slice(copied, current.start) + current.label;
+    copied = current.end;
+  };
+  for (const span of [...spans].sort((a, b) => a.start - b.start)) {
+    if (current !== null && span.start < current.end) {
+      current.end = Math.max(current.end, span.end);
+      if (span.label === prefer) current.label = prefer;
+      continue;
+    }
+    write();
+    current = { ...span };
+  }
+  write();
+  return out + text.slice(copied);
+}
+
+/** The phone numbers in normalised `text`, in order and apart, each widened over its own punctuation. */
+function phoneSpans(text: string): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = [];
   let groups: DigitGroup[] = [];
 
   const redactRun = () => {
@@ -172,10 +213,11 @@ export function redactPhonesInString(value: string, label: string): string {
     let spanLast = -1;
     const flush = () => {
       if (spanFirst < 0) return;
-      const start = widenEdge(text, groups[spanFirst].start, -1, copied);
-      const end = widenEdge(text, groups[spanLast].end, 1, copied);
-      out += text.slice(copied, start) + label;
-      copied = end;
+      const floor = spans.length > 0 ? spans[spans.length - 1].end : 0;
+      spans.push({
+        start: widenEdge(text, groups[spanFirst].start, -1, floor),
+        end: widenEdge(text, groups[spanLast].end, 1, floor)
+      });
       spanFirst = -1;
     };
     // Each stretch of groups whose digits form a phone number joins the span it overlaps.
@@ -214,7 +256,7 @@ export function redactPhonesInString(value: string, label: string): string {
     if (!PHONE_SEPARATORS.test(ch)) redactRun();
   }
   redactRun();
-  return out + text.slice(copied);
+  return spans;
 }
 
 // Email-like strings whose domain we treat as non-PII service identifiers
@@ -240,14 +282,32 @@ export function redactEmailsInString(value: string, label: string): string {
     return redactEmailsInString(head, label) + tail;
   }
   EMAIL_PATTERN.lastIndex = 0;
-  return value.replace(EMAIL_PATTERN, (match) => {
-    const atIdx = match.lastIndexOf("@");
-    if (atIdx < 0) return match;
-    const domain = match.slice(atIdx + 1).toLowerCase();
-    if (EMAIL_EXEMPT_DOMAINS.has(domain)) return match;
-    if (domain.endsWith(".iam.gserviceaccount.com")) return match;
-    return label;
-  });
+  return value.replace(EMAIL_PATTERN, (match) => (isExemptEmail(match) ? match : label));
+}
+
+function isExemptEmail(match: string): boolean {
+  const domain = match.slice(match.lastIndexOf("@") + 1).toLowerCase();
+  return EMAIL_EXEMPT_DOMAINS.has(domain) || domain.endsWith(".iam.gserviceaccount.com");
+}
+
+/**
+ * Replace email addresses and phone numbers together, after normalising as
+ * redactPhonesInString does. Both are found on the same text and a phone
+ * number that overlaps an address joins it: a number in an address's local
+ * part takes the whole address, and an address cannot leave the first digit
+ * groups of a number that ends at its "@" ("tel 090 1234 5678@x.jp").
+ * Addresses are looked for in the first REDACTOR_INPUT_MAX_LEN characters
+ * only, as in redactEmailsInString; phone numbers in the whole string.
+ */
+export function redactEmailsAndPhones(value: string, emailLabel: string, phoneLabel: string): string {
+  const text = normalizeForPii(value);
+  const spans: Span[] = [];
+  for (const match of text.slice(0, REDACTOR_INPUT_MAX_LEN).matchAll(EMAIL_PATTERN)) {
+    if (!isExemptEmail(match[0])) spans.push({ start: match.index, end: match.index + match[0].length, label: emailLabel });
+  }
+  for (const span of phoneSpans(text)) spans.push({ ...span, label: phoneLabel });
+  // A number joined to an address is part of the address.
+  return replaceSpans(text, spans, emailLabel);
 }
 
 /**
