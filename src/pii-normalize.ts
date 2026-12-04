@@ -368,7 +368,12 @@ function emailAndPhoneSpans(text: string, cut: number, emailLabel: string, phone
   const scanned = text.slice(0, phoneScanEnd(text, cut));
   const uuids = [...scanned.matchAll(UUID_PATTERN)].map((match) => ({ start: match.index, end: match.index + match[0].length }));
   for (const span of phoneSpans(scanned)) {
-    if (!uuids.some((uuid) => uuid.start <= span.start && span.end <= uuid.end)) spans.push({ ...span, label: phoneLabel });
+    // Its digits decide, not the punctuation it was widened over (a ")" or "." after a UUID).
+    let first = span.start;
+    while (!isDigit(scanned[first])) first++;
+    let last = span.end;
+    while (!isDigit(scanned[last - 1])) last--;
+    if (!uuids.some((uuid) => uuid.start <= first && last <= uuid.end)) spans.push({ ...span, label: phoneLabel });
   }
   return spans;
 }
@@ -441,10 +446,11 @@ const PUSH_ENDPOINT_PATTERN = new RegExp(
   // that only knows `host/path` would let that spelling through unredacted.
   // A phone or address label right after the host stands for a path that
   // starts with a phone-shaped number or an address: the pass that runs
-  // first took the slash too.
+  // first took the slash too, and a port whose digits run on into the path's
+  // took the port as well.
   String.raw`(https://[a-z0-9.-]*(?:${[...PUSH_SERVICE_HOSTS, PUSH_SERVICE_HOST_SUFFIX.slice(1)]
     .map((host) => host.replaceAll(".", String.raw`\.`))
-    .join("|")})(?::\d+)?)(?:/|(?=\[REDACTED_(?:PHONE|EMAIL)\]))[^\s"'\\]+`,
+    .join("|")})(?::\d+|:(?=\[REDACTED_PHONE\]))?)(?:/|(?=\[REDACTED_(?:PHONE|EMAIL)\]))[^\s"'\\]+`,
   "gi"
 );
 
