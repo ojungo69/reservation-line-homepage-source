@@ -697,7 +697,13 @@ describe("sanitize", () => {
       ["?a=1&#38;customer_name=SECRET&x=1", "?a=1&#38;customer_name=[REDACTED]&x=1"],
       ["?a=1&#x26;phone=SECRET&x=1", "?a=1&#x26;phone=[REDACTED]&x=1"],
       ["?a=1&amp;amp;access_token=SECRET&x=1", "?a=1&amp;amp;access_token=[REDACTED]&x=1"],
-      ["GET https://fcm.googleapis.com/fcm/send/abc/ 090 1234 5678&amp;email=SECRET&x=1", "GET https://fcm.googleapis.com/[REDACTED_PUSH_ENDPOINT] [REDACTED]&amp;email=[REDACTED]&x=1"]
+      ["GET https://fcm.googleapis.com/fcm/send/abc/ 090 1234 5678&amp;email=SECRET&x=1", "GET https://fcm.googleapis.com/[REDACTED_PUSH_ENDPOINT] [REDACTED]&amp;email=[REDACTED]&x=1"],
+      ["?a=1\\u0026email=SECRET&x=1", "?a=1\\u0026email=[REDACTED]&x=1"],
+      ["?flag\\u0026email=SECRET&x=1", "?flag\\u0026email=[REDACTED]&x=1"],
+      ["{\"url\":\"https://x.test/?a=1\\u0026access_token=SECRET\\u0026x=1\"}", "{\"url\":\"https://x.test/?a=1\\u0026access_token=[REDACTED]\"}"],
+      ["?a=1%26email=SECRET&x=1", "?a=1%26email=[REDACTED]&x=1"],
+      ["?a%26email=SECRET&x=1", "?a%26email=[REDACTED]&x=1"],
+      ["?%EF%BD%81ccess_token=SECRET&x=1", "?%EF%BD%81ccess_token=[REDACTED]&x=1"]
     ])("redacts the value of a sensitive key after an escaped ampersand in %s", (input, expected) => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
     });
