@@ -16,6 +16,11 @@ function kyotoPosts(f: ReturnType<typeof fixture>): number {
   return f.requests.filter((request) => request.salon === "salon-kyoto" && request.method === "POST" && request.path.includes("/api/")).length;
 }
 
+/** How many menu reads the fixture's salons have received: an outbound pass reads one per stylist. */
+function menuReads(f: ReturnType<typeof fixture>): number {
+  return f.requests.filter((request) => request.path.endsWith("/recruitment/menus")).length;
+}
+
 function slowDatabase(f: ReturnType<typeof fixture>): D1Database {
   let previousCursor: string | null = null;
   return {
@@ -53,8 +58,7 @@ function threeStylists(f: ReturnType<typeof fixture>) {
     for (const item of staff.slice(1)) body.entries.push({ staff: { rima_user_id: item.rimaUserId }, schedule: [], reservation: [] });
     return Response.json(body);
   };
-  const menuReads = () => f.requests.filter((request) => request.path.endsWith("/recruitment/menus")).length;
-  return { staff, serve, menuReads };
+  return { staff, serve };
 }
 
 describe("Minimo four-store synchronization", () => {
@@ -151,12 +155,11 @@ describe("Minimo four-store synchronization", () => {
       f.advance(2000);
       return f.fetchImpl(input, init);
     };
-    const menus = () => f.requests.filter((request) => request.path.endsWith("/recruitment/menus")).length;
-    const before = menus();
+    const before = menuReads(f);
     const tick = f.now();
     await runMinimoSync({ ...f, db, fetchImpl: slow });
     expect(f.now() - tick).toBeGreaterThan(late);
-    expect(menus() - before).toBe(runs ? 1 : 0);
+    expect(menuReads(f) - before).toBe(runs ? 1 : 0);
     f.db.sqlite.close();
   });
 
@@ -169,8 +172,9 @@ describe("Minimo four-store synchronization", () => {
     const start = f.now();
     expect((await runMinimoSync({ ...f, db })).stores[0]).toMatchObject({ outcome: "attention", error: "minimo_resource_invalid" });
     expect(f.now()).toBeGreaterThan(start);
+    // The fixture's inbound interval is ten minutes.
     expect(f.db.sqlite.prepare("SELECT next_inbound_at FROM minimo_sync_state WHERE store_id = 'kyoto'").get())
-      .toEqual({ next_inbound_at: new Date(start + (f.accounts[0].inboundIntervalMinutes ?? 10) * 60_000).toISOString() });
+      .toEqual({ next_inbound_at: new Date(start + 10 * 60_000).toISOString() });
     f.db.sqlite.close();
   });
 
@@ -200,7 +204,7 @@ describe("Minimo four-store synchronization", () => {
       // The tick after it starts on time, one interval later.
       f.advance(tick + 10 * 60_000 - f.now());
       await runMinimoSync({ ...f, db });
-      expect(f.requests.filter((request) => request.path.endsWith("/recruitment/menus"))).toHaveLength(3);
+      expect(menuReads(f)).toBe(3);
       // Both phases count their interval from the late run's start.
       const next = new Date(tick + 15_000 + 10 * 60_000).toISOString();
       expect(due).toEqual({ next_inbound_at: next, next_outbound_at: next });
@@ -764,9 +768,9 @@ describe("Minimo four-store synchronization", () => {
 
   it("renews the store's lease before each stylist's menu read, so earlier slow steps do not cut the later reads short", async () => {
     const f = fixture("apply");
-    const { serve, menuReads } = threeStylists(f);
+    const { serve } = threeStylists(f);
     await runMinimoSync({ ...f, db: f.db as unknown as D1Database, fetchImpl: serve });
-    const before = menuReads();
+    const before = menuReads(f);
     f.advance(10 * 60_000);
     // The store's 90-second lease is claimed at the start; its setup then takes 80 seconds, and the first stylist's read 80 more.
     let setup = true;
@@ -777,27 +781,27 @@ describe("Minimo four-store synchronization", () => {
       return result;
     } } as unknown as D1Database;
     const fetchImpl: typeof fetch = async (input, init) => {
-      if (new URL(String(input)).pathname.endsWith("/recruitment/menus") && menuReads() === before) f.advance(80_000);
+      if (new URL(String(input)).pathname.endsWith("/recruitment/menus") && menuReads(f) === before) f.advance(80_000);
       return serve(input, init);
     };
     expect((await runMinimoSync({ ...f, db, fetchImpl })).stores[0]).toMatchObject({ outcome: "complete" });
-    expect(menuReads() - before).toBe(3);
+    expect(menuReads(f) - before).toBe(3);
     f.db.sqlite.close();
   });
 
   it("ends a store's run when its lease cannot be renewed before a stylist's menu read, and reads no further", async () => {
     const f = fixture("apply");
-    const { serve, menuReads } = threeStylists(f);
+    const { serve } = threeStylists(f);
     const fetchImpl: typeof fetch = async (input, init) => {
       // Another worker takes the store's lease during the first stylist's read.
-      if (new URL(String(input)).pathname.endsWith("/recruitment/menus") && menuReads() === 0) {
+      if (new URL(String(input)).pathname.endsWith("/recruitment/menus") && menuReads(f) === 0) {
         f.db.sqlite.prepare("UPDATE job_leases SET locked_by = 'another-worker' WHERE lease_key = 'minimo:kyoto'").run();
       }
       return serve(input, init);
     };
     expect((await runMinimoSync({ ...f, db: f.db as unknown as D1Database, fetchImpl })).stores[0])
       .toMatchObject({ outcome: "failed", error: "minimo_lease_lost" });
-    expect(menuReads()).toBe(1);
+    expect(menuReads(f)).toBe(1);
     f.db.sqlite.close();
   });
 
