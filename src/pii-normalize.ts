@@ -117,7 +117,8 @@ const SENSITIVE_KEYS_NORMALIZED: ReadonlySet<string> = new Set<string>([
 
 export function isSensitiveContextKey(key: string): boolean {
   if (!key) return false;
-  return SENSITIVE_KEYS_NORMALIZED.has(key.toLowerCase().replace(/[-_]/g, ""));
+  // Normalised, so a full-width or other compatibility form of a key (`ａccess_token`) is found too.
+  return SENSITIVE_KEYS_NORMALIZED.has(normalizeForPii(key).toLowerCase().replace(/[-_]/g, ""));
 }
 
 /** Normalize for PII matching: NFKC + dash normalization. */
@@ -357,9 +358,11 @@ const PUSH_ENDPOINT_PATTERN = new RegExp(
   // provider's capability URLs to Sentry.
   // The optional port matters: normalizePushEndpoint accepts one, so a regex
   // that only knows `host/path` would let that spelling through unredacted.
+  // A phone label right after the host stands for a path that starts with a
+  // phone-shaped number: the phone pass, which runs first, took the slash too.
   String.raw`(https://[a-z0-9.-]*(?:${[...PUSH_SERVICE_HOSTS, PUSH_SERVICE_HOST_SUFFIX.slice(1)]
     .map((host) => host.replaceAll(".", String.raw`\.`))
-    .join("|")})(?::\d+)?)/[^\s"'\\]+`,
+    .join("|")})(?::\d+)?)(?:/|(?=\[REDACTED_PHONE\]))[^\s"'\\]+`,
   "gi"
 );
 

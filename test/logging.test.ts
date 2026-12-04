@@ -408,11 +408,26 @@ describe("sanitize", () => {
       ["a bearer token and a full-width ampersand in a sensitive query value", "https://x.test/cb?authorization=Bearer abc＆def&a=1", "https://x.test/cb?authorization=[REDACTED]&a=1"],
       ["a bearer token and a full-width apostrophe in a sensitive query value", "https://x.test/cb?authorization=Bearer abc＇def&a=1", "https://x.test/cb?authorization=[REDACTED]&a=1"],
       ["a bearer token after a prefix in a sensitive query value", "https://x.test/cb?access_token=a:Bearer abc123&a=1", "https://x.test/cb?access_token=[REDACTED]&a=1"],
+      ["a phone number with spaces in a sensitive query value", "https://x.test/cb?phone=090 1234 5678&safe=booking", "https://x.test/cb?phone=[REDACTED]&safe=booking"],
+      ["a full-width phone number in a sensitive query value", "https://x.test/cb?phone=０９０ １２３４ ５６７８&safe=booking", "https://x.test/cb?phone=[REDACTED]&safe=booking"],
+      ["a name with a space in a sensitive query value", "https://x.test/cb?customer_name=Taro Yamada&x=1", "https://x.test/cb?customer_name=[REDACTED]&x=1"],
+      ["a basic credential in a sensitive query value", "https://x.test/cb?authorization=Basic dXNlcjpwYXNz&a=1", "https://x.test/cb?authorization=[REDACTED]&a=1"],
+      ["a quoted sensitive query value", 'a?access_token="abc def"&x=1', "a?access_token=[REDACTED]"],
+      ["a full-width quoted sensitive query value", "a?access_token=＂abc def＂&x=1", "a?access_token=[REDACTED]"],
+      ["a sensitive query value that opens with a brace", 'https://x.test/cb?access_token={"a":"SECRETVAL"}&a=1', "https://x.test/cb?access_token=[REDACTED]"],
+      ["an escaped quote after a sensitive query key in JSON", '{"url":"https://x/cb?access_token=\\"abc def\\""}', '{"url":"https://x/cb?access_token=[REDACTED]'],
+      ["a JSON value that opens with a zero-width space", '{"address":\u200b"Tokyo, Shibuya 1-2-3"}', '{"[REDACTED]":"[REDACTED]"'],
+      ["a bare word as a JSON value", '{"address":tokyo, shibuya}', '{"[REDACTED]":"[REDACTED]"'],
+      ["a JSON key escaped as a full-width letter", '{"\\uff41ccess_token":"abc","ok":1}', '{"[REDACTED]":"[REDACTED]","ok":1}'],
       ["a key header after a long prefix in a sensitive query value", `https://x.test/cb?private_key=${"x".repeat(70)}-----BEGIN RSA PRIVATE KEY-----\nBODY\n-----END RSA PRIVATE KEY-----&a=1`, "https://x.test/cb?private_key=[REDACTED]&a=1"],
       ["a key with a full-width header in a sensitive query value", "https://x.test/cb?private_key=-----BEGIN ＰＲＩＶＡＴＥ KEY-----\nMIIbody\n-----END PRIVATE KEY-----&a=1", "https://x.test/cb?private_key=[REDACTED]&a=1"],
       ["a sensitive query value after full-width separators", "https://x.test/cb？access_token＝abc＆def", "https://x.test/cb?access_token=[REDACTED]"]
     ])("redacts %s", (_name, input, expected) => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    it("redacts the value of a full-width sensitive key", () => {
+      expect(sanitizeValue("ａccess_token", "abcSECRET")).toBe("[REDACTED]");
     });
 
     it("redacts a sensitive key in JSON that was stringified twice", () => {

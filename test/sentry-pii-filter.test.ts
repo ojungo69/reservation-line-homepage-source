@@ -232,6 +232,19 @@ describe("phone number redaction", () => {
     expect(redactStringExtended(input)).toBe(expected);
   });
 
+  it("keeps the whole of a phone number with spaces in a sensitive query value out of the event", () => {
+    expect(redactStringExtended("https://x.test/cb?phone=090 1234 5678&safe=booking")).not.toMatch(/1234|5678/);
+  });
+
+  it("redacts a push endpoint whose path starts with a phone-shaped number", () => {
+    expect(redactStringExtended("https://web.push.apple.com/0901234567-abcdef")).not.toContain("abcdef");
+  });
+
+  it("scrubs a query value whose key is full-width once decoded", () => {
+    const result = scrubSentryEvent({ request: { query_string: "%EF%BD%81ccess_token=abcSECRET&y=1" } } as ErrorEvent);
+    expect(JSON.stringify(result)).not.toContain("abcSECRET");
+  });
+
   it("keeps an address that crosses the scan limit inside a long run out of the event", () => {
     expect(redactStringExtended(`${"a".repeat(4080)}@x.co-victim@example.com`)).not.toContain("victim");
   });

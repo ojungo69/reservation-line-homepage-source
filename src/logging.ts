@@ -87,13 +87,11 @@ const PRIVATE_KEY_PATTERN =
 // A key escaped inside a JSON string (JSON stringified twice) matches too. An escape run is read only
 // from its first backslash, so a long run of backslashes is not retried from each one.
 const INLINE_JSON_KEY_PATTERN = /(?<!\\)\\*"((?:[a-z0-9_-]|\\u[\da-f]{4}){1,64})\\*"\s*:\s*/gi;
-// A key header or a bearer token in a query value's first word, once normalised.
-const SECRET_OPENER = /-----BEGIN |Bearer\s/i;
 const JSON_VALUE_CLOSERS: Readonly<Record<string, string>> = { "{": "}", "[": "]" };
 
 function redactQueryParameter(match: string, separator: string, key: string): string {
   try {
-    return isSensitiveContextKey(normalizeForPii(decodeURIComponent(key))) ? `${separator}${key}=[REDACTED]` : match;
+    return isSensitiveContextKey(decodeURIComponent(key)) ? `${separator}${key}=[REDACTED]` : match;
   } catch {
     return `${separator}${key}=[REDACTED]`;
   }
@@ -108,17 +106,18 @@ function redactQueryParameters(value: string, normalised = false): string {
     const replacement = redactQueryParameter(match[0], match[1], match[2]);
     if (replacement === match[0]) continue;
     const start = queries.lastIndex;
-    const word = /[&\s"']/g;
-    word.lastIndex = start;
-    const wordEnd = word.exec(value)?.index ?? value.length;
-    // On the raw text, a value whose first word opens a key or a token holds spaces, so it ends only at an
-    // ampersand or a quote (the opener ends in a space, so the word is read with its delimiter).
-    // On the normalised text, a value the patterns did not redact has no raw end to trust.
-    const opensSecret = !normalised && SECRET_OPENER.test(normalizeForPii(value.slice(start, wordEnd + 1)));
-    const quote = /[&"']/g;
-    quote.lastIndex = start;
-    const end = normalised && !value.startsWith("[REDACTED]", start) ? value.length
-      : opensSecret ? (quote.exec(value)?.index ?? value.length) : wordEnd;
+    let first = start;
+    while (value[first] === "\\") first += 1;
+    // On the raw text a value runs to the next ampersand or quote, not to a space: a phone number, a name,
+    // a key or a token can hold spaces. One that opens with a quote or a bracket has no end to trust, unless
+    // the bracket opens a label an earlier pass wrote. On the normalised text, a value the patterns did not
+    // redact has no raw end to trust either, and one they redacted ends at the next delimiter.
+    const untilEnd = normalised
+      ? !value.startsWith("[REDACTED]", start)
+      : !value.startsWith("[REDACTED", first) && /^["'{[]/.test(normalizeForPii(value[first] ?? ""));
+    const delimiter = normalised ? /[&\s"']/g : /[&"']/g;
+    delimiter.lastIndex = start;
+    const end = untilEnd ? value.length : (delimiter.exec(value)?.index ?? value.length);
     parts.push(value.slice(copiedUntil, match.index), replacement);
     copiedUntil = end;
     queries.lastIndex = end;
@@ -140,6 +139,8 @@ function jsonValueEnd(value: string, start: number): number {
   const opener = normalizeForPii(value[start] ?? "");
   if (opener !== (value[start] ?? "") && /^["{[]/.test(opener)) return value.length;
   if (value[start] === '"') return jsonStringEnd(value, start);
+  // A bare value is a number or a literal; any other is malformed and has no end to trust.
+  if (!/^(?:[-\d{[]|(?:true|false|null)(?![A-Za-z0-9_]))/.test(normalizeForPii(value.slice(start, start + 6)))) return value.length;
   if (!JSON_VALUE_CLOSERS[value[start]]) {
     const delimiter = /[,}\]\s]/g;
     delimiter.lastIndex = start;
@@ -171,8 +172,7 @@ function redactJsonFields(value: string, untilEnd = false): string {
     const key = match[1].replace(/\\u([\da-f]{4})/gi, (_escape, hex: string) =>
       String.fromCodePoint(Number.parseInt(hex, 16)));
     if (!isSensitiveContextKey(key)) continue;
-    // An escaped key sits inside a string, so its value has no boundary to trust here.
-    let end = untilEnd || match[0].includes('\\"') ? value.length : jsonValueEnd(value, fields.lastIndex);
+    let end = untilEnd ? value.length : jsonValueEnd(value, fields.lastIndex);
     boundary.lastIndex = end;
     const next = boundary.exec(value)?.[0];
     // An ambiguous suffix can still belong to the secret in malformed diagnostics.
@@ -206,7 +206,7 @@ const redactSecretPatterns = (value: string): string =>
 
 /**
  * JSON and query values are bounded on the raw text first: normalising can turn a full-width quote,
- * ampersand or bracket inside a value into an ASCII delimiter. Query keys are compared once normalised.
+ * ampersand or bracket inside a value into an ASCII delimiter. Keys are compared once normalised.
  * Then the text is NFKC- and dash-normalised, and the key and token patterns, which a raw-text match
  * could only take part of, run on it. A query or JSON value that only the normalised text shows has no
  * raw end to trust, so it takes the rest of the string. Shared with the Sentry filter.
