@@ -371,8 +371,13 @@ function emailAndPhoneSpans(text: string, cut: number, emailLabel: string, phone
     else spans.push({ ...span, label: emailLabel });
   }
   const scanned = text.slice(0, phoneScanEnd(text, cut));
-  for (const pattern of [UUID_PATTERN, PUSH_ORIGIN_PATTERN]) {
-    for (const match of scanned.matchAll(pattern)) ids.push({ start: match.index, end: match.index + match[0].length });
+  for (const match of scanned.matchAll(UUID_PATTERN)) ids.push({ start: match.index, end: match.index + match[0].length });
+  for (const match of scanned.matchAll(PUSH_ORIGIN_PATTERN)) {
+    const end = match.index + match[0].length;
+    // Only a whole host on the allow-list, not one that merely holds a push host's name.
+    if (!/[a-z0-9.-]/i.test(scanned[end] ?? "") && isPushServiceHost(match[0].slice("https://".length).toLowerCase())) {
+      ids.push({ start: match.index, end });
+    }
   }
   for (const span of phoneSpans(scanned)) {
     // Its digits decide, not the punctuation it was widened over (a ")" or "." after an id).
@@ -471,6 +476,21 @@ const PUSH_ENDPOINT_PATTERN = new RegExp(
 export function redactPushEndpoints(value: string): string {
   PUSH_ENDPOINT_PATTERN.lastIndex = 0;
   return value.replace(PUSH_ENDPOINT_PATTERN, "$1/[REDACTED_PUSH_ENDPOINT]");
+}
+
+/**
+ * Where the push endpoints that start in text[start, end) end, or `end` when
+ * none goes on past it: an endpoint's path can hold an ampersand, which
+ * another pass would take for the end of a value.
+ */
+export function pushEndpointEnd(text: string, start: number, end: number): number {
+  let last = end;
+  for (const origin of text.slice(start, end).matchAll(PUSH_ORIGIN_PATTERN)) {
+    const endpoint = new RegExp(PUSH_ENDPOINT_PATTERN.source, "iy");
+    endpoint.lastIndex = start + origin.index;
+    if (endpoint.exec(text) !== null) last = Math.max(last, endpoint.lastIndex);
+  }
+  return last;
 }
 
 /**

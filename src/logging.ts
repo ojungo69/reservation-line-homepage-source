@@ -75,6 +75,7 @@ import {
   LINE_USER_ID_PATTERN,
   normalizeForPii,
   phoneEndAfter,
+  pushEndpointEnd,
   redactEmailsAndPhones,
   SERVICE_IDENTIFIER_KEY_PATTERN
 } from "./pii-normalize";
@@ -91,9 +92,10 @@ const KEY_FOOTER_PATTERN = /-----END [A-Z ]*PRIVATE KEY-----/;
 const KEY_HEADERS = new RegExp(KEY_HEADER_PATTERN.source, "g");
 const PRIVATE_KEY_PATTERN = new RegExp(String.raw`${KEY_HEADER_PATTERN.source}(?:[\s\S]*?${KEY_FOOTER_PATTERN.source}|[\s\S]*)`, "g");
 // A key escaped inside a JSON string (JSON stringified twice) matches too. An escape run is read only
-// from its first backslash, so a long run of backslashes is not retried from each one. A key in
-// full-width letters matches too, so that its value is bounded here (keys are compared once normalised).
-const INLINE_JSON_KEY_PATTERN = /(?<!\\)\\*"((?:[a-z0-9_-]|[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\uFF3F\uFF0D]|\\u[\da-f]{4}){1,64})\\*"\s*:\s*/gi;
+// from its first backslash, so a long run of backslashes is not retried from each one. A key can hold
+// any character but a quote, a backslash or a space, so one that only normalising makes sensitive
+// ("ａccess_token", "ⓐccess_token") has its value bounded here too: keys are compared once normalised.
+const INLINE_JSON_KEY_PATTERN = /(?<!\\)\\*"((?:[^"\\\s]|\\u[\da-f]{4}){1,64})\\*"\s*:\s*/gi;
 const JSON_VALUE_CLOSERS: Readonly<Record<string, string>> = { "{": "}", "[": "]" };
 
 // Stands for the label of a value the raw query pass redacted until the normalised pass has run, so that a
@@ -120,23 +122,32 @@ function rawQueryValueEnd(value: string, start: number): number {
   const delimiter = /[&"']/g;
   delimiter.lastIndex = start;
   let end = delimiter.exec(value)?.index ?? value.length;
-  // A key that goes on past that end (a quote can stand between its header and its lines) is taken whole,
-  // and the value then runs on to the next delimiter after it. A key whose header only normalising shows
-  // has no raw end to trust and takes the rest of the string.
+  // A key or a push endpoint that goes on past that end (a quote can stand between a key's header and its
+  // lines, and an endpoint's path can hold an ampersand) is taken whole, and the value then runs on to the
+  // next delimiter after it.
   for (let from = start; end < value.length; ) {
-    const text = normalizeForPii(value.slice(from, end));
-    const last = [...text.matchAll(KEY_HEADERS)].at(-1);
-    if (last === undefined || KEY_FOOTER_PATTERN.test(text.slice(last.index))) break;
-    const raw = [...value.slice(from, end).matchAll(KEY_HEADERS)].at(-1);
-    if (raw === undefined) return value.length;
-    const key = new RegExp(PRIVATE_KEY_PATTERN.source, "y");
-    key.lastIndex = from + raw.index;
-    key.exec(value);
-    from = key.lastIndex;
+    from = Math.max(keyEnd(value, from, end), pushEndpointEnd(value, from, end));
+    if (from <= end) break;
     delimiter.lastIndex = from;
     end = delimiter.exec(value)?.index ?? value.length;
   }
   return end;
+}
+
+/**
+ * Where the last key in value[from, end) ends when it goes on past `end`, otherwise `end`. A key whose
+ * header only normalising shows has no raw end to trust and takes the rest of the string.
+ */
+function keyEnd(value: string, from: number, end: number): number {
+  const text = normalizeForPii(value.slice(from, end));
+  const last = [...text.matchAll(KEY_HEADERS)].at(-1);
+  if (last === undefined || KEY_FOOTER_PATTERN.test(text.slice(last.index))) return end;
+  const raw = [...value.slice(from, end).matchAll(KEY_HEADERS)].at(-1);
+  if (raw === undefined) return value.length;
+  const key = new RegExp(PRIVATE_KEY_PATTERN.source, "y");
+  key.lastIndex = from + raw.index;
+  key.exec(value);
+  return key.lastIndex;
 }
 
 function redactQueryParameters(value: string, normalised = false): string {
@@ -174,6 +185,9 @@ function jsonValueEnd(value: string, start: number): number {
   const opener = normalizeForPii(value[start] ?? "");
   if (opener !== (value[start] ?? "") && /^["{[]/.test(opener)) return value.length;
   if (value[start] === '"') return jsonStringEnd(value, start);
+  let quote = start;
+  while (value[quote] === "\\") quote += 1;
+  if (quote > start && value[quote] === '"') return escapedJsonStringEnd(value, quote, quote - start);
   // A bare value is a number or a literal; any other is malformed and has no end to trust.
   if (!/^(?:[-\d{[]|(?:true|false|null)(?!\w))/.test(normalizeForPii(value.slice(start, start + 6)))) return value.length;
   if (!JSON_VALUE_CLOSERS[value[start]]) {
@@ -182,6 +196,21 @@ function jsonValueEnd(value: string, start: number): number {
     return delimiter.exec(value)?.index ?? value.length;
   }
   return jsonContainerEnd(value, start);
+}
+
+/**
+ * Where a string escaped inside a JSON string (JSON stringified twice or more), opened by the quote at
+ * `quote` behind `escapes` backslashes, closes: at the next quote behind as many, more twice as many again
+ * for each backslash in the string. A quote in the string has one more escape and is skipped.
+ */
+function escapedJsonStringEnd(value: string, quote: number, escapes: number): number {
+  for (let index = quote + 1; index < value.length; index += 1) {
+    if (value[index] !== '"') continue;
+    let run = 0;
+    while (value[index - 1 - run] === "\\") run += 1;
+    if (run % (2 * escapes + 2) === escapes) return index + 1;
+  }
+  return value.length;
 }
 
 /** Where the JSON object or array that opens at `start` closes; the end of the string when that cannot be told. */
@@ -218,7 +247,9 @@ function redactJsonFields(value: string, untilEnd = false): string {
     const next = boundary.exec(value)?.[0];
     // An ambiguous suffix can still belong to the secret in malformed diagnostics.
     if (next && !",]}".includes(next)) end = value.length;
-    parts.push(value.slice(copiedUntil, match.index), '"[REDACTED]":"[REDACTED]"');
+    // A key escaped inside a JSON string gets a label escaped the same way, so the string still parses.
+    const escape = /^\\*/.exec(match[0])?.[0] ?? "";
+    parts.push(value.slice(copiedUntil, match.index), `${escape}"[REDACTED]${escape}":${escape}"[REDACTED]${escape}"`);
     copiedUntil = end;
     // Skip the complete value once, including nested containers and strings.
     fields.lastIndex = end;
