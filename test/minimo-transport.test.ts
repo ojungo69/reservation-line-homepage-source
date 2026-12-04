@@ -135,6 +135,13 @@ describe("Minimo schedule parsing", () => {
     expect(formatMinimoDateTimeJst(slot, "0100-01-01")).toBe("0100-01-01 00:00:00");
   });
 
+  it("rejects a malformed slot with the schedule error, not a RangeError from date arithmetic", () => {
+    // The second has the canonical shape but no valid time (month 13), so it parses to NaN.
+    for (const slot of ["garbage", "2026-13-01T00:00:00.000Z"]) {
+      expect(() => formatMinimoDateTimeJst(slot, "2026-10-01")).toThrow("Invalid Minimo schedule");
+    }
+  });
+
   it("preserves the accepted date, time, fractional-second and timezone forms", () => {
     for (const slot of [
       "2026-10-01 09:00", "2026-10-01T09:00", "2026-10-01 09:00:00",

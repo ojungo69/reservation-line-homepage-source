@@ -392,11 +392,31 @@ describe("Minimo catalogue reconciliation", () => {
     f.advance(11 * 60_000);
     expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ conflicts: conflicted ? 1 : 0 });
     expect(ahead()).toEqual({ n: conflicted ? 17 : 18 });
-    // Minimo moves it to 13:00-14:30 JST the same day; the next pass runs at 15:00 JST, after it ended.
+    // Minimo moves it to 13:00-14:30 JST the same day, where 13:30 is taken locally; the next pass runs at 15:00 JST,
+    // after it ended. An ended time cannot conflict with availability, so the block follows it and holds no locks.
     visit = "2026-09-29 13:00:00";
+    f.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+      VALUES ('ended-lock', 'kyoto', ?, '2026-09-29T04:30:00.000Z', 'admin_hold', 'foreign', 'confirmed')`).run(f.accounts[0].staff[0].resourceId);
     f.advance(Date.parse("2026-09-29T06:00:00.000Z") - f.now());
-    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ outcome: "complete", imported: 0 });
-    expect(ahead()).toEqual({ n: 0 });
+    const moved = (await runMinimoSync({ ...f, fetchImpl })).stores[0];
+    expect(moved).toMatchObject({ outcome: "complete", imported: 0, updated: 1, conflicts: 0 });
+    expect(moved.error).toBeUndefined();
+    expect(f.sqlite.prepare("SELECT start_at, end_at, status FROM external_blocks WHERE source = 'minimo'").get())
+      .toEqual({ start_at: "2026-09-29T04:00:00.000Z", end_at: "2026-09-29T05:30:00.000Z", status: "active" });
+    expect(f.sqlite.prepare("SELECT COUNT(*) AS n FROM slot_locks WHERE owner_type = 'external_block'").get()).toEqual({ n: 0 });
+    expect(f.sqlite.prepare("SELECT id FROM slot_locks WHERE owner_id = 'foreign' ORDER BY id").all())
+      .toEqual([{ id: "ended-lock" }, ...(conflicted ? [{ id: "foreign-lock" }] : [])]);
+    // The next pass changes nothing.
+    const state = () => [f.sqlite.prepare("SELECT * FROM slot_locks ORDER BY id").all(),
+      f.sqlite.prepare("SELECT * FROM external_blocks WHERE source = 'minimo'").all(),
+      f.sqlite.prepare("SELECT COUNT(*) AS n FROM calendar_sync_jobs").get(),
+      f.sqlite.prepare("SELECT COUNT(*) AS n FROM audit_logs WHERE action = 'minimo_sync_conflict'").get()];
+    const before = state();
+    f.advance(11 * 60_000);
+    const next = (await runMinimoSync({ ...f, fetchImpl })).stores[0];
+    expect(next).toMatchObject({ outcome: "complete", imported: 0, updated: 0, cancelled: 0, conflicts: 0 });
+    expect(next.error).toBeUndefined();
+    expect(state()).toEqual(before);
     f.sqlite.close();
   });
 

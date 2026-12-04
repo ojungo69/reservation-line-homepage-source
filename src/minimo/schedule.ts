@@ -52,10 +52,12 @@ function dateTime(value: unknown, requestedDate: string): string {
 /** Serialize a validated UTC slot using the original salon-tool JST protocol. */
 export function formatMinimoDateTimeJst(value: string, date: string): string {
   // Not dateTime(): its UTC date part breaks for years below 100 (Date.UTC maps 0099 to 1999).
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z$/.test(value)) invalid();
   const milliseconds = Date.parse(value);
+  // That shape can still name no time (month 13): Date.parse gives NaN, on which toISOString throws a RangeError.
+  if (!Number.isFinite(milliseconds) || new Date(milliseconds).toISOString() !== value || milliseconds % 300_000 !== 0) invalid();
   const jst = new Date(milliseconds + 9 * 3_600_000).toISOString();
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z$/.test(value) || new Date(milliseconds).toISOString() !== value
-    || jst.slice(0, 10) !== date || milliseconds % 300_000 !== 0) invalid();
+  if (jst.slice(0, 10) !== date) invalid();
   return jst.slice(0, 19).replace("T", " ");
 }
 

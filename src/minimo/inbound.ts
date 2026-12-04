@@ -170,6 +170,11 @@ async function applyReservation(context: ImportContext, reservation: MinimoReser
   if (existing?.status === "active" && existing.start_at === reservation.startAt && existing.end_at === reservation.endAt
     && existing.minimo_staff_id === reservation.staffId && existing.resource_id === mapping.resourceId
     && existing.locks === slots.length && existing.interval_locks === slots.length) return null;
+  // A time that has already ended cannot conflict with availability, so an active block follows the booking there in one
+  // fenced batch that releases its locks and takes none. The poller never newly imports an ended booking.
+  if (existing?.status === "active" && Date.parse(reservation.endAt!) <= now()) {
+    return mode === "preview" ? "updated" : writeImport(context, reservation, existing, mapping.resourceId, [], nowIso);
+  }
   // A booking the operator re-entered locally before its first import (origin 'minimo', covering it on the mapped
   // resource with its own locks) already occupies its time. An imported block cannot move onto such a reservation,
   // and a partial overlap may be a different booking, so both stay conflicts.
