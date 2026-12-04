@@ -87,9 +87,11 @@ import {
 const BEARER_PATTERN =
   /(?=(Bearer\s+[A-Z0-9._~+/\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F\u1E00-\u1EFF\p{M}-]+=*))/giu;
 // A key also follows an ampersand escaped in JSON ("\u0026", at any escape depth) or in a URL ("%26"), which
-// must not hide it; so a key holds neither a backslash nor "%26" (other escapes, as in "%EF%BD%81ccess_token", stay).
-// An escape run is read only from its first backslash, so a long run is not retried from each one.
-const QUERY_TOKEN_PATTERN = /([?&]|(?<!\\)\\+u0026|%26)((?:[^?=&\s"'\\%]|%(?!26))+)=/g;
+// must not hide it; so a key holds neither "%26" nor a run of backslashes before "u0026". Other escapes stay in it
+// ("%EF%BD%81ccess_token"), and so does any other run of backslashes, as before: a key that then cannot be decoded
+// ("access_token\%") has its value hidden. An escape run is read only from its first backslash, and taken whole
+// inside a key, so a long run is not retried from each one.
+const QUERY_TOKEN_PATTERN = /([?&]|(?<!\\)\\+u0026|%26)((?:[^?=&\s"'\\%]|%(?!26)|(?=(\\+))\3(?!u0026))+)=/g;
 // The algorithm word is optional: PKCS#8 keys, such as Google service-account keys, say only
 // `BEGIN PRIVATE KEY`. A key with no END line takes the rest of the string: its first lines can
 // hold the whole secret, and no header is read to the end of the string more than once.

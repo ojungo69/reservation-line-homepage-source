@@ -709,6 +709,17 @@ describe("sanitize", () => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
     });
 
+    it("hides the value of a key with a lone backslash, which cannot be decoded", () => {
+      expect(sanitizeValue("error_message", "?access_token\\%=TOKSECRET&x=1")).toBe("?access_token\\%=[REDACTED]&x=1");
+    });
+
+    it("reads a long run of backslashes in a key in linear time", () => {
+      const started = performance.now();
+      sanitizeValue("error_message", `?a${"\\".repeat(200_000)}`);
+      sanitizeValue("error_message", `?${"a\\".repeat(100_000)}`);
+      expect(performance.now() - started).toBeLessThan(1000);
+    });
+
     it("reads many empty sensitive query values in JSON arrays in linear time", () => {
       const started = performance.now();
       const result = sanitizeValue("error_message", '["https://x.test/?access_token=",1]'.repeat(16_000));

@@ -937,6 +937,35 @@ describe("URL parts read once decoded", () => {
     expect(result?.request?.query_string).toMatch(/^state=a{200,}/);
   });
 
+  it.each([
+    ["a path segment", "https://x.test/c/access_token=TOKSECRET/r"],
+    ["a query value", "https://x.test/p?state=access_token=TOKSECRET"],
+    ["a query value of a relative URL", "/p?state=access_token=TOKSECRET"]
+  ])("keeps a sensitive key and its value written in %s out of the event", (_name, url) => {
+    expect(urlOf(url)).not.toContain("TOKSECRET");
+  });
+
+  it.each([
+    ["a path segment", "https://x.test/u/alice%2540example.com"],
+    ["a query value", "https://x.test/p?next=%2Fu%2Falice%2540example.com"]
+  ])("reads an address escaped twice in %s", (_name, url) => {
+    expect(urlOf(url)).not.toContain("alice");
+  });
+
+  it.each([
+    ["ordered pairs", [["access_token%3DTOKSECRET", ""]]],
+    ["an object", { "access_token%3DTOKSECRET": "" }]
+  ])("reads a query string key given as %s decoded", (_name, query_string) => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string } } as ErrorEvent);
+    expect(JSON.stringify(result)).not.toContain("TOKSECRET");
+  });
+
+  it("takes out the whole query parameter a long URL is cut in", () => {
+    const result = urlOf(`/p?${"a".repeat(235)}=1&x=090%2F1234/5678`);
+    expect(result.endsWith("&[REDACTED]…(truncated)")).toBe(true);
+    expect(result).not.toContain("090%2F1234");
+  });
+
   it("reads a space in a query value of a URL it cannot parse, which the query writes as a plus", () => {
     expect(urlOf(`/?auth=${["Bea", "rer"].join("")}+abcdef123456`)).not.toContain("abcdef123456");
   });

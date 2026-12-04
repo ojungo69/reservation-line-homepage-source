@@ -109,8 +109,9 @@ function holdsPii(text: string, cut = false): boolean {
  * URL.
  */
 function scrubQuery(query: SentryRequest["query_string"], inUrl = false): SentryRequest["query_string"] {
-  // A key with no value is still text ("&{"phone":"0901234…"}").
-  const read = (text: string, cut = false): string => (!inUrl && holdsPii(text, cut) ? "[REDACTED]" : text);
+  // A key with no value is still text ("&{"phone":"0901234…"}"). A pair given as such can still hold escapes.
+  const read = (text: string, cut = false): string =>
+    !inUrl && [text, ...decodings(text)].some((reading) => holdsPii(reading, cut)) ? "[REDACTED]" : text;
   // A value is read once scrubbed, so a string is already cut to the log's length (a list's items are cut one by one).
   const scrubPair = ([key, value]: [string, unknown]): [string, string] => {
     const clean = deepScrub(value, key);
@@ -133,10 +134,22 @@ function scrubQuery(query: SentryRequest["query_string"], inUrl = false): Sentry
 // holdsPii reads each with and without the marks.
 const DECODERS = [new TextDecoder("utf-8", { ignoreBOM: true }), new TextDecoder()];
 
-/** What percent-encoded text decodes to. Bytes that are no UTF-8 read as U+FFFD, so this never fails. */
+/**
+ * What percent-encoded text decodes to, other than itself: up to three layers, as a URL can be escaped again inside
+ * another ("next=%2Fu%2Falice%2540example.com"). Bytes that are no UTF-8 read as U+FFFD, so this never fails.
+ */
 function decodings(text: string): Set<string> {
-  const escapes = (decoder: TextDecoder) => (run: string) => decoder.decode(Uint8Array.from(run.slice(1).split("%"), (hex) => parseInt(hex, 16)));
-  return new Set(DECODERS.map((decoder) => text.replace(/(?:%[\da-f]{2})+/gi, escapes(decoder))));
+  const escapes = (decoder: TextDecoder) => (run: string) => decoder.decode(Uint8Array.from(run.slice(1).split("%"), (hex) => Number.parseInt(hex, 16)));
+  const found = new Set<string>();
+  for (const decoder of DECODERS) {
+    for (let layer = 0, current = text; layer < 3; layer += 1) {
+      const next = current.replace(/(?:%[\da-f]{2})+/gi, escapes(decoder));
+      if (next === current) break;
+      found.add(next);
+      current = next;
+    }
+  }
+  return found;
 }
 
 /**
@@ -147,18 +160,21 @@ function decodings(text: string): Set<string> {
  * back.
  */
 function redactDecodedParts(url: string): string {
-  // A part the pass over the whole URL cut short is no whole part to read: it is taken out, and a fragment, read
-  // whole below, whole. Its label goes back on at the end, after the rest is read.
+  // A part the pass over the whole URL cut short is no whole part to read: it is taken out whole, a fragment, a query
+  // parameter or a path segment. Its label goes back on at the end, after the rest is read.
   let cutTail = "";
   if (url.endsWith(TRUNCATED_MARK)) {
     const cut = url.slice(0, -TRUNCATED_MARK.length);
-    url = cut.includes("#") ? cut.replace(/#.*$/s, "#") : cut.replace(/[^/?&#]*$/, "");
+    const fragment = cut.indexOf("#");
+    const query = cut.includes("?") ? Math.max(cut.lastIndexOf("?"), cut.lastIndexOf("&")) : -1;
+    url = cut.slice(0, (fragment >= 0 ? fragment : query >= 0 ? query : cut.lastIndexOf("/")) + 1);
     cutTail = `[REDACTED]${TRUNCATED_MARK}`;
   }
-  // A part that decodes to itself was read as it is by the passes over the whole URL. A part is read as a query, so
-  // a sensitive key with an escaped "=" ("access_token%3D…") is found. `text` is what it stands for before decoding.
+  // A part is read as it is and decoded, each as a query, so a sensitive key that starts it, plain or with an
+  // escaped "=" ("access_token=…", "access_token%3D…"), is found: the passes over the whole URL read neither.
+  // `text` is what it stands for before decoding.
   const scrub = (part: string, text = part): string =>
-    [...decodings(text)].some((decoded) => decoded !== part && holdsPii(decoded)) ? "[REDACTED]" : part;
+    [...new Set([part, text, ...decodings(text)])].some((reading) => holdsPii(reading)) ? "[REDACTED]" : part;
   // An absolute URL's path starts at the first "/", "?" or "#" after its authority, which is read like a path
   // segment. A relative URL ("/api/…", "alice%40example.com/profile"), or one whose slashes the pass took
   // ("https://09012345678@x.test/…" reads "https:[REDACTED_EMAIL]/…"), is path from its start.
@@ -171,7 +187,7 @@ function redactDecodedParts(url: string): string {
   const pathname = question < 0 ? beforeHash : beforeHash.slice(0, question);
   const segments = pathname.split("/").map((segment) => scrub(segment)).join("/");
   // A number can run over a slash with only part of it escaped ("/090%2F1234/5678"), so the path is read whole too.
-  const path = scrub(segments) === segments ? segments : pathname.replace(/^(\/?)[\s\S]*$/, "$1[REDACTED]");
+  const path = scrub(segments) === segments ? segments : `${pathname.startsWith("/") ? "/" : ""}[REDACTED]`;
   let result = url.slice(0, from) + scrub(url.slice(from, start)) + path;
   if (question >= 0) {
     // The query is form-encoded, where "+" stands for a space. Its values are read too: a relative URL's were not
@@ -185,7 +201,7 @@ function redactDecodedParts(url: string): string {
   }
   if (hash >= 0) {
     const fragment = url.slice(hash + 1);
-    result += `#${[...decodings(fragment)].some((decoded) => holdsPii(decoded)) ? "[REDACTED]" : fragment}`;
+    result += `#${scrub(fragment)}`;
   }
   return result + cutTail;
 }
