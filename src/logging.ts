@@ -110,9 +110,12 @@ function redactQueryParameters(value: string, normalised = false): string {
     while (value[first] === "\\") first += 1;
     let end: number;
     if (normalised) {
-      // A value the raw pass redacted is its label: only the label is skipped, so a key or token after it is
-      // left for the patterns. Any other value shows only once normalised and has no raw end to trust.
-      end = value.startsWith("[REDACTED]", start) ? start + "[REDACTED]".length : value.length;
+      // A value the raw pass redacted is its label, which a delimiter or the end always follows: only the label
+      // is skipped. Any other value, a label in the input with more text after it included, shows only once
+      // normalised and has no raw end to trust.
+      const after = start + "[REDACTED]".length;
+      end = value.startsWith("[REDACTED]", start) && (after === value.length || /[&\s"']/.test(value[after]))
+        ? after : value.length;
     } else {
       // A value runs to the next ampersand or quote, not to a space: a phone number, a name, a key or a token
       // can hold spaces. One that opens with a quote or a bracket has no end to trust, unless the bracket
