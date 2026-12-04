@@ -372,16 +372,7 @@ function emailAndPhoneSpans(text: string, cut: number, emailLabel: string, phone
   }
   const scanned = text.slice(0, phoneScanEnd(text, cut));
   for (const match of scanned.matchAll(UUID_PATTERN)) ids.push({ start: match.index, end: match.index + match[0].length });
-  for (const match of scanned.matchAll(PUSH_ORIGIN_PATTERN)) {
-    // The whole host decides, not the part the pattern read: "fcm.googleapis.com_x.example" is another host.
-    const host = /[^/:?#\s"'\\]*/y;
-    host.lastIndex = match.index + "https://".length;
-    host.exec(scanned);
-    const end = match.index + match[0].length;
-    if (host.lastIndex === end && isPushServiceHost(scanned.slice(match.index + "https://".length, end).toLowerCase())) {
-      ids.push({ start: match.index, end });
-    }
-  }
+  ids.push(...pushOrigins(scanned));
   for (const span of phoneSpans(scanned)) {
     // Its digits decide, not the punctuation it was widened over (a ")" or "." after an id).
     let first = span.start;
@@ -482,27 +473,47 @@ export function redactPushEndpoints(value: string): string {
 }
 
 /**
+ * The push origins in `text` whose whole host is on the allow-list. The whole
+ * host decides, not the part the pattern read: "fcm.googleapis.com_x.example"
+ * and "api.fcm.googleapis.com" are other hosts.
+ */
+function pushOrigins(text: string): Array<{ start: number; end: number }> {
+  const origins: Array<{ start: number; end: number }> = [];
+  for (const match of text.matchAll(PUSH_ORIGIN_PATTERN)) {
+    const host = /[^/:?#\s"'\\]*/y;
+    host.lastIndex = match.index + "https://".length;
+    host.exec(text);
+    const end = match.index + match[0].length;
+    if (host.lastIndex === end && isPushServiceHost(text.slice(match.index + "https://".length, end).toLowerCase())) {
+      origins.push({ start: match.index, end });
+    }
+  }
+  return origins;
+}
+
+/** The push endpoints whose origins start in text[start, end), each read once: one inside another is its path. */
+function pushEndpointEnds(text: string, start: number, end: number): number[] {
+  const ends: number[] = [];
+  for (const origin of pushOrigins(text.slice(start, end))) {
+    if (start + origin.start < (ends.at(-1) ?? 0)) continue;
+    const endpoint = new RegExp(PUSH_ENDPOINT_PATTERN.source, "iy");
+    endpoint.lastIndex = start + origin.start;
+    if (endpoint.exec(text) !== null) ends.push(endpoint.lastIndex);
+  }
+  return ends;
+}
+
+/**
  * Where the push endpoints that start in text[start, end) end, or `end` when
  * none goes on past it: an endpoint's path can hold an ampersand, which
  * another pass would take for the end of a value.
  */
 export function pushEndpointEnd(text: string, start: number, end: number): number {
-  const slice = text.slice(start, end);
-  const origins = [...slice.matchAll(PUSH_ORIGIN_PATTERN)];
-  // One whose host only normalising shows (full-width letters) has no raw end to trust.
-  if ([...normalizeForPii(slice).matchAll(PUSH_ORIGIN_PATTERN)].length > origins.length) return text.length;
-  let last = end;
-  let read = 0;
-  for (const origin of origins) {
-    // An origin inside an endpoint already read is part of its path.
-    if (start + origin.index < read) continue;
-    const endpoint = new RegExp(PUSH_ENDPOINT_PATTERN.source, "iy");
-    endpoint.lastIndex = start + origin.index;
-    if (endpoint.exec(text) === null) continue;
-    read = endpoint.lastIndex;
-    last = Math.max(last, read);
-  }
-  return last;
+  const ends = pushEndpointEnds(text, start, end);
+  const normalised = normalizeForPii(text.slice(start, end));
+  // One that only normalising shows (a full-width letter, "／" or "：") has no raw end to trust.
+  if (pushEndpointEnds(normalised, 0, normalised.length).length > ends.length) return text.length;
+  return ends.reduce((last, endpointEnd) => Math.max(last, endpointEnd), end);
 }
 
 /**

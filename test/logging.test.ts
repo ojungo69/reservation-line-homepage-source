@@ -435,6 +435,11 @@ describe("sanitize", () => {
       ["a phone number in a host that ends in a push host's name", "https://0901234567fcm.googleapis.com/x", "https:[REDACTED]fcm.googleapis.com/x"],
       ["a push endpoint with a full-width host and an ampersand in a sensitive query value", "a?access_token=abc https://ｆcm.googleapis.com/fcm/send/TOK&EN end", "a?access_token=[REDACTED]"],
       ["a phone number in a host that only starts like a push host", "https://0901234567.notify.windows.com_x.example/w", "https:[REDACTED]notify.windows.com_x.example/w"],
+      ["a push endpoint with a full-width slash and an ampersand in a sensitive query value", "a?access_token=abc https://fcm.googleapis.com／fcm/send/TOK&EN end", "a?access_token=[REDACTED]"],
+      ["a host that only ends in a push host's name in a sensitive query value", "a?access_token=abc https://api.fcm.googleapis.com/health&status=500", "a?access_token=[REDACTED]&status=500"],
+      ["a push endpoint with a full-width port and an ampersand in a sensitive query value", "a?access_token=abc https://fcm.googleapis.com:４４３/fcm/send/TOK&EN end", "a?access_token=[REDACTED]"],
+      ["a malformed sensitive object in JSON stringified twice", '{"payload":"{\\"address\\":{\\"a\\":"SECRET\\"},\\"x\\":1}"}', '{"payload":"{\\"[REDACTED]\\":\\"[REDACTED]\\"'],
+      ["a sensitive object with strings in JSON stringified twice", '{"payload":"{\\"address\\":{\\"a\\":\\"b\\",\\"c\\":[\\"d\\",\\"e,f\\"]},\\"x\\":1}","status":500}', '{"payload":"{\\"[REDACTED]\\":\\"[REDACTED]\\",\\"x\\":1}","status":500}'],
       ["a UUID with phone-shaped digits before a bracket and a full stop", "id (a1b2c3d4-e5f6-a7b8-c9d0-ab0123456789).", "id (a1b2c3d4-e5f6-a7b8-c9d0-ab0123456789)."],
       ["a number that runs on from a UUID's last digits", "id a1b2c3d4-e5f6-a7b8-c9d0-abcdef012345 6789 end", "id a1b2c3d4-e5f6-a7b8-c9d0-abcdef[REDACTED] end"],
       ["a label in the input before plain text in a value that shows only once normalised", "https://x.test/cb?access_token＝[REDACTED] SECRET&a=1", "https://x.test/cb?access_token=[REDACTED]"],
@@ -479,6 +484,14 @@ describe("sanitize", () => {
       // so the comma inside it does not end it.
       const twice = JSON.stringify({ payload: JSON.stringify({ customer_name: "Taro,Yamada", note: 1 }) });
       expect(sanitizeValue("error_message", twice)).not.toMatch(/Taro|Yamada/);
+    });
+
+    it("keeps JSON stringified three times parseable at every level", () => {
+      const inner = { address: { a: "b\\c", d: ["e", 'f"g'] }, x: 1 };
+      const thrice = JSON.stringify({ payload: JSON.stringify({ payload: JSON.stringify(inner), y: 2 }), status: 500 });
+      const outer = JSON.parse(String(sanitizeValue("error_message", thrice)));
+      expect(JSON.parse(JSON.parse(outer.payload).payload)).toEqual({ "[REDACTED]": "[REDACTED]", x: 1 });
+      expect(outer.status).toBe(500);
     });
 
     it("reads many key headers with no END line in linear time", () => {

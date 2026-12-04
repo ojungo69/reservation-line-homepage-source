@@ -180,7 +180,7 @@ function jsonStringEnd(value: string, start: number): number {
   return value.length;
 }
 
-function jsonValueEnd(value: string, start: number): number {
+function jsonValueEnd(value: string, start: number, escapes: number): number {
   // A full-width quote or bracket opens the value only once normalised, so its end cannot be found here.
   const opener = normalizeForPii(value[start] ?? "");
   if (opener !== (value[start] ?? "") && /^["{[]/.test(opener)) return value.length;
@@ -195,7 +195,7 @@ function jsonValueEnd(value: string, start: number): number {
     delimiter.lastIndex = start;
     return delimiter.exec(value)?.index ?? value.length;
   }
-  return jsonContainerEnd(value, start);
+  return jsonContainerEnd(value, start, escapes);
 }
 
 /**
@@ -213,16 +213,27 @@ function escapedJsonStringEnd(value: string, quote: number, escapes: number): nu
   return value.length;
 }
 
-/** Where the JSON object or array that opens at `start` closes; the end of the string when that cannot be told. */
-function jsonContainerEnd(value: string, start: number): number {
+/**
+ * Where the JSON object or array that opens at `start` closes; the end of the string when that cannot be
+ * told. In JSON escaped `escapes` deep (stringified that many more times), a string opens at a quote behind
+ * that many backslashes; any other quote outside a string means the value is malformed.
+ */
+function jsonContainerEnd(value: string, start: number, escapes: number): number {
   const closers: string[] = [];
   for (let index = start; index < value.length; index += 1) {
+    if (value[index] === "\\" || value[index] === '"') {
+      let quote = index;
+      while (value[quote] === "\\") quote += 1;
+      if (value[quote] !== '"') index = quote - 1;
+      else if (quote - index !== escapes) return value.length;
+      else index = (escapes === 0 ? jsonStringEnd(value, quote) : escapedJsonStringEnd(value, quote, escapes)) - 1;
+      continue;
+    }
     // A full-width bracket outside a string is read as the bracket it becomes once normalised. A full-width
     // quote would open a string whose raw end cannot be found.
     const char = value[index] > "~" ? normalizeForPii(value[index]) : value[index];
-    if (value[index] === '"') index = jsonStringEnd(value, index) - 1;
-    else if (char === '"') return value.length;
-    else if (JSON_VALUE_CLOSERS[char]) closers.push(JSON_VALUE_CLOSERS[char]);
+    if (char === '"') return value.length;
+    if (JSON_VALUE_CLOSERS[char]) closers.push(JSON_VALUE_CLOSERS[char]);
     else if (char === "}" || char === "]") {
       if (closers.pop() !== char) return value.length;
       if (closers.length === 0) return index + 1;
@@ -242,13 +253,13 @@ function redactJsonFields(value: string, untilEnd = false): string {
     const key = match[1].replace(/\\u([\da-f]{4})/gi, (_escape, hex: string) =>
       String.fromCodePoint(Number.parseInt(hex, 16)));
     if (!isSensitiveContextKey(key)) continue;
-    let end = untilEnd ? value.length : jsonValueEnd(value, fields.lastIndex);
+    // A key escaped inside a JSON string has its value and its label escaped the same way.
+    const escape = /^\\*/.exec(match[0])?.[0] ?? "";
+    let end = untilEnd ? value.length : jsonValueEnd(value, fields.lastIndex, escape.length);
     boundary.lastIndex = end;
     const next = boundary.exec(value)?.[0];
     // An ambiguous suffix can still belong to the secret in malformed diagnostics.
     if (next && !",]}".includes(next)) end = value.length;
-    // A key escaped inside a JSON string gets a label escaped the same way, so the string still parses.
-    const escape = /^\\*/.exec(match[0])?.[0] ?? "";
     parts.push(value.slice(copiedUntil, match.index), `${escape}"[REDACTED]${escape}":${escape}"[REDACTED]${escape}"`);
     copiedUntil = end;
     // Skip the complete value once, including nested containers and strings.
