@@ -84,10 +84,11 @@ const QUERY_TOKEN_PATTERN = /([?&])([^?=&\s"']+)=/g;
 // hold the whole secret, and no header is read to the end of the string more than once.
 const PRIVATE_KEY_PATTERN =
   /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|[\s\S]*)/g;
-// A key escaped inside a JSON string (JSON stringified twice) matches too.
-const INLINE_JSON_KEY_PATTERN = /\\*"((?:[a-z0-9_-]|\\u[\da-f]{4}){1,64})\\*"\s*:\s*/gi;
-// A query value that opens a key or a bearer token, once normalised.
-const SECRET_OPENER = /^[^&\s"']*?-----BEGIN |^Bearer\s/i;
+// A key escaped inside a JSON string (JSON stringified twice) matches too. An escape run is read only
+// from its first backslash, so a long run of backslashes is not retried from each one.
+const INLINE_JSON_KEY_PATTERN = /(?<!\\)\\*"((?:[a-z0-9_-]|\\u[\da-f]{4}){1,64})\\*"\s*:\s*/gi;
+// A key header or a bearer token in a query value's first word, once normalised.
+const SECRET_OPENER = /-----BEGIN |Bearer\s/i;
 const JSON_VALUE_CLOSERS: Readonly<Record<string, string>> = { "{": "}", "[": "]" };
 
 function redactQueryParameter(match: string, separator: string, key: string): string {
@@ -107,12 +108,17 @@ function redactQueryParameters(value: string, normalised = false): string {
     const replacement = redactQueryParameter(match[0], match[1], match[2]);
     if (replacement === match[0]) continue;
     const start = queries.lastIndex;
-    // On the raw text, a value that opens a key or a token holds spaces, so it ends only at an ampersand
-    // or a quote. On the normalised text, a value the patterns did not redact has no raw end to trust.
-    const opensSecret = !normalised && SECRET_OPENER.test(normalizeForPii(value.slice(start, start + 64)));
-    const delimiter = opensSecret ? /[&"']/g : /[&\s"']/g;
-    delimiter.lastIndex = start;
-    const end = normalised && !value.startsWith("[REDACTED]", start) ? value.length : (delimiter.exec(value)?.index ?? value.length);
+    const word = /[&\s"']/g;
+    word.lastIndex = start;
+    const wordEnd = word.exec(value)?.index ?? value.length;
+    // On the raw text, a value whose first word opens a key or a token holds spaces, so it ends only at an
+    // ampersand or a quote (the opener ends in a space, so the word is read with its delimiter).
+    // On the normalised text, a value the patterns did not redact has no raw end to trust.
+    const opensSecret = !normalised && SECRET_OPENER.test(normalizeForPii(value.slice(start, wordEnd + 1)));
+    const quote = /[&"']/g;
+    quote.lastIndex = start;
+    const end = normalised && !value.startsWith("[REDACTED]", start) ? value.length
+      : opensSecret ? (quote.exec(value)?.index ?? value.length) : wordEnd;
     parts.push(value.slice(copiedUntil, match.index), replacement);
     copiedUntil = end;
     queries.lastIndex = end;

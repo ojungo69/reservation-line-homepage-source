@@ -232,6 +232,10 @@ describe("phone number redaction", () => {
     expect(redactStringExtended(input)).toBe(expected);
   });
 
+  it("keeps an address that crosses the scan limit inside a long run out of the event", () => {
+    expect(redactStringExtended(`${"a".repeat(4080)}@x.co-victim@example.com`)).not.toContain("victim");
+  });
+
   it("keeps an address out of the event when a long number in front of it shrinks", () => {
     expect(redactStringExtended(`090${"-".repeat(4100)}12345678 victim@example.com`)).not.toContain("victim");
   });

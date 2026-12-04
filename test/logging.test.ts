@@ -331,7 +331,7 @@ describe("sanitize", () => {
       expect(redactEmailsAndPhones(`${head} 090-1234-5678 end`, "[E]", "[R]")).toBe(`${head} [R]`);
     });
 
-    it("keeps a long run that crosses that point when it is too long to be an address", () => {
+    it("cuts a run with no @ where it crosses that point", () => {
       const result = redactEmailsAndPhones(`Error: ${"A".repeat(5000)}`, "[E]", "[R]");
       expect(result).toBe(`Error: ${"A".repeat(REDACTOR_INPUT_MAX_LEN - 7)}…(truncated)`);
     });
@@ -339,6 +339,14 @@ describe("sanitize", () => {
     it("drops an address that crosses that point whole", () => {
       const head = "x".repeat(REDACTOR_INPUT_MAX_LEN - 4);
       expect(redactEmailsAndPhones(`${head} victim@example.com`, "[E]", "[R]")).toBe(`${head} …(truncated)`);
+    });
+
+    it("drops a long run with an address in it whole", () => {
+      expect(sanitizeValue("error_message", `${"a".repeat(4080)}@x.co-victim@example.com`)).not.toContain("victim");
+    });
+
+    it("drops a long number joined to an address whole", () => {
+      expect(sanitizeValue("error_message", `090${"-".repeat(4075)}12345678+taro.yamada@example.com`)).not.toContain("taro");
     });
 
     it.each(["-", "\n"])("keeps an address out of the log when a long number in front of it shrinks (%j)", (filler) => {
@@ -399,6 +407,8 @@ describe("sanitize", () => {
       ["a bearer token and a full-width quote in a sensitive query value", "https://x.test/cb?authorization=Bearer abc＂def&a=1", "https://x.test/cb?authorization=[REDACTED]&a=1"],
       ["a bearer token and a full-width ampersand in a sensitive query value", "https://x.test/cb?authorization=Bearer abc＆def&a=1", "https://x.test/cb?authorization=[REDACTED]&a=1"],
       ["a bearer token and a full-width apostrophe in a sensitive query value", "https://x.test/cb?authorization=Bearer abc＇def&a=1", "https://x.test/cb?authorization=[REDACTED]&a=1"],
+      ["a bearer token after a prefix in a sensitive query value", "https://x.test/cb?access_token=a:Bearer abc123&a=1", "https://x.test/cb?access_token=[REDACTED]&a=1"],
+      ["a key header after a long prefix in a sensitive query value", `https://x.test/cb?private_key=${"x".repeat(70)}-----BEGIN RSA PRIVATE KEY-----\nBODY\n-----END RSA PRIVATE KEY-----&a=1`, "https://x.test/cb?private_key=[REDACTED]&a=1"],
       ["a key with a full-width header in a sensitive query value", "https://x.test/cb?private_key=-----BEGIN ＰＲＩＶＡＴＥ KEY-----\nMIIbody\n-----END PRIVATE KEY-----&a=1", "https://x.test/cb?private_key=[REDACTED]&a=1"],
       ["a sensitive query value after full-width separators", "https://x.test/cb？access_token＝abc＆def", "https://x.test/cb?access_token=[REDACTED]"]
     ])("redacts %s", (_name, input, expected) => {
@@ -414,6 +424,12 @@ describe("sanitize", () => {
     it("reads many key headers with no END line in linear time", () => {
       const started = performance.now();
       expect(sanitizeValue("error_message", `x ${"-----BEGIN PRIVATE KEY-----".repeat(16_000)}`)).toBe("x [REDACTED]");
+      expect(performance.now() - started).toBeLessThan(1000);
+    });
+
+    it("reads a long run of backslashes in linear time", () => {
+      const started = performance.now();
+      sanitizeValue("error_message", `${"\\".repeat(40_000)}"{`);
       expect(performance.now() - started).toBeLessThan(1000);
     });
   });
