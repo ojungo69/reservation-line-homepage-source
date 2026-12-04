@@ -488,7 +488,31 @@ describe("Minimo catalogue reconciliation", () => {
     expect(result).toMatchObject({ cancelled });
     expect(result.error).toBe(error);
     expect(f.sqlite.prepare("SELECT COUNT(*) AS n FROM slot_locks WHERE owner_type = 'external_block'").get()).toEqual({ n: locks });
-    expect(f.block()).toMatchObject({ resource_id: f.accounts[0].staff[0].resourceId, minimo_staff_id: "artist-kyoto" });
+    expect(f.block()).toMatchObject({ resource_id: f.accounts[0].staff[0].resourceId, minimo_staff_id: "artist-kyoto",
+      status: cancelled ? "cancelled" : "active" });
+    // A released block also queues the delete of its Google event.
+    expect(f.sqlite.prepare("SELECT COUNT(*) AS n FROM calendar_sync_jobs WHERE owner_type = 'external_block' AND google_action = 'delete'").get())
+      .toEqual({ n: cancelled });
+    f.sqlite.close();
+  });
+
+  it("still frees the block when a booking refused as a move to an unmapped stylist is cancelled in a later poll", async () => {
+    const f = twoStylists();
+    await runMinimoSync(f);
+    f.booking.staffId = "artist-unmapped";
+    f.advance(11 * 60_000);
+    expect((await runMinimoSync(f)).stores[0]).toMatchObject({ cancelled: 0, error: "minimo_reservation_unresolved" });
+    expect(f.locks()).toEqual([{ resource_id: f.accounts[0].staff[0].resourceId, n: 18 }]);
+    f.booking.status = 12;
+    f.advance(11 * 60_000);
+    expect((await runMinimoSync(f)).stores[0]).toMatchObject({ cancelled: 1, error: undefined });
+    expect(f.locks()).toEqual([]);
+    expect(f.block()).toMatchObject({ minimo_staff_id: "artist-kyoto", status: "cancelled" });
+    // The released block stays released and quiet on the next poll.
+    f.advance(11 * 60_000);
+    expect((await runMinimoSync(f)).stores[0]).toMatchObject({ imported: 0, updated: 0, cancelled: 0, conflicts: 0, error: undefined });
+    expect(f.locks()).toEqual([]);
+    expect(f.block()).toMatchObject({ status: "cancelled" });
     f.sqlite.close();
   });
 
@@ -514,6 +538,12 @@ describe("Minimo catalogue reconciliation", () => {
     expect(first.imported).toBeLessThan(40);
     expect(f.sqlite.prepare("SELECT next_inbound_id,last_inbound_success_at FROM minimo_sync_state").get())
       .toMatchObject({ next_inbound_id: expect.any(String), last_inbound_success_at: null });
+    // The segment that ran out of time saves the entry it did not reach, with the rest of the pass from there.
+    const left = rows.slice(first.imported).map((row) => row.reservation_id);
+    const saved = f.sqlite.prepare("SELECT next_inbound_id, inbound_pass_json FROM minimo_sync_state").get() as
+      { next_inbound_id: string; inbound_pass_json: string };
+    expect(saved.next_inbound_id).toBe(left[0]);
+    expect((JSON.parse(saved.inbound_pass_json) as { entries: { id: string }[] }).entries.map((entry) => entry.id)).toEqual(left);
     f.advance(10 * 60_000);
     const second = (await runMinimoSync({ ...f, fetchImpl })).stores[0];
     expect(second.error).toBeUndefined();
@@ -546,6 +576,27 @@ describe("Minimo catalogue reconciliation", () => {
     expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ outcome: "complete", imported: 5 });
     // One save before each of the 5 entries (the old after-entry save made it 10), plus two from outside the entry loop.
     expect(f.sqlite.prepare("SELECT COUNT(*) AS n FROM cursor_writes").get()).toEqual({ n: 7 });
+    f.sqlite.close();
+  });
+
+  it("carries an entry's error in the cursor saves that follow it", async () => {
+    const f = fixture();
+    f.sqlite.exec(`CREATE TABLE cursor_errors (n INTEGER PRIMARY KEY AUTOINCREMENT, error TEXT);
+      CREATE TRIGGER log_cursor_errors AFTER UPDATE OF next_inbound_id ON minimo_sync_state
+      BEGIN INSERT INTO cursor_errors (error) VALUES (NEW.inbound_sweep_error); END`);
+    const paceFetch = paced(f, october(3, (n) => `e-${n}`)).fetchImpl;
+    // The second day's schedule no longer shows its booking, so that entry ends with an error and the pass goes on.
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/schedule") && init?.method === "GET" && url.searchParams.get("date") === "2026-10-02") {
+        return Response.json({ entries: [{ staff: { rima_user_id: "artist-kyoto" }, schedule: [], reservation: [] }] });
+      }
+      return paceFetch(input, init);
+    };
+    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ imported: 2 });
+    // The saves before entries one, two and three: the third already holds the second entry's error.
+    expect((f.sqlite.prepare("SELECT error FROM cursor_errors ORDER BY n LIMIT 3").all() as { error: string | null }[])
+      .map((row) => row.error)).toEqual([null, null, "minimo_catalogue_changed"]);
     f.sqlite.close();
   });
 

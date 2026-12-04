@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createMigratedSqliteD1 } from "./helpers/sqlite-d1";
-import { minimoConnectionHash } from "../src/minimo/config";
+import { minimoConnectionHash, minimoStaffPairs } from "../src/minimo/config";
 import { applyInboundDay } from "../src/minimo/inbound";
 import { claimStoreLease } from "../src/minimo/state";
 
@@ -140,6 +140,28 @@ describe("Minimo imported bookings", () => {
     db.sqlite.close();
   });
 
+  it("does not treat locks outside the block's interval as its unchanged locks", async () => {
+    const db = createMigratedSqliteD1();
+    const { id: resourceId } = db.sqlite.prepare("SELECT id FROM store_resources WHERE store_id = 'osaka' AND active = 1 LIMIT 1")
+      .get() as { id: string };
+    const account = { storeId: "osaka", salonId: "salon-osaka", password: "synthetic", intervalMinutes: 30,
+      staff: [{ rimaUserId: "artist", resourceId, maxDurationMinutes: 90 }] };
+    const lease = (await claimStoreLease(db as unknown as D1Database, "osaka", [resourceId], now))!;
+    const apply = (startAt: string, endAt: string) => applyInboundDay(db as unknown as D1Database, account,
+      { date: "2026-09-29", entries: [{ staffId: "artist", openSlots: [], reservations: [{ ...booking, startAt, endAt }] }] },
+      lease, "apply", () => now);
+    const locks = () => (db.sqlite.prepare("SELECT slot_at FROM slot_locks WHERE owner_type = 'external_block' ORDER BY slot_at")
+      .all() as { slot_at: string }[]).map((row) => row.slot_at);
+    expect(await apply(booking.startAt, booking.endAt)).toMatchObject({ imported: 1 });
+    // The block's interval moves while its 18 locks stay at the old time, on the same resource: the count still matches.
+    const moved = { startAt: "2026-09-29T03:00:00.000Z", endAt: "2026-09-29T04:30:00.000Z" };
+    db.sqlite.prepare("UPDATE external_blocks SET start_at = ?, end_at = ? WHERE source = 'minimo'").run(moved.startAt, moved.endAt);
+    expect(await apply(moved.startAt, moved.endAt)).toMatchObject({ updated: 1, conflicts: 0 });
+    expect(locks()).toHaveLength(18);
+    expect(locks().every((slot) => slot >= moved.startAt && slot < moved.endAt)).toBe(true);
+    db.sqlite.close();
+  });
+
   it("refuses to move an import when only the configured resource of its stylist changed", async () => {
     const db = createMigratedSqliteD1();
     db.sqlite.exec(`INSERT INTO store_resources (id, store_id, name, resource_type)
@@ -192,5 +214,8 @@ describe("Minimo imported bookings", () => {
     const b = pair(decomposed, "resource-2");
     expect(await minimoConnectionHash({ salonId: "salon", staff: [a, b] }))
       .toBe(await minimoConnectionHash({ salonId: "salon", staff: [b, a] }));
+    // The stored hash stays stable only if the tie breaks by code unit, ascending: 'e' (U+0065) sorts before U+00E9.
+    const z = pair("z", "resource-0");
+    for (const input of [[a, b, z], [z, b, a], [b, z, a]]) expect(minimoStaffPairs(input)).toEqual([b, a, z]);
   });
 });

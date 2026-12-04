@@ -71,18 +71,19 @@ describe("Minimo cadence for four busy stores", () => {
         .run(`change-${account.storeId}`, account.storeId, account.staff[0].resourceId, `${changed}T07:00:00.000Z`, `${changed}T08:00:00.000Z`);
     }
     requestMs = 1000;
-    const stalled: string[] = [];
+    const errors: string[] = [];
     for (let tick = 1; tick <= 8; tick += 1) {
       f.advance(start + tick * 10 * 60_000 - f.now());
       const result = await runMinimoSync({ ...f, db, fetchImpl });
-      stalled.push(...result.stores.filter((store) => store.error === "minimo_outbound_stalled").map((store) => `${tick} ${store.storeId}`));
+      // A store that is not yet due is skipped quietly; any other error code is a problem.
+      errors.push(...result.stores.filter((store) => store.error && store.error !== "not_due").map((store) => `${tick} ${store.storeId} ${store.error}`));
     }
     const written = accounts.map((account) => [account.storeId,
       (f.db.sqlite.prepare("SELECT status FROM minimo_schedule_state WHERE store_id = ? AND date = ?")
         .get(account.storeId, changed) as { status: string } | undefined)?.status,
       slots.get(`${account.salonId}:${changed}:${account.staff[0].rimaUserId}`)]);
     expect(written).toEqual(accounts.map((account) => [account.storeId, "verified", [`${changed} 13:00:00`]]));
-    expect(stalled).toEqual([]);
+    expect(errors).toEqual([]);
     f.db.sqlite.close();
   });
 });
