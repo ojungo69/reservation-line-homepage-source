@@ -72,7 +72,6 @@ import {
   isCalendarIdShape,
   isSensitiveContextKey,
   joinedPiiSpans,
-  LINE_USER_ID_PATTERN,
   normalizeForPii,
   phoneEndAfter,
   pushEndpointEnd,
@@ -82,7 +81,10 @@ import {
 
 // Every "Bearer" starts a token, one at the end of the token before it too: normalising turns a full-width
 // separator such as "／" into a token character, so "Bearer a／Bearer b" reads as one token followed by "b".
-const BEARER_PATTERN = /(?=(Bearer\s+[A-Z0-9._~+/-]+=*))/gi;
+// Normalising also composes a letter and a combining mark after it into one letter ("E" and U+0301 become
+// "É"), which the token takes, with any mark that composes with nothing (U+0483).
+const BEARER_PATTERN =
+  /(?=(Bearer\s+[A-Z0-9._~+/\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F\u1E00-\u1EFF\p{M}-]+=*))/giu;
 const QUERY_TOKEN_PATTERN = /([?&])([^?=&\s"']+)=/g;
 // The algorithm word is optional: PKCS#8 keys, such as Google service-account keys, say only
 // `BEGIN PRIVATE KEY`. A key with no END line takes the rest of the string: its first lines can
@@ -116,10 +118,16 @@ function redactQueryParameter(match: string, separator: string, key: string, lab
  * or quote, not to a space: a phone number, a name, a key or a token can hold spaces. One that opens with a
  * quote or a bracket has no end to trust, unless the bracket opens a label an earlier pass wrote.
  */
-function rawQueryValueEnd(value: string, start: number): number {
+function rawQueryValueEnd(value: string, start: number, strings: JsonStrings): number {
   // An empty value right before the closing quote of the JSON string around it ('?access_token=","x":1')
   // ends there: the quote is followed by the next key or a closing bracket.
-  if (/^\\*"\s*(?:,\s*\\*"|[}\]])/.test(value.slice(start, start + 64))) return start;
+  const head = value.slice(start, start + 64);
+  if (/^\\*"\s*(?:,\s*\\*"|[}\]])/.test(head)) return start;
+  // So does one before the next element of an array, a number or a literal ('["…?access_token=",403]'), when
+  // the quote closes a string that opened after "[" or ",": an array element, or a quoted phrase after a comma
+  // in other text, whose value ends there too. A quote and a number with no such string have no end to trust.
+  const literal = /^(\\*)"\s*,\s*(?:-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?|true|false|null)\s*[,\]]/.exec(head);
+  if (literal !== null && strings.closesArrayElement(start + literal[1].length, literal[1].length)) return start;
   let first = start;
   while (value[first] === "\\") first += 1;
   if (!value.startsWith("[REDACTED", first) && /^["'{[]/.test(normalizeForPii(value[first] ?? ""))) return value.length;
@@ -149,6 +157,7 @@ function rawQueryValueEnd(value: string, start: number): number {
  */
 function keyEnd(value: string, from: number, end: number): number {
   const text = normalizeForPii(value.slice(from, end));
+  if (!text.includes("-----")) return end;
   const last = [...text.matchAll(KEY_HEADERS)].at(-1);
   if (last === undefined || KEY_FOOTER_PATTERN.test(text.slice(last.index))) return end;
   const raw = [...value.slice(from, end).matchAll(KEY_HEADERS)].at(-1);
@@ -160,8 +169,51 @@ function keyEnd(value: string, from: number, end: number): number {
   return key.lastIndex > end ? key.lastIndex : value.length;
 }
 
+// The deepest escape a JSON string is followed to: its quotes have 15 backslashes (JSON stringified five times).
+const MAX_STRING_ESCAPES = 15;
+
+interface JsonStrings {
+  closesArrayElement(quote: number, escapes: number): boolean;
+}
+
+/**
+ * Reads the quotes of `value` once, left to right, to tell which JSON strings are open. A string escaped
+ * inside a JSON string (stringified twice or more) opens and closes at quotes behind as many backslashes as
+ * its first one, `escapes`, more twice as many again for each backslash in it: a quote whose run r has
+ * r % (2 * escapes + 2) === escapes. A quote is read at the shallowest depth it fits, and the strings escaped
+ * deeper, which lie inside the one it opens or closes, end there. Positions must be asked for in order.
+ */
+function jsonStrings(value: string): JsonStrings {
+  // Where the string open at each escape depth opened, or -1.
+  const opened = new Array<number>(MAX_STRING_ESCAPES + 1).fill(-1);
+  let read = 0;
+  return {
+    /** Whether the quote at `quote`, behind `escapes` backslashes, closes a string that opened after "[" or ",". */
+    closesArrayElement(quote: number, escapes: number): boolean {
+      if (escapes > MAX_STRING_ESCAPES) return false;
+      for (; read < quote; read += 1) {
+        if (value[read] !== '"') continue;
+        let run = 0;
+        while (value[read - 1 - run] === "\\") run += 1;
+        for (let depth = 0; depth <= MAX_STRING_ESCAPES; depth += 1) {
+          if (run % (2 * depth + 2) !== depth) continue;
+          opened[depth] = opened[depth] < 0 ? read : -1;
+          opened.fill(-1, depth + 1);
+          break;
+        }
+      }
+      if (opened[escapes] < 0) return false;
+      let before = opened[escapes] - 1;
+      while (before >= 0 && value[before] === "\\") before -= 1;
+      while (before >= 0 && /\s/.test(value[before])) before -= 1;
+      return value[before] === "[" || value[before] === ",";
+    }
+  };
+}
+
 function redactQueryParameters(value: string, normalised = false): string {
   const queries = new RegExp(QUERY_TOKEN_PATTERN);
+  const strings = jsonStrings(value);
   const parts: string[] = [];
   let copiedUntil = 0;
   let match: RegExpExecArray | null;
@@ -172,7 +224,7 @@ function redactQueryParameters(value: string, normalised = false): string {
     // In the normalised text, a value the raw pass redacted is its label, which is skipped. Any other value
     // shows only once normalised and has no raw end to trust.
     let end: number;
-    if (!normalised) end = rawQueryValueEnd(value, start);
+    if (!normalised) end = rawQueryValueEnd(value, start, strings);
     else end = value.startsWith(RAW_QUERY_LABEL, start) ? start + RAW_QUERY_LABEL.length : value.length;
     parts.push(value.slice(copiedUntil, match.index), replacement);
     copiedUntil = end;
@@ -340,13 +392,9 @@ export function redactSecretsAndNormalise(value: string): string {
 }
 
 function redactString(value: string): string {
-  let result = redactSecretsAndNormalise(value);
-  // LINE userIds go before the phones: a phone shape could otherwise take the digits at the end of an
-  // ID. Addresses and phone numbers are found together, so a number in an address takes the whole
-  // address and an address cannot leave part of a number.
-  LINE_USER_ID_PATTERN.lastIndex = 0;
-  result = result.replace(LINE_USER_ID_PATTERN, "[REDACTED]");
-  result = redactEmailsAndPhones(result, "[REDACTED]", "[REDACTED]");
+  // LINE userIds, addresses and phone numbers are found together, so a number in an address takes the
+  // whole address, and neither an address nor a LINE userId can leave part of a number.
+  let result = redactEmailsAndPhones(redactSecretsAndNormalise(value), "[REDACTED]", "[REDACTED]", "[REDACTED]");
   // Code-point aware truncate so surrogate pairs (emoji / CJK Extension B+)
   // aren't split mid-character — preserves valid Unicode in Cloudflare Logs.
   const codePoints = Array.from(result);
