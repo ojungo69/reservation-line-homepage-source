@@ -966,6 +966,38 @@ describe("URL parts read once decoded", () => {
     expect(result).not.toContain("090%2F1234");
   });
 
+  it.each([
+    ["a push endpoint", "/c/access_token=https:/%2Ffcm.googleapis.com/fcm/send/SYNTHETIC_TOKEN", "SYNTHETIC_TOKEN"],
+    ["a push endpoint in an absolute URL", "https://x.test/c/access_token=https:/%2Ffcm.googleapis.com/fcm/send/SYNTHETIC_TOKEN", "SYNTHETIC_TOKEN"],
+    ["a token", "/c/access_token=ya29.AbC/DeFSECRET/r", "DeFSECRET"]
+  ])("keeps %s that runs over a slash after a sensitive key in the path out of the event", (_name, url, secret) => {
+    expect(urlOf(url)).not.toContain(secret);
+  });
+
+  it.each([
+    ["ordered pairs", [["%61ccess_token", "SECRETVAL"]]],
+    ["an object", { "%EF%BD%81ccess_token": "SECRETVAL" }],
+    ["a string", "%2561ccess_token=SECRETVAL"]
+  ])("hides the value of a query string key given as %s that is sensitive once decoded", (_name, query_string) => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string } } as ErrorEvent);
+    expect(JSON.stringify(result)).not.toContain("SECRETVAL");
+  });
+
+  it.each([["https://x.test/p?%2561ccess_token=SECRETVAL"], ["/p?%2561ccess_token=SECRETVAL"]])(
+    "hides the value of a URL query key that is sensitive once decoded twice: %s",
+    (url) => {
+      expect(urlOf(url)).not.toContain("SECRETVAL");
+    }
+  );
+
+  it.each([[""], ["https://x.test"]])("reads a number over a slash in a path cut short with no query (%s)", (origin) => {
+    expect(urlOf(`${origin}/${"a".repeat(220)}/090%2F1234/5678&${"b".repeat(60)}`)).not.toContain("090%2F1234");
+  });
+
+  it("keeps a harmless relative path that just fits the log", () => {
+    expect(urlOf(`/${"a".repeat(255)}`)).toBe(`/${"a".repeat(255)}`);
+  });
+
   it("reads a space in a query value of a URL it cannot parse, which the query writes as a plus", () => {
     expect(urlOf(`/?auth=${["Bea", "rer"].join("")}+abcdef123456`)).not.toContain("abcdef123456");
   });

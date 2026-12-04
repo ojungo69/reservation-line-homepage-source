@@ -11,7 +11,7 @@
  */
 import type { ErrorEvent, Breadcrumb } from "@sentry/cloudflare";
 
-import { redactSecretsAndNormalise, sanitizeValue } from "./logging";
+import { MAX_STRING_LENGTH, redactSecretsAndNormalise, sanitizeValue } from "./logging";
 import {
   isSensitiveContextKey,
   normalizeForPii,
@@ -90,15 +90,16 @@ function scrubPathSegment(segment: string): string {
 /**
  * Whether text holds PII, read as a query ("?" before it, so a sensitive key at its start counts). Normalising alone
  * (a full-width letter, a long vowel mark read as a dash) is no redaction. Text too long to log whole counts, as only
- * its logged head is compared, unless `cut`: text already cut to that length shows no more than its head. A
- * zero-width no-break space (U+FEFF) is read as the space the passes take it for between a scheme and a token, and
- * as nothing, which it is inside an address.
+ * its logged head is compared, unless `cut`: text already cut to that length shows no more than its head. The "?"
+ * does not make text that fits the log too long. A zero-width no-break space (U+FEFF) is read as the space the
+ * passes take it for between a scheme and a token, and as nothing, which it is inside an address.
  */
 function holdsPii(text: string, cut = false): boolean {
   const query = `?${text}`;
   const plain = normalizeForPii(query);
   const clean = redactStringExtended(query);
-  const cutOnly = cut && clean.endsWith(TRUNCATED_MARK) && plain.startsWith(clean.slice(0, -TRUNCATED_MARK.length));
+  const fits = cut || Array.from(plain).length <= MAX_STRING_LENGTH + 1;
+  const cutOnly = fits && clean.endsWith(TRUNCATED_MARK) && plain.startsWith(clean.slice(0, -TRUNCATED_MARK.length));
   if (clean !== plain && !cutOnly) return true;
   return text.includes("\uFEFF") && holdsPii(text.replaceAll("\uFEFF", ""), cut);
 }
@@ -113,8 +114,10 @@ function scrubQuery(query: SentryRequest["query_string"], inUrl = false): Sentry
   const read = (text: string, cut = false): string =>
     !inUrl && [text, ...decodings(text)].some((reading) => holdsPii(reading, cut)) ? "[REDACTED]" : text;
   // A value is read once scrubbed, so a string is already cut to the log's length (a list's items are cut one by one).
+  // Its key is read decoded too ("%61ccess_token"), except in the URL's own query, which redactDecodedParts reads.
   const scrubPair = ([key, value]: [string, unknown]): [string, string] => {
-    const clean = deepScrub(value, key);
+    const name = inUrl ? key : ([key, ...decodings(key)].find((reading) => isSensitiveContextKey(reading)) ?? key);
+    const clean = deepScrub(value, name);
     return [read(key), read(String(clean), typeof clean === "string")];
   };
   if (typeof query === "string") {
@@ -137,6 +140,7 @@ const DECODERS = [new TextDecoder("utf-8", { ignoreBOM: true }), new TextDecoder
 /**
  * What percent-encoded text decodes to, other than itself: up to three layers, as a URL can be escaped again inside
  * another ("next=%2Fu%2Falice%2540example.com"). Bytes that are no UTF-8 read as U+FFFD, so this never fails.
+ * shortcut: three layers bound the reads per part; raise it if deeper escapes show up in events.
  */
 function decodings(text: string): Set<string> {
   const escapes = (decoder: TextDecoder) => (run: string) => decoder.decode(Uint8Array.from(run.slice(1).split("%"), (hex) => Number.parseInt(hex, 16)));
@@ -152,22 +156,31 @@ function decodings(text: string): Set<string> {
   return found;
 }
 
+/** Whether text, read as a query, sets a sensitive key ("access_token=…", "x&access_token=…"). */
+function setsSensitiveKey(text: string): boolean {
+  return [...normalizeForPii(`?${text}`).matchAll(/[?&]([^?=&]+)=/g)].some((match) => isSensitiveContextKey(match[1]));
+}
+
 /**
- * The scrubbed URL with each part that still holds PII once decoded taken out whole: a path segment or query key
- * with an escape in it, and the fragment, read as a query ("#access_token=…"). The pass over the whole URL reads
- * it encoded, where a quote's %22 glues onto a number, and a full-width number, an address's "@" or a push
- * endpoint's slashes are escapes. A part is only ever taken out, never rewritten, so nothing that pass hid comes
- * back.
+ * The scrubbed URL with each part that still holds PII taken out whole: its authority, path segments and whole path,
+ * query keys and values, and fragment, each read as it is and decoded, as a query ("#access_token=…"). The pass over
+ * the whole URL reads it encoded, where a quote's %22 glues onto a number, and a full-width number, an address's "@"
+ * or a push endpoint's slashes are escapes; and it reads a key only after "?" or "&". A part is only ever taken out,
+ * never rewritten, so nothing that pass hid comes back.
  */
 function redactDecodedParts(url: string): string {
   // A part the pass over the whole URL cut short is no whole part to read: it is taken out whole, a fragment, a query
   // parameter or a path segment. Its label goes back on at the end, after the rest is read.
   let cutTail = "";
+  let dropped = "";
   if (url.endsWith(TRUNCATED_MARK)) {
     const cut = url.slice(0, -TRUNCATED_MARK.length);
     const fragment = cut.indexOf("#");
     const query = cut.includes("?") ? Math.max(cut.lastIndexOf("?"), cut.lastIndexOf("&")) : -1;
-    url = cut.slice(0, (fragment >= 0 ? fragment : query >= 0 ? query : cut.lastIndexOf("/")) + 1);
+    const end = (fragment >= 0 ? fragment : query >= 0 ? query : cut.lastIndexOf("/")) + 1;
+    url = cut.slice(0, end);
+    // A path cut short is still read whole with what was taken out of it, so a number over its last slash is found.
+    if (fragment < 0 && query < 0) dropped = cut.slice(end);
     cutTail = `[REDACTED]${TRUNCATED_MARK}`;
   }
   // A part is read as it is and decoded, each as a query, so a sensitive key that starts it, plain or with an
@@ -185,9 +198,14 @@ function redactDecodedParts(url: string): string {
   const beforeHash = url.slice(start, hash < 0 ? url.length : hash);
   const question = beforeHash.indexOf("?");
   const pathname = question < 0 ? beforeHash : beforeHash.slice(0, question);
-  const segments = pathname.split("/").map((segment) => scrub(segment)).join("/");
+  // A sensitive key's value in the path runs on past "/" ("access_token=https:/%2Ffcm…"), as a query value runs to
+  // "&": the segment that sets the key and every one after it go.
+  const raw = pathname.split("/");
+  const keyAt = raw.findIndex((segment) => [segment, ...decodings(segment)].some(setsSensitiveKey));
+  const segments = (keyAt < 0 ? raw : [...raw.slice(0, keyAt), "[REDACTED]"]).map((segment) => scrub(segment)).join("/");
   // A number can run over a slash with only part of it escaped ("/090%2F1234/5678"), so the path is read whole too.
-  const path = scrub(segments) === segments ? segments : `${pathname.startsWith("/") ? "/" : ""}[REDACTED]`;
+  const whole = segments + (keyAt < 0 ? dropped : "");
+  const path = scrub(whole) === whole ? segments : `${pathname.startsWith("/") ? "/" : ""}[REDACTED]`;
   let result = url.slice(0, from) + scrub(url.slice(from, start)) + path;
   if (question >= 0) {
     // The query is form-encoded, where "+" stands for a space. Its values are read too: a relative URL's were not
@@ -195,7 +213,10 @@ function redactDecodedParts(url: string): string {
     const form = (part: string): string => scrub(part, part.replaceAll("+", " "));
     const params = beforeHash.slice(question + 1).split("&").map((param) => {
       const equals = param.indexOf("=");
-      return equals < 0 ? form(param) : `${form(param.slice(0, equals))}=${form(param.slice(equals + 1))}`;
+      if (equals < 0) return form(param);
+      // A value also goes with a key that is sensitive only once decoded ("%2561ccess_token="), read with the pair.
+      const value = param.slice(equals + 1);
+      return `${form(param.slice(0, equals))}=${form(param) === param ? form(value) : "[REDACTED]"}`;
     });
     result += `?${params.join("&")}`;
   }

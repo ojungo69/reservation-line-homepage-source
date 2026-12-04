@@ -339,7 +339,7 @@ function redactJsonFields(value: string, untilEnd = false): string {
   return parts.join("");
 }
 
-const MAX_STRING_LENGTH = 256;
+export const MAX_STRING_LENGTH = 256;
 
 const VALID_ERROR_CLASSES: ReadonlySet<string> = new Set<GoogleErrorClass>([
   "google_auth_failure",
