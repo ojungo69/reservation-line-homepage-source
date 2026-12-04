@@ -88,17 +88,19 @@ function scrubPathSegment(segment: string): string {
 }
 
 /**
- * Whether decoded text holds PII. Normalising alone (a full-width letter, a long vowel mark read as a dash) is no
- * redaction, nor is the cut of text too long to log whole, which comes after it. A zero-width no-break space
- * (U+FEFF) is read as the space the passes take it for between a scheme and a token, and as nothing, which it is
- * inside an address.
+ * Whether text holds PII, read as a query ("?" before it, so a sensitive key at its start counts). Normalising alone
+ * (a full-width letter, a long vowel mark read as a dash) is no redaction. Text too long to log whole counts, as only
+ * its logged head is compared, unless `cut`: text already cut to that length shows no more than its head. A
+ * zero-width no-break space (U+FEFF) is read as the space the passes take it for between a scheme and a token, and
+ * as nothing, which it is inside an address.
  */
-function holdsPii(decoded: string): boolean {
-  const plain = normalizeForPii(decoded);
-  const clean = redactStringExtended(decoded);
-  const cutOnly = clean.endsWith(TRUNCATED_MARK) && plain.startsWith(clean.slice(0, -TRUNCATED_MARK.length));
+function holdsPii(text: string, cut = false): boolean {
+  const query = `?${text}`;
+  const plain = normalizeForPii(query);
+  const clean = redactStringExtended(query);
+  const cutOnly = cut && clean.endsWith(TRUNCATED_MARK) && plain.startsWith(clean.slice(0, -TRUNCATED_MARK.length));
   if (clean !== plain && !cutOnly) return true;
-  return decoded.includes("\uFEFF") && holdsPii(decoded.replaceAll("\uFEFF", ""));
+  return text.includes("\uFEFF") && holdsPii(text.replaceAll("\uFEFF", ""), cut);
 }
 
 /**
@@ -108,8 +110,9 @@ function holdsPii(decoded: string): boolean {
  */
 function scrubQuery(query: SentryRequest["query_string"], inUrl = false): SentryRequest["query_string"] {
   // A key with no value is still text ("&{"phone":"0901234…"}").
-  const read = (text: string): string => (!inUrl && holdsPii(`?${text}`) ? "[REDACTED]" : text);
-  const scrubPair = ([key, value]: [string, unknown]): [string, string] => [read(key), read(String(deepScrub(value, key)))];
+  const read = (text: string, cut = false): string => (!inUrl && holdsPii(text, cut) ? "[REDACTED]" : text);
+  // A value is read once scrubbed, so already cut to the log's length.
+  const scrubPair = ([key, value]: [string, unknown]): [string, string] => [read(key), read(String(deepScrub(value, key)), true)];
   if (typeof query === "string") {
     const params = new URLSearchParams(query);
     const clean = new URLSearchParams();
@@ -150,7 +153,7 @@ function redactDecodedParts(url: string): string {
   // A part that decodes to itself was read as it is by the passes over the whole URL. A part is read as a query, so
   // a sensitive key with an escaped "=" ("access_token%3D…") is found. `text` is what it stands for before decoding.
   const scrub = (part: string, text = part): string =>
-    [...decodings(text)].some((decoded) => decoded !== part && holdsPii(`?${decoded}`)) ? "[REDACTED]" : part;
+    [...decodings(text)].some((decoded) => decoded !== part && holdsPii(decoded)) ? "[REDACTED]" : part;
   // An absolute URL's path starts at the first "/", "?" or "#" after its authority, which is read like a path
   // segment. A relative URL ("/api/…", "alice%40example.com/profile"), or one whose slashes the pass took
   // ("https://09012345678@x.test/…" reads "https:[REDACTED_EMAIL]/…"), is path from its start.
@@ -177,7 +180,7 @@ function redactDecodedParts(url: string): string {
   }
   if (hash >= 0) {
     const fragment = url.slice(hash + 1);
-    result += `#${[...decodings(fragment)].some((decoded) => holdsPii(`?${decoded}`)) ? "[REDACTED]" : fragment}`;
+    result += `#${[...decodings(fragment)].some((decoded) => holdsPii(decoded)) ? "[REDACTED]" : fragment}`;
   }
   return result;
 }

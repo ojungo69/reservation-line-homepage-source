@@ -906,6 +906,24 @@ describe("URL parts read once decoded", () => {
     expect(JSON.stringify(result)).not.toContain("TOKSECRET");
   });
 
+  it.each([
+    ["a string", `${"a".repeat(300)},alice@example.com`],
+    ["ordered pairs", [[`${"a".repeat(300)},alice@example.com`, ""]]],
+    ["an object", { [`${"a".repeat(300)},alice@example.com`]: "" }]
+  ])("reads the whole of a long query string key given as %s", (_name, query_string) => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string } } as ErrorEvent);
+    expect(JSON.stringify(result)).not.toContain("alice");
+  });
+
+  it("reads the whole of a URL part whose decoded text is too long to log whole", () => {
+    expect(urlOf(`/${"%EF%B7%BA".repeat(15)},alice%40example.com`)).not.toContain("alice");
+  });
+
+  it("keeps a long harmless query string value, cut to the log's length", () => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string: `state=${"a".repeat(300)}` } });
+    expect(result?.request?.query_string).toMatch(/^state=a{200,}/);
+  });
+
   it("reads a space in a query value of a URL it cannot parse, which the query writes as a plus", () => {
     expect(urlOf(`/?auth=${["Bea", "rer"].join("")}+abcdef123456`)).not.toContain("abcdef123456");
   });
