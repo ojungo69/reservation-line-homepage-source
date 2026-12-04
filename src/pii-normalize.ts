@@ -352,16 +352,24 @@ export function redactEmailsAndPhones(value: string, emailLabel: string, phoneLa
   return replaceSpans(text, spans, emailLabel);
 }
 
+// A UUID, such as a Google Calendar channel id, is an identifier, never a phone number, though its digit
+// groups can have a phone shape.
+const UUID_PATTERN = /(?<![0-9a-z])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-z])/gi;
+
 /**
  * The addresses before `cut` and the phone numbers in normalised `text` up to
- * `cut`, the one that crosses it included.
+ * `cut`, the one that crosses it included, but none inside a UUID.
  */
 function emailAndPhoneSpans(text: string, cut: number, emailLabel: string, phoneLabel: string): Span[] {
   const spans: Span[] = [];
   for (const match of text.slice(0, cut).matchAll(new RegExp(EMAIL_PATTERN))) {
     if (!isExemptEmail(match[0])) spans.push({ start: match.index, end: match.index + match[0].length, label: emailLabel });
   }
-  for (const span of phoneSpans(text.slice(0, phoneScanEnd(text, cut)))) spans.push({ ...span, label: phoneLabel });
+  const scanned = text.slice(0, phoneScanEnd(text, cut));
+  const uuids = [...scanned.matchAll(UUID_PATTERN)].map((match) => ({ start: match.index, end: match.index + match[0].length }));
+  for (const span of phoneSpans(scanned)) {
+    if (!uuids.some((uuid) => uuid.start <= span.start && span.end <= uuid.end)) spans.push({ ...span, label: phoneLabel });
+  }
   return spans;
 }
 
@@ -431,11 +439,12 @@ const PUSH_ENDPOINT_PATTERN = new RegExp(
   // provider's capability URLs to Sentry.
   // The optional port matters: normalizePushEndpoint accepts one, so a regex
   // that only knows `host/path` would let that spelling through unredacted.
-  // A phone label right after the host stands for a path that starts with a
-  // phone-shaped number: the phone pass, which runs first, took the slash too.
+  // A phone or address label right after the host stands for a path that
+  // starts with a phone-shaped number or an address: the pass that runs
+  // first took the slash too.
   String.raw`(https://[a-z0-9.-]*(?:${[...PUSH_SERVICE_HOSTS, PUSH_SERVICE_HOST_SUFFIX.slice(1)]
     .map((host) => host.replaceAll(".", String.raw`\.`))
-    .join("|")})(?::\d+)?)(?:/|(?=\[REDACTED_PHONE\]))[^\s"'\\]+`,
+    .join("|")})(?::\d+)?)(?:/|(?=\[REDACTED_(?:PHONE|EMAIL)\]))[^\s"'\\]+`,
   "gi"
 );
 

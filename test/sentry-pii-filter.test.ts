@@ -237,11 +237,16 @@ describe("phone number redaction", () => {
     ["a second bearer token after a full-width slash", "Bearer abc／Bearer SECRET end", "[REDACTED] end"],
     ["a key in a sensitive query value with a quote after its header", "a?private_key=-----BEGIN RSA PRIVATE KEY-----\"MIIBODY\n-----END RSA PRIVATE KEY-----&b=1", "a?private_key=[REDACTED]&b=1"],
     ["text after a key in a sensitive query value", "a?private_key=-----BEGIN RSA PRIVATE KEY-----\nMIIBODY\n-----END RSA PRIVATE KEY-----SECRET&b=1", "a?private_key=[REDACTED]&b=1"],
+    ["a key with a full-width header and a quote in a sensitive query value", "a?access_token=－－－－－ＢＥＧＩＮ ＰＲＩＶＡＴＥ ＫＥＹ－－－－－\"MIIBODY\n－－－－－ＥＮＤ ＰＲＩＶＡＴＥ ＫＥＹ－－－－－&b=1", "a?access_token=[REDACTED]"],
+    ["a full-width key in valid JSON", '{"ａｃｃｅｓｓ_token":"abc","status":500}', '{"[REDACTED]":"[REDACTED]","status":500}'],
+    ["a UUID with phone-shaped digit groups", "channel a1b2c3d4-0901-2345-6789-0123456789ab", "channel a1b2c3d4-0901-2345-6789-0123456789ab"],
+    ["a phone number next to a UUID", "id a1b2c3d4-e5f6-a7b8-c9d0-e1f2a3b4c5d6 tel 090-1234-5678", "id a1b2c3d4-e5f6-a7b8-c9d0-e1f2a3b4c5d6 tel [REDACTED_PHONE]"],
+    ["a Web Push path that starts with a phone number and an address", "https://web.push.apple.com/090-1234-5678@x.jp/TOKENSECRET", "https://web.push.apple.com/[REDACTED_PUSH_ENDPOINT]"],
     ["a Web Push endpoint that starts in a bearer token", "Bearer abchttps://fcm.googleapis.com/fcm/send/SECRET end", "[REDACTED] end"],
     ["a LINE userId that an address from a bearer token runs into", "Bearer taro@example.comUabcdef12abcdef34abcdef56abcdef78 end", "[REDACTED] end"],
     ["an address that starts in a bearer token", "Bearer taro@example.com end", "[REDACTED] end"],
     ["numbers after a bearer token that are not part of a phone number", "Authorization: Bearer abc2 403 Forbidden", "Authorization: [REDACTED] 403 Forbidden"],
-    ["a full-width key with a full-width quote in its value", '{"ａｃｃｅｓｓｔｏｋｅｎ":"prefix＂,secret"}', '{"[REDACTED]":"[REDACTED]"']
+    ["a full-width key with a full-width quote in its value", '{"ａｃｃｅｓｓｔｏｋｅｎ":"prefix＂,secret"}', '{"[REDACTED]":"[REDACTED]"}']
   ])("redacts %s", (_name, input, expected) => {
     expect(redactStringExtended(input)).toBe(expected);
   });

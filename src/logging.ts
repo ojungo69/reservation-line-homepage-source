@@ -86,11 +86,13 @@ const QUERY_TOKEN_PATTERN = /([?&])([^?=&\s"']+)=/g;
 // The algorithm word is optional: PKCS#8 keys, such as Google service-account keys, say only
 // `BEGIN PRIVATE KEY`. A key with no END line takes the rest of the string: its first lines can
 // hold the whole secret, and no header is read to the end of the string more than once.
-const PRIVATE_KEY_PATTERN =
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|[\s\S]*)/g;
+const KEY_HEADER_PATTERN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+const KEY_FOOTER_PATTERN = /-----END [A-Z ]*PRIVATE KEY-----/;
+const PRIVATE_KEY_PATTERN = new RegExp(String.raw`${KEY_HEADER_PATTERN.source}(?:[\s\S]*?${KEY_FOOTER_PATTERN.source}|[\s\S]*)`, "g");
 // A key escaped inside a JSON string (JSON stringified twice) matches too. An escape run is read only
-// from its first backslash, so a long run of backslashes is not retried from each one.
-const INLINE_JSON_KEY_PATTERN = /(?<!\\)\\*"((?:[a-z0-9_-]|\\u[\da-f]{4}){1,64})\\*"\s*:\s*/gi;
+// from its first backslash, so a long run of backslashes is not retried from each one. A key in
+// full-width letters matches too, so that its value is bounded here (keys are compared once normalised).
+const INLINE_JSON_KEY_PATTERN = /(?<!\\)\\*"((?:[a-z0-9_-]|[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\uFF3F\uFF0D]|\\u[\da-f]{4}){1,64})\\*"\s*:\s*/gi;
 const JSON_VALUE_CLOSERS: Readonly<Record<string, string>> = { "{": "}", "[": "]" };
 
 function redactQueryParameter(match: string, separator: string, key: string): string {
@@ -128,15 +130,15 @@ function redactQueryParameters(value: string, normalised = false): string {
       delimiter.lastIndex = start;
       end = !value.startsWith("[REDACTED", first) && /^["'{[]/.test(normalizeForPii(value[first] ?? ""))
         ? value.length : (delimiter.exec(value)?.index ?? value.length);
-      // A key header in the value takes the whole key: a quote can stand between the header and its lines.
-      const text = value.slice(start, end);
-      for (let at = text.indexOf("-----BEGIN "); at >= 0; at = text.indexOf("-----BEGIN ", at + 1)) {
+      // A key that goes on past that end (a quote can stand between its header and its lines) is taken whole.
+      // One whose header only normalising shows has no raw end to trust and takes the rest of the string.
+      const text = normalizeForPii(value.slice(start, end));
+      const header = text.search(KEY_HEADER_PATTERN);
+      if (header >= 0 && !KEY_FOOTER_PATTERN.test(text.slice(header))) {
+        const at = value.slice(start, end).search(KEY_HEADER_PATTERN);
         const key = new RegExp(PRIVATE_KEY_PATTERN.source, "y");
         key.lastIndex = start + at;
-        if (key.exec(value) !== null) {
-          end = Math.max(end, key.lastIndex);
-          break;
-        }
+        end = at >= 0 && key.exec(value) !== null ? key.lastIndex : value.length;
       }
     }
     parts.push(value.slice(copiedUntil, match.index), replacement);
