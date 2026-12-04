@@ -79,7 +79,9 @@ import {
   SERVICE_IDENTIFIER_KEY_PATTERN
 } from "./pii-normalize";
 
-const BEARER_PATTERN = /Bearer\s+[A-Z0-9._~+/-]+=*/gi;
+// Every "Bearer" starts a token, one at the end of the token before it too: normalising turns a full-width
+// separator such as "／" into a token character, so "Bearer a／Bearer b" reads as one token followed by "b".
+const BEARER_PATTERN = /(?=(Bearer\s+[A-Z0-9._~+/-]+=*))/gi;
 const QUERY_TOKEN_PATTERN = /([?&])([^?=&\s"']+)=/g;
 // The algorithm word is optional: PKCS#8 keys, such as Google service-account keys, say only
 // `BEGIN PRIVATE KEY`. A key with no END line takes the rest of the string: its first lines can
@@ -126,6 +128,16 @@ function redactQueryParameters(value: string, normalised = false): string {
       delimiter.lastIndex = start;
       end = !value.startsWith("[REDACTED", first) && /^["'{[]/.test(normalizeForPii(value[first] ?? ""))
         ? value.length : (delimiter.exec(value)?.index ?? value.length);
+      // A key header in the value takes the whole key: a quote can stand between the header and its lines.
+      const text = value.slice(start, end);
+      for (let at = text.indexOf("-----BEGIN "); at >= 0; at = text.indexOf("-----BEGIN ", at + 1)) {
+        const key = new RegExp(PRIVATE_KEY_PATTERN.source, "y");
+        key.lastIndex = start + at;
+        if (key.exec(value) !== null) {
+          end = Math.max(end, key.lastIndex);
+          break;
+        }
+      }
     }
     parts.push(value.slice(copiedUntil, match.index), replacement);
     copiedUntil = end;
@@ -221,7 +233,7 @@ function redactBearerTokens(text: string): string {
   let out = "";
   let copied = 0;
   for (const match of text.matchAll(BEARER_PATTERN)) {
-    let end = phoneEndAfter(text, match.index + match[0].length);
+    let end = phoneEndAfter(text, match.index + match[1].length);
     // Only an address character or the ":" of a URL carries one of the others on past the token.
     if (/[A-Za-z0-9._%+@:-]/.test(text[end] ?? "")) {
       spans ??= joinedPiiSpans(text);

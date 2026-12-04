@@ -30,7 +30,8 @@ export const EMAIL_PATTERN =
  * is logged. The choice of 4096 covers Cloudflare Logs default line length,
  * normal exception messages, and Sentry event payload fields while leaving
  * CPU budget intact (≈10ms worst-case on the chosen patterns). Phone
- * redaction scans in linear time and reads the whole string.
+ * redaction scans in linear time, up to this length and the rest of a number
+ * that crosses it.
  */
 export const REDACTOR_INPUT_MAX_LEN = 4096;
 const TRUNCATED_MARK = "…(truncated)";
@@ -196,7 +197,7 @@ function replaceSpans(text: string, spans: readonly Span[], prefer?: string): st
  * such stretch is found, overlapping ones together, so other digits next to a
  * number ("order 0123 090-1234-5678", "0901234567 0801234567") neither hide
  * it nor keep part of it; a group that is part of a longer digit string is
- * never split. The scan is linear, so the whole string is read.
+ * never split. The scan is linear.
  */
 function phoneSpans(text: string): Array<{ start: number; end: number }> {
   const spans: Array<{ start: number; end: number }> = [];
@@ -351,14 +352,32 @@ export function redactEmailsAndPhones(value: string, emailLabel: string, phoneLa
   return replaceSpans(text, spans, emailLabel);
 }
 
-/** The addresses before `cut` and the phone numbers in normalised `text`. */
+/**
+ * The addresses before `cut` and the phone numbers in normalised `text` up to
+ * `cut`, the one that crosses it included.
+ */
 function emailAndPhoneSpans(text: string, cut: number, emailLabel: string, phoneLabel: string): Span[] {
   const spans: Span[] = [];
   for (const match of text.slice(0, cut).matchAll(new RegExp(EMAIL_PATTERN))) {
     if (!isExemptEmail(match[0])) spans.push({ start: match.index, end: match.index + match[0].length, label: emailLabel });
   }
-  for (const span of phoneSpans(text)) spans.push({ ...span, label: phoneLabel });
+  for (const span of phoneSpans(text.slice(0, phoneScanEnd(text, cut)))) spans.push({ ...span, label: phoneLabel });
   return spans;
+}
+
+/**
+ * Where to stop looking for phone numbers: `cut`, moved on over the rest of a
+ * number that crosses it, which has at most PHONE_MAX_DIGITS digits. A group
+ * cut short there already has more digits than a number can. The text after
+ * it is dropped, so its digit groups need not be read.
+ */
+function phoneScanEnd(text: string, cut: number): number {
+  let end = cut;
+  for (let digits = 0; end < text.length && digits <= PHONE_MAX_DIGITS; end++) {
+    if (isDigit(text[end])) digits++;
+    else if (!PHONE_SEPARATORS.test(text[end])) break;
+  }
+  return end;
 }
 
 /**
