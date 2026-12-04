@@ -91,6 +91,20 @@ export async function releaseStoreLease(db: D1Database, lease: StoreLease, nowMs
     .bind(new Date(nowMs).toISOString(), lease.key, lease.owner).run();
 }
 
+/** One row per store, reason and external ID, so a caller can add it to the batch whose write it audits. */
+export async function syncConflictAudit(
+  db: D1Database,
+  lease: StoreLease,
+  reason: string,
+  externalId: string
+): Promise<D1PreparedStatement> {
+  const id = await sha256Hex(`minimo:${lease.storeId}:${reason}:${externalId}`);
+  return db.prepare(`INSERT OR IGNORE INTO audit_logs
+    (id, actor_type, actor_id, action, target_type, target_id, metadata_json)
+    VALUES (?, 'system', 'minimo_sync', 'minimo_sync_conflict', 'store', ?, ?)`)
+    .bind(id, lease.storeId, JSON.stringify({ reason, external_id: externalId }));
+}
+
 export async function recordSyncConflict(
   db: D1Database,
   lease: StoreLease,
@@ -98,11 +112,7 @@ export async function recordSyncConflict(
   externalId: string,
   nowMs: number
 ): Promise<void> {
-  const id = await sha256Hex(`minimo:${lease.storeId}:${reason}:${externalId}`);
-  await fencedBatch(db, lease, [db.prepare(`INSERT OR IGNORE INTO audit_logs
-    (id, actor_type, actor_id, action, target_type, target_id, metadata_json)
-    VALUES (?, 'system', 'minimo_sync', 'minimo_sync_conflict', 'store', ?, ?)`)
-    .bind(id, lease.storeId, JSON.stringify({ reason, external_id: externalId }))], nowMs);
+  await fencedBatch(db, lease, [await syncConflictAudit(db, lease, reason, externalId)], nowMs);
 }
 
 /**

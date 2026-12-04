@@ -2,7 +2,7 @@ import { generateSlotTimesForRange, SLOT_LOCK_INTERVAL_MINUTES } from "../reserv
 import { classifyReservationWriteError } from "../reservations/write-error";
 import type { MinimoAccount } from "./config";
 import type { MinimoReservation, MinimoSchedule } from "./schedule";
-import { fencedBatch, recordSyncConflict, type StoreLease } from "./state";
+import { fencedBatch, recordSyncConflict, syncConflictAudit, type StoreLease } from "./state";
 
 type ImportedBlock = {
   id: string; resource_id: string; minimo_staff_id: string; start_at: string; end_at: string; status: string;
@@ -102,16 +102,19 @@ async function conflictImport(
   const { db, account, lease, now } = context;
   if (context.mode === "apply") {
     const blockId = existing?.id ?? crypto.randomUUID();
+    // The audit row shares the locks' batch, so a failed write leaves neither the partial locks nor the audit.
+    const audit = await syncConflictAudit(db, lease, "slot_conflict", reservation.id);
     await fencedBatch(db, lease, [
       ...(existing?.status === "active" ? releaseBlockLocks(db, blockId, [
         { resourceId: existing.resource_id, startAt: existing.start_at, endAt: existing.end_at },
         { resourceId, startAt: reservation.startAt!, endAt: reservation.endAt! }
       ]) : [blockWrite(db, account.storeId, reservation, existing, blockId, resourceId, nowIso),
         googleJob(db, blockId, "upsert", nowIso)]),
-      ...createLocks(db, account.storeId, resourceId, blockId, slots, true)
+      ...createLocks(db, account.storeId, resourceId, blockId, slots, true),
+      audit
     ], now());
   }
-  return recordConflict(context, "slot_conflict", reservation.id);
+  return "conflicts";
 }
 
 async function writeImport(
@@ -139,7 +142,8 @@ async function applyReservation(context: ImportContext, reservation: MinimoReser
   // Only confirmed and cancelled rows import or release; held and unknown rows never change imports.
   if (reservation.status !== "confirmed" && reservation.status !== "cancelled") return null;
   const mapping = account.staff.find((staff) => staff.rimaUserId === reservation.staffId);
-  if (!mapping) return null;
+  // A cancellation releases the stored block even after its stylist has left the mapping; an import or move needs one.
+  if (!mapping && reservation.status !== "cancelled") return null;
   const existing = await db.prepare(`SELECT id, resource_id, minimo_staff_id, start_at, end_at, status,
       (SELECT COUNT(*) FROM slot_locks WHERE owner_type = 'external_block' AND owner_id = external_blocks.id) AS locks,
       (SELECT COUNT(*) FROM slot_locks WHERE owner_type = 'external_block' AND owner_id = external_blocks.id
@@ -149,12 +153,13 @@ async function applyReservation(context: ImportContext, reservation: MinimoReser
   // A booking Minimo moved to another mapped stylist (confirmed by detail in the poller) moves its block with it in one
   // fenced batch. The same stylist on another resource is a configuration remap that needs review, but only for an
   // active block that has not ended: the remap review accepts a mapping over cancelled and ended ones, so they follow it.
-  if (existing?.status === "active" && Date.parse(existing.end_at) > now() && existing.minimo_staff_id === reservation.staffId
+  if (mapping && existing?.status === "active" && Date.parse(existing.end_at) > now() && existing.minimo_staff_id === reservation.staffId
     && existing.resource_id !== mapping.resourceId) {
     return recordConflict(context, "mapping_changed", reservation.id);
   }
   const nowIso = new Date(now()).toISOString();
   if (reservation.status === "cancelled") return cancelImport(context, existing, nowIso);
+  if (!mapping) return null;
   const slots = reservation.startAt && reservation.endAt ? generateSlotTimesForRange(
     new Date(reservation.startAt), new Date(reservation.endAt), SLOT_LOCK_INTERVAL_MINUTES,
     { maxDurationMs: 720 * 60_000 }

@@ -39,7 +39,7 @@ function paced(f: ReturnType<typeof fixture>, rows: ReturnType<typeof index>[]) 
   return { fetchImpl, reads };
 }
 
-/** Kyoto with a second mapped stylist; `booking` says which stylist holds the fixture's 10:00 booking and in which status. */
+/** Kyoto with a second mapped stylist; `booking` says which stylist holds the fixture's 10:00 booking, on which day and in which status. */
 function twoStylists() {
   const f = fixture();
   f.sqlite.exec(`DELETE FROM external_blocks WHERE source = 'admin_block';
@@ -47,10 +47,10 @@ function twoStylists() {
     VALUES ('resource_kyoto_second', 'kyoto', 'Second calendar', 'staff_calendar')`);
   f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([{ ...f.accounts[0], staff: [f.accounts[0].staff[0],
     { rimaUserId: "artist-kyoto-second", resourceId: "resource_kyoto_second", maxDurationMinutes: 90 }] }]);
-  const booking = { staffId: "artist-kyoto", status: 1 };
+  const booking = { staffId: "artist-kyoto", status: 1, date: "2026-09-29" };
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
-    const row = { ...index("shared-booking", "2026-09-29", booking.status), staff_id: booking.staffId };
+    const row = { ...index("shared-booking", booking.date, booking.status), staff_id: booking.staffId };
     const active = [1, 2].includes(booking.status);
     if (url.pathname.endsWith("/staffs")) return Response.json({ staffs: [{ staff_id: "artist-kyoto" }, { staff_id: "artist-kyoto-second" }] });
     if (url.pathname.endsWith("/reservations")) return Response.json({ reservations: active ? [row] : [],
@@ -59,7 +59,7 @@ function twoStylists() {
     if (url.pathname.endsWith("/schedule") && init?.method !== "POST") {
       const date = url.searchParams.get("date")!;
       return Response.json({ entries: ["artist-kyoto", "artist-kyoto-second"].map((staffId) => ({ staff: { rima_user_id: staffId },
-        schedule: [`${date} 13:00:00`, `${date} 16:00:00`], reservation: date === "2026-09-29" && staffId === booking.staffId && active
+        schedule: [`${date} 13:00:00`, `${date} 16:00:00`], reservation: date === booking.date && staffId === booking.staffId && active
           ? [{ ...row, new_menu_entity: { time_required: 90 } }] : [] })) });
     }
     return f.fetchImpl(input, init);
@@ -365,6 +365,61 @@ describe("Minimo catalogue reconciliation", () => {
     expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ cancelled: 1 });
     expect(blockLocks()).toEqual({ n: 0 });
     expect(f.sqlite.prepare("SELECT status FROM external_blocks WHERE source = 'minimo'").get()).toEqual({ status: "cancelled" });
+    f.sqlite.close();
+  });
+
+  it.each([true, false])("frees an import's future locks when Minimo moves it to a time that has already ended (conflicted first: %s)", async (conflicted) => {
+    const f = fixture();
+    await runMinimoSync(f);
+    if (conflicted) f.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+      VALUES ('foreign-lock', 'kyoto', ?, '2026-09-30T01:30:00.000Z', 'admin_hold', 'foreign', 'confirmed')`).run(f.accounts[0].staff[0].resourceId);
+    let visit = "2026-09-30 10:00:00";
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const row = { ...index("shared-booking"), visit_datetime: visit };
+      if (url.pathname.endsWith("/reservations")) return Response.json({ reservations: [row],
+        _page: { current_page: 1, entities: 1, entities_by_page: 100, max_page: 1 } });
+      if (url.pathname.endsWith("/reservations/shared-booking")) return Response.json({ reservation: row });
+      if (url.pathname.endsWith("/schedule") && init?.method !== "POST") {
+        const date = url.searchParams.get("date")!;
+        return Response.json({ entries: [{ staff: { rima_user_id: "artist-kyoto" },
+          schedule: f.remote.get(`salon-kyoto:${date}`) ?? [`${date} 13:00:00`, `${date} 16:00:00`],
+          reservation: visit.startsWith(date) ? [{ ...row, new_menu_entity: { time_required: 90 } }] : [] }] });
+      }
+      return f.fetchImpl(input, init);
+    };
+    const ahead = () => f.sqlite.prepare("SELECT COUNT(*) AS n FROM slot_locks WHERE owner_type = 'external_block' AND slot_at >= '2026-09-30'").get();
+    f.advance(11 * 60_000);
+    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ conflicts: conflicted ? 1 : 0 });
+    expect(ahead()).toEqual({ n: conflicted ? 17 : 18 });
+    // Minimo moves it to 13:00-14:30 JST the same day; the next pass runs at 15:00 JST, after it ended.
+    visit = "2026-09-29 13:00:00";
+    f.advance(Date.parse("2026-09-29T06:00:00.000Z") - f.now());
+    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ outcome: "complete", imported: 0 });
+    expect(ahead()).toEqual({ n: 0 });
+    f.sqlite.close();
+  });
+
+  it("releases an import's locks when Minimo cancels it after its stylist has left the mapping", async () => {
+    const f = twoStylists();
+    expect((await runMinimoSync(f)).stores[0]).toMatchObject({ imported: 1 });
+    // Minimo moves the booking to the next day's 10:00 JST, where 10:30 is taken locally.
+    f.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+      VALUES ('foreign-lock', 'kyoto', ?, '2026-09-30T01:30:00.000Z', 'admin_hold', 'foreign', 'confirmed')`).run(f.accounts[0].staff[0].resourceId);
+    f.booking.date = "2026-09-30";
+    f.advance(11 * 60_000);
+    expect((await runMinimoSync(f)).stores[0]).toMatchObject({ conflicts: 1 });
+    expect(f.locks()).toEqual([{ resource_id: f.accounts[0].staff[0].resourceId, n: 18 + 17 }]);
+    // After the block's stored end, the review accepts removing its stylist from the mapping.
+    f.advance(3 * 3_600_000);
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([{ ...f.accounts[0],
+      staff: [{ rimaUserId: "artist-kyoto-second", resourceId: "resource_kyoto_second", maxDurationMinutes: 90 }] }]);
+    expect((await runMinimoSync(f)).stores[0]).toMatchObject({ outcome: "complete" });
+    f.booking.status = 12;
+    f.advance(11 * 60_000);
+    expect((await runMinimoSync(f)).stores[0]).toMatchObject({ cancelled: 1 });
+    expect(f.locks()).toEqual([]);
+    expect(f.block()).toMatchObject({ minimo_staff_id: "artist-kyoto", status: "cancelled" });
     f.sqlite.close();
   });
 

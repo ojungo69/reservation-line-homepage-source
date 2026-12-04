@@ -106,6 +106,26 @@ describe("Minimo imported bookings", () => {
     db.sqlite.close();
   });
 
+  it("commits a conflict's block and partial locks only together with its audit row", async () => {
+    const db = createMigratedSqliteD1();
+    const { id: resourceId } = db.sqlite.prepare("SELECT id FROM store_resources WHERE store_id = 'osaka' AND active = 1 LIMIT 1")
+      .get() as { id: string };
+    const account = { storeId: "osaka", salonId: "salon-osaka", password: "synthetic", intervalMinutes: 30,
+      staff: [{ rimaUserId: "artist", resourceId, maxDurationMinutes: 90 }] };
+    const lease = (await claimStoreLease(db as unknown as D1Database, "osaka", [resourceId], now))!;
+    db.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+      VALUES ('foreign-lock', 'osaka', ?, '2026-09-29T01:30:00.000Z', 'admin_hold', 'foreign', 'confirmed')`).run(resourceId);
+    // The conflict's audit write fails, as a D1 error would.
+    db.sqlite.exec(`CREATE TRIGGER audit_down BEFORE INSERT ON audit_logs WHEN NEW.action = 'minimo_sync_conflict'
+      BEGIN SELECT RAISE(ABORT, 'audit_down'); END`);
+    await expect(applyInboundDay(db as unknown as D1Database, account,
+      { date: "2026-09-29", entries: [{ staffId: "artist", openSlots: [], reservations: [booking] }] }, lease, "apply", () => now))
+      .rejects.toThrow("audit_down");
+    expect(db.sqlite.prepare("SELECT COUNT(*) AS n FROM external_blocks WHERE source = 'minimo'").get()).toEqual({ n: 0 });
+    expect(db.sqlite.prepare("SELECT COUNT(*) AS n FROM slot_locks WHERE owner_type = 'external_block'").get()).toEqual({ n: 0 });
+    db.sqlite.close();
+  });
+
   it("reports the conflict again after a conflicted move to another stylist and back", async () => {
     const db = createMigratedSqliteD1();
     db.sqlite.exec(`INSERT INTO store_resources (id, store_id, name, resource_type)

@@ -111,7 +111,8 @@ async function applyIndexed(context: PollContext, row: MinimoReservationIndex | 
   }
   const observed = await reservationSnapshot(context, row, days);
   if (!observed) return { ...result, error: "minimo_catalogue_changed" };
-  if (observed.endAt && Date.parse(observed.endAt) <= context.now()) return result;
+  // An ended booking is not newly imported, but an active block still follows it, freeing the time Minimo no longer shows.
+  if (observed.endAt && Date.parse(observed.endAt) <= context.now() && retained?.status !== "active") return result;
   const schedule: MinimoSchedule = { date: row.date ?? new Date(context.now() + 9 * 3_600_000).toISOString().slice(0, 10),
     entries: [{ staffId: row.staffId, openSlots: [], reservations: [observed] }] };
   Object.assign(result, await applyInboundDay(context.db, context.account, schedule, context.lease, context.mode, context.now));
