@@ -362,14 +362,18 @@ function emailAndPhoneSpans(text: string, cut: number, emailLabel: string, phone
 }
 
 /**
- * The addresses and phone numbers in normalised `text` that
- * redactEmailsAndPhones would redact, in order, with the ones that overlap
- * joined as it joins them. Another redaction that ends inside one of them
- * takes the rest of it.
+ * The addresses, phone numbers, LINE userIds and Web Push endpoints in
+ * normalised `text` that the later passes redact, in order, with the ones
+ * that overlap joined. Another redaction that ends inside one of them takes
+ * the rest of it, so it cannot leave a remainder those passes miss.
  */
 export function joinedPiiSpans(text: string): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = emailAndPhoneSpans(text, scanLimit(text), "", "");
+  for (const pattern of [LINE_USER_ID_PATTERN, PUSH_ENDPOINT_PATTERN]) {
+    for (const match of text.matchAll(pattern)) spans.push({ start: match.index, end: match.index + match[0].length });
+  }
   const joined: Array<{ start: number; end: number }> = [];
-  for (const span of emailAndPhoneSpans(text, scanLimit(text), "", "").sort((a, b) => a.start - b.start)) {
+  for (const span of spans.sort((a, b) => a.start - b.start)) {
     const last = joined[joined.length - 1];
     if (last !== undefined && span.start < last.end) last.end = Math.max(last.end, span.end);
     else joined.push({ start: span.start, end: span.end });

@@ -211,9 +211,9 @@ const VALID_ERROR_CLASSES: ReadonlySet<string> = new Set<GoogleErrorClass>([
 ]);
 
 /**
- * Redacts bearer tokens. A token that ends inside a phone number or an
- * address ("Bearer 090 1234 5678") takes the rest of it: once the token is
- * gone, what is left of the number or the address no longer looks like one.
+ * Redacts bearer tokens. A token that ends inside a phone number, an address,
+ * a LINE userId or a Web Push endpoint ("Bearer 090 1234 5678") takes the
+ * rest of it: what is left would no longer look like one to the later passes.
  */
 function redactBearerTokens(text: string): string {
   let spans: Array<{ start: number; end: number }> | undefined;
@@ -221,13 +221,16 @@ function redactBearerTokens(text: string): string {
   let out = "";
   let copied = 0;
   for (const match of text.matchAll(BEARER_PATTERN)) {
-    if (match.index < copied) continue;
     let end = phoneEndAfter(text, match.index + match[0].length);
-    spans ??= joinedPiiSpans(text);
-    while (next < spans.length && spans[next].end <= end) next++;
-    if (next < spans.length && spans[next].start < end) end = spans[next].end;
-    out += `${text.slice(copied, match.index)}[REDACTED]`;
-    copied = end;
+    // Only an address character or the ":" of a URL carries one of the others on past the token.
+    if (/[A-Za-z0-9._%+@:-]/.test(text[end] ?? "")) {
+      spans ??= joinedPiiSpans(text);
+      while (next < spans.length && spans[next].end <= end) next++;
+      if (next < spans.length && spans[next].start < end) end = spans[next].end;
+    }
+    // A token that starts inside the text just redacted joins it.
+    if (match.index >= copied) out += `${text.slice(copied, match.index)}[REDACTED]`;
+    copied = Math.max(copied, end);
   }
   return out + text.slice(copied);
 }
