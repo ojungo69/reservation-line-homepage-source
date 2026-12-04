@@ -13,37 +13,48 @@ export const LINE_USER_ID_PATTERN = /U[0-9a-fA-F]{32}/g;
 // Conservative email pattern. Domain section uses atomic segment alternation
 // `[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}` to avoid catastrophic
 // backtracking the `[A-Za-z0-9.-]+` form would allow when given malicious
-// "a@...........1" input. Combined with the REDACTOR_INPUT_MAX_LEN guard
-// in redactor helpers, worst-case work is bounded to linear in the slice.
+// "a@...........1" input. The local part is still retried from every start,
+// so the work is quadratic in the input; the REDACTOR_INPUT_MAX_LEN cut in
+// scanLimit bounds it (about 8M steps for 4096 characters).
 export const EMAIL_PATTERN =
   /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
 
 /**
- * Maximum string length passed to PII redaction helpers. Long strings are
- * sliced into a redacted head + verbatim tail to keep regex work linear,
- * even when SonarCloud / downstream truncation has not yet capped length.
- * The choice of 4096 covers Cloudflare Logs default line length, normal
- * exception messages, and Sentry event payload fields while leaving CPU
- * budget intact (≈10ms worst-case on the chosen patterns).
+ * Maximum string length the email redactor scans. EMAIL_PATTERN still
+ * backtracks quadratically on a long run of local-part characters with no
+ * `@`, so longer text is cut here (scanLimit moves the cut back to the start
+ * of an address that crosses it) and the rest is dropped behind
+ * TRUNCATED_MARK. Every caller truncates its result far below this length
+ * (logging.ts MAX_STRING_LENGTH), so nothing that would be logged is lost,
+ * and a replacement in front cannot pull unscanned text into the part that
+ * is logged. The choice of 4096 covers Cloudflare Logs default line length,
+ * normal exception messages, and Sentry event payload fields while leaving
+ * CPU budget intact (≈10ms worst-case on the chosen patterns). Phone
+ * redaction scans in linear time, up to this length and the rest of a number
+ * that crosses it.
  */
 export const REDACTOR_INPUT_MAX_LEN = 4096;
+const TRUNCATED_MARK = "…(truncated)";
 
 // Non-ASCII dashes: U+2010 HYPHEN..U+2015 HORIZONTAL BAR, U+2212 MINUS,
 // U+30FC KATAKANA-HIRAGANA PROLONGED SOUND MARK.
 const NON_ASCII_DASHES = /[\u2010-\u2015\u2212\u30FC]/g;
 
 // Phone-separator characters that humans insert: whitespace, parens, period,
-// slash, dash/hyphen, plus, zero-width chars (U+200B..U+200F, U+2060).
-const PHONE_SEPARATORS = /[\s()./\\\-+\u200B-\u200F\u2060]/g;
+// slash, dash/hyphen, plus, zero-width chars (U+200B..U+200F), and invisible
+// characters that can split a number: control characters (U+0000..U+001F,
+// U+007F), the soft hyphen (U+00AD), the combining grapheme joiner (U+034F),
+// the Arabic letter mark (U+061C), the Mongolian vowel separator (U+180E),
+// bidi controls (U+202A..U+202E), U+2060..U+206F (word joiner, invisible
+// operators, isolates, deprecated format characters) and variation selectors
+// (U+FE00..U+FE0F).
+const PHONE_SEPARATORS = /^(?:[\s()./\\\-+\u0000-\u0008\u000E-\u001F\u007F\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F]|\u034F)+$/;
 
-// Post-separator digit-only shape we recognise as a phone number:
+// Digits we recognise as a phone number once its separators are gone:
 //   - 10-11 digit 0-prefixed domestic (0751234567 Kyoto / 09012345678 mobile / 0312345678 Tokyo)
 //   - 11-12 digit 81-prefixed international (+81 stripped of `+`)
-const PHONE_DIGIT_RUN = /(?<!\d)(?:0\d{9,10}|81\d{9,10})(?!\d)/g;
-
-// Candidate token: 8+ characters of digits + phone separators. Callers verify
-// digit shape after separator removal to avoid false positives.
-const PHONE_RUN_TOKEN = /[\d\s()./\\\-+\u200B-\u200F\u2060]{8,}/g;
+const PHONE_DIGITS = /^(?:0\d{9,10}|81\d{9,10})$/;
+const PHONE_MAX_DIGITS = 12;
 
 /**
  * Keys whose values are service identifiers (Google Calendar ID, etc.) and
@@ -107,7 +118,8 @@ const SENSITIVE_KEYS_NORMALIZED: ReadonlySet<string> = new Set<string>([
 
 export function isSensitiveContextKey(key: string): boolean {
   if (!key) return false;
-  return SENSITIVE_KEYS_NORMALIZED.has(key.toLowerCase().replace(/[-_]/g, ""));
+  // Normalised, so a full-width or other compatibility form of a key (`ａccess_token`) is found too.
+  return SENSITIVE_KEYS_NORMALIZED.has(normalizeForPii(key).toLowerCase().replace(/[-_]/g, ""));
 }
 
 /** Normalize for PII matching: NFKC + dash normalization. */
@@ -115,37 +127,159 @@ export function normalizeForPii(value: string): string {
   return value.normalize("NFKC").replace(NON_ASCII_DASHES, "-");
 }
 
+const isDigit = (ch: string): boolean => ch >= "0" && ch <= "9";
+
 /**
- * Replace phone-number-like digit runs (with or without separators) by `label`.
- *
- * Input is NFKC- and dash-normalised before matching so full-width digits,
- * hyphen-separated forms, and prolonged-sound-mark dashes all get caught.
- * Leading/trailing whitespace within the matched run is preserved around
- * the label so existing log message structure (e.g. "called X back" →
- * "called [REDACTED] back") survives the substitution.
- *
- * @param value string to scan
- * @param label replacement label (e.g. `[REDACTED]` or `[REDACTED_PHONE]`)
+ * Moves a redaction edge over the punctuation that belongs to the number,
+ * such as "(" or "+". It stops at whitespace, keeps punctuation that joins
+ * the number to more digits, and never moves back before `floor` (text
+ * already written out).
  */
-export function redactPhonesInString(value: string, label: string): string {
-  if (value.length > REDACTOR_INPUT_MAX_LEN) {
-    const head = value.slice(0, REDACTOR_INPUT_MAX_LEN);
-    const tail = value.slice(REDACTOR_INPUT_MAX_LEN);
-    return redactPhonesInString(head, label) + tail;
+function widenEdge(text: string, edge: number, step: -1 | 1, floor: number): number {
+  let at = edge;
+  for (;;) {
+    const i = step < 0 ? at - 1 : at;
+    if (i < 0 || i >= text.length) return at;
+    const ch = text[i];
+    if (/\s/.test(ch)) return at;
+    if (!PHONE_SEPARATORS.test(ch)) return isDigit(ch) ? edge : at;
+    if (i < floor) return edge;
+    at += step;
   }
-  const normalized = normalizeForPii(value);
-  return normalized.replace(PHONE_RUN_TOKEN, (token) => {
-    const digits = token.replace(PHONE_SEPARATORS, "");
-    PHONE_DIGIT_RUN.lastIndex = 0;
-    const matched = PHONE_DIGIT_RUN.test(digits);
-    PHONE_DIGIT_RUN.lastIndex = 0;
-    if (!matched) return token;
-    const trimmedStart = token.trimStart();
-    const trimmedEnd = token.trimEnd();
-    const leadingWs = token.slice(0, token.length - trimmedStart.length);
-    const trailingWs = token.slice(trimmedEnd.length);
-    return `${leadingWs}${label}${trailingWs}`;
-  });
+}
+
+/** A maximal run of digits inside a run of digits and phone separators. */
+interface DigitGroup {
+  start: number;
+  end: number;
+  /** Capped at PHONE_MAX_DIGITS + 1: a longer group cannot be part of a phone number. */
+  digits: string;
+}
+
+/** A stretch of normalised text to replace with `label`. */
+interface Span {
+  start: number;
+  end: number;
+  label: string;
+}
+
+/**
+ * Replaces each span of `text` by its label. A span that overlaps the one
+ * before it joins it; the joined span takes `prefer` if any part has it,
+ * otherwise the first label.
+ */
+function replaceSpans(text: string, spans: readonly Span[], prefer?: string): string {
+  let out = "";
+  let copied = 0;
+  let current: Span | null = null;
+  const write = () => {
+    if (current === null) return;
+    out += text.slice(copied, current.start) + current.label;
+    copied = current.end;
+  };
+  for (const span of [...spans].sort((a, b) => a.start - b.start)) {
+    if (current !== null && span.start < current.end) {
+      current.end = Math.max(current.end, span.end);
+      if (span.label === prefer) current.label = prefer;
+      continue;
+    }
+    write();
+    current = { ...span };
+  }
+  write();
+  return out + text.slice(copied);
+}
+
+/**
+ * The phone numbers in normalised `text`, in order and apart, each widened
+ * over its own punctuation. A phone number is a stretch of whole digit
+ * groups, joined only by separators, whose digits have a phone shape. Every
+ * such stretch is found, overlapping ones together, so other digits next to a
+ * number ("order 0123 090-1234-5678", "0901234567 0801234567") neither hide
+ * it nor keep part of it; a group that is part of a longer digit string is
+ * never split. The scan is linear.
+ */
+function phoneSpans(text: string): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = [];
+  let groups: DigitGroup[] = [];
+
+  const redactRun = () => {
+    let spanFirst = -1;
+    let spanLast = -1;
+    const flush = () => {
+      if (spanFirst < 0) return;
+      const floor = spans.at(-1)?.end ?? 0;
+      spans.push({
+        start: widenEdge(text, groups[spanFirst].start, -1, floor),
+        end: widenEdge(text, groups[spanLast].end, 1, floor)
+      });
+      spanFirst = -1;
+    };
+    // Each stretch of groups whose digits form a phone number joins the span it overlaps.
+    for (let first = 0; first < groups.length; first++) {
+      let joined = "";
+      for (let last = first; last < groups.length && joined.length <= PHONE_MAX_DIGITS; last++) {
+        joined += groups[last].digits;
+        if (!PHONE_DIGITS.test(joined)) continue;
+        if (spanFirst >= 0 && first > spanLast) flush();
+        if (spanFirst < 0) {
+          spanFirst = first;
+          spanLast = last;
+        } else {
+          spanLast = Math.max(spanLast, last);
+        }
+      }
+    }
+    flush();
+    groups = [];
+  };
+
+  let group: DigitGroup | null = null;
+  for (let index = 0; index < text.length; index++) {
+    const ch = text[index];
+    if (isDigit(ch)) {
+      if (group === null) {
+        group = { start: index, end: index + 1, digits: ch };
+        groups.push(group);
+      } else {
+        group.end = index + 1;
+        if (group.digits.length <= PHONE_MAX_DIGITS) group.digits += ch;
+      }
+      continue;
+    }
+    group = null;
+    if (!PHONE_SEPARATORS.test(ch)) redactRun();
+  }
+  redactRun();
+  return spans;
+}
+
+/**
+ * Where a phone number that starts in the digits just before `at` (the last
+ * digit groups of a token) and goes on after `at` ends, or `at` when there is
+ * none. The number may start inside a digit group: normalising glues a number
+ * written in full-width digits to the digits in front of it
+ * ("abc1０９０ １２３４ ５６７８" becomes "abc1090 1234 5678").
+ */
+export function phoneEndAfter(text: string, at: number): number {
+  let before = "";
+  for (let i = at - 1; i >= 0 && before.length <= PHONE_MAX_DIGITS; i--) {
+    if (isDigit(text[i])) before = text[i] + before;
+    else if (!PHONE_SEPARATORS.test(text[i])) break;
+  }
+  let end = at;
+  let after = "";
+  let i = at;
+  while (before !== "" && after.length <= PHONE_MAX_DIGITS) {
+    let j = i;
+    while (j < text.length && PHONE_SEPARATORS.test(text[j])) j++;
+    if (j === text.length || !isDigit(text[j])) break;
+    i = j;
+    while (i < text.length && isDigit(text[i])) i++;
+    after += text.slice(j, i);
+    for (let s = 0; s < before.length; s++) if (PHONE_DIGITS.test(before.slice(s) + after)) end = i;
+  }
+  return end;
 }
 
 // Email-like strings whose domain we treat as non-PII service identifiers
@@ -165,20 +299,151 @@ const EMAIL_EXEMPT_DOMAINS: ReadonlySet<string> = new Set([
  * addresses (non-PII).
  */
 export function redactEmailsInString(value: string, label: string): string {
-  if (value.length > REDACTOR_INPUT_MAX_LEN) {
-    const head = value.slice(0, REDACTOR_INPUT_MAX_LEN);
-    const tail = value.slice(REDACTOR_INPUT_MAX_LEN);
-    return redactEmailsInString(head, label) + tail;
+  const cut = scanLimit(value);
+  const redacted = value.slice(0, cut).replace(new RegExp(EMAIL_PATTERN), (match) => (isExemptEmail(match) ? match : label));
+  return cut < value.length ? redacted + TRUNCATED_MARK : redacted;
+}
+
+const ADDRESS_CHAR = /[A-Za-z0-9._%+@-]/;
+
+/**
+ * Where to stop looking for addresses: REDACTOR_INPUT_MAX_LEN, moved back to
+ * the start of an address-character run that crosses it and holds an "@" (an
+ * address lies inside one run and needs one), so no address is cut in two,
+ * and off the middle of a surrogate pair.
+ */
+function scanLimit(text: string): number {
+  if (text.length <= REDACTOR_INPUT_MAX_LEN) return text.length;
+  let cut = REDACTOR_INPUT_MAX_LEN;
+  if (ADDRESS_CHAR.test(text[cut])) {
+    let start = cut;
+    while (start > 0 && ADDRESS_CHAR.test(text[start - 1])) start--;
+    let end = cut;
+    while (end < text.length && ADDRESS_CHAR.test(text[end])) end++;
+    if (text.slice(start, end).includes("@")) cut = start;
   }
-  EMAIL_PATTERN.lastIndex = 0;
-  return value.replace(EMAIL_PATTERN, (match) => {
-    const atIdx = match.lastIndexOf("@");
-    if (atIdx < 0) return match;
-    const domain = match.slice(atIdx + 1).toLowerCase();
-    if (EMAIL_EXEMPT_DOMAINS.has(domain)) return match;
-    if (domain.endsWith(".iam.gserviceaccount.com")) return match;
-    return label;
-  });
+  const before = text.charCodeAt(cut - 1);
+  if (before >= 0xd800 && before <= 0xdbff) cut--;
+  return cut;
+}
+
+function isExemptEmail(match: string): boolean {
+  const domain = match.slice(match.lastIndexOf("@") + 1).toLowerCase();
+  return EMAIL_EXEMPT_DOMAINS.has(domain) || domain.endsWith(".iam.gserviceaccount.com");
+}
+
+/**
+ * Replace email addresses and phone numbers together. The text is NFKC- and
+ * dash-normalised first and comes back that way: full-width digits, circled
+ * numbers and non-ASCII dashes then match, and full-width addresses read as
+ * ASCII. Both are found on the same text and a phone number that overlaps an
+ * address joins it: a number in an address's local part takes the whole
+ * address, and an address cannot leave the first digit groups of a number
+ * that ends at its "@" ("tel 090 1234 5678@x.jp"). Addresses are looked for
+ * up to scanLimit; everything after it is dropped behind TRUNCATED_MARK, and
+ * a phone number that crosses it goes with it.
+ */
+export function redactEmailsAndPhones(value: string, emailLabel: string, phoneLabel: string): string {
+  const text = normalizeForPii(value);
+  const cut = scanLimit(text);
+  const spans = emailAndPhoneSpans(text, cut, emailLabel, phoneLabel);
+  if (cut < text.length) spans.push({ start: cut, end: text.length, label: TRUNCATED_MARK });
+  // A number joined to an address is part of the address.
+  return replaceSpans(text, spans, emailLabel);
+}
+
+// A UUID, such as a Google Calendar channel id, is an identifier, never a phone number, though its digit
+// groups can have a phone shape; so are the domain of an exempt service address, which holds a project id,
+// and the origin of a push endpoint. A number that runs on past one is still redacted, its digits included.
+const UUID_PATTERN = /(?<![0-9a-z])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-z])/gi;
+
+/**
+ * The addresses before `cut` and the phone numbers in normalised `text` up to
+ * `cut`, the one that crosses it included, but none inside a UUID, the
+ * domain of an exempt address or the origin of a push endpoint.
+ */
+function emailAndPhoneSpans(text: string, cut: number, emailLabel: string, phoneLabel: string): Span[] {
+  const spans: Span[] = [];
+  const ids: Array<{ start: number; end: number }> = [];
+  const head = text.slice(0, cut);
+  const addresses = new RegExp(EMAIL_PATTERN);
+  for (let match = addresses.exec(head); match !== null; match = addresses.exec(head)) {
+    const end = addressEnd(head, addresses.lastIndex);
+    if (end === addresses.lastIndex && isExemptEmail(match[0])) {
+      ids.push({ start: match.index + match[0].lastIndexOf("@") + 1, end });
+    } else {
+      spans.push({ start: match.index, end, label: emailLabel });
+    }
+    addresses.lastIndex = end;
+  }
+  const scanned = text.slice(0, phoneScanEnd(text, cut));
+  for (const match of scanned.matchAll(UUID_PATTERN)) ids.push({ start: match.index, end: match.index + match[0].length });
+  ids.push(...pushOrigins(scanned));
+  for (const span of phoneSpans(scanned)) {
+    // Its digits decide, not the punctuation it was widened over (a ")" or "." after an id).
+    let first = span.start;
+    while (!isDigit(scanned[first])) first++;
+    let last = span.end;
+    while (!isDigit(scanned[last - 1])) last--;
+    if (!ids.some((id) => id.start <= first && last <= id.end)) spans.push({ ...span, label: phoneLabel });
+  }
+  return spans;
+}
+
+// More domains glued to an address, each read as EMAIL_PATTERN reads one.
+const GLUED_DOMAINS = /(?:@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})+/y;
+
+/**
+ * Where an address that EMAIL_PATTERN read up to `end` ends, once it takes what its label would otherwise
+ * leave behind without the shape the later passes look for: more domains glued to it
+ * ("09012345678@b.com@zq.org"), then a push endpoint whose scheme its last label ran into
+ * ("…@x.comhttps://fcm…"). An address that takes either is no service identifier.
+ */
+function addressEnd(text: string, end: number): number {
+  const domains = new RegExp(GLUED_DOMAINS);
+  domains.lastIndex = end;
+  let at = domains.exec(text) === null ? end : domains.lastIndex;
+  if (text.slice(at - "https".length, at).toLowerCase() === "https") {
+    const endpoint = new RegExp(PUSH_ENDPOINT_PATTERN.source, "iy");
+    endpoint.lastIndex = at - "https".length;
+    if (endpoint.exec(text) !== null) at = endpoint.lastIndex;
+  }
+  return at;
+}
+
+/**
+ * Where to stop looking for phone numbers: `cut`, moved on over the rest of a
+ * number that crosses it, which has at most PHONE_MAX_DIGITS digits. A group
+ * cut short there already has more digits than a number can. The text after
+ * it is dropped, so its digit groups need not be read.
+ */
+function phoneScanEnd(text: string, cut: number): number {
+  let end = cut;
+  for (let digits = 0; end < text.length && digits <= PHONE_MAX_DIGITS; end++) {
+    if (isDigit(text[end])) digits++;
+    else if (!PHONE_SEPARATORS.test(text[end])) break;
+  }
+  return end;
+}
+
+/**
+ * The addresses, phone numbers, LINE userIds and Web Push endpoints in
+ * normalised `text` that the later passes redact, in order, with the ones
+ * that overlap joined. Another redaction that ends inside one of them takes
+ * the rest of it, so it cannot leave a remainder those passes miss.
+ */
+export function joinedPiiSpans(text: string): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = emailAndPhoneSpans(text, scanLimit(text), "", "");
+  for (const pattern of [LINE_USER_ID_PATTERN, PUSH_ENDPOINT_PATTERN]) {
+    for (const match of text.matchAll(pattern)) spans.push({ start: match.index, end: match.index + match[0].length });
+  }
+  const joined: Array<{ start: number; end: number }> = [];
+  for (const span of spans.sort((a, b) => a.start - b.start)) {
+    const last = joined.at(-1);
+    if (last !== undefined && span.start < last.end) last.end = Math.max(last.end, span.end);
+    else joined.push({ start: span.start, end: span.end });
+  }
+  return joined;
 }
 
 /**
@@ -206,21 +471,77 @@ export const isPushServiceHost = (hostname: string): boolean =>
  * The origin is kept — knowing a request went to Apple's push service is what
  * makes the trace useful, and it is not the secret part.
  */
+// A push endpoint's origin. Built from the host list above, not a second
+// hand-written copy of it: a push service added to the allow-list but missed
+// in the regex would ship that provider's capability URLs to Sentry. Its host
+// is an identifier, so a phone-shaped number in it is not redacted, which
+// would leave the endpoint unrecognised.
+const PUSH_ORIGIN_PATTERN = new RegExp(
+  String.raw`https://[a-z0-9.-]*(?:${[...PUSH_SERVICE_HOSTS, PUSH_SERVICE_HOST_SUFFIX.slice(1)]
+    .map((host) => host.replaceAll(".", String.raw`\.`))
+    .join("|")})`,
+  "gi"
+);
+
 const PUSH_ENDPOINT_PATTERN = new RegExp(
-  // Built from the host list above, not a second hand-written copy of it: a push
-  // service added to the allow-list but missed in the regex would ship that
-  // provider's capability URLs to Sentry.
   // The optional port matters: normalizePushEndpoint accepts one, so a regex
   // that only knows `host/path` would let that spelling through unredacted.
-  String.raw`(https://[a-z0-9.-]*(?:${[...PUSH_SERVICE_HOSTS, PUSH_SERVICE_HOST_SUFFIX.slice(1)]
-    .map((host) => host.replaceAll(".", String.raw`\.`))
-    .join("|")})(?::\d+)?)/[^\s"'\\]+`,
+  // A label right after the host stands for a path that starts with a
+  // phone-shaped number or an address: the pass that runs first took the
+  // slash too, and a port whose digits run on into the path's took the port
+  // as well.
+  String.raw`(${PUSH_ORIGIN_PATTERN.source}(?::\d+|:(?=\[REDACTED))?)(?:/|(?=\[REDACTED))[^\s"'\\]+`,
   "gi"
 );
 
 export function redactPushEndpoints(value: string): string {
   PUSH_ENDPOINT_PATTERN.lastIndex = 0;
   return value.replace(PUSH_ENDPOINT_PATTERN, "$1/[REDACTED_PUSH_ENDPOINT]");
+}
+
+/**
+ * The push origins in `text` whose whole host is on the allow-list. The whole
+ * host decides, not the part the pattern read: "fcm.googleapis.com_x.example"
+ * and "api.fcm.googleapis.com" are other hosts.
+ */
+function pushOrigins(text: string): Array<{ start: number; end: number }> {
+  const origins: Array<{ start: number; end: number }> = [];
+  for (const match of text.matchAll(PUSH_ORIGIN_PATTERN)) {
+    const host = /[^/:?#\s"'\\]*/y;
+    host.lastIndex = match.index + "https://".length;
+    host.exec(text);
+    const end = match.index + match[0].length;
+    if (host.lastIndex === end && isPushServiceHost(text.slice(match.index + "https://".length, end).toLowerCase())) {
+      origins.push({ start: match.index, end });
+    }
+  }
+  return origins;
+}
+
+/** The push endpoints whose origins start in text[start, end), each read once: one inside another is its path. */
+function pushEndpointEnds(text: string, start: number, end: number): number[] {
+  const ends: number[] = [];
+  for (const origin of pushOrigins(text.slice(start, end))) {
+    if (start + origin.start < (ends.at(-1) ?? 0)) continue;
+    const endpoint = new RegExp(PUSH_ENDPOINT_PATTERN.source, "iy");
+    endpoint.lastIndex = start + origin.start;
+    if (endpoint.exec(text) !== null) ends.push(endpoint.lastIndex);
+  }
+  return ends;
+}
+
+/**
+ * Where the push endpoints that start in text[start, end) end, or `end` when
+ * none goes on past it: an endpoint's path can hold an ampersand, which
+ * another pass would take for the end of a value.
+ */
+export function pushEndpointEnd(text: string, start: number, end: number): number {
+  const ends = pushEndpointEnds(text, start, end);
+  // The character at `end` is read too: an endpoint's path can start with the ampersand there.
+  const normalised = normalizeForPii(text.slice(start, end + 1));
+  // One that only normalising shows (a full-width letter, "／" or "：") has no raw end to trust.
+  if (pushEndpointEnds(normalised, 0, normalised.length).length > ends.length) return text.length;
+  return ends.reduce((last, endpointEnd) => Math.max(last, endpointEnd), end);
 }
 
 /**
@@ -276,7 +597,7 @@ export const PHONE_LIKE_DIGIT_RUN = /\d{8,}/;
  *
  * Note: This intentionally does NOT include backslash (`\`), matching the
  * original calendar-sync.ts semantics. The pii-normalize.ts `PHONE_SEPARATORS`
- * constant (used by redactPhonesInString) additionally strips `\` because
+ * constant (used by phoneSpans) additionally strips `\` because
  * Cloudflare Logs and Sentry payloads may contain escaped paths. Calendar
  * summary input (customer display_name) never contains literal backslashes
  * in phone separators, so the two pattern sets are functionally equivalent

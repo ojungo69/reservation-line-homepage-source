@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { logGoogleEvent, sanitize, sanitizeValue } from "../src/logging";
+import { REDACTOR_INPUT_MAX_LEN, redactEmailsAndPhones } from "../src/pii-normalize";
 
 import type { LogGoogleEventInput } from "../src/logging";
 
@@ -50,7 +51,7 @@ describe("logGoogleEvent", () => {
 
 describe("sanitize", () => {
   describe("free-form diagnostic credential fields", () => {
-    it.each(['"opaqueSecret"', "42", "true", "null", '["opaqueSecret"]', '{"value":"opaqueSecret"}'])(
+    it.each(['"opaqueSecret"', "42", "-1.5e3", "true", "null", '["opaqueSecret"]', '{"value":"opaqueSecret"}'])(
       "removes malformed secret suffixes after %s",
       (value) => {
         for (const gap of ["", " ", "\t\n"]) {
@@ -63,7 +64,7 @@ describe("sanitize", () => {
       }
     );
 
-    it.each(['"opaqueSecret"', "42", "true", "null", '["opaqueSecret"]', '{"value":"opaqueSecret"}'])(
+    it.each(['"opaqueSecret"', "42", "-1.5e3", "true", "null", '["opaqueSecret"]', '{"value":"opaqueSecret"}'])(
       "retains diagnostics after a valid boundary for %s",
       (value) => {
         expect(sanitizeValue("error_message", `{"idToken":${value} \n,"safe":"booking"}`))
@@ -267,10 +268,295 @@ describe("sanitize", () => {
       const result = sanitize({
         event_type: "webhook_received",
         outcome: "success",
-        error_message: "fw 0901234567"
+        error_message: "fw ０９０１２３４５６７"
       });
-      const value = result.error_message as string;
-      expect(value).toContain("[REDACTED]");
+      expect(result.error_message).toBe("fw [REDACTED]");
+    });
+
+    it("redacts a phone number written with a circled number", () => {
+      expect(sanitizeValue("error_message", "tel 090-⑫34-5678")).toBe("tel [REDACTED]");
+    });
+
+    // A digit group that could start or end a phone shape next to the real number must not
+    // take part of the number with it: every phone-shaped stretch goes, overlapping ones together.
+    it.each([
+      ["a zero-led group before it", "order 0123 090-1234-5678", "order [REDACTED]"],
+      ["a longer zero-led group before it", "order 01234567 090-1234-5678", "order [REDACTED]"],
+      ["a stray zero after another number", "0751234567 0 90 1234 5678", "[REDACTED]"],
+      ["a date before it", "2026-01-23-075-123-4567", "2026-[REDACTED]"],
+      ["one digit after it, which also gives a phone shape", "called 0901234567 1 times", "called [REDACTED] times"]
+    ])("leaves no digit of a phone number with %s", (_name, input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    // The ASCII-only LINE userId and email patterns rely on the text being NFKC-normalised.
+    it.each([
+      ["a full-width email address", "mail ｔａｒｏ＠ｅｘａｍｐｌｅ．ｊｐ", "mail [REDACTED]"],
+      ["a full-width LINE userId", "id Ｕａ１ｂ２ｃ３ｄ４ｅ５ｆ６ａ７ｂ８ｃ９ｄ０ｅ１ｆ２ａ３ｂ４ｃｄ０１", "id [REDACTED]"],
+      ["a LINE userId followed by a date", "user Ua1b2c3d4e5f6a7b8c9d0e1f2a3b4cd01 2026-12-04 09:30 booked", "user [REDACTED] 2026-12-04 09:30 booked"]
+    ])("redacts %s", (_name, input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    // Only a separator stands between these numbers and other digits.
+    it.each([
+      ["two numbers in a row", "dup 0901234567 0801234567", "dup [REDACTED] [REDACTED]"],
+      ["a number after another number", "order 1234 090-1234-5678", "order 1234 [REDACTED]"],
+      ["a number before another number", "called 0901234567 12 times", "called [REDACTED] 12 times"],
+      ["a number after a date", "id 2026 12 04 0312345678 x", "id 2026 12 04 [REDACTED] x"],
+      ["a number joined to another by a dash", "ref 12-090-1234-5678-3", "ref 12-[REDACTED]-3"]
+    ])("redacts a phone number next to other digits: %s", (_name, input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    it.each([
+      ["tel (090) 1234-5678.", "tel [REDACTED]"],
+      ["03-1234-5678/03-8765-4321", "[REDACTED]/[REDACTED]"]
+    ])("keeps the text around a redacted phone number: %s", (input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+  });
+
+  // Text past REDACTOR_INPUT_MAX_LEN is not scanned for addresses, so it is dropped: a replacement in
+  // front must not pull it into the 256 code points that are logged.
+  describe("input longer than REDACTOR_INPUT_MAX_LEN", () => {
+    const pad = "x".repeat(REDACTOR_INPUT_MAX_LEN);
+
+    it("drops everything past the scanned part", () => {
+      expect(redactEmailsAndPhones(`${pad} 09012345678 victim@example.com`, "[E]", "[R]")).toBe(`${pad}…(truncated)`);
+    });
+
+    it("redacts a phone number that crosses that point whole", () => {
+      const head = "x".repeat(REDACTOR_INPUT_MAX_LEN - 6);
+      expect(redactEmailsAndPhones(`${head} 090-1234-5678 end`, "[E]", "[R]")).toBe(`${head} [R]`);
+    });
+
+    it("cuts a run with no @ where it crosses that point", () => {
+      const result = redactEmailsAndPhones(`Error: ${"A".repeat(5000)}`, "[E]", "[R]");
+      expect(result).toBe(`Error: ${"A".repeat(REDACTOR_INPUT_MAX_LEN - 7)}…(truncated)`);
+    });
+
+    it("drops an address that crosses that point whole", () => {
+      const head = "x".repeat(REDACTOR_INPUT_MAX_LEN - 4);
+      expect(redactEmailsAndPhones(`${head} victim@example.com`, "[E]", "[R]")).toBe(`${head} …(truncated)`);
+    });
+
+    it("drops a long run with an address in it whole", () => {
+      expect(sanitizeValue("error_message", `${"a".repeat(4080)}@x.co-victim@example.com`)).not.toContain("victim");
+    });
+
+    it("drops a long number joined to an address whole", () => {
+      expect(sanitizeValue("error_message", `090${"-".repeat(4075)}12345678+taro.yamada@example.com`)).not.toContain("taro");
+    });
+
+    it.each(["-", "\n"])("keeps an address out of the log when a long number in front of it shrinks (%j)", (filler) => {
+      expect(sanitizeValue("error_message", `090${filler.repeat(4100)}12345678 victim@example.com`)).not.toContain("victim");
+    });
+  });
+
+  // Each pattern sees the text it needs: JSON values are bounded on the raw text, where a full-width
+  // quote inside a value cannot end it; Bearer, PEM and query keys are matched after normalising, so
+  // full-width ones match too; addresses and phone numbers are found together and joined where they
+  // overlap, so neither can leave part of the other; and invisible format characters join a phone
+  // number's digit groups.
+  describe("redaction order and separators", () => {
+    it.each([
+      ["a full-width quote in a sensitive JSON value", '{"customer_name":"田中＂,太郎","store_id":"s1"}', '{"[REDACTED]":"[REDACTED]","store_id":"s1"}'],
+      ["a full-width quote and comma in a sensitive JSON value", '{"displayName":"たろう＂，山田花子","x":"y"}', '{"[REDACTED]":"[REDACTED]","x":"y"}'],
+      ["a full-width Bearer token", "Ｂｅａｒｅｒ abcdefghijklmnop", "[REDACTED]"],
+      ["a full-width query key", "https://x.test/cb?ａｃｃｅｓｓ＿ｔｏｋｅｎ=secret123&a=1", "https://x.test/cb?access_token=[REDACTED]&a=1"],
+      ["a PEM key written with full-width dashes", "key: －－－－－BEGIN PRIVATE KEY－－－－－\nabc\n－－－－－END PRIVATE KEY－－－－－ done", "key: [REDACTED] done"],
+      ["email addresses whose local part holds a phone number", "user.0901234567@example.com and a090-1234-5678@x.jp", "[REDACTED] and [REDACTED]"],
+      ["a carrier email address", "yamada.taro.09012345678@gmail.com", "[REDACTED]"],
+      ["a phone number that ends at an address's @", "tel 090 1234 5678@x.jp", "tel [REDACTED]"],
+      ["a bracketed phone number that ends at an address's @", "(090) 1234-5678@x.jp", "[REDACTED]"],
+      ["an international phone number that ends at an address's @", "+81 90 1234 5678@x.jp", "[REDACTED]"]
+    ])("redacts %s", (_name, input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    it.each([
+      ["bidi embedding controls", "tel 090\u202A1234\u202C5678", "tel [REDACTED]"],
+      ["bidi isolates", "tel 090\u20661234\u20695678", "tel [REDACTED]"],
+      ["soft hyphens", "tel 090\u00AD1234\u00AD5678", "tel [REDACTED]"],
+      ["control characters", "tel 090\u00001234\u007F5678", "tel [REDACTED]"],
+      ["a combining grapheme joiner", "tel 090\u034F1234\u034F5678", "tel [REDACTED]"],
+      ["an Arabic letter mark", "tel 090\u061C1234\u061C5678", "tel [REDACTED]"],
+      ["a Mongolian vowel separator", "tel 090\u180E1234\u180E5678", "tel [REDACTED]"],
+      ["invisible operators", "tel 090\u20611234\u20645678", "tel [REDACTED]"],
+      ["deprecated format characters", "tel 090\u206A1234\u206F5678", "tel [REDACTED]"],
+      ["variation selectors", "tel 090\uFE001234\uFE0F5678", "tel [REDACTED]"]
+    ])("redacts a phone number whose digit groups are split by %s", (_name, input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+  });
+
+  // Normalising can turn a full-width quote, ampersand or bracket into an ASCII delimiter, so query and
+  // JSON values are bounded on the raw text, and a value whose end cannot be found there goes to the end.
+  describe("values whose end normalising would move", () => {
+    it.each([
+      ["a full-width quote in a sensitive query value", "https://x.test/cb?access_token=abc＂secret", "https://x.test/cb?access_token=[REDACTED]"],
+      ["a full-width ampersand in a sensitive query value", "https://x.test/cb?customer_name=山田＆佐藤&a=1", "https://x.test/cb?customer_name=[REDACTED]&a=1"],
+      ["a full-width query key with a full-width quote in its value", "https://x.test/cb?ａｃｃｅｓｓ＿ｔｏｋｅｎ=abc＂secret", "https://x.test/cb?access_token=[REDACTED]"],
+      ["a JSON value opened by a full-width quote", '{"access_token":＂abc,SECRET＂}', '{"[REDACTED]":"[REDACTED]"'],
+      ["a JSON value opened by a full-width brace", '{"payload_json":｛"a":"b","c":"secret"｝}', '{"[REDACTED]":"[REDACTED]"'],
+      ["a full-width key with a full-width quote in its value", '{"ａｃｃｅｓｓｔｏｋｅｎ":"prefix＂,secret"}', '{"[REDACTED]":"[REDACTED]"}'],
+      ["a private key with no END line", "key: -----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIabc", "key: [REDACTED]"],
+      ["a bearer token with full-width characters", "Authorization: Bearer abcｄ＋def end", "Authorization: [REDACTED] end"],
+      ["a full-width bearer token in a sensitive query value", "https://x.test/cb?authorization=Ｂearer abcdef&a=1", "https://x.test/cb?authorization=[REDACTED]&a=1"],
+      ["a bearer token and a full-width quote in a sensitive query value", "https://x.test/cb?authorization=Bearer abc＂def&a=1", "https://x.test/cb?authorization=[REDACTED]&a=1"],
+      ["a bearer token and a full-width ampersand in a sensitive query value", "https://x.test/cb?authorization=Bearer abc＆def&a=1", "https://x.test/cb?authorization=[REDACTED]&a=1"],
+      ["a bearer token and a full-width apostrophe in a sensitive query value", "https://x.test/cb?authorization=Bearer abc＇def&a=1", "https://x.test/cb?authorization=[REDACTED]&a=1"],
+      ["a bearer token after a prefix in a sensitive query value", "https://x.test/cb?access_token=a:Bearer abc123&a=1", "https://x.test/cb?access_token=[REDACTED]&a=1"],
+      ["a bearer token and a full-width quote after a full-width equals sign", "https://x.test/cb?access_token＝Bearer abc＂SECRET_SUFFIX&a=1", "https://x.test/cb?access_token=[REDACTED]"],
+      ["a phone number that starts in a bearer token", "Authorization: Bearer 090 1234 5678 end", "Authorization: [REDACTED] end"],
+      ["a phone number with brackets and invisible separators that goes on from a bearer token", "bearer abc+81- (90)\u200b1234-5678 end", "[REDACTED] end"],
+      ["two phone numbers that start in bearer tokens", "Bearer 090 1234 5678 and bearer 080 1234 5678", "[REDACTED] and [REDACTED]"],
+      ["an address that a phone number from a bearer token runs into", "Bearer 090 1234 5678@example.com end", "[REDACTED] end"],
+      ["a phone number in full-width digits glued to a bearer token", "Bearer abc1０９０- １２３４ ５６７８ end", "[REDACTED] end"],
+      ["a second bearer token that an address runs into", "Bearer taro@example.comBearer SECRET end", "[REDACTED] end"],
+      ["two addresses that start in bearer tokens", "Bearer a@example.com and bearer b@example.org", "[REDACTED] and [REDACTED]"],
+      ["a second bearer token after a full-width slash", "Bearer abc／Bearer SECRET end", "[REDACTED] end"],
+      ["a key in a sensitive query value with a quote after its header", "a?private_key=-----BEGIN RSA PRIVATE KEY-----\"MIIBODY\n-----END RSA PRIVATE KEY-----&b=1", "a?private_key=[REDACTED]&b=1"],
+      ["text after a key in a sensitive query value", "a?private_key=-----BEGIN RSA PRIVATE KEY-----\nMIIBODY\n-----END RSA PRIVATE KEY-----SECRET&b=1", "a?private_key=[REDACTED]&b=1"],
+      ["a key with a full-width header and a quote in a sensitive query value", "a?access_token=－－－－－ＢＥＧＩＮ ＰＲＩＶＡＴＥ ＫＥＹ－－－－－\"MIIBODY\n－－－－－ＥＮＤ ＰＲＩＶＡＴＥ ＫＥＹ－－－－－&b=1", "a?access_token=[REDACTED]"],
+      ["a full-width key in valid JSON", '{"ａｃｃｅｓｓ_token":"abc","status":500}', '{"[REDACTED]":"[REDACTED]","status":500}'],
+      ["a UUID with phone-shaped digit groups", "channel a1b2c3d4-0901-2345-6789-0123456789ab", "channel a1b2c3d4-0901-2345-6789-0123456789ab"],
+      ["text after a key with a quote inside it in a sensitive query value", "a?access_token=abc-----BEGIN RSA PRIVATE KEY-----\"BODY\n-----END RSA PRIVATE KEY-----TAIL&b=1", "a?access_token=[REDACTED]&b=1"],
+      ["an exempt service address with phone-shaped digits", "calendar svc@prj-12-0901234567.iam.gserviceaccount.com end", "calendar svc@prj-12-0901234567.iam.gserviceaccount.com end"],
+      ["a phone number in the local part of an exempt address", "090-1234-5678@group.calendar.google.com", "[REDACTED]@group.calendar.google.com"],
+      ["a full-width bracket inside a sensitive JSON array", '{"address":["a",［"b"],"SECRET"],"x":1}', '{"[REDACTED]":"[REDACTED]","x":1}'],
+      ["a full-width quote outside a string in a sensitive JSON array", '{"address":["a",＂b],"SECRET"],"x":1}', '{"[REDACTED]":"[REDACTED]"'],
+      ["a push endpoint with an ampersand in a sensitive query value", "a?access_token=abc https://fcm.googleapis.com/fcm/send/TOK&EN end", "a?access_token=[REDACTED]"],
+      ["a sensitive key in JSON stringified twice", '{"payload":"{\\"access_token\\":\\"abc\\",\\"x\\":1}","status":500}', '{"payload":"{\\"[REDACTED]\\":\\"[REDACTED]\\",\\"x\\":1}","status":500}'],
+      ["an escaped backslash at the end of a value in JSON stringified twice", '{"payload":"{\\"access_token\\":\\"a\\\\\\\\\\",\\"x\\":1}","status":500}', '{"payload":"{\\"[REDACTED]\\":\\"[REDACTED]\\",\\"x\\":1}","status":500}'],
+      ["a key in compatibility characters", '{"ⓐccess_token":"abc","status":500}', '{"[REDACTED]":"[REDACTED]","status":500}'],
+      ["a host that only holds a push host's name", "https://090-1234-5678.notify.windows.com.example.org/x", "https:[REDACTED]notify.windows.com.example.org/x"],
+      ["a phone number in a host that ends in a push host's name", "https://0901234567fcm.googleapis.com/x", "https:[REDACTED]fcm.googleapis.com/x"],
+      ["a push endpoint with a full-width host and an ampersand in a sensitive query value", "a?access_token=abc https://ｆcm.googleapis.com/fcm/send/TOK&EN end", "a?access_token=[REDACTED]"],
+      ["a phone number in a host that only starts like a push host", "https://0901234567.notify.windows.com_x.example/w", "https:[REDACTED]notify.windows.com_x.example/w"],
+      ["a push endpoint with a full-width slash and an ampersand in a sensitive query value", "a?access_token=abc https://fcm.googleapis.com／fcm/send/TOK&EN end", "a?access_token=[REDACTED]"],
+      ["a host that only ends in a push host's name in a sensitive query value", "a?access_token=abc https://api.fcm.googleapis.com/health&status=500", "a?access_token=[REDACTED]&status=500"],
+      ["a push endpoint with a full-width port and an ampersand in a sensitive query value", "a?access_token=abc https://fcm.googleapis.com:４４３/fcm/send/TOK&EN end", "a?access_token=[REDACTED]"],
+      ["a malformed sensitive object in JSON stringified twice", '{"payload":"{\\"address\\":{\\"a\\":"SECRET\\"},\\"x\\":1}"}', '{"payload":"{\\"[REDACTED]\\":\\"[REDACTED]\\"'],
+      ["a sensitive object with strings in JSON stringified twice", '{"payload":"{\\"address\\":{\\"a\\":\\"b\\",\\"c\\":[\\"d\\",\\"e,f\\"]},\\"x\\":1}","status":500}', '{"payload":"{\\"[REDACTED]\\":\\"[REDACTED]\\",\\"x\\":1}","status":500}'],
+      ["a UUID with phone-shaped digits before a bracket and a full stop", "id (a1b2c3d4-e5f6-a7b8-c9d0-ab0123456789).", "id (a1b2c3d4-e5f6-a7b8-c9d0-ab0123456789)."],
+      ["a number that runs on from a UUID's last digits", "id a1b2c3d4-e5f6-a7b8-c9d0-abcdef012345 6789 end", "id a1b2c3d4-e5f6-a7b8-c9d0-abcdef[REDACTED] end"],
+      ["a label in the input before plain text in a value that shows only once normalised", "https://x.test/cb?access_token＝[REDACTED] SECRET&a=1", "https://x.test/cb?access_token=[REDACTED]"],
+      ["the character that marks a raw label, in the input", "a?access_token＝\uE000 SECRET&b=1", "a?access_token=[REDACTED]"],
+      ["a phone number next to a UUID", "id a1b2c3d4-e5f6-a7b8-c9d0-e1f2a3b4c5d6 tel 090-1234-5678", "id a1b2c3d4-e5f6-a7b8-c9d0-e1f2a3b4c5d6 tel [REDACTED]"],
+      ["a Web Push endpoint that starts in a bearer token", "Bearer abchttps://fcm.googleapis.com/fcm/send/SECRET end", "[REDACTED] end"],
+      ["a LINE userId that an address from a bearer token runs into", "Bearer taro@example.comUabcdef12abcdef34abcdef56abcdef78 end", "[REDACTED] end"],
+      ["an address that starts in a bearer token", "Bearer taro@example.com end", "[REDACTED] end"],
+      ["numbers after a bearer token that are not part of a phone number", "Authorization: Bearer abc2 403 Forbidden", "Authorization: [REDACTED] 403 Forbidden"],
+      ["a phone number with spaces in a sensitive query value", "https://x.test/cb?phone=090 1234 5678&safe=booking", "https://x.test/cb?phone=[REDACTED]&safe=booking"],
+      ["a full-width phone number in a sensitive query value", "https://x.test/cb?phone=０９０ １２３４ ５６７８&safe=booking", "https://x.test/cb?phone=[REDACTED]&safe=booking"],
+      ["a name with a space in a sensitive query value", "https://x.test/cb?customer_name=Taro Yamada&x=1", "https://x.test/cb?customer_name=[REDACTED]&x=1"],
+      ["a basic credential in a sensitive query value", "https://x.test/cb?authorization=Basic dXNlcjpwYXNz&a=1", "https://x.test/cb?authorization=[REDACTED]&a=1"],
+      ["a quoted sensitive query value", 'a?access_token="abc def"&x=1', "a?access_token=[REDACTED]"],
+      ["a full-width quoted sensitive query value", "a?access_token=＂abc def＂&x=1", "a?access_token=[REDACTED]"],
+      ["a sensitive query value that opens with a brace", 'https://x.test/cb?access_token={"a":"SECRETVAL"}&a=1', "https://x.test/cb?access_token=[REDACTED]"],
+      ["an escaped quote after a sensitive query key in JSON", '{"url":"https://x/cb?access_token=\\"abc def\\""}', '{"url":"https://x/cb?access_token=[REDACTED]'],
+      ["a JSON value that opens with a zero-width space", '{"address":\u200b"Tokyo, Shibuya 1-2-3"}', '{"[REDACTED]":"[REDACTED]"'],
+      ["a bare word as a JSON value", '{"address":tokyo, shibuya}', '{"[REDACTED]":"[REDACTED]"'],
+      ["a JSON key escaped as a full-width letter", '{"\\uff41ccess_token":"abc","ok":1}', '{"[REDACTED]":"[REDACTED]","ok":1}'],
+      ["a key header after a long prefix in a sensitive query value", `https://x.test/cb?private_key=${"x".repeat(70)}-----BEGIN RSA PRIVATE KEY-----\nBODY\n-----END RSA PRIVATE KEY-----&a=1`, "https://x.test/cb?private_key=[REDACTED]&a=1"],
+      ["a key with a full-width header in a sensitive query value", "https://x.test/cb?private_key=-----BEGIN ＰＲＩＶＡＴＥ KEY-----\nMIIbody\n-----END PRIVATE KEY-----&a=1", "https://x.test/cb?private_key=[REDACTED]&a=1"],
+      ["a sensitive query value after full-width separators", "https://x.test/cb？access_token＝abc＆def", "https://x.test/cb?access_token=[REDACTED]"],
+      ["a phone number with spaces after a Bearer token that ends in digits", "Bearer abc012 090 1234 5678 end", "[REDACTED] end"],
+      ["a complete key and a key with a full-width header and a quote in a sensitive query value", "a?access_token=-----BEGIN RSA PRIVATE KEY-----\nA\n-----END RSA PRIVATE KEY----- －－－－－ＢＥＧＩＮ ＰＲＩＶＡＴＥ ＫＥＹ－－－－－\"BODYSECRET&b=1", "a?access_token=[REDACTED]"],
+      ["an empty sensitive query value at the end of a JSON string", '{"url":"https://x.test/?access_token=","status":500}', '{"url":"https://x.test/?access_token=[REDACTED]","status":500}'],
+      ["a quote and a comma that open a sensitive query value", 'a?access_token=",SECRET"', "a?access_token=[REDACTED]"],
+      ["a backslash before an ampersand at the end of a sensitive query value", "a?access_token=abc\\&b=1", "a?access_token=[REDACTED]&b=1"],
+      ["a sensitive query value in JSON stringified twice", '{"payload":"{\\"url\\":\\"https://x.test/?access_token=abc\\",\\"x\\":1}","status":500}', '{"payload":"{\\"url\\":\\"https://x.test/?access_token=[REDACTED]\\",\\"x\\":1}","status":500}'],
+      ["an empty sensitive query value in JSON stringified twice", '{"payload":"{\\"url\\":\\"https://x.test/?access_token=\\",\\"x\\":1}","status":500}', '{"payload":"{\\"url\\":\\"https://x.test/?access_token=[REDACTED]\\",\\"x\\":1}","status":500}'],
+      ["pretty-printed JSON stringified twice", '{"payload":"{\\n  \\"x\\": 1,\\n  \\"address\\": \\"secret\\"\\n}","status":500}', '{"payload":"{\\n  \\"x\\": 1,\\n  \\"[REDACTED]\\":\\"[REDACTED]\\"\\n}","status":500}'],
+      ["an empty sensitive query value before the end of a JSON object", '{"url":"https://x.test/?access_token="}', '{"url":"https://x.test/?access_token=[REDACTED]"}'],
+      ["escaped carriage returns and tabs after a value in JSON stringified twice", '{"payload":"{\\"address\\": \\"secret\\"\\r\\n\\t}","status":500}', '{"payload":"{\\"[REDACTED]\\":\\"[REDACTED]\\"\\r\\n\\t}","status":500}'],
+      ["a push endpoint with a full-width slash before an ampersand in a sensitive query value", "a?access_token=abc https://fcm.googleapis.com／&TOKSECRET end", "a?access_token=[REDACTED]"],
+      ["an empty sensitive query value at the end of a JSON array", '["https://x.test/?access_token="]', '["https://x.test/?access_token=[REDACTED]"]'],
+      ["a key with a Unicode escape in JSON stringified twice", '{"payload":"{\\"\\\\u0061ccess_token\\":\\"abc\\",\\"x\\":1}","status":500}', '{"payload":"{\\"[REDACTED]\\":\\"[REDACTED]\\",\\"x\\":1}","status":500}'],
+      ["a quote, a comma and a number that open a sensitive query value", 'a?access_token=",1abc9secret"', "a?access_token=[REDACTED]"]
+    ])("redacts %s", (_name, input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    it.each([
+      ["a key", "https://x.test/cb?access_token＝[REDACTED]-----BEGIN PRIVATE KEY-----\nMIIbodySECRET\n-----END PRIVATE KEY-----&a=1"],
+      ["a token", "https://x.test/cb?access_token＝[REDACTED]Bearer tokenSECRET&a=1"],
+      ["plain text", "https://x.test/cb?access_token＝[REDACTED]plainSECRET&a=1"]
+    ])("redacts %s after a label in a value that shows only once normalised", (_name, input) => {
+      expect(sanitizeValue("error_message", input)).not.toContain("SECRET");
+    });
+
+    it("redacts the value of a full-width sensitive key", () => {
+      expect(sanitizeValue("ａccess_token", "abcSECRET")).toBe("[REDACTED]");
+    });
+
+    it("redacts a sensitive key in JSON that was stringified twice", () => {
+      // The value is a string escaped inside a JSON string: it ends at the quote behind as many backslashes,
+      // so the comma inside it does not end it.
+      const twice = JSON.stringify({ payload: JSON.stringify({ customer_name: "Taro,Yamada", note: 1 }) });
+      expect(sanitizeValue("error_message", twice)).not.toMatch(/Taro|Yamada/);
+    });
+
+    it("keeps JSON stringified three times parseable at every level", () => {
+      const inner = { address: { a: "b\\c", d: ["e", 'f"g'] }, x: 1 };
+      const thrice = JSON.stringify({ payload: JSON.stringify({ payload: JSON.stringify(inner), y: 2 }), status: 500 });
+      const outer = JSON.parse(String(sanitizeValue("error_message", thrice)));
+      expect(JSON.parse(JSON.parse(outer.payload).payload)).toEqual({ "[REDACTED]": "[REDACTED]", x: 1 });
+      expect(outer.status).toBe(500);
+    });
+
+    it("keeps pretty-printed JSON with sensitive values stringified three times parseable", () => {
+      const inner = JSON.stringify({ url: "https://x.test/?access_token=abc", x: 1, address: "secret" }, null, 2);
+      const thrice = JSON.stringify({ payload: JSON.stringify({ payload: inner, y: 2 }), status: 500 });
+      const outer = JSON.parse(String(sanitizeValue("error_message", thrice)));
+      expect(JSON.parse(JSON.parse(outer.payload).payload)).toEqual({ url: "https://x.test/?access_token=[REDACTED]", x: 1, "[REDACTED]": "[REDACTED]" });
+      expect(outer.status).toBe(500);
+    });
+
+    it("reads many key headers with no END line in linear time", () => {
+      const started = performance.now();
+      expect(sanitizeValue("error_message", `x ${"-----BEGIN PRIVATE KEY-----".repeat(16_000)}`)).toBe("x [REDACTED]");
+      expect(performance.now() - started).toBeLessThan(1000);
+    });
+
+    it("reads a long run of backslashes in linear time", () => {
+      const started = performance.now();
+      sanitizeValue("error_message", `${"\\".repeat(40_000)}"{`);
+      expect(performance.now() - started).toBeLessThan(1000);
+    });
+
+    it("reads push endpoints run together in a sensitive query value once", () => {
+      const started = performance.now();
+      expect(sanitizeValue("error_message", `a?access_token=${"https://fcm.googleapis.com/x".repeat(16_000)}&b=1`)).toBe("a?access_token=[REDACTED]");
+      expect(performance.now() - started).toBeLessThan(1000);
+    });
+  });
+
+  // An address takes what its label would otherwise leave without the shape a later pass looks for (glued
+  // domains, a glued push endpoint), and a JSON value bounded on the raw text ends only where its own syntax ends.
+  describe("redactions that run into other text", () => {
+    it.each([
+      ["a second domain glued to an address with a phone number", "0901234567@a.bc@zq.org", "zq.org"],
+      ["an address glued to a carrier address", "09012345678@docomo.ne.jptaro@zqsecret.example.org", "zqsecret"],
+      ["a second domain glued to an address in a bearer token", "Bearer a@x.taro@example.com", "example"],
+      ["a second domain glued to an exempt address with a phone number", "09012345678@group.calendar.google.com@zq.org", "zq.org"],
+      ["two domains glued to an address", "09012345678@b.com@c.net@zq.org", "zq.org"],
+      ["a domain glued to an address", "taro@b.com@zq.org", "zq.org"],
+      ["a push endpoint glued to an address with a phone number", "0312345678@a.bhttps://fcm.googleapis.com/ZQTOKEN", "ZQTOKEN"],
+      ["a push endpoint glued to an address after a full stop", "0901234567@a.https://fcm.googleapis.com/ZQTOKEN", "ZQTOKEN"],
+      ["a push endpoint glued to a second domain", "0901234567@a.bc@c.comhttps://fcm.googleapis.com/ZQTOKEN", "ZQTOKEN"],
+      ["a push endpoint with an upper-case scheme glued to an address", "0312345678@a.bHTTPS://fcm.googleapis.com/ZQTOKEN", "ZQTOKEN"],
+      ["a query key glued to a sensitive JSON number", '"phone":1&phone=,SECRETZQX123', "SECRETZQX123"],
+      ["a full-width comma after a sensitive JSON number", '"phone":1，"email":",SECRETZQX123', "SECRETZQX123"],
+      ["a bracket glued to a sensitive JSON number", '"refreshToken":0015545203[,SECRETZQX123', "SECRETZQX123"],
+      ["a string escaped deeper than its sensitive JSON key", '"email":\\" \\",SECRETZQX123', "SECRETZQX123"],
+      ["an address escaped deeper than its sensitive JSON key", '{"address":\\"Sunny Heights\\", 1-2-3 ZQXSHIBUYA}', "ZQXSHIBUYA"],
+      ["a key that a sensitive JSON value only opens", '"nonce":"-----BEGIN A PRIVATE KEY-----",SECRETZQX123-----END A PRIVATE KEY-----', "SECRETZQX123"]
+    ])("keeps %s out of the log", (_name, input, fragment) => {
+      expect(sanitizeValue("error_message", input)).not.toContain(fragment);
     });
   });
 
@@ -386,6 +672,11 @@ describe("sanitize", () => {
       const value = result.dedupe_key as string;
       expect(value).not.toContain("MIIBogIBAAJBALR");
       expect(value).toContain("[REDACTED]");
+    });
+
+    it("redacts a PKCS#8 key, which has no algorithm word (the Google service-account format)", () => {
+      const pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEF\n-----END PRIVATE KEY-----";
+      expect(sanitizeValue("error_message", `key: ${pem} done`)).toBe("key: [REDACTED] done");
     });
   });
 
