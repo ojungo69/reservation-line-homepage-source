@@ -88,6 +88,7 @@ const QUERY_TOKEN_PATTERN = /([?&])([^?=&\s"']+)=/g;
 // hold the whole secret, and no header is read to the end of the string more than once.
 const KEY_HEADER_PATTERN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 const KEY_FOOTER_PATTERN = /-----END [A-Z ]*PRIVATE KEY-----/;
+const KEY_HEADERS = new RegExp(KEY_HEADER_PATTERN.source, "g");
 const PRIVATE_KEY_PATTERN = new RegExp(String.raw`${KEY_HEADER_PATTERN.source}(?:[\s\S]*?${KEY_FOOTER_PATTERN.source}|[\s\S]*)`, "g");
 // A key escaped inside a JSON string (JSON stringified twice) matches too. An escape run is read only
 // from its first backslash, so a long run of backslashes is not retried from each one. A key in
@@ -107,6 +108,37 @@ function redactQueryParameter(match: string, separator: string, key: string, lab
   }
 }
 
+/**
+ * Where a sensitive query value that starts at `start` ends on the raw text. It runs to the next ampersand
+ * or quote, not to a space: a phone number, a name, a key or a token can hold spaces. One that opens with a
+ * quote or a bracket has no end to trust, unless the bracket opens a label an earlier pass wrote.
+ */
+function rawQueryValueEnd(value: string, start: number): number {
+  let first = start;
+  while (value[first] === "\\") first += 1;
+  if (!value.startsWith("[REDACTED", first) && /^["'{[]/.test(normalizeForPii(value[first] ?? ""))) return value.length;
+  const delimiter = /[&"']/g;
+  delimiter.lastIndex = start;
+  let end = delimiter.exec(value)?.index ?? value.length;
+  // A key that goes on past that end (a quote can stand between its header and its lines) is taken whole,
+  // and the value then runs on to the next delimiter after it. A key whose header only normalising shows
+  // has no raw end to trust and takes the rest of the string.
+  for (let from = start; end < value.length; ) {
+    const text = normalizeForPii(value.slice(from, end));
+    const last = [...text.matchAll(KEY_HEADERS)].at(-1);
+    if (last === undefined || KEY_FOOTER_PATTERN.test(text.slice(last.index))) break;
+    const raw = [...value.slice(from, end).matchAll(KEY_HEADERS)].at(-1);
+    if (raw === undefined) return value.length;
+    const key = new RegExp(PRIVATE_KEY_PATTERN.source, "y");
+    key.lastIndex = from + raw.index;
+    key.exec(value);
+    from = key.lastIndex;
+    delimiter.lastIndex = from;
+    end = delimiter.exec(value)?.index ?? value.length;
+  }
+  return end;
+}
+
 function redactQueryParameters(value: string, normalised = false): string {
   const queries = new RegExp(QUERY_TOKEN_PATTERN);
   const parts: string[] = [];
@@ -116,32 +148,11 @@ function redactQueryParameters(value: string, normalised = false): string {
     const replacement = redactQueryParameter(match[0], match[1], match[2], normalised ? "[REDACTED]" : RAW_QUERY_LABEL);
     if (replacement === match[0]) continue;
     const start = queries.lastIndex;
-    let first = start;
-    while (value[first] === "\\") first += 1;
+    // In the normalised text, a value the raw pass redacted is its label, which is skipped. Any other value
+    // shows only once normalised and has no raw end to trust.
     let end: number;
-    if (normalised) {
-      // A value the raw pass redacted is its label, which is skipped. Any other value shows only once
-      // normalised and has no raw end to trust.
-      end = value.startsWith(RAW_QUERY_LABEL, start) ? start + RAW_QUERY_LABEL.length : value.length;
-    } else {
-      // A value runs to the next ampersand or quote, not to a space: a phone number, a name, a key or a token
-      // can hold spaces. One that opens with a quote or a bracket has no end to trust, unless the bracket
-      // opens a label an earlier pass wrote.
-      const delimiter = /[&"']/g;
-      delimiter.lastIndex = start;
-      end = !value.startsWith("[REDACTED", first) && /^["'{[]/.test(normalizeForPii(value[first] ?? ""))
-        ? value.length : (delimiter.exec(value)?.index ?? value.length);
-      // A key that goes on past that end (a quote can stand between its header and its lines) is taken whole.
-      // One whose header only normalising shows has no raw end to trust and takes the rest of the string.
-      const text = normalizeForPii(value.slice(start, end));
-      const header = text.search(KEY_HEADER_PATTERN);
-      if (header >= 0 && !KEY_FOOTER_PATTERN.test(text.slice(header))) {
-        const at = value.slice(start, end).search(KEY_HEADER_PATTERN);
-        const key = new RegExp(PRIVATE_KEY_PATTERN.source, "y");
-        key.lastIndex = start + at;
-        end = at >= 0 && key.exec(value) !== null ? key.lastIndex : value.length;
-      }
-    }
+    if (!normalised) end = rawQueryValueEnd(value, start);
+    else end = value.startsWith(RAW_QUERY_LABEL, start) ? start + RAW_QUERY_LABEL.length : value.length;
     parts.push(value.slice(copiedUntil, match.index), replacement);
     copiedUntil = end;
     queries.lastIndex = end;
@@ -164,7 +175,7 @@ function jsonValueEnd(value: string, start: number): number {
   if (opener !== (value[start] ?? "") && /^["{[]/.test(opener)) return value.length;
   if (value[start] === '"') return jsonStringEnd(value, start);
   // A bare value is a number or a literal; any other is malformed and has no end to trust.
-  if (!/^(?:[-\d{[]|(?:true|false|null)(?![A-Za-z0-9_]))/.test(normalizeForPii(value.slice(start, start + 6)))) return value.length;
+  if (!/^(?:[-\d{[]|(?:true|false|null)(?!\w))/.test(normalizeForPii(value.slice(start, start + 6)))) return value.length;
   if (!JSON_VALUE_CLOSERS[value[start]]) {
     const delimiter = /[,}\]\s]/g;
     delimiter.lastIndex = start;

@@ -48,7 +48,7 @@ const NON_ASCII_DASHES = /[\u2010-\u2015\u2212\u30FC]/g;
 // bidi controls (U+202A..U+202E), U+2060..U+206F (word joiner, invisible
 // operators, isolates, deprecated format characters) and variation selectors
 // (U+FE00..U+FE0F).
-const PHONE_SEPARATORS = /^[\s()./\\\-+\u0000-\u001F\u007F\u00AD\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F]+$/;
+const PHONE_SEPARATORS = /^(?:[\s()./\\\-+\u0000-\u0008\u000E-\u001F\u007F\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F]|\u034F)+$/;
 
 // Digits we recognise as a phone number once its separators are gone:
 //   - 10-11 digit 0-prefixed domestic (0751234567 Kyoto / 09012345678 mobile / 0312345678 Tokyo)
@@ -208,7 +208,7 @@ function phoneSpans(text: string): Array<{ start: number; end: number }> {
     let spanLast = -1;
     const flush = () => {
       if (spanFirst < 0) return;
-      const floor = spans.length > 0 ? spans[spans.length - 1].end : 0;
+      const floor = spans.at(-1)?.end ?? 0;
       spans.push({
         start: widenEdge(text, groups[spanFirst].start, -1, floor),
         end: widenEdge(text, groups[spanLast].end, 1, floor)
@@ -353,27 +353,32 @@ export function redactEmailsAndPhones(value: string, emailLabel: string, phoneLa
 }
 
 // A UUID, such as a Google Calendar channel id, is an identifier, never a phone number, though its digit
-// groups can have a phone shape. A number that runs on past one is still redacted, UUID digits included.
+// groups can have a phone shape; so is the domain of an exempt service address, which holds a project id. A
+// number that runs on past one is still redacted, its digits included.
 const UUID_PATTERN = /(?<![0-9a-z])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-z])/gi;
 
 /**
  * The addresses before `cut` and the phone numbers in normalised `text` up to
- * `cut`, the one that crosses it included, but none inside a UUID.
+ * `cut`, the one that crosses it included, but none inside a UUID or the
+ * domain of an exempt address.
  */
 function emailAndPhoneSpans(text: string, cut: number, emailLabel: string, phoneLabel: string): Span[] {
   const spans: Span[] = [];
+  const ids: Array<{ start: number; end: number }> = [];
   for (const match of text.slice(0, cut).matchAll(new RegExp(EMAIL_PATTERN))) {
-    if (!isExemptEmail(match[0])) spans.push({ start: match.index, end: match.index + match[0].length, label: emailLabel });
+    const span = { start: match.index, end: match.index + match[0].length };
+    if (isExemptEmail(match[0])) ids.push({ start: match.index + match[0].lastIndexOf("@") + 1, end: span.end });
+    else spans.push({ ...span, label: emailLabel });
   }
   const scanned = text.slice(0, phoneScanEnd(text, cut));
-  const uuids = [...scanned.matchAll(UUID_PATTERN)].map((match) => ({ start: match.index, end: match.index + match[0].length }));
+  for (const match of scanned.matchAll(UUID_PATTERN)) ids.push({ start: match.index, end: match.index + match[0].length });
   for (const span of phoneSpans(scanned)) {
-    // Its digits decide, not the punctuation it was widened over (a ")" or "." after a UUID).
+    // Its digits decide, not the punctuation it was widened over (a ")" or "." after an id).
     let first = span.start;
     while (!isDigit(scanned[first])) first++;
     let last = span.end;
     while (!isDigit(scanned[last - 1])) last--;
-    if (!uuids.some((uuid) => uuid.start <= first && last <= uuid.end)) spans.push({ ...span, label: phoneLabel });
+    if (!ids.some((id) => id.start <= first && last <= id.end)) spans.push({ ...span, label: phoneLabel });
   }
   return spans;
 }
@@ -406,7 +411,7 @@ export function joinedPiiSpans(text: string): Array<{ start: number; end: number
   }
   const joined: Array<{ start: number; end: number }> = [];
   for (const span of spans.sort((a, b) => a.start - b.start)) {
-    const last = joined[joined.length - 1];
+    const last = joined.at(-1);
     if (last !== undefined && span.start < last.end) last.end = Math.max(last.end, span.end);
     else joined.push({ start: span.start, end: span.end });
   }
@@ -444,13 +449,13 @@ const PUSH_ENDPOINT_PATTERN = new RegExp(
   // provider's capability URLs to Sentry.
   // The optional port matters: normalizePushEndpoint accepts one, so a regex
   // that only knows `host/path` would let that spelling through unredacted.
-  // A phone or address label right after the host stands for a path that
-  // starts with a phone-shaped number or an address: the pass that runs
-  // first took the slash too, and a port whose digits run on into the path's
-  // took the port as well.
+  // A label right after the host stands for a path that starts with a
+  // phone-shaped number or an address: the pass that runs first took the
+  // slash too, and a port whose digits run on into the path's took the port
+  // as well.
   String.raw`(https://[a-z0-9.-]*(?:${[...PUSH_SERVICE_HOSTS, PUSH_SERVICE_HOST_SUFFIX.slice(1)]
     .map((host) => host.replaceAll(".", String.raw`\.`))
-    .join("|")})(?::\d+|:(?=\[REDACTED_PHONE\]))?)(?:/|(?=\[REDACTED_(?:PHONE|EMAIL)\]))[^\s"'\\]+`,
+    .join("|")})(?::\d+|:(?=\[REDACTED))?)(?:/|(?=\[REDACTED))[^\s"'\\]+`,
   "gi"
 );
 
