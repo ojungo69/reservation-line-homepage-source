@@ -353,7 +353,7 @@ export function redactEmailsAndPhones(value: string, emailLabel: string, phoneLa
 }
 
 // A UUID, such as a Google Calendar channel id, is an identifier, never a phone number, though its digit
-// groups can have a phone shape.
+// groups can have a phone shape. A number that runs on past one is still redacted, UUID digits included.
 const UUID_PATTERN = /(?<![0-9a-z])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-z])/gi;
 
 /**

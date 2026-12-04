@@ -95,11 +95,15 @@ const PRIVATE_KEY_PATTERN = new RegExp(String.raw`${KEY_HEADER_PATTERN.source}(?
 const INLINE_JSON_KEY_PATTERN = /(?<!\\)\\*"((?:[a-z0-9_-]|[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\uFF3F\uFF0D]|\\u[\da-f]{4}){1,64})\\*"\s*:\s*/gi;
 const JSON_VALUE_CLOSERS: Readonly<Record<string, string>> = { "{": "}", "[": "]" };
 
-function redactQueryParameter(match: string, separator: string, key: string): string {
+// Stands for the label of a value the raw query pass redacted until the normalised pass has run, so that a
+// "[REDACTED]" in the input cannot pass for one. One in the input is replaced first.
+const RAW_QUERY_LABEL = "\uE000";
+
+function redactQueryParameter(match: string, separator: string, key: string, label: string): string {
   try {
-    return isSensitiveContextKey(decodeURIComponent(key)) ? `${separator}${key}=[REDACTED]` : match;
+    return isSensitiveContextKey(decodeURIComponent(key)) ? `${separator}${key}=${label}` : match;
   } catch {
-    return `${separator}${key}=[REDACTED]`;
+    return `${separator}${key}=${label}`;
   }
 }
 
@@ -109,19 +113,16 @@ function redactQueryParameters(value: string, normalised = false): string {
   let copiedUntil = 0;
   let match: RegExpExecArray | null;
   while ((match = queries.exec(value)) !== null) {
-    const replacement = redactQueryParameter(match[0], match[1], match[2]);
+    const replacement = redactQueryParameter(match[0], match[1], match[2], normalised ? "[REDACTED]" : RAW_QUERY_LABEL);
     if (replacement === match[0]) continue;
     const start = queries.lastIndex;
     let first = start;
     while (value[first] === "\\") first += 1;
     let end: number;
     if (normalised) {
-      // A value the raw pass redacted is its label, which a delimiter or the end always follows: only the label
-      // is skipped. Any other value, a label in the input with more text after it included, shows only once
+      // A value the raw pass redacted is its label, which is skipped. Any other value shows only once
       // normalised and has no raw end to trust.
-      const after = start + "[REDACTED]".length;
-      end = value.startsWith("[REDACTED]", start) && (after === value.length || /[&\s"']/.test(value[after]))
-        ? after : value.length;
+      end = value.startsWith(RAW_QUERY_LABEL, start) ? start + RAW_QUERY_LABEL.length : value.length;
     } else {
       // A value runs to the next ampersand or quote, not to a space: a phone number, a name, a key or a token
       // can hold spaces. One that opens with a quote or a bracket has no end to trust, unless the bracket
@@ -261,8 +262,8 @@ const redactSecretPatterns = (value: string): string =>
  * value either. Shared with the Sentry filter.
  */
 export function redactSecretsAndNormalise(value: string): string {
-  const text = normalizeForPii(redactQueryParameters(redactJsonFields(value)));
-  return redactJsonFields(redactSecretPatterns(redactQueryParameters(text, true)), true);
+  const text = normalizeForPii(redactQueryParameters(redactJsonFields(value.replaceAll(RAW_QUERY_LABEL, "\uFFFD"))));
+  return redactJsonFields(redactSecretPatterns(redactQueryParameters(text, true)), true).replaceAll(RAW_QUERY_LABEL, "[REDACTED]");
 }
 
 function redactString(value: string): string {
