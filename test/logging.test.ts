@@ -433,6 +433,8 @@ describe("sanitize", () => {
       ["a key in compatibility characters", '{"ⓐccess_token":"abc","status":500}', '{"[REDACTED]":"[REDACTED]","status":500}'],
       ["a host that only holds a push host's name", "https://090-1234-5678.notify.windows.com.example.org/x", "https:[REDACTED]notify.windows.com.example.org/x"],
       ["a phone number in a host that ends in a push host's name", "https://0901234567fcm.googleapis.com/x", "https:[REDACTED]fcm.googleapis.com/x"],
+      ["a push endpoint with a full-width host and an ampersand in a sensitive query value", "a?access_token=abc https://ｆcm.googleapis.com/fcm/send/TOK&EN end", "a?access_token=[REDACTED]"],
+      ["a phone number in a host that only starts like a push host", "https://0901234567.notify.windows.com_x.example/w", "https:[REDACTED]notify.windows.com_x.example/w"],
       ["a UUID with phone-shaped digits before a bracket and a full stop", "id (a1b2c3d4-e5f6-a7b8-c9d0-ab0123456789).", "id (a1b2c3d4-e5f6-a7b8-c9d0-ab0123456789)."],
       ["a number that runs on from a UUID's last digits", "id a1b2c3d4-e5f6-a7b8-c9d0-abcdef012345 6789 end", "id a1b2c3d4-e5f6-a7b8-c9d0-abcdef[REDACTED] end"],
       ["a label in the input before plain text in a value that shows only once normalised", "https://x.test/cb?access_token＝[REDACTED] SECRET&a=1", "https://x.test/cb?access_token=[REDACTED]"],
@@ -473,7 +475,8 @@ describe("sanitize", () => {
     });
 
     it("redacts a sensitive key in JSON that was stringified twice", () => {
-      // The comma ends an unquoted value, so only the escaped-key rule keeps "Yamada" out.
+      // The value is a string escaped inside a JSON string: it ends at the quote behind as many backslashes,
+      // so the comma inside it does not end it.
       const twice = JSON.stringify({ payload: JSON.stringify({ customer_name: "Taro,Yamada", note: 1 }) });
       expect(sanitizeValue("error_message", twice)).not.toMatch(/Taro|Yamada/);
     });
@@ -487,6 +490,12 @@ describe("sanitize", () => {
     it("reads a long run of backslashes in linear time", () => {
       const started = performance.now();
       sanitizeValue("error_message", `${"\\".repeat(40_000)}"{`);
+      expect(performance.now() - started).toBeLessThan(1000);
+    });
+
+    it("reads push endpoints run together in a sensitive query value once", () => {
+      const started = performance.now();
+      expect(sanitizeValue("error_message", `a?access_token=${"https://fcm.googleapis.com/x".repeat(16_000)}&b=1`)).toBe("a?access_token=[REDACTED]");
       expect(performance.now() - started).toBeLessThan(1000);
     });
   });

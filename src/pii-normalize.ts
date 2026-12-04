@@ -373,9 +373,12 @@ function emailAndPhoneSpans(text: string, cut: number, emailLabel: string, phone
   const scanned = text.slice(0, phoneScanEnd(text, cut));
   for (const match of scanned.matchAll(UUID_PATTERN)) ids.push({ start: match.index, end: match.index + match[0].length });
   for (const match of scanned.matchAll(PUSH_ORIGIN_PATTERN)) {
+    // The whole host decides, not the part the pattern read: "fcm.googleapis.com_x.example" is another host.
+    const host = /[^/:?#\s"'\\]*/y;
+    host.lastIndex = match.index + "https://".length;
+    host.exec(scanned);
     const end = match.index + match[0].length;
-    // Only a whole host on the allow-list, not one that merely holds a push host's name.
-    if (!/[a-z0-9.-]/i.test(scanned[end] ?? "") && isPushServiceHost(match[0].slice("https://".length).toLowerCase())) {
+    if (host.lastIndex === end && isPushServiceHost(scanned.slice(match.index + "https://".length, end).toLowerCase())) {
       ids.push({ start: match.index, end });
     }
   }
@@ -484,11 +487,20 @@ export function redactPushEndpoints(value: string): string {
  * another pass would take for the end of a value.
  */
 export function pushEndpointEnd(text: string, start: number, end: number): number {
+  const slice = text.slice(start, end);
+  const origins = [...slice.matchAll(PUSH_ORIGIN_PATTERN)];
+  // One whose host only normalising shows (full-width letters) has no raw end to trust.
+  if ([...normalizeForPii(slice).matchAll(PUSH_ORIGIN_PATTERN)].length > origins.length) return text.length;
   let last = end;
-  for (const origin of text.slice(start, end).matchAll(PUSH_ORIGIN_PATTERN)) {
+  let read = 0;
+  for (const origin of origins) {
+    // An origin inside an endpoint already read is part of its path.
+    if (start + origin.index < read) continue;
     const endpoint = new RegExp(PUSH_ENDPOINT_PATTERN.source, "iy");
     endpoint.lastIndex = start + origin.index;
-    if (endpoint.exec(text) !== null) last = Math.max(last, endpoint.lastIndex);
+    if (endpoint.exec(text) === null) continue;
+    read = endpoint.lastIndex;
+    last = Math.max(last, read);
   }
   return last;
 }

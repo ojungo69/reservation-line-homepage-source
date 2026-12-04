@@ -251,6 +251,8 @@ describe("phone number redaction", () => {
     ["a key in compatibility characters", '{"ⓐccess_token":"abc","status":500}', '{"[REDACTED]":"[REDACTED]","status":500}'],
     ["a host that only holds a push host's name", "https://090-1234-5678.notify.windows.com.example.org/x", "https:[REDACTED_PHONE]notify.windows.com.example.org/x"],
     ["a phone number in a host that ends in a push host's name", "https://0901234567fcm.googleapis.com/x", "https:[REDACTED_PHONE]fcm.googleapis.com/x"],
+    ["a push endpoint with a full-width host and an ampersand in a sensitive query value", "a?access_token=abc https://ｆcm.googleapis.com/fcm/send/TOK&EN end", "a?access_token=[REDACTED]"],
+    ["a phone number in a host that only starts like a push host", "https://0901234567.notify.windows.com_x.example/w", "https:[REDACTED_PHONE]notify.windows.com_x.example/w"],
     ["a phone-shaped number in a push endpoint's host", "https://db5-0901234567-123.notify.windows.com/w/?token=SECRET", "https://db5-0901234567-123.notify.windows.com/[REDACTED_PUSH_ENDPOINT]"],
     ["a Web Push endpoint whose port and path run into an address", "https://web.push.apple.com:8190/1234567@x.jp/TOKENSECRET", "https://web.push.apple.com:/[REDACTED_PUSH_ENDPOINT]"],
     ["a UUID with phone-shaped digits before a bracket and a full stop", "id (a1b2c3d4-e5f6-a7b8-c9d0-ab0123456789).", "id (a1b2c3d4-e5f6-a7b8-c9d0-ab0123456789)."],
