@@ -80,15 +80,16 @@ import {
 const BEARER_PATTERN = /Bearer\s+[A-Z0-9._~+/-]+=*/gi;
 const QUERY_TOKEN_PATTERN = /([?&])([^?=&\s"']+)=/g;
 // The algorithm word is optional: PKCS#8 keys, such as Google service-account keys, say only
-// `BEGIN PRIVATE KEY`.
+// `BEGIN PRIVATE KEY`. A key with no END line takes the rest of the string: its first lines can
+// hold the whole secret, and no header is read to the end of the string more than once.
 const PRIVATE_KEY_PATTERN =
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g;
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|[\s\S]*)/g;
 const INLINE_JSON_KEY_PATTERN = /"((?:[a-z0-9_-]|\\u[\da-f]{4}){1,64})"\s*:\s*/gi;
 const JSON_VALUE_CLOSERS: Readonly<Record<string, string>> = { "{": "}", "[": "]" };
 
 function redactQueryParameter(match: string, separator: string, key: string): string {
   try {
-    return isSensitiveContextKey(decodeURIComponent(key)) ? `${separator}${key}=[REDACTED]` : match;
+    return isSensitiveContextKey(normalizeForPii(decodeURIComponent(key))) ? `${separator}${key}=[REDACTED]` : match;
   } catch {
     return `${separator}${key}=[REDACTED]`;
   }
@@ -122,6 +123,9 @@ function jsonStringEnd(value: string, start: number): number {
 }
 
 function jsonValueEnd(value: string, start: number): number {
+  // A full-width quote or bracket opens the value only once normalised, so its end cannot be found here.
+  const opener = normalizeForPii(value[start] ?? "");
+  if (opener !== (value[start] ?? "") && /^["{[]/.test(opener)) return value.length;
   if (value[start] === '"') return jsonStringEnd(value, start);
   if (!JSON_VALUE_CLOSERS[value[start]]) {
     const delimiter = /[,}\]\s]/g;
@@ -144,7 +148,7 @@ function jsonValueEnd(value: string, start: number): number {
   return value.length;
 }
 
-export function redactJsonFields(value: string): string {
+function redactJsonFields(value: string, untilEnd = false): string {
   const fields = new RegExp(INLINE_JSON_KEY_PATTERN);
   const boundary = /\S/g;
   const parts: string[] = [];
@@ -154,7 +158,7 @@ export function redactJsonFields(value: string): string {
     const key = match[1].replace(/\\u([\da-f]{4})/gi, (_escape, hex: string) =>
       String.fromCodePoint(Number.parseInt(hex, 16)));
     if (!isSensitiveContextKey(key)) continue;
-    let end = jsonValueEnd(value, fields.lastIndex);
+    let end = untilEnd ? value.length : jsonValueEnd(value, fields.lastIndex);
     boundary.lastIndex = end;
     const next = boundary.exec(value)?.[0];
     // An ambiguous suffix can still belong to the secret in malformed diagnostics.
@@ -183,22 +187,32 @@ const VALID_ERROR_CLASSES: ReadonlySet<string> = new Set<GoogleErrorClass>([
   "unexpected"
 ]);
 
+const redactSecretPatterns = (value: string): string =>
+  value.replace(PRIVATE_KEY_PATTERN, "[REDACTED]").replace(BEARER_PATTERN, "[REDACTED]");
+
+/**
+ * The passes that need the raw text, then NFKC and dash normalisation for the ASCII-only patterns.
+ * Normalising can turn a full-width quote, ampersand or bracket inside a value into an ASCII
+ * delimiter, so JSON and query values are bounded on the raw text, with keys compared once
+ * normalised; the key and token patterns run on both forms, so full-width ones match too.
+ * Shared with the Sentry filter.
+ */
+export function redactSecretsAndNormalise(value: string): string {
+  const raw = redactQueryParameters(redactSecretPatterns(redactJsonFields(value)));
+  return redactQueryParameters(redactSecretPatterns(normalizeForPii(raw)));
+}
+
 function redactString(value: string): string {
-  // Bound JSON values on the raw text: normalising turns a full-width quote inside a sensitive value
-  // into `"`, which would end the value early and log the rest of it.
-  let result = normalizeForPii(redactJsonFields(value));
-  // The ASCII-only patterns run on the normalised text, so full-width Bearer tokens, PEM keys, query
-  // keys, LINE userIds and addresses match too. LINE userIds go before the phones: a phone shape could
-  // otherwise take the digits at the end of an ID. Addresses and phone numbers are found together, so
-  // a number in an address takes the whole address and an address cannot leave part of a number.
-  result = redactQueryParameters(result
-    .replace(PRIVATE_KEY_PATTERN, "[REDACTED]")
-    .replace(BEARER_PATTERN, "[REDACTED]"));
+  let result = redactSecretsAndNormalise(value);
+  // LINE userIds go before the phones: a phone shape could otherwise take the digits at the end of an
+  // ID. Addresses and phone numbers are found together, so a number in an address takes the whole
+  // address and an address cannot leave part of a number.
   LINE_USER_ID_PATTERN.lastIndex = 0;
   result = result.replace(LINE_USER_ID_PATTERN, "[REDACTED]");
   result = redactEmailsAndPhones(result, "[REDACTED]", "[REDACTED]");
-  // Again for keys that are ASCII only once normalised.
-  result = redactJsonFields(result);
+  // A sensitive key that is ASCII only once normalised has no raw boundary to trust: its value takes
+  // the rest of the string.
+  result = redactJsonFields(result, true);
   // Code-point aware truncate so surrogate pairs (emoji / CJK Extension B+)
   // aren't split mid-character — preserves valid Unicode in Cloudflare Logs.
   const codePoints = Array.from(result);

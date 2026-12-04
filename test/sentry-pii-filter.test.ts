@@ -218,6 +218,25 @@ describe("phone number redaction", () => {
   ])("redacts %s", (_name, input, expected) => {
     expect(redactStringExtended(input)).toBe(expected);
   });
+
+  // The raw-text passes run first here too (see logging.test.ts), and so does the key pattern, before a
+  // phone shape can take the dashes of a key's END line.
+  it.each([
+    ["a full-width quote in a sensitive query value", "https://x.test/cb?access_token=abc＂secret", "https://x.test/cb?access_token=[REDACTED]"],
+    ["a JSON value opened by a full-width quote", '{"access_token":＂abc,SECRET＂}', '{"[REDACTED]":"[REDACTED]"'],
+    ["a key whose body ends in a phone shape", "-----BEGIN PRIVATE KEY-----\nMIIE09012345678-----END PRIVATE KEY-----", "[REDACTED]"]
+  ])("redacts %s", (_name, input, expected) => {
+    expect(redactStringExtended(input)).toBe(expected);
+  });
+
+  it("keeps an address out of the event when a long number in front of it shrinks", () => {
+    expect(redactStringExtended(`090${"-".repeat(4100)}12345678 victim@example.com`)).not.toContain("victim");
+  });
+
+  it("keeps an unscanned address out of a long URL path segment", () => {
+    const result = scrubSentryEvent({ request: { url: `https://x.test/${"a".repeat(4080)}@x.jp,victim@example.com` } } as ErrorEvent);
+    expect(result?.request?.url).not.toContain("victim");
+  });
 });
 
 // ── Email ────────────────────────────────────────────────────────────

@@ -22,26 +22,32 @@ export const EMAIL_PATTERN =
 /**
  * Maximum string length the email redactor scans. EMAIL_PATTERN still
  * backtracks quadratically on a long run of local-part characters with no
- * `@`, so longer input is sliced into a redacted head + verbatim tail. Every
- * caller truncates the result far below this length (logging.ts
- * MAX_STRING_LENGTH), so the tail never reaches a log or Sentry. The choice
- * of 4096 covers Cloudflare Logs default line length, normal exception
- * messages, and Sentry event payload fields while leaving CPU budget intact
- * (≈10ms worst-case on the chosen patterns). Phone redaction scans in linear
- * time and reads the whole string.
+ * `@`, so longer text is cut here (scanLimit moves the cut back to the start
+ * of an address that crosses it) and the rest is dropped behind
+ * TRUNCATED_MARK. Every caller truncates its result far below this length
+ * (logging.ts MAX_STRING_LENGTH), so nothing that would be logged is lost,
+ * and a replacement in front cannot pull unscanned text into the part that
+ * is logged. The choice of 4096 covers Cloudflare Logs default line length,
+ * normal exception messages, and Sentry event payload fields while leaving
+ * CPU budget intact (≈10ms worst-case on the chosen patterns). Phone
+ * redaction scans in linear time and reads the whole string.
  */
 export const REDACTOR_INPUT_MAX_LEN = 4096;
+const TRUNCATED_MARK = "…(truncated)";
 
 // Non-ASCII dashes: U+2010 HYPHEN..U+2015 HORIZONTAL BAR, U+2212 MINUS,
 // U+30FC KATAKANA-HIRAGANA PROLONGED SOUND MARK.
 const NON_ASCII_DASHES = /[\u2010-\u2015\u2212\u30FC]/g;
 
 // Phone-separator characters that humans insert: whitespace, parens, period,
-// slash, dash/hyphen, plus, zero-width chars (U+200B..U+200F, U+2060), and
-// invisible characters that can split a number: control characters
-// (U+0000..U+001F, U+007F), the soft hyphen (U+00AD) and the bidi controls
-// (U+202A..U+202E, U+2066..U+2069).
-const PHONE_SEPARATORS = /^[\s()./\\\-+\u0000-\u001F\u007F\u00AD\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069]+$/;
+// slash, dash/hyphen, plus, zero-width chars (U+200B..U+200F), and invisible
+// characters that can split a number: control characters (U+0000..U+001F,
+// U+007F), the soft hyphen (U+00AD), the combining grapheme joiner (U+034F),
+// the Arabic letter mark (U+061C), the Mongolian vowel separator (U+180E),
+// bidi controls (U+202A..U+202E), U+2060..U+206F (word joiner, invisible
+// operators, isolates, deprecated format characters) and variation selectors
+// (U+FE00..U+FE0F).
+const PHONE_SEPARATORS = /^[\s()./\\\-+\u0000-\u001F\u007F\u00AD\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F]+$/;
 
 // Digits we recognise as a phone number once its separators are gone:
 //   - 10-11 digit 0-prefixed domestic (0751234567 Kyoto / 09012345678 mobile / 0312345678 Tokyo)
@@ -148,27 +154,6 @@ interface DigitGroup {
   digits: string;
 }
 
-/**
- * Replace phone numbers (with or without separators) by `label`.
- *
- * The whole string is NFKC- and dash-normalised first and comes back that
- * way: full-width digits, circled numbers and non-ASCII dashes then match,
- * and the ASCII-only patterns run after this (EMAIL_PATTERN) see full-width
- * addresses in ASCII. A phone number is a stretch of whole digit groups,
- * joined only by separators, whose digits have a phone shape. Every such
- * stretch is redacted, overlapping ones together, so other digits next to a
- * number ("order 0123 090-1234-5678", "0901234567 0801234567") neither hide
- * it nor keep part of it; a group that is part of a longer digit string is
- * never split. The scan is linear, so the whole string is read.
- *
- * @param value string to scan
- * @param label replacement label (e.g. `[REDACTED]` or `[REDACTED_PHONE]`)
- */
-export function redactPhonesInString(value: string, label: string): string {
-  const text = normalizeForPii(value);
-  return replaceSpans(text, phoneSpans(text).map((span) => ({ ...span, label })));
-}
-
 /** A stretch of normalised text to replace with `label`. */
 interface Span {
   start: number;
@@ -203,7 +188,15 @@ function replaceSpans(text: string, spans: readonly Span[], prefer?: string): st
   return out + text.slice(copied);
 }
 
-/** The phone numbers in normalised `text`, in order and apart, each widened over its own punctuation. */
+/**
+ * The phone numbers in normalised `text`, in order and apart, each widened
+ * over its own punctuation. A phone number is a stretch of whole digit
+ * groups, joined only by separators, whose digits have a phone shape. Every
+ * such stretch is found, overlapping ones together, so other digits next to a
+ * number ("order 0123 090-1234-5678", "0901234567 0801234567") neither hide
+ * it nor keep part of it; a group that is part of a longer digit string is
+ * never split. The scan is linear, so the whole string is read.
+ */
 function phoneSpans(text: string): Array<{ start: number; end: number }> {
   const spans: Array<{ start: number; end: number }> = [];
   let groups: DigitGroup[] = [];
@@ -276,13 +269,25 @@ const EMAIL_EXEMPT_DOMAINS: ReadonlySet<string> = new Set([
  * addresses (non-PII).
  */
 export function redactEmailsInString(value: string, label: string): string {
-  if (value.length > REDACTOR_INPUT_MAX_LEN) {
-    const head = value.slice(0, REDACTOR_INPUT_MAX_LEN);
-    const tail = value.slice(REDACTOR_INPUT_MAX_LEN);
-    return redactEmailsInString(head, label) + tail;
-  }
-  EMAIL_PATTERN.lastIndex = 0;
-  return value.replace(EMAIL_PATTERN, (match) => (isExemptEmail(match) ? match : label));
+  const cut = scanLimit(value);
+  const redacted = value.slice(0, cut).replace(new RegExp(EMAIL_PATTERN), (match) => (isExemptEmail(match) ? match : label));
+  return cut < value.length ? redacted + TRUNCATED_MARK : redacted;
+}
+
+const ADDRESS_CHAR = /[A-Za-z0-9._%+@-]/;
+
+/**
+ * Where to stop looking for addresses: REDACTOR_INPUT_MAX_LEN, moved back to
+ * the start of an address-character run that crosses it, so no address is
+ * cut in two, and off the middle of a surrogate pair.
+ */
+function scanLimit(text: string): number {
+  if (text.length <= REDACTOR_INPUT_MAX_LEN) return text.length;
+  let cut = REDACTOR_INPUT_MAX_LEN;
+  if (ADDRESS_CHAR.test(text[cut])) while (cut > 0 && ADDRESS_CHAR.test(text[cut - 1])) cut--;
+  const before = text.charCodeAt(cut - 1);
+  if (before >= 0xd800 && before <= 0xdbff) cut--;
+  return cut;
 }
 
 function isExemptEmail(match: string): boolean {
@@ -291,21 +296,25 @@ function isExemptEmail(match: string): boolean {
 }
 
 /**
- * Replace email addresses and phone numbers together, after normalising as
- * redactPhonesInString does. Both are found on the same text and a phone
- * number that overlaps an address joins it: a number in an address's local
- * part takes the whole address, and an address cannot leave the first digit
- * groups of a number that ends at its "@" ("tel 090 1234 5678@x.jp").
- * Addresses are looked for in the first REDACTOR_INPUT_MAX_LEN characters
- * only, as in redactEmailsInString; phone numbers in the whole string.
+ * Replace email addresses and phone numbers together. The text is NFKC- and
+ * dash-normalised first and comes back that way: full-width digits, circled
+ * numbers and non-ASCII dashes then match, and full-width addresses read as
+ * ASCII. Both are found on the same text and a phone number that overlaps an
+ * address joins it: a number in an address's local part takes the whole
+ * address, and an address cannot leave the first digit groups of a number
+ * that ends at its "@" ("tel 090 1234 5678@x.jp"). Addresses are looked for
+ * up to scanLimit; everything after it is dropped behind TRUNCATED_MARK, and
+ * a phone number that crosses it goes with it.
  */
 export function redactEmailsAndPhones(value: string, emailLabel: string, phoneLabel: string): string {
   const text = normalizeForPii(value);
+  const cut = scanLimit(text);
   const spans: Span[] = [];
-  for (const match of text.slice(0, REDACTOR_INPUT_MAX_LEN).matchAll(EMAIL_PATTERN)) {
+  for (const match of text.slice(0, cut).matchAll(new RegExp(EMAIL_PATTERN))) {
     if (!isExemptEmail(match[0])) spans.push({ start: match.index, end: match.index + match[0].length, label: emailLabel });
   }
   for (const span of phoneSpans(text)) spans.push({ ...span, label: phoneLabel });
+  if (cut < text.length) spans.push({ start: cut, end: text.length, label: TRUNCATED_MARK });
   // A number joined to an address is part of the address.
   return replaceSpans(text, spans, emailLabel);
 }

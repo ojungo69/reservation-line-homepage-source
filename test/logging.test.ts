@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { logGoogleEvent, sanitize, sanitizeValue } from "../src/logging";
-import { REDACTOR_INPUT_MAX_LEN, redactPhonesInString } from "../src/pii-normalize";
+import { REDACTOR_INPUT_MAX_LEN, redactEmailsAndPhones } from "../src/pii-normalize";
 
 import type { LogGoogleEventInput } from "../src/logging";
 
@@ -317,16 +317,27 @@ describe("sanitize", () => {
     });
   });
 
-  describe("phone redaction on input longer than REDACTOR_INPUT_MAX_LEN", () => {
+  // Text past REDACTOR_INPUT_MAX_LEN is not scanned for addresses, so it is dropped: a replacement in
+  // front must not pull it into the 256 code points that are logged.
+  describe("input longer than REDACTOR_INPUT_MAX_LEN", () => {
     const pad = "x".repeat(REDACTOR_INPUT_MAX_LEN);
 
-    it("redacts a phone number past the first REDACTOR_INPUT_MAX_LEN characters", () => {
-      expect(redactPhonesInString(`${pad} 09012345678`, "[R]")).toBe(`${pad} [R]`);
+    it("drops everything past the scanned part", () => {
+      expect(redactEmailsAndPhones(`${pad} 09012345678 victim@example.com`, "[E]", "[R]")).toBe(`${pad}…(truncated)`);
     });
 
-    it("redacts a phone number that crosses that point", () => {
+    it("redacts a phone number that crosses that point whole", () => {
       const head = "x".repeat(REDACTOR_INPUT_MAX_LEN - 6);
-      expect(redactPhonesInString(`${head} 090-1234-5678 end`, "[R]")).toBe(`${head} [R] end`);
+      expect(redactEmailsAndPhones(`${head} 090-1234-5678 end`, "[E]", "[R]")).toBe(`${head} [R]`);
+    });
+
+    it("drops an address that crosses that point whole", () => {
+      const head = "x".repeat(REDACTOR_INPUT_MAX_LEN - 4);
+      expect(redactEmailsAndPhones(`${head} victim@example.com`, "[E]", "[R]")).toBe(`${head} …(truncated)`);
+    });
+
+    it.each(["-", "\n"])("keeps an address out of the log when a long number in front of it shrinks (%j)", (filler) => {
+      expect(sanitizeValue("error_message", `090${filler.repeat(4100)}12345678 victim@example.com`)).not.toContain("victim");
     });
   });
 
@@ -355,9 +366,37 @@ describe("sanitize", () => {
       ["bidi embedding controls", "tel 090\u202A1234\u202C5678", "tel [REDACTED]"],
       ["bidi isolates", "tel 090\u20661234\u20695678", "tel [REDACTED]"],
       ["soft hyphens", "tel 090\u00AD1234\u00AD5678", "tel [REDACTED]"],
-      ["control characters", "tel 090\u00001234\u007F5678", "tel [REDACTED]"]
+      ["control characters", "tel 090\u00001234\u007F5678", "tel [REDACTED]"],
+      ["a combining grapheme joiner", "tel 090\u034F1234\u034F5678", "tel [REDACTED]"],
+      ["an Arabic letter mark", "tel 090\u061C1234\u061C5678", "tel [REDACTED]"],
+      ["a Mongolian vowel separator", "tel 090\u180E1234\u180E5678", "tel [REDACTED]"],
+      ["invisible operators", "tel 090\u20611234\u20645678", "tel [REDACTED]"],
+      ["deprecated format characters", "tel 090\u206A1234\u206F5678", "tel [REDACTED]"],
+      ["variation selectors", "tel 090\uFE001234\uFE0F5678", "tel [REDACTED]"]
     ])("redacts a phone number whose digit groups are split by %s", (_name, input, expected) => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+  });
+
+  // Normalising can turn a full-width quote, ampersand or bracket into an ASCII delimiter, so query and
+  // JSON values are bounded on the raw text, and a value whose end cannot be found there goes to the end.
+  describe("values whose end normalising would move", () => {
+    it.each([
+      ["a full-width quote in a sensitive query value", "https://x.test/cb?access_token=abc＂secret", "https://x.test/cb?access_token=[REDACTED]"],
+      ["a full-width ampersand in a sensitive query value", "https://x.test/cb?customer_name=山田＆佐藤&a=1", "https://x.test/cb?customer_name=[REDACTED]&a=1"],
+      ["a full-width query key with a full-width quote in its value", "https://x.test/cb?ａｃｃｅｓｓ＿ｔｏｋｅｎ=abc＂secret", "https://x.test/cb?access_token=[REDACTED]"],
+      ["a JSON value opened by a full-width quote", '{"access_token":＂abc,SECRET＂}', '{"[REDACTED]":"[REDACTED]"'],
+      ["a JSON value opened by a full-width brace", '{"payload_json":｛"a":"b","c":"secret"｝}', '{"[REDACTED]":"[REDACTED]"'],
+      ["a full-width key with a full-width quote in its value", '{"ａｃｃｅｓｓｔｏｋｅｎ":"prefix＂,secret"}', '{"[REDACTED]":"[REDACTED]"'],
+      ["a private key with no END line", "key: -----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIabc", "key: [REDACTED]"]
+    ])("redacts %s", (_name, input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    it("reads many key headers with no END line in linear time", () => {
+      const started = performance.now();
+      expect(sanitizeValue("error_message", `x ${"-----BEGIN PRIVATE KEY-----".repeat(16_000)}`)).toBe("x [REDACTED]");
+      expect(performance.now() - started).toBeLessThan(250);
     });
   });
 

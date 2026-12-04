@@ -11,26 +11,24 @@
  */
 import type { ErrorEvent, Breadcrumb } from "@sentry/cloudflare";
 
-import { redactJsonFields, sanitizeValue } from "./logging";
+import { redactSecretsAndNormalise, sanitizeValue } from "./logging";
 import {
   isSensitiveContextKey,
   LINE_USER_ID_PATTERN,
-  normalizeForPii,
   redactEmailsAndPhones,
   redactEmailsInString,
   redactPushEndpoints
 } from "./pii-normalize";
 
 function redactStringExtended(value: string): string {
-  // Phase 1, in redactString's order: bound JSON values on the raw text (a
-  // full-width quote inside a value must not end it), normalise for the
-  // ASCII-only patterns (full-width IDs and addresses), take LINE userIds out
-  // before the phones (a phone shape could otherwise take the digits at the
-  // end of an ID), and find addresses and phone numbers together (a number in
-  // an address takes the address). They are redacted here so the
-  // [REDACTED_EMAIL] and [REDACTED_PHONE] labels survive: sanitizeValue would
-  // otherwise replace them with the generic [REDACTED] sentinel from logging.ts.
-  let result = normalizeForPii(redactJsonFields(value));
+  // Phase 1, in redactString's order: the raw-text passes and normalisation
+  // (redactSecretsAndNormalise in logging.ts), LINE userIds before the phones
+  // (a phone shape could otherwise take the digits at the end of an ID), and
+  // addresses and phone numbers together (a number in an address takes the
+  // address). They are redacted here so the [REDACTED_EMAIL] and
+  // [REDACTED_PHONE] labels survive: sanitizeValue would otherwise replace
+  // them with the generic [REDACTED] sentinel from logging.ts.
+  let result = redactSecretsAndNormalise(value);
   LINE_USER_ID_PATTERN.lastIndex = 0;
   result = result.replace(LINE_USER_ID_PATTERN, "[REDACTED_LINE_USER_ID]");
   result = redactEmailsAndPhones(result, "[REDACTED_EMAIL]", "[REDACTED_PHONE]");
