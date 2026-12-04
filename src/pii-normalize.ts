@@ -35,7 +35,7 @@ export const EMAIL_PATTERN =
  * that crosses it.
  */
 export const REDACTOR_INPUT_MAX_LEN = 4096;
-const TRUNCATED_MARK = "…(truncated)";
+export const TRUNCATED_MARK = "…(truncated)";
 
 // Non-ASCII dashes: U+2010 HYPHEN..U+2015 HORIZONTAL BAR, U+2212 MINUS,
 // U+30FC KATAKANA-HIRAGANA PROLONGED SOUND MARK.

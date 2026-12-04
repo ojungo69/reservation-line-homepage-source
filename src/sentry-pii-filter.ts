@@ -17,7 +17,8 @@ import {
   normalizeForPii,
   redactEmailsAndPhones,
   redactEmailsInString,
-  redactPushEndpoints
+  redactPushEndpoints,
+  TRUNCATED_MARK
 } from "./pii-normalize";
 
 function redactStringExtended(value: string): string {
@@ -88,10 +89,12 @@ function scrubPathSegment(segment: string): string {
 
 /**
  * Whether decoded text holds PII. Normalising alone (a full-width letter, a long vowel mark read as a dash) is no
- * redaction; text too long to log whole counts.
+ * redaction; text too long to log whole counts. A zero-width no-break space (U+FEFF) is read as the space the passes
+ * take it for between a scheme and a token, and as nothing, which it is inside an address.
  */
 function holdsPii(decoded: string): boolean {
-  return redactStringExtended(decoded) !== normalizeForPii(decoded);
+  if (redactStringExtended(decoded) !== normalizeForPii(decoded)) return true;
+  return decoded.includes("\uFEFF") && holdsPii(decoded.replaceAll("\uFEFF", ""));
 }
 
 /**
@@ -100,19 +103,25 @@ function holdsPii(decoded: string): boolean {
  */
 function scrubQuery(query: SentryRequest["query_string"], keepKeys = false): SentryRequest["query_string"] {
   // A key with no value is still text ("&{"phone":"0901234…"}").
-  const scrubKey = (key: string): string => (!keepKeys && holdsPii(key) ? "[REDACTED]" : key);
+  const scrubPair = ([key, value]: [string, unknown]): [string, string] => [
+    !keepKeys && holdsPii(key) ? "[REDACTED]" : key,
+    String(deepScrub(value, key))
+  ];
   if (typeof query === "string") {
     const params = new URLSearchParams(query);
     const clean = new URLSearchParams();
-    for (const [key, value] of params) clean.append(scrubKey(key), String(deepScrub(value, key)));
+    for (const [key, value] of params) clean.append(...scrubPair([key, value]));
     return clean.toString();
   }
-  // The SDK also represents queries as ordered pairs, including duplicate keys.
-  if (Array.isArray(query)) return query.map(([key, value]) => [scrubKey(key), String(deepScrub(value, key))]);
-  return deepScrub(query) as SentryRequest["query_string"];
+  // The SDK also represents queries as ordered pairs, including duplicate keys. An object becomes pairs as well:
+  // two of its keys can be taken out to the same label.
+  if (Array.isArray(query)) return query.map(scrubPair);
+  if (query === null || typeof query !== "object") return deepScrub(query) as SentryRequest["query_string"];
+  return Object.entries(query).map(scrubPair);
 }
 
-const UTF8 = new TextDecoder();
+// A byte order mark in an escape is a character like any other (see holdsPii).
+const UTF8 = new TextDecoder("utf-8", { ignoreBOM: true });
 
 /** Percent-encoded text with its escapes decoded. Bytes that are no UTF-8 read as U+FFFD, so this never fails. */
 function decodeLeniently(text: string): string {
@@ -127,17 +136,24 @@ function decodeLeniently(text: string): string {
  * back.
  */
 function redactDecodedParts(url: string): string {
+  // A part the pass over the whole URL cut short is no whole part to read: it is taken out.
+  if (url.endsWith(TRUNCATED_MARK)) url = url.slice(0, -TRUNCATED_MARK.length).replace(/[^/?&#]*$/, "[REDACTED]") + TRUNCATED_MARK;
+  // The path starts at the first "/", "?" or "#" after "scheme://"; in a relative URL, or one whose slashes the pass
+  // took ("https://09012345678@x.test/…" reads "https:[REDACTED_EMAIL]/…"), at the first of them.
   const scheme = url.indexOf("://");
-  const path = scheme < 0 ? -1 : url.slice(scheme + 3).search(/[/?#]/);
+  const from = scheme < 0 ? 0 : scheme + 3;
+  const path = url.slice(from).search(/[/?#]/);
   if (path < 0) return url;
-  const start = scheme + 3 + path;
+  const start = from + path;
   const hash = url.indexOf("#", start);
   const beforeHash = url.slice(start, hash < 0 ? url.length : hash);
   const question = beforeHash.indexOf("?");
   // A part that decodes to itself was read as it is by the passes over the whole URL.
   const scrub = (part: string, decoded: string): string => (decoded !== part && holdsPii(decoded) ? "[REDACTED]" : part);
   const pathname = question < 0 ? beforeHash : beforeHash.slice(0, question);
-  let result = url.slice(0, start) + pathname.split("/").map((segment) => scrub(segment, decodeLeniently(segment))).join("/");
+  const segments = pathname.split("/").map((segment) => scrub(segment, decodeLeniently(segment))).join("/");
+  // A number can run over a slash with only part of it escaped ("/090%2F1234/5678"), so the path is read whole too.
+  let result = url.slice(0, start) + (scrub(segments, decodeLeniently(segments)) === segments ? segments : "/[REDACTED]");
   if (question >= 0) {
     const params = beforeHash.slice(question + 1).split("&").map((param) => {
       const equals = param.indexOf("=");
@@ -164,7 +180,7 @@ export function scrubSentryRequest(request: ErrorEvent["request"]): void {
       if (url.search) url.search = scrubQuery(url.search, true) as string;
       request.url = redactDecodedParts(redactStringExtended(url.toString()));
     } catch {
-      request.url = redactStringExtended(request.url);
+      request.url = redactDecodedParts(redactStringExtended(request.url));
     }
   }
   if (request.headers) request.headers = deepScrub(request.headers) as Record<string, string>;

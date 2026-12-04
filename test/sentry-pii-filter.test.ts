@@ -846,6 +846,46 @@ describe("URL parts read once decoded", () => {
     expect(urlOf(once)).toBe(once);
   });
 
+  it.each([
+    ["an encoded slash", "https://x.test/090%2F1234/5678"],
+    ["an encoded full-width number", "https://x.test/c/%EF%BC%90%EF%BC%99%EF%BC%90/1234/5678"]
+  ])("keeps a phone number that runs over a slash and %s out of the event", (_name, url) => {
+    expect(shown(urlOf(url)).replace(/[-/]/g, "")).not.toContain("12345678");
+  });
+
+  it.each([
+    ["a path segment", `https://x.test/${"a".repeat(228)}/%2209012345678%22/z`, "0901234"],
+    ["a query key", `https://x.test/p?${"a".repeat(222)}=1&taro%40example.com`, "taro"]
+  ])("takes out %s that a long URL is cut in", (_name, url, secret) => {
+    const result = urlOf(url);
+    expect(result.endsWith("[REDACTED]…(truncated)")).toBe(true);
+    expect(result).not.toContain(secret);
+  });
+
+  it.each([
+    ["a token after a zero-width no-break space", `https://x.test/c/${["Bea", "rer"].join("")}%EF%BB%BFabcdef123456/r`, "abcdef123456"],
+    ["an address with a zero-width no-break space in it", "https://x.test/c/taro%EF%BB%BF%40example.com/r", "taro"]
+  ])("reads %s in a path segment", (_name, url, secret) => {
+    expect(urlOf(url)).not.toContain(secret);
+  });
+
+  it.each([
+    ["a relative URL", "/api/c/%2209012345678%22/r"],
+    ["a URL whose slashes the pass over it took", "https://09012345678@x.test/c/%2209012345678%22"]
+  ])("reads the path of %s decoded", (_name, url) => {
+    expect(shown(urlOf(url))).not.toContain("12345678");
+  });
+
+  it("keeps the keys of a query given as an object apart, with addresses out of the event", () => {
+    const query_string = { "a@example.com": "first", "b@example.org": "second", ok: "x" };
+    const result = scrubSentryEvent({ type: undefined, request: { query_string } } as ErrorEvent);
+    expect(result?.request?.query_string).toEqual([
+      ["[REDACTED]", "first"],
+      ["[REDACTED]", "second"],
+      ["ok", "x"]
+    ]);
+  });
+
   it("reads a space in a query key, which the query writes as a plus", () => {
     const scheme = ["Bea", "rer"].join("");
     expect(urlOf(`https://x.test/p?a=1&${scheme} FAKE.TOKEN.PLACEHOLDER`)).not.toContain("PLACEHOLDER");
