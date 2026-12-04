@@ -1,0 +1,530 @@
+import { parseDateJstToUtcIso } from "../date-parse";
+import { createMinimoRequestPacer, MinimoClient, MinimoClientError, type MinimoRequestPacer } from "./client";
+import { MINIMO_DEFAULT_INBOUND_MINUTES, minimoConnectionHash, minimoStaffPairs, parseMinimoConfig, type MinimoAccount,
+  type MinimoStaffPair } from "./config";
+import type { InboundResult } from "./inbound";
+import { pollMinimoInbound } from "./inbound-poll";
+import { loadAvailabilityInputs, planOutboundDay, scheduleKey, type ScheduleOwnership } from "./outbound";
+import type { MinimoSchedule } from "./schedule";
+import { openSession, sealSession } from "./session";
+import { claimStoreLease, fencedBatch, recordSyncConflict, releaseStoreLease, renewStoreLease, recordMinimoFailure,
+  recordMinimoLocalFailure, MINIMO_RESTRICTION_CODES, type SyncState, type ScheduleState, type StoreLease } from "./state";
+
+type SyncEnvironment = Parameters<typeof parseMinimoConfig>[0];
+export type MinimoStoreResult = InboundResult & {
+  storeId: string; outcome: "skipped" | "complete" | "partial" | "attention" | "failed";
+  dates: number; closed: number; reopened: number; error?: string;
+};
+type StoreContext = {
+  db: D1Database; account: MinimoAccount; lease: StoreLease; client: MinimoClient;
+  mode: "preview" | "apply"; now: () => number; sessionKey: string; configHash: string;
+  savedCookie: string | null; result: MinimoStoreResult; deadline: number; runStart: number;
+};
+
+const SESSION_MS = 6 * 60 * 60_000;
+const RUN_MS = 180_000;
+// A POST and its read-back each take up to one 10-second request timeout, pacing included, plus the local writes.
+const WRITE_MS = 25_000;
+const ISO = (ms: number) => new Date(ms).toISOString();
+const dateKey = (ms: number) => ISO(ms + 9 * 60 * 60_000).slice(0, 10);
+// Local errors that persist until an operator changes the configuration, the mapping or the data; a retry cannot clear them.
+const reviewCodes = new Set(["minimo_config_changed", "minimo_resource_invalid", "minimo_staff_missing", "minimo_catalogue_too_large"]);
+const safeCodes = new Set(["minimo_remote_changed", "minimo_staff_missing", "minimo_config_changed",
+  "minimo_duration_exceeds_mapping", "minimo_catalogue_changed", "minimo_reservation_unresolved",
+  "minimo_resource_invalid", "minimo_invalid_state", "minimo_local_changed", "minimo_lease_lost",
+  "minimo_write_review_required", "minimo_inbound_conflict", "minimo_write_unverified",
+  "minimo_unknown_reservation_status", "minimo_catalogue_too_large"]);
+
+function safeError(error: unknown): string {
+  if (error instanceof MinimoClientError) return error.code;
+  return error instanceof Error && safeCodes.has(error.message) ? error.message : "internal_error";
+}
+
+function emptyResult(storeId: string): MinimoStoreResult {
+  return { storeId, outcome: "skipped", dates: 0, imported: 0, updated: 0, cancelled: 0,
+    conflicts: 0, closed: 0, reopened: 0 };
+}
+
+async function storeWindow(db: D1Database, account: MinimoAccount): Promise<number> {
+  const store = await db.prepare(`SELECT stores.timezone, COALESCE(store_settings.booking_window_days, 30) AS days
+    FROM stores LEFT JOIN store_settings ON store_settings.store_id = stores.id WHERE stores.id = ?`)
+    .bind(account.storeId).first<{ timezone: string; days: number }>();
+  if (store?.timezone !== "Asia/Tokyo" || !Number.isInteger(store.days) || store.days < 1 || store.days > 90) {
+    throw new Error("minimo_resource_invalid");
+  }
+  const resources = await db.prepare(`SELECT id FROM store_resources WHERE store_id = ? AND active = 1
+    AND resource_type = 'staff_calendar'`).bind(account.storeId).all<{ id: string }>();
+  if (account.staff.some((staff) => !resources.results.some((resource) => resource.id === staff.resourceId))) {
+    throw new Error("minimo_resource_invalid");
+  }
+  return store.days;
+}
+
+// Only the local booking window: beyond it nothing local is bookable, so planning a day there would close all of it.
+// Owned closures beyond the window stay as they are until their date enters the window.
+function sweepDates(windowDays: number, nowMs: number): string[] {
+  const midnight = Date.parse(parseDateJstToUtcIso(dateKey(nowMs))!);
+  return Array.from({ length: windowDays + 1 }, (_, index) => dateKey(midnight + index * 86_400_000));
+}
+
+/**
+ * A changed connection needs review when the salon changed and Minimo data exists, or when the new mapping moves a
+ * staff/resource pair that an active import or a current owned slot belongs to. Other staff mapping changes pass.
+ */
+async function connectionChangeNeedsReview(context: StoreContext, state: SyncState): Promise<boolean> {
+  const { db, account } = context;
+  let previous: MinimoStaffPair[] | null = null;
+  try {
+    // The stored hash, recomputed from the stored pairs and the configured salon, proves that only staff changed.
+    const pairs = JSON.parse(state.staff_json ?? "null") as MinimoStaffPair[];
+    if (await minimoConnectionHash({ salonId: account.salonId, staff: pairs }) === state.config_hash) previous = pairs;
+  } catch { /* Unknown pairs count as a salon change. */ }
+  if (!previous) {
+    const owned = await db.prepare(`SELECT 1 AS found FROM external_blocks
+      WHERE store_id = ? AND source = 'minimo' LIMIT 1`).bind(account.storeId).first();
+    const schedule = await db.prepare("SELECT 1 AS found FROM minimo_schedule_state WHERE store_id = ? LIMIT 1")
+      .bind(account.storeId).first();
+    return Boolean(owned || schedule);
+  }
+  const kept = (staffId: string, resourceId: string) =>
+    account.staff.some((staff) => staff.rimaUserId === staffId && staff.resourceId === resourceId);
+  const moved = previous.filter((pair) => !kept(pair.rimaUserId, pair.resourceId)).map((pair) => pair.rimaUserId);
+  const [imports, days] = await Promise.all([
+    db.prepare(`SELECT DISTINCT minimo_staff_id AS staffId, resource_id AS resourceId FROM external_blocks
+      WHERE store_id = ? AND source = 'minimo' AND status = 'active' AND end_at > ?`)
+      .bind(account.storeId, ISO(context.now())).all<{ staffId: string; resourceId: string }>(),
+    db.prepare("SELECT owned_json, pending_owned_json FROM minimo_schedule_state WHERE store_id = ? AND date >= ?")
+      .bind(account.storeId, dateKey(context.now())).all<{ owned_json: string; pending_owned_json: string | null }>()
+  ]);
+  const owns = (json: string | null) => json !== null && moved.some((staffId) => {
+    try { return (JSON.parse(json)[staffId]?.length ?? 0) > 0; } catch { return true; }
+  });
+  return imports.results.some((row) => !kept(row.staffId, row.resourceId))
+    || days.results.some((day) => owns(day.owned_json) || owns(day.pending_owned_json));
+}
+
+async function initializeState(
+  context: StoreContext, state: SyncState | undefined, phase: "inbound" | "outbound"
+): Promise<void> {
+  const { db, account, lease, configHash, mode } = context;
+  const nowMs = context.now();
+  if (state && state.config_hash !== configHash && await connectionChangeNeedsReview(context, state)) {
+    throw new Error("minimo_config_changed");
+  }
+  await fencedBatch(db, lease, [db.prepare(`INSERT INTO minimo_sync_state
+    (store_id, config_hash, staff_json, sweep_mode, next_attempt_at, last_attempt_at) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(store_id) DO UPDATE SET
+      session_ciphertext = CASE WHEN config_hash = excluded.config_hash THEN session_ciphertext ELSE NULL END,
+      session_expires_at = CASE WHEN config_hash = excluded.config_hash THEN session_expires_at ELSE NULL END,
+      next_date = CASE WHEN config_hash = excluded.config_hash AND sweep_mode = excluded.sweep_mode THEN next_date ELSE NULL END,
+      sweep_error = CASE WHEN config_hash = excluded.config_hash AND sweep_mode = excluded.sweep_mode THEN sweep_error ELSE NULL END,
+      next_inbound_id = CASE WHEN config_hash = excluded.config_hash AND sweep_mode = excluded.sweep_mode
+        THEN next_inbound_id ELSE NULL END,
+      inbound_pass_json = CASE WHEN config_hash = excluded.config_hash AND sweep_mode = excluded.sweep_mode
+        THEN inbound_pass_json ELSE NULL END,
+      inbound_sweep_error = CASE WHEN config_hash = excluded.config_hash AND sweep_mode = excluded.sweep_mode
+        THEN inbound_sweep_error ELSE NULL END,
+      next_inbound_at = CASE WHEN config_hash = excluded.config_hash AND sweep_mode = excluded.sweep_mode
+        THEN next_inbound_at ELSE excluded.last_attempt_at END,
+      next_outbound_at = CASE WHEN config_hash = excluded.config_hash AND sweep_mode = excluded.sweep_mode
+        THEN next_outbound_at ELSE excluded.last_attempt_at END,
+      config_hash = excluded.config_hash, staff_json = excluded.staff_json, sweep_mode = excluded.sweep_mode,
+      last_attempt_at = CASE WHEN ? = 'outbound' THEN excluded.last_attempt_at ELSE last_attempt_at END,
+      last_inbound_attempt_at = CASE WHEN ? = 'inbound' THEN excluded.last_attempt_at ELSE last_inbound_attempt_at END`)
+    .bind(account.storeId, configHash, JSON.stringify(minimoStaffPairs(account.staff)), mode, ISO(nowMs), ISO(nowMs), phase, phase),
+    // A row this inbound attempt inserted has no inbound time yet; the insert's last_attempt_at is not an outbound attempt.
+    db.prepare(`UPDATE minimo_sync_state SET last_attempt_at = CASE WHEN last_inbound_attempt_at IS NULL THEN NULL
+        ELSE last_attempt_at END, last_inbound_attempt_at = ? WHERE store_id = ? AND ? = 'inbound'`)
+      .bind(ISO(nowMs), account.storeId, phase)], nowMs);
+}
+
+async function saveSession(context: StoreContext): Promise<void> {
+  const cookie = context.client.sessionCookie;
+  if (!cookie || cookie === context.savedCookie) return;
+  const encrypted = await sealSession(cookie, context.sessionKey, `${context.account.storeId}:${context.configHash}`);
+  await fencedBatch(context.db, context.lease, [context.db.prepare(`UPDATE minimo_sync_state
+    SET session_ciphertext = ?, session_expires_at = ? WHERE store_id = ?`)
+    .bind(encrypted, ISO(context.now() + SESSION_MS), context.account.storeId)], context.now());
+  context.savedCookie = cookie;
+}
+
+function readOwnership(row: ScheduleState): ScheduleOwnership {
+  try {
+    const snapshot = JSON.parse(row.snapshot_json) as MinimoSchedule;
+    const owned = JSON.parse(row.owned_json) as Record<string, string[]>;
+    if (!owned || Array.isArray(owned) || typeof owned !== "object"
+      || Object.values(owned).some((slots) => !Array.isArray(slots) || slots.length > 288
+        || slots.some((slot) => typeof slot !== "string" || !Number.isFinite(Date.parse(slot))))) {
+      throw new Error("minimo_invalid_state");
+    }
+    scheduleKey(snapshot);
+    return { snapshot, owned };
+  } catch {
+    throw new Error("minimo_invalid_state");
+  }
+}
+
+async function saveVerified(context: StoreContext, schedule: MinimoSchedule, owned: Record<string, string[]>): Promise<void> {
+  await fencedBatch(context.db, context.lease, [context.db.prepare(`INSERT INTO minimo_schedule_state
+    (store_id, date, snapshot_json, owned_json, status, updated_at) VALUES (?, ?, ?, ?, 'verified', ?)
+    ON CONFLICT(store_id, date) DO UPDATE SET snapshot_json = excluded.snapshot_json,
+      owned_json = excluded.owned_json, status = excluded.status, updated_at = excluded.updated_at,
+      pending_snapshot_json = NULL, pending_owned_json = NULL`)
+    .bind(context.account.storeId, schedule.date, JSON.stringify(schedule), JSON.stringify(owned), ISO(context.now()))], context.now());
+}
+
+/**
+ * The plan goes beside the last verified snapshot and ownership, which a write that never reached Minimo keeps for
+ * reconcile. A day without a row starts from the schedule just read twice and owns nothing.
+ */
+async function markPending(context: StoreContext, before: MinimoSchedule, plan: ReturnType<typeof planOutboundDay>,
+  closeOnly: boolean): Promise<void> {
+  await fencedBatch(context.db, context.lease, [context.db.prepare(`INSERT INTO minimo_schedule_state
+    (store_id, date, snapshot_json, owned_json, status, updated_at, pending_snapshot_json, pending_owned_json)
+    VALUES (?, ?, ?, '{}', 'pending', ?, ?, ?)
+    ON CONFLICT(store_id, date) DO UPDATE SET status = 'pending', updated_at = excluded.updated_at,
+      pending_snapshot_json = excluded.pending_snapshot_json, pending_owned_json = excluded.pending_owned_json`)
+    .bind(context.account.storeId, before.date, JSON.stringify(before), ISO(context.now()), JSON.stringify(plan.schedule),
+      closeOnly ? null : JSON.stringify(plan.owned))], context.now());
+}
+
+async function blockDay(context: StoreContext, date: string): Promise<void> {
+  await fencedBatch(context.db, context.lease, [context.db.prepare(`UPDATE minimo_schedule_state
+    SET status = 'blocked', updated_at = ?, pending_snapshot_json = NULL, pending_owned_json = NULL WHERE store_id = ? AND date = ?`)
+    .bind(ISO(context.now()), context.account.storeId, date)], context.now());
+}
+
+async function updateAvailability(context: StoreContext, schedule: MinimoSchedule): Promise<void> {
+  const { db, account, client, result } = context;
+  const row = await db.prepare("SELECT snapshot_json, owned_json, status FROM minimo_schedule_state WHERE store_id = ? AND date = ?")
+    .bind(account.storeId, schedule.date).first<ScheduleState>();
+  // An uncertain POST is never resent: the day waits for operator reconcile.
+  if (row?.status === "pending") throw new Error("minimo_write_review_required");
+  const inputs = await loadAvailabilityInputs(db, account, schedule.date, context.now());
+  const plan = planOutboundDay(account, schedule, inputs, row ? readOwnership(row) : null, context.now(), row?.status === "blocked");
+  // A blocked day keeps its reviewed snapshot and ownership for reconcile, and only closes.
+  const closeOnly = row?.status === "blocked" || plan.diverged;
+  if (closeOnly) result.error = plan.diverged ? "minimo_remote_changed" : "minimo_write_review_required";
+  if (plan.diverged && context.mode === "apply") {
+    await recordSyncConflict(db, context.lease, "minimo_remote_changed", schedule.date, context.now());
+    await blockDay(context, schedule.date);
+  }
+  if (context.mode === "preview") {
+    result.closed += plan.closed;
+    result.reopened += plan.reopened;
+    return;
+  }
+  if (!plan.changed) {
+    // Keep no empty baseline row: only recorded closures establish ownership.
+    if (row && !closeOnly) await saveVerified(context, schedule, plan.owned);
+    return;
+  }
+  const remote = await client.getSchedule(schedule.date, Math.min(context.deadline, context.lease.expiresAt));
+  if (scheduleKey(remote) !== scheduleKey(schedule)) throw new Error("minimo_remote_changed");
+  const freshInputs = await loadAvailabilityInputs(db, account, schedule.date, context.now());
+  if (JSON.stringify(inputs) !== JSON.stringify(freshInputs)) throw new Error("minimo_local_changed");
+  if (!await renewStoreLease(db, context.lease, context.now())) throw new Error("minimo_lease_lost");
+  // Without room for the POST and its read-back, write nothing: the sweep ends here and the next run resumes this day.
+  if (Math.min(context.deadline, context.lease.expiresAt) - context.now() < WRITE_MS) {
+    result.outcome = "partial";
+    return;
+  }
+  await markPending(context, schedule, plan, closeOnly);
+  if (!await renewStoreLease(db, context.lease, context.now()) || context.now() >= context.lease.expiresAt) {
+    throw new Error("minimo_lease_lost");
+  }
+  // Recording the marker can use up the store's time; a POST that never started is undone, so the next run plans the day again.
+  if (Math.min(context.deadline, context.lease.expiresAt) - context.now() < WRITE_MS) {
+    await fencedBatch(db, context.lease, [row
+      ? db.prepare(`UPDATE minimo_schedule_state SET status = ?, pending_snapshot_json = NULL, pending_owned_json = NULL
+        WHERE store_id = ? AND date = ? AND status = 'pending'`).bind(closeOnly ? "blocked" : "verified", account.storeId, schedule.date)
+      : db.prepare("DELETE FROM minimo_schedule_state WHERE store_id = ? AND date = ? AND status = 'pending'")
+        .bind(account.storeId, schedule.date)], context.now());
+    result.outcome = "partial";
+    return;
+  }
+  await client.postSchedule(plan.schedule, Math.min(context.deadline, context.lease.expiresAt));
+  const observed = await client.getSchedule(schedule.date, Math.min(context.deadline, context.lease.expiresAt));
+  const afterInputs = await loadAvailabilityInputs(db, account, schedule.date, context.now());
+  if (scheduleKey(observed) !== scheduleKey(plan.schedule) || JSON.stringify(freshInputs) !== JSON.stringify(afterInputs)) {
+    throw new Error("minimo_write_unverified");
+  }
+  if (closeOnly) await blockDay(context, schedule.date);
+  else await saveVerified(context, observed, plan.owned);
+  result.closed += plan.closed;
+  result.reopened += plan.reopened;
+}
+
+async function processDay(context: StoreContext, date: string): Promise<void> {
+  const schedule = await context.client.getSchedule(date, Math.min(context.deadline, context.lease.expiresAt));
+  await saveSession(context);
+  for (const mapping of context.account.staff) {
+    if (!schedule.entries.some((entry) => entry.staffId === mapping.rimaUserId)) throw new Error("minimo_staff_missing");
+  }
+  try {
+    await updateAvailability(context, schedule);
+  } catch (error) {
+    const code = safeError(error);
+    if (error instanceof MinimoClientError || !safeCodes.has(code) || code === "minimo_lease_lost") throw error;
+    context.result.error = code;
+    // A change seen only by the re-read before a write is not yet a divergence: the next sweep plans from the verified
+    // baseline again, and blocks the day then if its open slots really changed while it owns closures.
+    if (context.mode === "apply") await recordSyncConflict(context.db, context.lease, code, date, context.now());
+  }
+}
+
+async function runSweep(context: StoreContext, dates: string[], cursor: string | null): Promise<void> {
+  const remaining = cursor ? dates.filter((date) => date >= cursor) : dates;
+  for (const date of remaining) {
+    if (context.now() + 10_000 >= context.deadline) {
+      context.result.outcome = "partial";
+      return;
+    }
+    if (!await renewStoreLease(context.db, context.lease, context.now())) throw new Error("minimo_lease_lost");
+    await fencedBatch(context.db, context.lease, [context.db.prepare("UPDATE minimo_sync_state SET next_date = ? WHERE store_id = ?")
+      .bind(date, context.account.storeId)], context.now());
+    await processDay(context, date);
+    if (context.result.outcome === "partial") return;
+    context.result.dates += 1;
+    const next = ISO(Date.parse(parseDateJstToUtcIso(date)!) + 86_400_000 + 9 * 60 * 60_000).slice(0, 10);
+    await fencedBatch(context.db, context.lease, [context.db.prepare("UPDATE minimo_sync_state SET next_date = ?, sweep_error = ? WHERE store_id = ?")
+      .bind(next, context.result.error ?? null, context.account.storeId)], context.now());
+  }
+  context.result.outcome = context.result.error ? "attention" : "complete";
+}
+
+/**
+ * An outbound run that ends partial without completing a date has stalled; returns the store's new count of such runs in
+ * a row. One such run waits for the next; a second in a row means the store's time keeps falling short, so it is
+ * reported, in place of `aborted` but not of an error the sweep already carries.
+ */
+function countStall(result: MinimoStoreResult, stalls: number): number {
+  const count = result.outcome === "partial" && result.dates === 0 ? stalls + 1 : 0;
+  if (count > 1 && (!result.error || result.error === "aborted")) result.error = "minimo_outbound_stalled";
+  return count;
+}
+
+/** `stalls` is the store's count of earlier outbound runs in a row that ended partial without completing a date. */
+async function finishStore(context: StoreContext, stalls: number): Promise<void> {
+  const partial = context.result.outcome === "partial";
+  const count = countStall(context.result, stalls);
+  const next = partial ? context.now() + 5 * 60_000 : context.runStart + context.account.intervalMinutes * 60_000;
+  await fencedBatch(context.db, context.lease, [context.db.prepare(`UPDATE minimo_sync_state SET
+    next_outbound_at = ?, next_date = CASE WHEN ? THEN next_date ELSE NULL END,
+    last_success_at = CASE WHEN ? THEN ? ELSE last_success_at END,
+    last_preview_at = CASE WHEN ? THEN ? ELSE last_preview_at END, last_error = ?, outbound_stalls = ?,
+    consecutive_failures = CASE WHEN inbound_error IS NULL THEN 0 ELSE consecutive_failures END
+    WHERE store_id = ?`).bind(ISO(next), partial ? 1 : 0,
+      context.result.outcome === "complete" && context.mode === "apply" ? 1 : 0, ISO(context.now()),
+      context.result.outcome === "complete" && context.mode === "preview" ? 1 : 0, ISO(context.now()),
+      context.result.error ?? null, count, context.account.storeId)], context.now());
+}
+
+async function cachedSession(
+  state: SyncState | undefined, key: string, configHash: string, storeId: string, nowMs: number
+): Promise<string | undefined> {
+  if (state?.config_hash !== configHash || !state.session_ciphertext || !state.session_expires_at
+    || state.session_expires_at <= ISO(nowMs)) return undefined;
+  try { return await openSession(state.session_ciphertext, key, `${storeId}:${configHash}`); }
+  catch { return undefined; } // Rotated keys or damaged caches require fresh authentication.
+}
+
+type Phase = "inbound" | "outbound";
+type RunStoreInput = {
+  db: D1Database; account: MinimoAccount; state: SyncState | undefined; mode: "preview" | "apply";
+  sessionKey: string; fetchImpl?: typeof fetch; pace: MinimoRequestPacer; now: () => number;
+  deadline: number; runStart: number; signal: AbortSignal; phase: Phase;
+};
+
+// A complete pass records its time even with a per-booking error, which stays visible in inbound_error.
+async function finishInbound(context: StoreContext, partial: boolean): Promise<void> {
+  const { db, lease, result, account, mode, now, runStart } = context;
+  result.outcome = partial ? "partial" : "complete";
+  if (!partial && result.error) result.outcome = "attention";
+  await fencedBatch(db, lease, [db.prepare(`UPDATE minimo_sync_state SET next_inbound_at = ?, inbound_error = ?,
+    next_inbound_id = CASE WHEN ? THEN next_inbound_id ELSE NULL END,
+    inbound_pass_json = CASE WHEN ? THEN inbound_pass_json ELSE NULL END,
+    inbound_sweep_error = CASE WHEN ? THEN inbound_sweep_error ELSE NULL END,
+    last_inbound_success_at = CASE WHEN ? THEN ? ELSE last_inbound_success_at END,
+    last_inbound_preview_at = CASE WHEN ? THEN ? ELSE last_inbound_preview_at END,
+    consecutive_failures = CASE WHEN last_error IS NULL THEN 0 ELSE consecutive_failures END WHERE store_id = ?`)
+    .bind(ISO(partial ? now() + 5 * 60_000 : runStart + (account.inboundIntervalMinutes ?? MINIMO_DEFAULT_INBOUND_MINUTES) * 60_000),
+      result.error ?? null, partial ? 1 : 0,
+      partial ? 1 : 0, partial ? 1 : 0,
+      !partial && mode === "apply" ? 1 : 0, ISO(now()), !partial && mode === "preview" ? 1 : 0,
+      ISO(now()), account.storeId)], now());
+}
+
+async function runOutbound(context: StoreContext, state: SyncState | undefined, windowDays: number): Promise<void> {
+  const stalls = state?.outbound_stalls ?? 0;
+  // A resumed sweep carries its earlier days' error, also through a run that ends before its first day.
+  const cursor = state?.config_hash === context.configHash && state.sweep_mode === context.mode ? state.next_date : null;
+  if (cursor && state?.sweep_error) context.result.error = state.sweep_error;
+  for (const staff of context.account.staff) {
+    // One read, with a login and the one re-login, ends within a fresh lease, so its failure can still be recorded.
+    if (!await renewStoreLease(context.db, context.lease, context.now())) throw new Error("minimo_lease_lost");
+    // A read cut off by the store's own time would count as a provider failure; end the run as partial instead.
+    if (context.now() + 10_000 >= Math.min(context.deadline, context.lease.expiresAt)) {
+      context.result.outcome = "partial";
+      await finishStore(context, stalls);
+      return;
+    }
+    const durations = await context.client.getBookableMenuDurations(staff.rimaUserId, Math.min(context.deadline, context.lease.expiresAt));
+    if (durations.some(duration => duration > staff.maxDurationMinutes)) {
+      context.result.error = "minimo_duration_exceeds_mapping";
+      context.result.outcome = "attention";
+      await finishStore(context, stalls);
+      return;
+    }
+  }
+  await runSweep(context, sweepDates(windowDays, context.now()), cursor);
+  await finishStore(context, stalls);
+}
+
+async function runStore(input: RunStoreInput): Promise<MinimoStoreResult> {
+  const { db, account, state, now, phase } = input;
+  const result = emptyResult(account.storeId);
+  const lease = await claimStoreLease(db, account.storeId, account.staff.map((staff) => staff.resourceId), now());
+  if (!lease) return { ...result, error: "leased" };
+  let context: StoreContext | undefined;
+  try {
+    const windowDays = await storeWindow(db, account);
+    const configHash = await minimoConnectionHash(account);
+    const cookie = await cachedSession(state, input.sessionKey, configHash, account.storeId, now());
+    const client = new MinimoClient({ account, cookie, fetchImpl: input.fetchImpl, pace: input.pace, now, signal: input.signal });
+    context = { ...input, lease, client, configHash, savedCookie: cookie ?? null, result };
+    await initializeState(context, state, phase);
+    if (phase === "inbound") {
+      const continuing = state?.config_hash === configHash && state.sweep_mode === input.mode;
+      const { partial, ...inbound } = await pollMinimoInbound({ ...context,
+        cursor: continuing ? state.next_inbound_id : null, sweepError: continuing ? state.inbound_sweep_error : null,
+        pass: continuing ? state.inbound_pass_json : null });
+      Object.assign(result, inbound);
+      await finishInbound(context, partial);
+    } else await runOutbound(context, state, windowDays);
+    await saveSession(context);
+  } catch (error) {
+    // A request cut off by the store's own time says nothing about the provider: the phase ends partial and resumes.
+    const aborted = error instanceof MinimoClientError && error.code === "aborted";
+    // Such a cut-off does not hide an error the sweep already carries.
+    result.error = aborted && result.error ? result.error : safeError(error);
+    // A hold that waits for review is reported, not failed, so it does not keep the shared cron monitor red.
+    result.outcome = aborted ? "partial"
+      : !(error instanceof MinimoClientError) && reviewCodes.has(result.error) ? "attention" : "failed";
+    // A local failure ends an outbound run's stall count as finishStore does: an aborted run with no date counts, any other
+    // resets it. A provider failure, recorded below without it, leaves the count as it is.
+    const outboundStalls = phase === "outbound" ? countStall(result, state?.outbound_stalls ?? 0) : undefined;
+    try {
+      // Only a provider error takes the shared cooldown; a local one retries its phase after that phase's interval.
+      if (error instanceof MinimoClientError && !aborted) await recordMinimoFailure({ db, lease, account, state, nowMs: now(), phase, error });
+      else await recordMinimoLocalFailure({ db, lease, account, code: result.error, nowMs: now(), runStartMs: input.runStart,
+        phase, outboundStalls, aborted });
+      // A restriction drops the session above; after any other error this run's login stays for the next attempt.
+      if (context && !MINIMO_RESTRICTION_CODES.has(result.error)) await saveSession(context);
+    } catch { /* Lost ownership cannot overwrite the replacement worker's health or session. */ }
+  } finally {
+    await releaseStoreLease(db, lease, now());
+  }
+  return result;
+}
+
+function mergeResult(previous: MinimoStoreResult, next: MinimoStoreResult): MinimoStoreResult {
+  if (previous.outcome === "skipped") return next;
+  if (next.outcome === "skipped" || next.error === "provider_paused") return previous;
+  const order = ["complete", "partial", "attention", "failed"];
+  const result = { ...next, outcome: order.indexOf(previous.outcome) > order.indexOf(next.outcome) ? previous.outcome : next.outcome,
+    error: next.error ?? previous.error };
+  for (const key of ["dates", "imported", "updated", "cancelled", "conflicts", "closed", "reopened"] as const) result[key] += previous[key];
+  return result;
+}
+
+function skipReason(state: SyncState | undefined, phase: Phase, mode: string, nowMs: number, deadline: number): string | null {
+  if (nowMs + 10_000 >= deadline) return "not_due";
+  if (!state) return phase === "outbound" ? "inbound_not_ready" : null;
+  if (Date.parse(state.next_attempt_at) > nowMs) return "not_due";
+  // A row a first-run local failure created has no mode yet; that is not a mode change, so its retry time holds.
+  if (state.sweep_mode !== null && state.sweep_mode !== mode) return phase === "outbound" ? "inbound_not_ready" : null;
+  if (phase === "outbound") {
+    const inboundAt = mode === "apply" ? state.last_inbound_success_at : state.last_inbound_preview_at;
+    // A thrown or unfinished pass leaves its attempt newer than the last complete pass; only then does its error hold outbound.
+    const unfinished = Date.parse(state.last_inbound_attempt_at ?? "") > Date.parse(inboundAt ?? "");
+    if ((state.inbound_error && unfinished) || !inboundAt || nowMs - Date.parse(inboundAt) > 20 * 60_000) return "inbound_not_ready";
+  }
+  const due = phase === "inbound" ? state.next_inbound_at : state.next_outbound_at;
+  // An interval counts from the start of the run that set it, and a five-minute retry from when that run stopped. Allowing
+  // one run length after this run's start (its deadline) absorbs a run that starts later in its tick than the one before,
+  // so the next ticks keep the configured interval instead of one tick later. The provider cooldown above stays exact.
+  return Date.parse(due) > deadline ? "not_due" : null;
+}
+
+function providerBlock(states: Map<string, SyncState>, nowMs: number): string | null {
+  if ([...states.values()].some(row => row.paused_reason)) return "provider_paused";
+  if ([...states.values()].some(row => Date.parse(row.rate_limited_until ?? "") > nowMs)) return "rate_limited";
+  return null;
+}
+
+async function runPhase(input: Omit<RunStoreInput, "account" | "state"> & {
+  accounts: MinimoAccount[]; states: Map<string, SyncState>; results: Map<string, MinimoStoreResult>;
+  stop: { reason: string | null };
+}): Promise<void> {
+  const { phase, states, results, now, deadline } = input;
+  const field = phase === "inbound" ? "last_inbound_attempt_at" : "last_attempt_at";
+  const accounts = [...input.accounts].sort((a, b) =>
+    (states.get(a.storeId)?.[field] ?? "").localeCompare(states.get(b.storeId)?.[field] ?? ""));
+  const skip = (account: MinimoAccount) => input.stop.reason ?? providerBlock(states, now())
+    ?? skipReason(states.get(account.storeId), phase, input.mode, now(), deadline);
+  for (const [index, account] of accounts.entries()) {
+    const state = states.get(account.storeId);
+    const reason = skip(account);
+    if (reason) {
+      const skipped: MinimoStoreResult = { ...emptyResult(account.storeId),
+        outcome: reason === "provider_paused" ? "attention" : "skipped", error: reason };
+      results.set(account.storeId, mergeResult(results.get(account.storeId)!, skipped));
+      continue;
+    }
+    // Only the stores that will run share the remaining time; one that is not due or not ready uses none.
+    const running = accounts.slice(index).filter((item) => !skip(item)).length;
+    const budget = phase === "inbound" ? 35_000 : (deadline - now()) / running;
+    const result = await runStore({ ...input, account, state, deadline: Math.min(deadline, now() + budget) });
+    if (MINIMO_RESTRICTION_CODES.has(result.error ?? "")) input.stop.reason = "provider_paused";
+    if (result.error === "rate_limited") input.stop.reason = "rate_limited";
+    const updated = await input.db.prepare("SELECT * FROM minimo_sync_state WHERE store_id = ?")
+      .bind(account.storeId).first<SyncState>();
+    if (updated) states.set(account.storeId, updated);
+    results.set(account.storeId, mergeResult(results.get(account.storeId)!, result));
+  }
+}
+
+export async function runMinimoSync(input: {
+  db: D1Database; env: SyncEnvironment; fetchImpl?: typeof fetch; pace?: MinimoRequestPacer; now?: () => number;
+}): Promise<{ mode: "off" | "preview" | "apply"; stores: MinimoStoreResult[] }> {
+  const config = parseMinimoConfig(input.env);
+  if (config.mode === "off") return { mode: "off", stores: [] };
+  const now = input.now ?? Date.now;
+  const pace = input.pace ?? createMinimoRequestPacer();
+  const runStart = now();
+  const deadline = runStart + RUN_MS;
+  const signal = AbortSignal.timeout(RUN_MS);
+  // ponytail: one bounded run lease for four salons; partition only if that scale changes.
+  const sweepLease = await claimStoreLease(input.db, "runner", [], now(), RUN_MS + 30_000);
+  if (!sweepLease) return { mode: config.mode, stores: config.accounts.map((account) => ({ ...emptyResult(account.storeId), error: "leased" })) };
+  try {
+    const rows = await input.db.prepare("SELECT * FROM minimo_sync_state").all<SyncState>();
+    const states = new Map(rows.results.map((state) => [state.store_id, state]));
+    const results = new Map(config.accounts.map(account => [account.storeId, emptyResult(account.storeId)]));
+    const stop = { reason: null as string | null };
+    for (const phase of ["inbound", "outbound"] as const) {
+      await runPhase({ ...input, pace, phase, mode: config.mode, sessionKey: config.sessionKey, now,
+        runStart, deadline, signal, accounts: config.accounts, states, results, stop });
+    }
+    const stores = [...results.values()].map(result => {
+      const state = states.get(result.storeId);
+      const error = result.error ?? state?.inbound_error ?? state?.inbound_sweep_error ?? state?.last_error;
+      return { ...result, error: error ?? undefined,
+        outcome: result.outcome === "complete" && error ? "attention" as const : result.outcome };
+    });
+    return { mode: config.mode, stores };
+  } finally {
+    await releaseStoreLease(input.db, sweepLease, now());
+  }
+}
