@@ -232,6 +232,10 @@ describe("phone number redaction", () => {
     expect(redactStringExtended(input)).toBe(expected);
   });
 
+  it("keeps a token after a full-width equals sign and a full-width quote out of the event", () => {
+    expect(redactStringExtended("https://x.test/cb?access_token＝Bearer abc＂SECRET_SUFFIX&a=1")).not.toContain("SECRET_SUFFIX");
+  });
+
   it("keeps the whole of a phone number with spaces in a sensitive query value out of the event", () => {
     expect(redactStringExtended("https://x.test/cb?phone=090 1234 5678&safe=booking")).not.toMatch(/1234|5678/);
   });

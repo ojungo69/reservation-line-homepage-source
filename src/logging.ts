@@ -207,13 +207,14 @@ const redactSecretPatterns = (value: string): string =>
 /**
  * JSON and query values are bounded on the raw text first: normalising can turn a full-width quote,
  * ampersand or bracket inside a value into an ASCII delimiter. Keys are compared once normalised.
- * Then the text is NFKC- and dash-normalised, and the key and token patterns, which a raw-text match
- * could only take part of, run on it. A query or JSON value that only the normalised text shows has no
- * raw end to trust, so it takes the rest of the string. Shared with the Sentry filter.
+ * Then the text is NFKC- and dash-normalised. A query or JSON value that only the normalised text shows has
+ * no raw end to trust, so it takes the rest of the string; the query pass runs before the key and token
+ * patterns, which a raw-text match could only take part of, so a token they shorten cannot bound the
+ * value either. Shared with the Sentry filter.
  */
 export function redactSecretsAndNormalise(value: string): string {
   const text = normalizeForPii(redactQueryParameters(redactJsonFields(value)));
-  return redactJsonFields(redactQueryParameters(redactSecretPatterns(text), true), true);
+  return redactJsonFields(redactSecretPatterns(redactQueryParameters(text, true)), true);
 }
 
 function redactString(value: string): string {

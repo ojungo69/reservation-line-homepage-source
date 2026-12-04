@@ -408,6 +408,7 @@ describe("sanitize", () => {
       ["a bearer token and a full-width ampersand in a sensitive query value", "https://x.test/cb?authorization=Bearer abc＆def&a=1", "https://x.test/cb?authorization=[REDACTED]&a=1"],
       ["a bearer token and a full-width apostrophe in a sensitive query value", "https://x.test/cb?authorization=Bearer abc＇def&a=1", "https://x.test/cb?authorization=[REDACTED]&a=1"],
       ["a bearer token after a prefix in a sensitive query value", "https://x.test/cb?access_token=a:Bearer abc123&a=1", "https://x.test/cb?access_token=[REDACTED]&a=1"],
+      ["a bearer token and a full-width quote after a full-width equals sign", "https://x.test/cb?access_token＝Bearer abc＂SECRET_SUFFIX&a=1", "https://x.test/cb?access_token=[REDACTED]"],
       ["a phone number with spaces in a sensitive query value", "https://x.test/cb?phone=090 1234 5678&safe=booking", "https://x.test/cb?phone=[REDACTED]&safe=booking"],
       ["a full-width phone number in a sensitive query value", "https://x.test/cb?phone=０９０ １２３４ ５６７８&safe=booking", "https://x.test/cb?phone=[REDACTED]&safe=booking"],
       ["a name with a space in a sensitive query value", "https://x.test/cb?customer_name=Taro Yamada&x=1", "https://x.test/cb?customer_name=[REDACTED]&x=1"],
