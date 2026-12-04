@@ -19,12 +19,15 @@ export const EMAIL_PATTERN =
   /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
 
 /**
- * Maximum string length passed to PII redaction helpers. Long strings are
- * sliced into a redacted head + verbatim tail to keep regex work linear,
- * even when SonarCloud / downstream truncation has not yet capped length.
- * The choice of 4096 covers Cloudflare Logs default line length, normal
- * exception messages, and Sentry event payload fields while leaving CPU
- * budget intact (≈10ms worst-case on the chosen patterns).
+ * Maximum string length the email redactor scans. EMAIL_PATTERN still
+ * backtracks quadratically on a long run of local-part characters with no
+ * `@`, so longer input is sliced into a redacted head + verbatim tail. Every
+ * caller truncates the result far below this length (logging.ts
+ * MAX_STRING_LENGTH), so the tail never reaches a log or Sentry. The choice
+ * of 4096 covers Cloudflare Logs default line length, normal exception
+ * messages, and Sentry event payload fields while leaving CPU budget intact
+ * (≈10ms worst-case on the chosen patterns). Phone redaction scans in linear
+ * time and reads the whole string.
  */
 export const REDACTOR_INPUT_MAX_LEN = 4096;
 
@@ -34,16 +37,13 @@ const NON_ASCII_DASHES = /[\u2010-\u2015\u2212\u30FC]/g;
 
 // Phone-separator characters that humans insert: whitespace, parens, period,
 // slash, dash/hyphen, plus, zero-width chars (U+200B..U+200F, U+2060).
-const PHONE_SEPARATORS = /[\s()./\\\-+\u200B-\u200F\u2060]/g;
+const PHONE_SEPARATORS = /^[\s()./\\\-+\u200B-\u200F\u2060]+$/;
 
-// Post-separator digit-only shape we recognise as a phone number:
+// Digits we recognise as a phone number once its separators are gone:
 //   - 10-11 digit 0-prefixed domestic (0751234567 Kyoto / 09012345678 mobile / 0312345678 Tokyo)
 //   - 11-12 digit 81-prefixed international (+81 stripped of `+`)
-const PHONE_DIGIT_RUN = /(?<!\d)(?:0\d{9,10}|81\d{9,10})(?!\d)/g;
-
-// Candidate token: 8+ characters of digits + phone separators. Callers verify
-// digit shape after separator removal to avoid false positives.
-const PHONE_RUN_TOKEN = /[\d\s()./\\\-+\u200B-\u200F\u2060]{8,}/g;
+const PHONE_DIGITS = /^(?:0\d{9,10}|81\d{9,10})$/;
+const PHONE_MAX_DIGITS = 12;
 
 /**
  * Keys whose values are service identifiers (Google Calendar ID, etc.) and
@@ -115,37 +115,105 @@ export function normalizeForPii(value: string): string {
   return value.normalize("NFKC").replace(NON_ASCII_DASHES, "-");
 }
 
+const SEPARATOR = "separator";
+
+/** One code point as the phone matcher reads it (after normalizeForPii): its ASCII digit, SEPARATOR, or null. */
+function readPhoneChar(ch: string): string | null {
+  const read = normalizeForPii(ch);
+  if (read.length === 1 && read >= "0" && read <= "9") return read;
+  return PHONE_SEPARATORS.test(read) ? SEPARATOR : null;
+}
+
 /**
- * Replace phone-number-like digit runs (with or without separators) by `label`.
+ * Moves a redaction edge over the punctuation that belongs to the number,
+ * such as "(" or "+". It stops at whitespace and at "ー" (U+30FC, as often
+ * the end of a katakana word as a dash), keeps punctuation that joins the
+ * number to more digits, and never moves back before `floor` (text already
+ * written out).
+ */
+function widenEdge(value: string, edge: number, step: -1 | 1, floor: number): number {
+  let at = edge;
+  for (;;) {
+    const i = step < 0 ? at - 1 : at;
+    if (i < 0 || i >= value.length) return at;
+    const ch = value[i];
+    if (ch === "ー" || /\s/.test(ch)) return at;
+    const read = readPhoneChar(ch);
+    if (read !== SEPARATOR) return read === null ? at : edge;
+    if (i < floor) return edge;
+    at += step;
+  }
+}
+
+/** A maximal run of digits inside a run of digits and phone separators. */
+interface DigitGroup {
+  start: number;
+  end: number;
+  /** Capped at PHONE_MAX_DIGITS + 1: a longer group cannot be part of a phone number. */
+  digits: string;
+}
+
+/**
+ * Replace phone numbers (with or without separators) by `label`.
  *
- * Input is NFKC- and dash-normalised before matching so full-width digits,
- * hyphen-separated forms, and prolonged-sound-mark dashes all get caught.
- * Leading/trailing whitespace within the matched run is preserved around
- * the label so existing log message structure (e.g. "called X back" →
- * "called [REDACTED] back") survives the substitution.
+ * Each character is read as normalizeForPii turns it, so full-width digits,
+ * non-ASCII dashes and the prolonged sound mark count, while the text around
+ * a number is returned as it was. A phone number is a stretch of whole digit
+ * groups, joined only by separators, whose digits have a phone shape; other
+ * digits next to it ("order 1234 090-1234-5678", "0901234567 0801234567")
+ * do not hide it, and a group that is part of a longer digit string is never
+ * split. The scan is linear, so the whole string is read.
  *
  * @param value string to scan
  * @param label replacement label (e.g. `[REDACTED]` or `[REDACTED_PHONE]`)
  */
 export function redactPhonesInString(value: string, label: string): string {
-  if (value.length > REDACTOR_INPUT_MAX_LEN) {
-    const head = value.slice(0, REDACTOR_INPUT_MAX_LEN);
-    const tail = value.slice(REDACTOR_INPUT_MAX_LEN);
-    return redactPhonesInString(head, label) + tail;
+  let out = "";
+  let copied = 0;
+  let groups: DigitGroup[] = [];
+  let group: DigitGroup | null = null;
+
+  const redactRun = () => {
+    for (let first = 0; first < groups.length; ) {
+      // The longest stretch of groups from `first` whose digits form a phone number.
+      let joined = "";
+      let last = -1;
+      for (let i = first; i < groups.length && joined.length <= PHONE_MAX_DIGITS; i++) {
+        joined += groups[i].digits;
+        if (PHONE_DIGITS.test(joined)) last = i;
+      }
+      if (last < 0) {
+        first++;
+        continue;
+      }
+      const start = widenEdge(value, groups[first].start, -1, copied);
+      const end = widenEdge(value, groups[last].end, 1, copied);
+      out += value.slice(copied, start) + label;
+      copied = end;
+      first = last + 1;
+    }
+    groups = [];
+  };
+
+  let index = 0;
+  for (const ch of value) {
+    const read = readPhoneChar(ch);
+    if (read === null) {
+      group = null;
+      redactRun();
+    } else if (read === SEPARATOR) {
+      group = null;
+    } else if (group === null) {
+      group = { start: index, end: index + ch.length, digits: read };
+      groups.push(group);
+    } else {
+      group.end = index + ch.length;
+      if (group.digits.length <= PHONE_MAX_DIGITS) group.digits += read;
+    }
+    index += ch.length;
   }
-  const normalized = normalizeForPii(value);
-  return normalized.replace(PHONE_RUN_TOKEN, (token) => {
-    const digits = token.replace(PHONE_SEPARATORS, "");
-    PHONE_DIGIT_RUN.lastIndex = 0;
-    const matched = PHONE_DIGIT_RUN.test(digits);
-    PHONE_DIGIT_RUN.lastIndex = 0;
-    if (!matched) return token;
-    const trimmedStart = token.trimStart();
-    const trimmedEnd = token.trimEnd();
-    const leadingWs = token.slice(0, token.length - trimmedStart.length);
-    const trailingWs = token.slice(trimmedEnd.length);
-    return `${leadingWs}${label}${trailingWs}`;
-  });
+  redactRun();
+  return out + value.slice(copied);
 }
 
 // Email-like strings whose domain we treat as non-PII service identifiers

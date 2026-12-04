@@ -188,6 +188,15 @@ describe("phone number redaction", () => {
     const input = "order 12345678 confirmed";
     expect(redactStringExtended(input)).toBe("order 12345678 confirmed");
   });
+
+  it("redacts phone numbers that stand next to other digits", () => {
+    const result = scrubSentryEvent({
+      message: "dup 0901234567 0801234567",
+      exception: { values: [{ value: "order 1234 090-1234-5678" }] }
+    } as ErrorEvent);
+    expect(result?.message).toBe("dup [REDACTED_PHONE] [REDACTED_PHONE]");
+    expect(result?.exception?.values?.[0]?.value).toBe("order 1234 [REDACTED_PHONE]");
+  });
 });
 
 // ── Email ────────────────────────────────────────────────────────────

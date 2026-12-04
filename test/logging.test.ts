@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { logGoogleEvent, sanitize, sanitizeValue } from "../src/logging";
+import { REDACTOR_INPUT_MAX_LEN, redactPhonesInString } from "../src/pii-normalize";
 
 import type { LogGoogleEventInput } from "../src/logging";
 
@@ -271,6 +272,44 @@ describe("sanitize", () => {
       });
       const value = result.error_message as string;
       expect(value).toContain("[REDACTED]");
+    });
+
+    // Only a separator stands between these numbers and other digits.
+    it.each([
+      ["two numbers in a row", "dup 0901234567 0801234567", "dup [REDACTED] [REDACTED]"],
+      ["a number after another number", "order 1234 090-1234-5678", "order 1234 [REDACTED]"],
+      ["a number before another number", "called 0901234567 12 times", "called [REDACTED] 12 times"],
+      ["a number after a date", "id 2026 12 04 0312345678 x", "id 2026 12 04 [REDACTED] x"],
+      ["a number joined to another by a dash", "ref 12-090-1234-5678-3", "ref 12-[REDACTED]-3"]
+    ])("redacts a phone number next to other digits: %s", (_name, input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    it("returns text that holds no phone number as it was", () => {
+      const input = "メニュー コーヒー ＡＢＣ ㈱ 2026-12-04";
+      expect(sanitizeValue("error_message", input)).toBe(input);
+    });
+
+    it.each([
+      ["メニュー 0312345678 です", "メニュー [REDACTED] です"],
+      ["メニュー0312345678", "メニュー[REDACTED]"],
+      ["tel (090) 1234-5678.", "tel [REDACTED]"],
+      ["03-1234-5678/03-8765-4321", "[REDACTED]/[REDACTED]"]
+    ])("keeps the text around a redacted phone number: %s", (input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+  });
+
+  describe("phone redaction on input longer than REDACTOR_INPUT_MAX_LEN", () => {
+    const pad = "x".repeat(REDACTOR_INPUT_MAX_LEN);
+
+    it("redacts a phone number past the first REDACTOR_INPUT_MAX_LEN characters", () => {
+      expect(redactPhonesInString(`${pad} 09012345678`, "[R]")).toBe(`${pad} [R]`);
+    });
+
+    it("redacts a phone number that crosses that point", () => {
+      const head = "x".repeat(REDACTOR_INPUT_MAX_LEN - 6);
+      expect(redactPhonesInString(`${head} 090-1234-5678 end`, "[R]")).toBe(`${head} [R] end`);
     });
   });
 
