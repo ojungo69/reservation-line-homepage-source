@@ -181,17 +181,23 @@ function jsonValueEnd(value: string, start: number): number {
     delimiter.lastIndex = start;
     return delimiter.exec(value)?.index ?? value.length;
   }
+  return jsonContainerEnd(value, start);
+}
+
+/** Where the JSON object or array that opens at `start` closes; the end of the string when that cannot be told. */
+function jsonContainerEnd(value: string, start: number): number {
   const closers: string[] = [];
-  let index = start;
-  while (index < value.length) {
-    const char = value[index];
-    if (char === '"') index = jsonStringEnd(value, index) - 1;
+  for (let index = start; index < value.length; index += 1) {
+    // A full-width bracket outside a string is read as the bracket it becomes once normalised. A full-width
+    // quote would open a string whose raw end cannot be found.
+    const char = value[index] > "~" ? normalizeForPii(value[index]) : value[index];
+    if (value[index] === '"') index = jsonStringEnd(value, index) - 1;
+    else if (char === '"') return value.length;
     else if (JSON_VALUE_CLOSERS[char]) closers.push(JSON_VALUE_CLOSERS[char]);
     else if (char === "}" || char === "]") {
       if (closers.pop() !== char) return value.length;
       if (closers.length === 0) return index + 1;
     }
-    index += 1;
   }
   // A truncated/malformed sensitive value must not expose its remaining text.
   return value.length;

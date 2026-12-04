@@ -353,14 +353,14 @@ export function redactEmailsAndPhones(value: string, emailLabel: string, phoneLa
 }
 
 // A UUID, such as a Google Calendar channel id, is an identifier, never a phone number, though its digit
-// groups can have a phone shape; so is the domain of an exempt service address, which holds a project id. A
-// number that runs on past one is still redacted, its digits included.
+// groups can have a phone shape; so are the domain of an exempt service address, which holds a project id,
+// and the origin of a push endpoint. A number that runs on past one is still redacted, its digits included.
 const UUID_PATTERN = /(?<![0-9a-z])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-z])/gi;
 
 /**
  * The addresses before `cut` and the phone numbers in normalised `text` up to
- * `cut`, the one that crosses it included, but none inside a UUID or the
- * domain of an exempt address.
+ * `cut`, the one that crosses it included, but none inside a UUID, the
+ * domain of an exempt address or the origin of a push endpoint.
  */
 function emailAndPhoneSpans(text: string, cut: number, emailLabel: string, phoneLabel: string): Span[] {
   const spans: Span[] = [];
@@ -371,7 +371,9 @@ function emailAndPhoneSpans(text: string, cut: number, emailLabel: string, phone
     else spans.push({ ...span, label: emailLabel });
   }
   const scanned = text.slice(0, phoneScanEnd(text, cut));
-  for (const match of scanned.matchAll(UUID_PATTERN)) ids.push({ start: match.index, end: match.index + match[0].length });
+  for (const pattern of [UUID_PATTERN, PUSH_ORIGIN_PATTERN]) {
+    for (const match of scanned.matchAll(pattern)) ids.push({ start: match.index, end: match.index + match[0].length });
+  }
   for (const span of phoneSpans(scanned)) {
     // Its digits decide, not the punctuation it was widened over (a ")" or "." after an id).
     let first = span.start;
@@ -443,19 +445,26 @@ export const isPushServiceHost = (hostname: string): boolean =>
  * The origin is kept — knowing a request went to Apple's push service is what
  * makes the trace useful, and it is not the secret part.
  */
+// A push endpoint's origin. Built from the host list above, not a second
+// hand-written copy of it: a push service added to the allow-list but missed
+// in the regex would ship that provider's capability URLs to Sentry. Its host
+// is an identifier, so a phone-shaped number in it is not redacted, which
+// would leave the endpoint unrecognised.
+const PUSH_ORIGIN_PATTERN = new RegExp(
+  String.raw`https://[a-z0-9.-]*(?:${[...PUSH_SERVICE_HOSTS, PUSH_SERVICE_HOST_SUFFIX.slice(1)]
+    .map((host) => host.replaceAll(".", String.raw`\.`))
+    .join("|")})`,
+  "gi"
+);
+
 const PUSH_ENDPOINT_PATTERN = new RegExp(
-  // Built from the host list above, not a second hand-written copy of it: a push
-  // service added to the allow-list but missed in the regex would ship that
-  // provider's capability URLs to Sentry.
   // The optional port matters: normalizePushEndpoint accepts one, so a regex
   // that only knows `host/path` would let that spelling through unredacted.
   // A label right after the host stands for a path that starts with a
   // phone-shaped number or an address: the pass that runs first took the
   // slash too, and a port whose digits run on into the path's took the port
   // as well.
-  String.raw`(https://[a-z0-9.-]*(?:${[...PUSH_SERVICE_HOSTS, PUSH_SERVICE_HOST_SUFFIX.slice(1)]
-    .map((host) => host.replaceAll(".", String.raw`\.`))
-    .join("|")})(?::\d+|:(?=\[REDACTED))?)(?:/|(?=\[REDACTED))[^\s"'\\]+`,
+  String.raw`(${PUSH_ORIGIN_PATTERN.source}(?::\d+|:(?=\[REDACTED))?)(?:/|(?=\[REDACTED))[^\s"'\\]+`,
   "gi"
 );
 

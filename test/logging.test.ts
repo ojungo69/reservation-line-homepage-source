@@ -425,6 +425,8 @@ describe("sanitize", () => {
       ["text after a key with a quote inside it in a sensitive query value", "a?access_token=abc-----BEGIN RSA PRIVATE KEY-----\"BODY\n-----END RSA PRIVATE KEY-----TAIL&b=1", "a?access_token=[REDACTED]&b=1"],
       ["an exempt service address with phone-shaped digits", "calendar svc@prj-12-0901234567.iam.gserviceaccount.com end", "calendar svc@prj-12-0901234567.iam.gserviceaccount.com end"],
       ["a phone number in the local part of an exempt address", "090-1234-5678@group.calendar.google.com", "[REDACTED]@group.calendar.google.com"],
+      ["a full-width bracket inside a sensitive JSON array", '{"address":["a",［"b"],"SECRET"],"x":1}', '{"[REDACTED]":"[REDACTED]","x":1}'],
+      ["a full-width quote outside a string in a sensitive JSON array", '{"address":["a",＂b],"SECRET"],"x":1}', '{"[REDACTED]":"[REDACTED]"'],
       ["a UUID with phone-shaped digits before a bracket and a full stop", "id (a1b2c3d4-e5f6-a7b8-c9d0-ab0123456789).", "id (a1b2c3d4-e5f6-a7b8-c9d0-ab0123456789)."],
       ["a number that runs on from a UUID's last digits", "id a1b2c3d4-e5f6-a7b8-c9d0-abcdef012345 6789 end", "id a1b2c3d4-e5f6-a7b8-c9d0-abcdef[REDACTED] end"],
       ["a label in the input before plain text in a value that shows only once normalised", "https://x.test/cb?access_token＝[REDACTED] SECRET&a=1", "https://x.test/cb?access_token=[REDACTED]"],
