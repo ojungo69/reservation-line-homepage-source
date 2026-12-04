@@ -280,6 +280,24 @@ describe("Minimo operator recovery", () => {
     f.db.sqlite.close();
   });
 
+  it("keeps a committed resume and frees the runner lease when the store lease release fails", async () => {
+    const { f, input } = await fixture();
+    f.db.sqlite.exec("UPDATE minimo_sync_state SET paused_reason = 'forbidden'");
+    const before = (await status(input)).stores[0];
+    const release = "UPDATE job_leases SET locked_until = ? WHERE lease_key = ? AND locked_by = ?";
+    const db = { batch: f.db.batch.bind(f.db), prepare: (sql: string) => sql === release
+      ? { bind: (...args: unknown[]) => ({ run: async () => {
+        if (args[1] === "minimo:kyoto") throw new Error("D1_ERROR: Network connection lost.");
+        return f.db.prepare(sql).bind(...args).run();
+      } }) }
+      : f.db.prepare(sql) } as unknown as D1Database;
+    await expect(recoverAdminMinimoSync({ ...input, db,
+      request: { action: "resume", storeId: "kyoto", expectedToken: before.token, confirm: true } })).resolves.toMatchObject({ ok: true });
+    expect(f.db.sqlite.prepare("SELECT locked_until FROM job_leases WHERE lease_key = 'minimo:runner'").get())
+      .toEqual({ locked_until: new Date(f.now()).toISOString() });
+    f.db.sqlite.close();
+  });
+
   it("refuses a competing recovery while the runner owns its lease", async () => {
     const { f, input } = await fixture();
     f.db.sqlite.exec("UPDATE minimo_sync_state SET paused_reason = 'challenge'");
@@ -326,6 +344,10 @@ describe("Minimo operator recovery", () => {
     expect(await recoverAdminMinimoSync({ ...input, fetchImpl, request: {
       action: "reconcile", storeId: "kyoto", date: day.date, expectedToken: day.token, confirm: true
     } })).toMatchObject({ ok: false, reason: code === "rate_limited" ? "rate_limited" : "minimo_provider_error", providerReason: code });
+    // The stop must come from the persisted state, not only from the next run's own request count.
+    const stored = (await status(input)).stores[0];
+    if (code === "rate_limited") expect(stored.rateLimitedUntil).toBe(new Date(f.now() + 7_200_000).toISOString());
+    else expect(stored).toMatchObject({ rateLimitedUntil: null, pausedReason: "forbidden" });
     f.advance(31 * 60_000);
     await runMinimoSync({ ...input, fetchImpl });
     expect(fetchImpl).toHaveBeenCalledTimes(1);

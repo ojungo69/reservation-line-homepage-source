@@ -1308,7 +1308,7 @@ const scheduled: ExportedHandler<WorkerBindings>["scheduled"] = (controller, env
           ),
           withTaskTimeout(
             "minimo_sync",
-            env.MINIMO_SYNC_MODE && env.MINIMO_SYNC_MODE !== "off"
+            cronSpec === "*/10 * * * *" && env.MINIMO_SYNC_MODE && env.MINIMO_SYNC_MODE !== "off"
               ? runMinimoSync({ db: env.DB, env }).then((result) => {
                 console.info("minimo_sync_complete", result);
                 // Only a failed store run fails the tick. Hold and wait states (attention, or a partial sweep

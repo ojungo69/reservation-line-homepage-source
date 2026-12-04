@@ -6,6 +6,7 @@ import { MINIMO_STORE_IDS, minimoConnectionHash, parseMinimoConfig, type MinimoA
 import { MinimoClient, MinimoClientError, type MinimoRequestPacer } from "../minimo/client";
 import { availabilityKey } from "../minimo/outbound";
 import { openSession, sealSession } from "../minimo/session";
+import { safeCaptureException } from "../sentry-helpers";
 import { claimStoreLease, fencedBatch, leaseFence, recordMinimoFailure, releaseStoreLease,
   type StoreLease, type SyncState } from "../minimo/state";
 
@@ -208,7 +209,10 @@ export async function recoverAdminMinimoSync(input: RecoveryInput) {
   } catch (error) {
     return { ok: false as const, reason: await adminWriteWasRevoked(db, admin, error) ? "forbidden" : "write_failed" };
   } finally {
-    if (lease) await releaseStoreLease(db, lease, now());
-    await releaseStoreLease(db, runner, now());
+    // An unreleased lease expires on its own (90 s); a failed release must not replace the result or skip the other lease.
+    for (const held of [lease, runner]) {
+      if (held) await releaseStoreLease(db, held, now()).catch((error) =>
+        safeCaptureException(error, { tags: { component: "minimo-recovery", outcome: "lease_release_failed" } }));
+    }
   }
 }

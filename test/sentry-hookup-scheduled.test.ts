@@ -185,6 +185,14 @@ describe("scheduled handler Sentry integration", () => {
     );
   });
 
+  it.each([["*/10 * * * *", 1], ["3 19 * * *", 0]])("runs Minimo sync only on the */10 cron (%s)", async (cron, calls) => {
+    vi.mocked(runMinimoSync).mockClear();
+    const { ctx } = createMockCtx();
+    await workerHandlers.scheduled({ cron, scheduledTime: Date.now(), noRetry: vi.fn() },
+      { ...mockEnv, MINIMO_SYNC_MODE: "apply" }, ctx);
+    expect(runMinimoSync).toHaveBeenCalledTimes(calls);
+  });
+
   it("fails the tick when a Minimo store's run failed", async () => {
     vi.mocked(runMinimoSync).mockResolvedValueOnce({ mode: "apply", stores: [{
       storeId: "kyoto", outcome: "failed", error: "forbidden",
