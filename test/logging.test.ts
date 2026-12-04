@@ -462,7 +462,17 @@ describe("sanitize", () => {
       ["a JSON key escaped as a full-width letter", '{"\\uff41ccess_token":"abc","ok":1}', '{"[REDACTED]":"[REDACTED]","ok":1}'],
       ["a key header after a long prefix in a sensitive query value", `https://x.test/cb?private_key=${"x".repeat(70)}-----BEGIN RSA PRIVATE KEY-----\nBODY\n-----END RSA PRIVATE KEY-----&a=1`, "https://x.test/cb?private_key=[REDACTED]&a=1"],
       ["a key with a full-width header in a sensitive query value", "https://x.test/cb?private_key=-----BEGIN ＰＲＩＶＡＴＥ KEY-----\nMIIbody\n-----END PRIVATE KEY-----&a=1", "https://x.test/cb?private_key=[REDACTED]&a=1"],
-      ["a sensitive query value after full-width separators", "https://x.test/cb？access_token＝abc＆def", "https://x.test/cb?access_token=[REDACTED]"]
+      ["a sensitive query value after full-width separators", "https://x.test/cb？access_token＝abc＆def", "https://x.test/cb?access_token=[REDACTED]"],
+      ["a phone number with spaces after a Bearer token that ends in digits", "Bearer abc012 090 1234 5678 end", "[REDACTED] end"],
+      ["a complete key and a key with a full-width header and a quote in a sensitive query value", "a?access_token=-----BEGIN RSA PRIVATE KEY-----\nA\n-----END RSA PRIVATE KEY----- －－－－－ＢＥＧＩＮ ＰＲＩＶＡＴＥ ＫＥＹ－－－－－\"BODYSECRET&b=1", "a?access_token=[REDACTED]"],
+      ["an empty sensitive query value at the end of a JSON string", '{"url":"https://x.test/?access_token=","status":500}', '{"url":"https://x.test/?access_token=[REDACTED]","status":500}'],
+      ["a quote and a comma that open a sensitive query value", 'a?access_token=",SECRET"', "a?access_token=[REDACTED]"],
+      ["a backslash before an ampersand at the end of a sensitive query value", "a?access_token=abc\\&b=1", "a?access_token=[REDACTED]&b=1"],
+      ["a sensitive query value in JSON stringified twice", '{"payload":"{\\"url\\":\\"https://x.test/?access_token=abc\\",\\"x\\":1}","status":500}', '{"payload":"{\\"url\\":\\"https://x.test/?access_token=[REDACTED]\\",\\"x\\":1}","status":500}'],
+      ["an empty sensitive query value in JSON stringified twice", '{"payload":"{\\"url\\":\\"https://x.test/?access_token=\\",\\"x\\":1}","status":500}', '{"payload":"{\\"url\\":\\"https://x.test/?access_token=[REDACTED]\\",\\"x\\":1}","status":500}'],
+      ["pretty-printed JSON stringified twice", '{"payload":"{\\n  \\"x\\": 1,\\n  \\"address\\": \\"secret\\"\\n}","status":500}', '{"payload":"{\\n  \\"x\\": 1,\\n  \\"[REDACTED]\\":\\"[REDACTED]\\"\\n}","status":500}'],
+      ["an empty sensitive query value before the end of a JSON object", '{"url":"https://x.test/?access_token="}', '{"url":"https://x.test/?access_token=[REDACTED]"}'],
+      ["escaped carriage returns and tabs after a value in JSON stringified twice", '{"payload":"{\\"address\\": \\"secret\\"\\r\\n\\t}","status":500}', '{"payload":"{\\"[REDACTED]\\":\\"[REDACTED]\\"\\r\\n\\t}","status":500}']
     ])("redacts %s", (_name, input, expected) => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
     });
@@ -491,6 +501,14 @@ describe("sanitize", () => {
       const thrice = JSON.stringify({ payload: JSON.stringify({ payload: JSON.stringify(inner), y: 2 }), status: 500 });
       const outer = JSON.parse(String(sanitizeValue("error_message", thrice)));
       expect(JSON.parse(JSON.parse(outer.payload).payload)).toEqual({ "[REDACTED]": "[REDACTED]", x: 1 });
+      expect(outer.status).toBe(500);
+    });
+
+    it("keeps pretty-printed JSON with sensitive values stringified three times parseable", () => {
+      const inner = JSON.stringify({ url: "https://x.test/?access_token=abc", x: 1, address: "secret" }, null, 2);
+      const thrice = JSON.stringify({ payload: JSON.stringify({ payload: inner, y: 2 }), status: 500 });
+      const outer = JSON.parse(String(sanitizeValue("error_message", thrice)));
+      expect(JSON.parse(JSON.parse(outer.payload).payload)).toEqual({ url: "https://x.test/?access_token=[REDACTED]", x: 1, "[REDACTED]": "[REDACTED]" });
       expect(outer.status).toBe(500);
     });
 

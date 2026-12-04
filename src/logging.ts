@@ -116,6 +116,9 @@ function redactQueryParameter(match: string, separator: string, key: string, lab
  * quote or a bracket has no end to trust, unless the bracket opens a label an earlier pass wrote.
  */
 function rawQueryValueEnd(value: string, start: number): number {
+  // An empty value right before the closing quote of the JSON string around it ('?access_token=","x":1')
+  // ends there: the quote is followed by the next key or a closing bracket.
+  if (/^\\*"\s*(?:,\s*\\*"|[}\]])/.test(value.slice(start, start + 64))) return start;
   let first = start;
   while (value[first] === "\\") first += 1;
   if (!value.startsWith("[REDACTED", first) && /^["'{[]/.test(normalizeForPii(value[first] ?? ""))) return value.length;
@@ -130,6 +133,11 @@ function rawQueryValueEnd(value: string, start: number): number {
     if (from <= end) break;
     delimiter.lastIndex = from;
     end = delimiter.exec(value)?.index ?? value.length;
+  }
+  if (value[end] === '"') {
+    // Backslashes right before the quote escape it in the JSON string around the value: they are not the value.
+    // The value follows an equals sign, so they never run back past its start.
+    while (value[end - 1] === "\\") end -= 1;
   }
   return end;
 }
@@ -147,7 +155,8 @@ function keyEnd(value: string, from: number, end: number): number {
   const key = new RegExp(PRIVATE_KEY_PATTERN.source, "y");
   key.lastIndex = from + raw.index;
   key.exec(value);
-  return key.lastIndex;
+  // A raw key that ends inside the value is not the one normalising shows open: that one has no raw end.
+  return key.lastIndex > end ? key.lastIndex : value.length;
 }
 
 function redactQueryParameters(value: string, normalised = false): string {
@@ -245,7 +254,6 @@ function jsonContainerEnd(value: string, start: number, escapes: number): number
 
 function redactJsonFields(value: string, untilEnd = false): string {
   const fields = new RegExp(INLINE_JSON_KEY_PATTERN);
-  const boundary = /\S/g;
   const parts: string[] = [];
   let copiedUntil = 0;
   let match: RegExpExecArray | null;
@@ -256,10 +264,12 @@ function redactJsonFields(value: string, untilEnd = false): string {
     // A key escaped inside a JSON string has its value and its label escaped the same way.
     const escape = /^\\*/.exec(match[0])?.[0] ?? "";
     let end = untilEnd ? value.length : jsonValueEnd(value, fields.lastIndex, escape.length);
-    boundary.lastIndex = end;
-    const next = boundary.exec(value)?.[0];
-    // An ambiguous suffix can still belong to the secret in malformed diagnostics.
-    if (next && !",]}".includes(next)) end = value.length;
+    // What follows the value must end it (a comma or a closing bracket), past spaces and, in escaped JSON,
+    // escaped line breaks and tabs: an ambiguous suffix can still belong to the secret in malformed diagnostics.
+    const gap = escape ? /(?:\s|\\+[nrt])*/y : /\s*/y;
+    gap.lastIndex = end;
+    gap.exec(value);
+    if (gap.lastIndex < value.length && !",]}".includes(value[gap.lastIndex])) end = value.length;
     parts.push(value.slice(copiedUntil, match.index), `${escape}"[REDACTED]${escape}":${escape}"[REDACTED]${escape}"`);
     copiedUntil = end;
     // Skip the complete value once, including nested containers and strings.
@@ -295,9 +305,11 @@ function redactBearerTokens(text: string): string {
   let out = "";
   let copied = 0;
   for (const match of text.matchAll(BEARER_PATTERN)) {
-    let end = phoneEndAfter(text, match.index + match[1].length);
-    // Only an address character or the ":" of a URL carries one of the others on past the token.
-    if (/[A-Za-z0-9._%+@:-]/.test(text[end] ?? "")) {
+    const tokenEnd = match.index + match[1].length;
+    let end = phoneEndAfter(text, tokenEnd);
+    // Only a phone number the token ran into (it can overlap another), an address character or the ":" of a
+    // URL carries one of the others on past the token.
+    if (end > tokenEnd || /[A-Za-z0-9._%+@:-]/.test(text[end] ?? "")) {
       spans ??= joinedPiiSpans(text);
       while (next < spans.length && spans[next].end <= end) next++;
       if (next < spans.length && spans[next].start < end) end = spans[next].end;
