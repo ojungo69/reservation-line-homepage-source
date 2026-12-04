@@ -76,6 +76,7 @@ import {
   phoneEndAfter,
   pushEndpointEnd,
   redactEmailsAndPhones,
+  redactPushEndpoints,
   SERVICE_IDENTIFIER_KEY_PATTERN
 } from "./pii-normalize";
 
@@ -395,6 +396,9 @@ function redactString(value: string): string {
   // LINE userIds, addresses and phone numbers are found together, so a number in an address takes the
   // whole address, and neither an address nor a LINE userId can leave part of a number.
   let result = redactEmailsAndPhones(redactSecretsAndNormalise(value), "[REDACTED]", "[REDACTED]", "[REDACTED]");
+  // A Web Push endpoint is a capability URL (see redactPushEndpoints): its origin stays, its token goes. Run after
+  // the numbers and addresses, in the Sentry filter's order, whose second pass calls this again harmlessly.
+  result = redactPushEndpoints(result);
   // Code-point aware truncate so surrogate pairs (emoji / CJK Extension B+)
   // aren't split mid-character — preserves valid Unicode in Cloudflare Logs.
   const codePoints = Array.from(result);

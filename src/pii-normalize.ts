@@ -53,9 +53,9 @@ const PHONE_SEPARATORS = /^(?:[\s()./\\\-+\u0000-\u0008\u000E-\u001F\u007F\u00AD
 
 // Digits we recognise as a phone number once its separators are gone:
 //   - 10-11 digit 0-prefixed domestic (0751234567 Kyoto / 09012345678 mobile / 0312345678 Tokyo)
-//   - 11-12 digit 81-prefixed international (+81 stripped of `+`)
-const PHONE_DIGITS = /^(?:0\d{9,10}|81\d{9,10})$/;
-const PHONE_MAX_DIGITS = 12;
+//   - 11-12 digit 81-prefixed international (+81 stripped of `+`), or 13-14 with the 00 prefix (0081)
+const PHONE_DIGITS = /^(?:0\d{9,10}|(?:00)?81\d{9,10})$/;
+const PHONE_MAX_DIGITS = 14;
 
 /**
  * Keys whose values are service identifiers (Google Calendar ID, etc.) and
@@ -120,8 +120,9 @@ const SENSITIVE_KEYS_NORMALIZED: ReadonlySet<string> = new Set<string>([
 export function isSensitiveContextKey(key: string): boolean {
   if (!key) return false;
   // Normalised, so a full-width or other compatibility form of a key (`ａccess_token`) is found too. An ampersand
-  // written as an HTML character reference in front of it ("&amp;email=", "&#38;email=") is not part of it.
-  const name = normalizeForPii(key).toLowerCase().replace(/^(?:(?:amp|#0*38|#x0*26);)+/, "");
+  // written as an HTML character reference in front of it ("&amp;email=", "&#38;email=") is not part of it, nor is
+  // a question mark that a URL's query kept at the start of a key ("??id_token=", "&?id_token=").
+  const name = normalizeForPii(key).toLowerCase().replace(/^(?:\?|(?:amp|#0*38|#x0*26);)+/, "");
   return SENSITIVE_KEYS_NORMALIZED.has(name.replace(/[-_]/g, ""));
 }
 
@@ -409,17 +410,6 @@ const EMAIL_EXEMPT_DOMAINS: ReadonlySet<string> = new Set([
   "resource.calendar.google.com",
   "calendar.google.com"
 ]);
-
-/**
- * Replace customer-shaped email addresses with `label`, preserving
- * Google Calendar service-domain identifiers and iam service-account
- * addresses (non-PII).
- */
-export function redactEmailsInString(value: string, label: string): string {
-  const cut = scanLimit(value);
-  const redacted = value.slice(0, cut).replace(new RegExp(EMAIL_PATTERN), (match) => (isExemptEmail(match) ? match : label));
-  return cut < value.length ? redacted + TRUNCATED_MARK : redacted;
-}
 
 const ADDRESS_CHAR = /[A-Za-z0-9._%+@-]/;
 

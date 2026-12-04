@@ -697,7 +697,7 @@ describe("sanitize", () => {
       ["?a=1&#38;customer_name=SECRET&x=1", "?a=1&#38;customer_name=[REDACTED]&x=1"],
       ["?a=1&#x26;phone=SECRET&x=1", "?a=1&#x26;phone=[REDACTED]&x=1"],
       ["?a=1&amp;amp;access_token=SECRET&x=1", "?a=1&amp;amp;access_token=[REDACTED]&x=1"],
-      ["GET https://fcm.googleapis.com/fcm/send/abc/ 090 1234 5678&amp;email=SECRET&x=1", "GET https://fcm.googleapis.com/fcm/send/abc/ [REDACTED]&amp;email=[REDACTED]&x=1"]
+      ["GET https://fcm.googleapis.com/fcm/send/abc/ 090 1234 5678&amp;email=SECRET&x=1", "GET https://fcm.googleapis.com/[REDACTED_PUSH_ENDPOINT] [REDACTED]&amp;email=[REDACTED]&x=1"]
     ])("redacts the value of a sensitive key after an escaped ampersand in %s", (input, expected) => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
     });
@@ -713,6 +713,21 @@ describe("sanitize", () => {
       const started = performance.now();
       expect(sanitizeValue("error_message", "&ｐhone=x".repeat(16_000))).not.toContain("=x");
       expect(performance.now() - started).toBeLessThan(1000);
+    });
+  });
+
+  describe("Web Push endpoint and international number redaction", () => {
+    it.each([
+      ["a Web Push endpoint's token", "push failed https://fcm.googleapis.com/fcm/send/TOKSECRET status 410", "push failed https://fcm.googleapis.com/[REDACTED_PUSH_ENDPOINT] status 410"],
+      ["a Web Push endpoint's token after a port", "sent to https://web.push.apple.com:443/TOKSECRET", "sent to https://web.push.apple.com:443/[REDACTED_PUSH_ENDPOINT]"],
+      ["an international number with the 00 prefix", "tel 0081-90-1234-5678 end", "tel [REDACTED] end"],
+      ["an international landline number with the 00 prefix", "tel 0081 3 1234 5678 end", "tel [REDACTED] end"]
+    ])("redacts %s", (_name, input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    it("keeps a 14-digit number that does not start with 0081", () => {
+      expect(sanitizeValue("error_message", "order 12345678901234 end")).toBe("order 12345678901234 end");
     });
   });
 
