@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { getAdminMinimoStatus } from "../src/admin/minimo-sync";
 import { runMinimoSync } from "../src/minimo/sync";
-import { claimStoreLease } from "../src/minimo/state";
+import { minimoConnectionHash } from "../src/minimo/config";
+import { claimStoreLease, recordMinimoLocalFailure } from "../src/minimo/state";
 import { createMinimoFixture as fixture } from "./helpers/minimo";
 
 /** The run's results for all four configured stores, so a check over each one cannot pass on a short or empty list. */
@@ -105,12 +106,30 @@ describe("Minimo four-store synchronization", () => {
     };
     const osaka = () => f.requests.filter((request) => request.salon === "salon-osaka").length;
     const before = osaka();
+    const tick = f.now();
     await runMinimoSync({ ...f, db, fetchImpl });
+    // The premise: kyoto took longer than the ten seconds osaka's due time lies beyond the run length.
+    expect(f.now() - tick).toBeGreaterThan(10_000);
     expect(osaka()).toBe(before);
     // The next tick runs it.
     f.advance(10 * 60_000);
     await runMinimoSync({ ...f, db });
     expect(osaka()).toBeGreaterThan(before);
+    f.db.sqlite.close();
+  });
+
+  it.each([[0, true], [1000, false]])("handles an inbound phase due the run's three-minute allowance plus %i ms", async (late, runs) => {
+    const f = fixture("apply");
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+    const db = f.db as unknown as D1Database;
+    await runMinimoSync({ ...f, db });
+    f.advance(10 * 60_000);
+    f.db.sqlite.prepare("UPDATE minimo_sync_state SET next_inbound_at = ?")
+      .run(new Date(f.now() + 180_000 + late).toISOString());
+    const staffRequests = () => f.requests.filter((request) => request.path.endsWith("/staffs")).length;
+    const before = staffRequests();
+    await runMinimoSync({ ...f, db });
+    expect(staffRequests() - before).toBe(runs ? 1 : 0);
     f.db.sqlite.close();
   });
 
@@ -1146,13 +1165,38 @@ describe("Minimo four-store synchronization", () => {
       admin: { id: "operator", email: "operator@example.test", role: "system_admin", staff_member_id: null, store_id: null } });
     expect(status.ok && status.stores).toEqual([expect.objectContaining({ storeId: "kyoto", inboundError: "minimo_resource_invalid",
       pausedReason: null, nextAttemptAt: new Date(f.now()).toISOString() })]);
+    const readRow = () => f.db.sqlite.prepare(
+      "SELECT config_hash, inbound_error, next_inbound_at, last_error, last_attempt_at FROM minimo_sync_state WHERE store_id = 'kyoto'").get();
+    const failed = readRow() as { config_hash: string; last_error: string | null };
+    // The row is bound to the connection it was written for, and only the inbound phase ran (outbound waits for a pass).
+    expect(failed.config_hash).toBe(await minimoConnectionHash(f.accounts[0]));
+    expect(failed.last_error).toBeNull();
     // Once the calendar is active again, the store waits for the inbound retry time that row recorded, then syncs from it.
     f.db.sqlite.exec("UPDATE store_resources SET active = 1");
-    f.advance(60_000);
-    await runMinimoSync({ ...f, db });
+    // Ten minutes from the failed run, the retry time is out of reach of a run started six minutes in (180 s allowance) ...
+    f.advance(6 * 60_000);
+    // (the outbound phase is skipped too: the row has no inbound pass behind it yet).
+    expect((await runMinimoSync({ ...f, db })).stores[0]).toMatchObject({ outcome: "skipped", error: "inbound_not_ready" });
     expect(f.requests).toHaveLength(0);
-    f.advance(9 * 60_000);
+    // ... and the skipped run leaves the recorded retry time and errors as they were.
+    expect(readRow()).toEqual(failed);
+    f.advance(4 * 60_000);
     expect((await runMinimoSync({ ...f, db })).stores[0]).toMatchObject({ outcome: "complete", imported: 1, closed: 1 });
+    f.db.sqlite.close();
+  });
+
+  it("records an outbound local failure on a store with no state row against its own columns", async () => {
+    const f = fixture("apply");
+    const db = f.db as unknown as D1Database;
+    const account = f.accounts[0];
+    const lease = (await claimStoreLease(db, "kyoto", [account.staff[0].resourceId], f.now()))!;
+    await recordMinimoLocalFailure({ db, lease, account, code: "minimo_staff_missing", nowMs: f.now(), runStartMs: f.now() - 60_000,
+      phase: "outbound", outboundStalls: 1 });
+    // The row is created without the stall count, with the outbound error and retry time counted from the run's start.
+    expect(f.db.sqlite.prepare(`SELECT last_error, next_outbound_at, inbound_error, next_inbound_at, outbound_stalls
+      FROM minimo_sync_state WHERE store_id = 'kyoto'`).get()).toEqual({ last_error: "minimo_staff_missing",
+      next_outbound_at: new Date(f.now() - 60_000 + account.intervalMinutes * 60_000).toISOString(),
+      inbound_error: null, next_inbound_at: expect.anything(), outbound_stalls: 0 });
     f.db.sqlite.close();
   });
 
