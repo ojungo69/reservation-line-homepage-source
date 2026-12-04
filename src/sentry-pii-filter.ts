@@ -111,8 +111,11 @@ function holdsPii(text: string, cut = false): boolean {
 function scrubQuery(query: SentryRequest["query_string"], inUrl = false): SentryRequest["query_string"] {
   // A key with no value is still text ("&{"phone":"0901234…"}").
   const read = (text: string, cut = false): string => (!inUrl && holdsPii(text, cut) ? "[REDACTED]" : text);
-  // A value is read once scrubbed, so already cut to the log's length.
-  const scrubPair = ([key, value]: [string, unknown]): [string, string] => [read(key), read(String(deepScrub(value, key)), true)];
+  // A value is read once scrubbed, so a string is already cut to the log's length (a list's items are cut one by one).
+  const scrubPair = ([key, value]: [string, unknown]): [string, string] => {
+    const clean = deepScrub(value, key);
+    return [read(key), read(String(clean), typeof clean === "string")];
+  };
   if (typeof query === "string") {
     const params = new URLSearchParams(query);
     const clean = new URLSearchParams();
@@ -145,10 +148,12 @@ function decodings(text: string): Set<string> {
  */
 function redactDecodedParts(url: string): string {
   // A part the pass over the whole URL cut short is no whole part to read: it is taken out, and a fragment, read
-  // whole below, whole.
+  // whole below, whole. Its label goes back on at the end, after the rest is read.
+  let cutTail = "";
   if (url.endsWith(TRUNCATED_MARK)) {
     const cut = url.slice(0, -TRUNCATED_MARK.length);
-    url = (cut.includes("#") ? cut.replace(/#.*$/s, "#[REDACTED]") : cut.replace(/[^/?&#]*$/, "[REDACTED]")) + TRUNCATED_MARK;
+    url = cut.includes("#") ? cut.replace(/#.*$/s, "#") : cut.replace(/[^/?&#]*$/, "");
+    cutTail = `[REDACTED]${TRUNCATED_MARK}`;
   }
   // A part that decodes to itself was read as it is by the passes over the whole URL. A part is read as a query, so
   // a sensitive key with an escaped "=" ("access_token%3D…") is found. `text` is what it stands for before decoding.
@@ -182,7 +187,7 @@ function redactDecodedParts(url: string): string {
     const fragment = url.slice(hash + 1);
     result += `#${[...decodings(fragment)].some((decoded) => holdsPii(decoded)) ? "[REDACTED]" : fragment}`;
   }
-  return result;
+  return result + cutTail;
 }
 
 /** Error and transaction events both receive request data from the SDK. */

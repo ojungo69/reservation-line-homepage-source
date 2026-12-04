@@ -915,8 +915,21 @@ describe("URL parts read once decoded", () => {
     expect(JSON.stringify(result)).not.toContain("alice");
   });
 
-  it("reads the whole of a URL part whose decoded text is too long to log whole", () => {
-    expect(urlOf(`/${"%EF%B7%BA".repeat(15)},alice%40example.com`)).not.toContain("alice");
+  it.each([
+    ["path segment", `/${"%EF%B7%BA".repeat(15)},alice%40example.com`],
+    ["fragment", `/x#${"%EF%B7%BA".repeat(15)},alice%40example.com`]
+  ])("reads the whole of a %s whose decoded text is too long to log whole", (_name, url) => {
+    expect(urlOf(url)).not.toContain("alice");
+  });
+
+  it("keeps the path of a URL cut short after a slash", () => {
+    expect(urlOf(`https://x.test/api/a%2Fb/${"a".repeat(230)}/tail`)).toBe(`https://x.test/api/a%2Fb/${"a".repeat(230)}/[REDACTED]…(truncated)`);
+  });
+
+  it("reads a query string value given as a list whole", () => {
+    const query_string = { ids: ["a".repeat(300), 819012345678] };
+    const result = scrubSentryEvent({ type: undefined, request: { query_string } } as unknown as ErrorEvent);
+    expect(JSON.stringify(result)).not.toContain("819012345678");
   });
 
   it("keeps a long harmless query string value, cut to the log's length", () => {
