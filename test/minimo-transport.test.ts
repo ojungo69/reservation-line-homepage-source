@@ -384,9 +384,9 @@ describe("Minimo HTTP boundary", () => {
       .getSchedule("2026-10-01")).rejects.toMatchObject({ code: "body_too_large" });
   });
 
-  // The first chunk arrives, then the connection drops while the body is read.
-  const cutOff = (status: number, reason: Error, headers: Record<string, string> = {}) => (async () => {
-    let started = false;
+  // The first chunk arrives, then the connection drops while the body is read; with `delivered` false it drops before any byte.
+  const cutOff = (status: number, reason: Error, headers: Record<string, string> = {}, delivered = true) => (async () => {
+    let started = !delivered;
     return new Response(new ReadableStream({ pull(controller) {
       if (started) controller.error(reason);
       else { started = true; controller.enqueue(new TextEncoder().encode('{"entries":[')); }
@@ -398,23 +398,25 @@ describe("Minimo HTTP boundary", () => {
     // Node's fetch reports a dropped connection as TypeError("terminated"); workerd's error is not a TypeError.
     for (const reason of [new TypeError("terminated"), new Error("Network connection lost.")]) {
       for (const status of [200, 503]) {
-        await expect(testClient(options(cutOff(status, reason))).getSchedule("2026-10-01"))
-          .rejects.toMatchObject({ code: "network_error", status });
+        for (const delivered of [true, false]) {
+          await expect(testClient(options(cutOff(status, reason, {}, delivered))).getSchedule("2026-10-01"))
+            .rejects.toMatchObject({ code: "network_error", status });
+        }
       }
     }
     await expect(testClient(options((async () => new Response(new Uint8Array([0x83, 0x81, 0x83, 0x93]))) as typeof fetch))
       .getSchedule("2026-10-01")).rejects.toMatchObject({ code: "invalid_response", status: 200 });
   });
 
-  it("stops the client when a schedule POST's 200 answer is cut off, so the uncertain write is never sent again", async () => {
+  it.each([200, 503])("stops the client when a schedule POST's %i answer is cut off, so the uncertain write is never sent again", async (status) => {
     const sent: string[] = [];
     const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=test",
-      fetchImpl: cutOff(200, new TypeError("terminated")) }, sent);
+      fetchImpl: cutOff(status, new TypeError("terminated")) }, sent);
     const schedule = parseMinimoSchedule(rawSchedule(), "2026-10-01");
     // postSchedule must reject, never resolve: the sweep then leaves the day pending for operator reconcile.
-    await expect(client.postSchedule(schedule)).rejects.toMatchObject({ code: "network_error", status: 200 });
-    await expect(client.postSchedule(schedule)).rejects.toMatchObject({ code: "network_error", status: 200 });
-    await expect(client.getSchedule("2026-10-01")).rejects.toMatchObject({ code: "network_error", status: 200 });
+    await expect(client.postSchedule(schedule)).rejects.toMatchObject({ code: "network_error", status });
+    await expect(client.postSchedule(schedule)).rejects.toMatchObject({ code: "network_error", status });
+    await expect(client.getSchedule("2026-10-01")).rejects.toMatchObject({ code: "network_error", status });
     expect(sent).toEqual(["GET /api/v1/salontool/accounts", "POST /api/v1/salontool/schedule"]);
   });
 
@@ -427,7 +429,8 @@ describe("Minimo HTTP boundary", () => {
     const sent: string[] = [];
     const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=old",
       fetchImpl: challengePage(401) }, sent);
-    await expect(client.getSchedule("2026-10-01")).rejects.toMatchObject({ code: "challenge", status: 401 });
+    // Only a 429 carries a cooldown; a challenged 401 must not invent one.
+    await expect(client.getSchedule("2026-10-01")).rejects.toMatchObject({ code: "challenge", status: 401, retryAfterMs: null });
     expect(sent).toEqual(["GET /api/v1/salontool/accounts", "GET /api/v1/salontool/schedule"]);
   });
 
@@ -541,6 +544,33 @@ describe("Minimo HTTP boundary", () => {
     await expect(testClient({ ...options, cookie: "minimo_salontool=old", fetchImpl: cut }, post)
       .postSchedule(parseMinimoSchedule(rawSchedule(), "2026-10-01"))).rejects.toMatchObject({ code: "auth_failed", status: 401 });
     expect(post).toEqual(["GET /api/v1/salontool/accounts", "POST /api/v1/salontool/schedule"]);
+    // A POST 401 whose page arrives after the run is aborted or the store's deadline passed is still auth_failed.
+    const controller = new AbortController();
+    let clock = 1000;
+    for (const [fetchImpl, extra, deadline] of [
+      [async () => { controller.abort("run-abort"); return new Response(new ReadableStream(), { status: 401 }); }, { signal: controller.signal }, undefined],
+      [async () => { clock = 6000; return new Response("expired", { status: 401 }); }, { now: () => clock }, 6000]
+    ] as [typeof fetch, { signal?: AbortSignal; now?: () => number }, number | undefined][]) {
+      await expect(testClient({ ...options, ...extra, cookie: "minimo_salontool=old", fetchImpl })
+        .postSchedule(parseMinimoSchedule(rawSchedule(), "2026-10-01"), deadline)).rejects.toMatchObject({ code: "auth_failed", status: 401 });
+    }
+  });
+
+  it("does not take cookies from a 401 or a 429 answer", async () => {
+    for (const [status, code] of [[401, "auth_failed"], [429, "rate_limited"]] as const) {
+      const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=old",
+        fetchImpl: (async () => new Response("slow down", { status, headers: { "set-cookie": "minimo_salontool=bad" } })) as typeof fetch });
+      await expect(client.postSchedule(parseMinimoSchedule(rawSchedule(), "2026-10-01"))).rejects.toMatchObject({ code, status });
+      expect(client.sessionCookie).toBe("minimo_salontool=old");
+    }
+  });
+
+  it("keeps the empty reCAPTCHA badge on a server error a challenge, as only a 401 or 429 page may carry it", async () => {
+    for (const status of [500, 503]) {
+      const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=old",
+        fetchImpl: answer(() => new Response(loginForm(false), { status, headers: { "content-type": "text/html" } })) });
+      await expect(client.getSchedule("2026-10-01")).rejects.toMatchObject({ code: "challenge", status });
+    }
   });
 
   it("rejects expired write and read-back deadlines before any login or HTTP dispatch", async () => {
@@ -630,6 +660,8 @@ describe("Minimo HTTP boundary", () => {
       [undefined, [page(), missing()], "auth_failed"],
       // The single re-login after a cached session expired.
       ["minimo_salontool=old", [new Response(null, { status: 401 }), missing()], "auth_failed"],
+      // ... and the re-login's POST.
+      ["minimo_salontool=old", [new Response(null, { status: 401 }), page(), missing()], "auth_failed"],
       [undefined, [page(), new Response(null, { status: 302, headers: { location: "/salontool/home",
         "set-cookie": "minimo_salontool=test" } }), missing()], "account_unavailable"]
     ];
@@ -639,6 +671,12 @@ describe("Minimo HTTP boundary", () => {
         fetchImpl: (async () => responses.shift()!) as typeof fetch });
       await expect(client.getAccount()).rejects.toMatchObject({ code, status: 404 });
       expect(responses).toHaveLength(0);
+    }
+    // Any other unexpected status from the account check stays invalid_response with its own status.
+    for (const status of [400, 410]) {
+      const client = new MinimoClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=test", pace: async () => {},
+        fetchImpl: (async () => new Response(null, { status })) as typeof fetch });
+      await expect(client.getAccount()).rejects.toMatchObject({ code: "invalid_response", status });
     }
   });
 
@@ -736,9 +774,16 @@ describe("Minimo HTTP boundary", () => {
   it("joins the abort to one race per body, so a body sent in many chunks piles no reaction per chunk on it", async () => {
     const text = JSON.stringify(rawSchedule()).padEnd(2000);
     // The most races any one promise joined; each race leaves a reaction on it until the read ends.
+    let listeners = 0;
     const mostJoined = async (chunks: number) => {
+      listeners = 0;
       const joined = new Map<unknown, number>();
       const race = Promise.race.bind(Promise);
+      const listen = EventTarget.prototype.addEventListener;
+      const spyListen = vi.spyOn(EventTarget.prototype, "addEventListener").mockImplementation(function (this: EventTarget, ...args: Parameters<typeof listen>) {
+        if (this instanceof AbortSignal && args[0] === "abort") listeners += 1;
+        return listen.apply(this, args);
+      });
       const spy = vi.spyOn(Promise, "race").mockImplementation(((values: Iterable<unknown>) => {
         const list = [...values];
         for (const value of list) joined.set(value, (joined.get(value) ?? 0) + 1);
@@ -753,9 +798,11 @@ describe("Minimo HTTP boundary", () => {
         } }))) as typeof fetch });
       await expect(client.getSchedule("2026-10-01")).resolves.toMatchObject({ date: "2026-10-01" });
       spy.mockRestore();
-      return Math.max(0, ...joined.values());
+      spyListen.mockRestore();
+      return { raced: Math.max(0, ...joined.values()), listeners };
     };
-    expect(await mostJoined(1000)).toBe(await mostJoined(10));
+    // Neither the races on one promise nor the abort listeners grow with the number of chunks.
+    expect(await mostJoined(1000)).toEqual(await mostJoined(10));
   });
 
   it("rejects invalid session headers and sanitizes fetch exceptions", async () => {
