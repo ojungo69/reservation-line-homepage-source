@@ -645,6 +645,8 @@ describe("sanitize", () => {
       ["電話3:03-2026-12-31 55", "電話3:[REDACTED] 55"],
       ["TEL1T1:03-2026-12-31 55", "TEL1T1:[REDACTED] 55"],
       ["tel + 81.90.123.45 678 99", "tel + [REDACTED] 99"],
+      ["tel +0.90.123.45 678 99", "tel [REDACTED] 99"],
+      ["tel +8.1.90.123 45678 9", "tel [REDACTED] 9"],
       ["𠀀1:03 2026-12-01 99", "𠀀1:[REDACTED] 99"]
     ])("redacts the phone number in %s", (input, expected) => {
       expect(sanitizeValue("error_message", input)).toBe(expected);

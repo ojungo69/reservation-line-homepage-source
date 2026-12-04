@@ -425,6 +425,8 @@ describe("text next to LINE userIds, dates and service accounts", () => {
     ["電話3:03-2026-12-31 55", "電話3:[REDACTED_PHONE] 55"],
     ["TEL1T1:03-2026-12-31 55", "TEL1T1:[REDACTED_PHONE] 55"],
     ["tel + 81.90.123.45 678 99", "tel + [REDACTED_PHONE] 99"],
+    ["tel +0.90.123.45 678 99", "tel [REDACTED_PHONE] 99"],
+    ["tel +8.1.90.123 45678 9", "tel [REDACTED_PHONE] 9"],
     ["𠀀1:03 2026-12-01 99", "𠀀1:[REDACTED_PHONE] 99"]
   ])("redacts the phone number in %s", (input, expected) => {
     expect(redactStringExtended(input)).toBe(expected);

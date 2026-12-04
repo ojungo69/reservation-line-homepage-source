@@ -237,13 +237,14 @@ function isDate(text: string, groups: readonly DigitGroup[], k: number): boolean
 const OCTET = /^(?:0|[1-9]\d{0,2})$/;
 
 /**
- * Whether groups k to k+3 are an IPv4 address: four octets joined by "." ("81.127.185.214"), and no more. "81"
- * after "+", across spaces or "(", is the country code of a phone number ("+81.90.123.45 678", "+ 81.90.123.45 678").
+ * Whether groups k to k+3 are an IPv4 address: four octets joined by "." ("81.127.185.214"), and no more. After
+ * "+", across spaces or "(", digits that start a phone number (0 or 81) are no address ("+81.90.123.45 678",
+ * "+ 8.1.90.123 45678").
  */
 function isIpv4(text: string, groups: readonly DigitGroup[], k: number): boolean {
   const joined = (i: number): boolean => i > 0 && i < groups.length && text.slice(groups[i - 1].end, groups[i].start) === ".";
   if (joined(k) || joined(k + 4)) return false;
-  if (groups[k].digits === "81") {
+  if (/^(?:0|81)/.test(groups[k].digits + groups[k + 1].digits)) {
     let lead = groups[k].start - 1;
     while (lead >= 0 && /[\s(]/.test(text[lead])) lead--;
     if (text[lead] === "+") return false;
