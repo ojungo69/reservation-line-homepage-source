@@ -95,7 +95,8 @@ const PRIVATE_KEY_PATTERN = new RegExp(String.raw`${KEY_HEADER_PATTERN.source}(?
 // from its first backslash, so a long run of backslashes is not retried from each one. A key can hold
 // any character but a quote, a backslash or a space, so one that only normalising makes sensitive
 // ("ａccess_token", "ⓐccess_token") has its value bounded here too: keys are compared once normalised.
-const INLINE_JSON_KEY_PATTERN = /(?<!\\)\\*"((?:[^"\\\s]|\\u[\da-f]{4}){1,64})\\*"\s*:\s*/gi;
+// A Unicode escape in a key is read at any escape depth ("\\u0061" once stringified again).
+const INLINE_JSON_KEY_PATTERN = /(?<!\\)\\*"((?:[^"\\\s]|\\+u[\da-f]{4}){1,64})\\*"\s*:\s*/gi;
 const JSON_VALUE_CLOSERS: Readonly<Record<string, string>> = { "{": "}", "[": "]" };
 
 // Stands for the label of a value the raw query pass redacted until the normalised pass has run, so that a
@@ -117,8 +118,8 @@ function redactQueryParameter(match: string, separator: string, key: string, lab
  */
 function rawQueryValueEnd(value: string, start: number): number {
   // An empty value right before the closing quote of the JSON string around it ('?access_token=","x":1')
-  // ends there: the quote is followed by the next key or a closing bracket.
-  if (/^\\*"\s*(?:,\s*\\*"|[}\]])/.test(value.slice(start, start + 64))) return start;
+  // ends there: the quote is followed by a closing bracket, or by a comma and the next key or value.
+  if (/^\\*"\s*(?:[}\]]|,\s*(?:\\*"|[-\d[{]|true|false|null))/.test(value.slice(start, start + 64))) return start;
   let first = start;
   while (value[first] === "\\") first += 1;
   if (!value.startsWith("[REDACTED", first) && /^["'{[]/.test(normalizeForPii(value[first] ?? ""))) return value.length;
@@ -258,7 +259,7 @@ function redactJsonFields(value: string, untilEnd = false): string {
   let copiedUntil = 0;
   let match: RegExpExecArray | null;
   while ((match = fields.exec(value)) !== null) {
-    const key = match[1].replace(/\\u([\da-f]{4})/gi, (_escape, hex: string) =>
+    const key = match[1].replace(/\\+u([\da-f]{4})/gi, (_escape, hex: string) =>
       String.fromCodePoint(Number.parseInt(hex, 16)));
     if (!isSensitiveContextKey(key)) continue;
     // A key escaped inside a JSON string has its value and its label escaped the same way.

@@ -472,9 +472,16 @@ describe("sanitize", () => {
       ["an empty sensitive query value in JSON stringified twice", '{"payload":"{\\"url\\":\\"https://x.test/?access_token=\\",\\"x\\":1}","status":500}', '{"payload":"{\\"url\\":\\"https://x.test/?access_token=[REDACTED]\\",\\"x\\":1}","status":500}'],
       ["pretty-printed JSON stringified twice", '{"payload":"{\\n  \\"x\\": 1,\\n  \\"address\\": \\"secret\\"\\n}","status":500}', '{"payload":"{\\n  \\"x\\": 1,\\n  \\"[REDACTED]\\":\\"[REDACTED]\\"\\n}","status":500}'],
       ["an empty sensitive query value before the end of a JSON object", '{"url":"https://x.test/?access_token="}', '{"url":"https://x.test/?access_token=[REDACTED]"}'],
-      ["escaped carriage returns and tabs after a value in JSON stringified twice", '{"payload":"{\\"address\\": \\"secret\\"\\r\\n\\t}","status":500}', '{"payload":"{\\"[REDACTED]\\":\\"[REDACTED]\\"\\r\\n\\t}","status":500}']
+      ["escaped carriage returns and tabs after a value in JSON stringified twice", '{"payload":"{\\"address\\": \\"secret\\"\\r\\n\\t}","status":500}', '{"payload":"{\\"[REDACTED]\\":\\"[REDACTED]\\"\\r\\n\\t}","status":500}'],
+      ["a push endpoint with a full-width slash before an ampersand in a sensitive query value", "a?access_token=abc https://fcm.googleapis.com／&TOKSECRET end", "a?access_token=[REDACTED]"],
+      ["an empty sensitive query value at the end of a JSON array", '["https://x.test/?access_token="]', '["https://x.test/?access_token=[REDACTED]"]'],
+      ["a key with a Unicode escape in JSON stringified twice", '{"payload":"{\\"\\\\u0061ccess_token\\":\\"abc\\",\\"x\\":1}","status":500}', '{"payload":"{\\"[REDACTED]\\":\\"[REDACTED]\\",\\"x\\":1}","status":500}']
     ])("redacts %s", (_name, input, expected) => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    it.each(["-1", "500", "[2]", '{"a":1}', "true", "false", "null"])("keeps the JSON value %s after an empty sensitive query value", (next) => {
+      expect(sanitizeValue("error_message", `["https://x.test/?access_token=",${next}]`)).toBe(`["https://x.test/?access_token=[REDACTED]",${next}]`);
     });
 
     it.each([

@@ -510,7 +510,8 @@ function pushEndpointEnds(text: string, start: number, end: number): number[] {
  */
 export function pushEndpointEnd(text: string, start: number, end: number): number {
   const ends = pushEndpointEnds(text, start, end);
-  const normalised = normalizeForPii(text.slice(start, end));
+  // The character at `end` is read too: an endpoint's path can start with the ampersand there.
+  const normalised = normalizeForPii(text.slice(start, end + 1));
   // One that only normalising shows (a full-width letter, "／" or "：") has no raw end to trust.
   if (pushEndpointEnds(normalised, 0, normalised.length).length > ends.length) return text.length;
   return ends.reduce((last, endpointEnd) => Math.max(last, endpointEnd), end);
