@@ -63,6 +63,7 @@ describe("Minimo transport on workerd", () => {
       fetchImpl: (async (input) => String(input).endsWith("/accounts")
         ? Response.json({ current_account: { salon_id: account.salonId } })
         : new Response(new ReadableStream({ cancel() { cancelled = true; } }))) as typeof fetch });
+    await client.getAccount(); // caches the identity so the short deadline covers only the stalled body
     await expect(client.getSchedule("2026-10-01", Date.now() + 100))
       .rejects.toMatchObject({ code: "aborted", status: 200 });
     expect(cancelled).toBe(true);

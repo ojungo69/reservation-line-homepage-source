@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { parseMinimoConfig } from "../src/minimo/config";
-import { parseMinimoSchedule } from "../src/minimo/schedule";
+import { formatMinimoDateTimeJst, parseMinimoSchedule } from "../src/minimo/schedule";
 import { openSession, sealSession } from "../src/minimo/session";
 import { MinimoClient, MinimoClientError } from "../src/minimo/client";
+import { createMinimoFixture } from "./helpers/minimo";
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -126,6 +127,12 @@ describe("Minimo schedule parsing", () => {
         await expect(client.postSchedule(post)).resolves.toBeUndefined();
       }
     }
+  });
+
+  it("writes back every slot it reads, even one whose UTC year is below 100", () => {
+    const raw = { entries: [{ staff: { rima_user_id: "artist-test" }, schedule: ["0100-01-01 00:00:00"], reservation: [] }] };
+    const [slot] = parseMinimoSchedule(raw, "0100-01-01").entries[0].openSlots;
+    expect(formatMinimoDateTimeJst(slot, "0100-01-01")).toBe("0100-01-01 00:00:00");
   });
 
   it("preserves the accepted date, time, fractional-second and timezone forms", () => {
@@ -308,16 +315,12 @@ describe("Minimo HTTP boundary", () => {
   });
 
   it("never logs in again or resends a schedule POST after a 401", async () => {
-    const requests: Request[] = [];
+    const sent: string[] = [];
     const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=old",
-      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
-        requests.push(new Request(input, init));
-        return new Response("expired session", { status: 401 });
-      }) as typeof fetch });
+      fetchImpl: (async () => new Response("expired session", { status: 401 })) as typeof fetch }, sent);
     await expect(client.postSchedule(parseMinimoSchedule(rawSchedule(), "2026-10-01")))
       .rejects.toMatchObject({ code: "auth_failed", status: 401 });
-    expect(requests.map((request) => [new URL(request.url).pathname, request.method]))
-      .toEqual([["/api/v1/salontool/schedule", "POST"]]);
+    expect(sent).toEqual(["GET /api/v1/salontool/accounts", "POST /api/v1/salontool/schedule"]);
   });
 
   it.each([1, 2])("never retries a schedule read when reauthentication step %i expires the lease", async (expiredStep) => {
@@ -815,5 +818,18 @@ describe("Minimo HTTP boundary", () => {
     const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=test",
       fetchImpl: (async () => { throw new Error("password=secret cookie=secret"); }) as typeof fetch });
     await expect(client.getSchedule("2026-10-01")).rejects.toMatchObject({ message: "network_error", status: 0 });
+  });
+});
+
+describe("Minimo test fixture", () => {
+  it("answers only the real schedule path, so a mistyped client URL fails the fixture tests", async () => {
+    const fixture = createMinimoFixture("apply");
+    const salon = fixture.accounts[0].salonId;
+    const headers = { Cookie: `minimo_salontool=synthetic-${salon}` };
+    const body = JSON.stringify({ date: "2026-10-01", entries: [{ rima_user_id: fixture.accounts[0].staff[0].rimaUserId, quick_reservation: [] }] });
+    const typo = "https://minimodel.jp/api/v1/salontool/schedule-typo";
+    expect((await fixture.fetchImpl(typo, { method: "POST", headers, body })).ok).toBe(false);
+    expect((await fixture.fetchImpl(`${typo}?date=2026-10-01`, { headers })).ok).toBe(false);
+    expect(fixture.remote.size).toBe(0);
   });
 });

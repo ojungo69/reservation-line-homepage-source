@@ -23,6 +23,16 @@ describe("Minimo store lease", () => {
     db.sqlite.close();
   });
 
+  it("rejects a side effect from an owner whose lease expired, even with no successor", async () => {
+    const db = createMigratedSqliteD1();
+    const lease = await claimStoreLease(db as unknown as D1Database, "osaka", [], now);
+    const audit = db.prepare(`INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id)
+      VALUES ('expired-minimo', 'system', 'minimo', 'test', 'store', 'osaka')`);
+    await expect(fencedBatch(db as unknown as D1Database, lease!, [audit], now + 90_000)).rejects.toThrow();
+    expect(db.sqlite.prepare("SELECT id FROM audit_logs WHERE id = 'expired-minimo'").get()).toBeUndefined();
+    db.sqlite.close();
+  });
+
   it("rechecks active resource membership in the same transaction as the business write", async () => {
     const db = createMigratedSqliteD1();
     const resource = db.sqlite.prepare("SELECT id FROM store_resources WHERE store_id = 'osaka' AND active = 1 LIMIT 1").get() as { id: string };

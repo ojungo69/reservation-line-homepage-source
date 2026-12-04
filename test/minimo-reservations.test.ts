@@ -36,12 +36,15 @@ describe("Minimo reservation read contracts", () => {
   it("retains unknown statuses and rejects identity, paging and datetime mismatches", () => {
     expect(parseMinimoReservationDetail({ reservation: { ...booking, status: 999 } }, "42").status).toBe("ignored");
     expect(() => parseMinimoReservationDetail({ reservation: booking }, "other")).toThrow();
-    for (const value of [null, {}, { ...page, reservations: null }, { ...page, reservations: [booking, booking] },
+    for (const value of [null, {}, { ...page, reservations: null }, { ...page, _page: { ...page._page, entities: 2 }, reservations: [booking, booking] },
       { ...page, _page: { ...page._page, max_page: 101 } }, { ...page, _page: { ...page._page, current_page: 2 } },
       { ...page, reservations: [{ ...booking, status: undefined }] },
       { ...page, reservations: [{ ...booking, visit_datetime: "invalid" }] },
       { ...page, reservations: [{ ...booking, reservation_id: ".." }] }]) {
       expect(() => parseMinimoReservationPage(value, 1)).toThrow();
     }
+    // Control: the duplicate case above fails on the repeated id, not on a total that is too small.
+    expect(parseMinimoReservationPage({ ...page, _page: { ...page._page, entities: 2 },
+      reservations: [booking, { ...booking, reservation_id: 43 }] }, 1).reservations).toHaveLength(2);
   });
 });

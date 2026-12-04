@@ -300,7 +300,11 @@ Not changed, because the remedy changes documented behavior or needs the operato
 - An inbound segment that a cut-off request ends (`aborted`) records `inbound_error`, so outbound waits until the pass finishes (usually one tick); a segment that stops at its own five-second check holds it only through the 20-minute freshness rule, which at the default inbound interval of 20 applies on the tick the pass was due (see "Cadence measurement"). Holding availability writes is the conservative direction, and whether a time cut-off should hold them is the owner's decision (uncertain in the review of `b3adda9`).
 - Whether to keep an inbound interval of 10 available for small stores, or to budget inbound time per run instead of by interval, is the operator's decision (see "Cadence measurement").
 
-Unknown until a supervised preview (P015): the login redirect and session cookie, the POST status, the expired-session 401 body, the staff ID equality, reservation-ID reuse, the status meanings, whether `POST /schedule` replaces a day's slots, whether a booking that starts before midnight is listed on the next day (`schedule.ts:80`), and whether the remote D1 applies 0062 and its history row atomically.
+Unknown until a supervised preview (P015), which only reads: the login redirect and session cookie, the expired-session 401 body, the staff ID equality, reservation-ID reuse, the status meanings, and whether a booking that starts before midnight is listed on the next day (`schedule.ts:80`).
+
+Unknown until a supervised apply run, which a preview never reaches (it ends before `postSchedule`): the POST status, and whether `POST /schedule` replaces a day's slots.
+
+Unknown until the remote migration is observed: whether the remote D1 applies 0062 and its history row atomically. A preview does not show it; the preview is run after the migration, with synchronization off.
 
 ### Cadence measurement
 

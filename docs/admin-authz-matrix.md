@@ -202,7 +202,7 @@
 | `POST /api/admin/sync/jobs/retry` | ❌ | ❌ | ✅ | `retryAdminSyncJob` で `role !== 'system_admin'` を 403 (sync-recovery.ts) | 変更なし |
 | `POST /api/admin/sync/jobs/acknowledge` | ❌ | ❌ | ✅ | `acknowledgeAdminSyncJob` で `role !== 'system_admin'` を 403。Google import dead / 通知 dead・failed の確認済み処理。通知は履歴保持・再送禁止 (sync-recovery.ts) | ✅ 2026-09-12 更新 |
 | `POST /api/admin/sync/conflicts/:id/ignore` | ❌ | ❌ | ✅ | `resolveAdminGoogleConflict` → system_admin gate (sync-recovery.ts) | 変更なし |
-| `POST /api/admin/sync/conflicts/:id/manual-resolve` | ❌ | ❌ | ✅ | 同上。`cancelExternalBlock` は Minimo 管理ブロックを事前確認と同一 batch 内で拒否する。source/対象/競合状態が先に変化した場合、競合解決・ロック解除・監査・冪等記録は全て rollback | Minimo 所有権ガード |
+| `POST /api/admin/sync/conflicts/:id/manual-resolve` | ❌ | ❌ | ✅ | 同上。`cancelExternalBlock` は Minimo 管理ブロックを事前確認と同一 batch 内で拒否する。事前確認後に対象 external_block が Minimo 所有 (`source = 'minimo'`) に変わった場合、または競合状態・競合 type・対象 external_block が変わった場合、競合解決・ロック解除・監査・冪等記録は全て rollback される。`source` が minimo 以外の値へ変わるだけでは rollback されない | Minimo 所有権ガード |
 | `POST /api/admin/sync/all-day-candidates/:conflictId/approve` | ❌ | ✅ | ✅ | `guardConflictAction` (shared.ts) + `approveAllDayAsClosure` の `isAdminPrivileged` (conflict-resolutions.ts) | ✅ 2026-08-09 追記 |
 | `POST /api/admin/sync/all-day-candidates/:conflictId/reject` | ❌ | ✅ | ✅ | `guardConflictAction` + `rejectAllDayConflict` の `isAdminPrivileged` (conflict-resolutions.ts) | ✅ 2026-08-09 追記 |
 | `POST /api/admin/sync/conflicts/:conflictId/approve-cancel` | ❌ | ✅ | ✅ | `guardConflictAction` + `approveReservationDeleteAsCancel` の `isAdminPrivileged` (conflict-resolutions.ts) | ✅ 2026-08-09 追記 |

@@ -53,15 +53,17 @@ describe("Minimo account identity", () => {
     }
   });
 
-  it("refuses a valid cookie belonging to a different salon before reading or posting schedules", async () => {
+  it.each([
+    ["reading", (client: MinimoClient) => client.getSchedule("2026-10-01")],
+    ["posting", (client: MinimoClient) => client.postSchedule({ date: "2026-10-01", entries: [] })]
+  ])("refuses a valid cookie belonging to a different salon before %s a schedule", async (_name, act) => {
     const paths: string[] = [];
     const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
       paths.push(new URL(String(input)).pathname);
       return Response.json({ current_account: { salon_id: "different-salon", name: "another store" } });
     });
     const client = new MinimoClient({ account, pace: async () => {}, cookie: "minimo_salontool=synthetic", fetchImpl });
-    await expect(client.getSchedule("2026-10-01")).rejects.toMatchObject({ code: "account_mismatch" });
-    await expect(client.postSchedule({ date: "2026-10-01", entries: [] })).rejects.toMatchObject({ code: "account_mismatch" });
+    await expect(act(client)).rejects.toMatchObject({ code: "account_mismatch" });
     expect(paths).toEqual(["/api/v1/salontool/accounts"]);
   });
 

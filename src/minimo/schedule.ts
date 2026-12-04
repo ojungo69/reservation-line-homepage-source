@@ -51,9 +51,12 @@ function dateTime(value: unknown, requestedDate: string): string {
 
 /** Serialize a validated UTC slot using the original salon-tool JST protocol. */
 export function formatMinimoDateTimeJst(value: string, date: string): string {
-  const canonical = dateTime(value, date);
-  if (canonical !== value) invalid();
-  return new Date(Date.parse(canonical) + 9 * 3_600_000).toISOString().slice(0, 19).replace("T", " ");
+  // Not dateTime(): its UTC date part breaks for years below 100 (Date.UTC maps 0099 to 1999).
+  const milliseconds = Date.parse(value);
+  const jst = new Date(milliseconds + 9 * 3_600_000).toISOString();
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z$/.test(value) || new Date(milliseconds).toISOString() !== value
+    || jst.slice(0, 10) !== date || milliseconds % 300_000 !== 0) invalid();
+  return jst.slice(0, 19).replace("T", " ");
 }
 
 function validateReservationArtist(profile: unknown, staffId: string): void {

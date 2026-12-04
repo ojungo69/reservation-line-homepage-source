@@ -66,6 +66,8 @@ export function createMinimoFixture(mode: "preview" | "apply") {
     if (url.pathname === "/api/v1/salontool/reservations/shared-booking") {
       return bookingStatus === 404 ? new Response(null, { status: 404 }) : Response.json({ reservation: indexedBooking });
     }
+    // Anything but the real schedule path is a client bug, not a schedule read or write.
+    if (url.pathname !== "/api/v1/salontool/schedule") return new Response(null, { status: 404 });
     if (method === "POST") {
       const body = JSON.parse(String(init?.body)) as { date: string; entries: { rima_user_id: string; quick_reservation: string[] }[] };
       expect(body.entries[0].rima_user_id).toBe(account.staff[0].rimaUserId);
