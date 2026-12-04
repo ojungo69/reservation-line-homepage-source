@@ -142,6 +142,17 @@ describe("Minimo schedule parsing", () => {
     }
   });
 
+  it("rejects a slot that rolls over, is off the 5-minute grid or falls on another JST date", () => {
+    // Each case passes every other check: 30 February parses (as 2 March), so only the round trip catches it.
+    for (const [slot, date] of [
+      ["2026-02-30T00:00:00.000Z", "2026-03-02"],
+      ["2026-10-01T00:01:00.000Z", "2026-10-01"],
+      ["2026-10-01T00:00:00.000Z", "2026-10-02"]
+    ]) {
+      expect(() => formatMinimoDateTimeJst(slot, date)).toThrow("Invalid Minimo schedule");
+    }
+  });
+
   it("preserves the accepted date, time, fractional-second and timezone forms", () => {
     for (const slot of [
       "2026-10-01 09:00", "2026-10-01T09:00", "2026-10-01 09:00:00",
