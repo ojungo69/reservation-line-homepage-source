@@ -422,6 +422,8 @@ describe("text next to LINE userIds, dates and service accounts", () => {
     ["1#03-2026-12-31 55", "1#[REDACTED_PHONE] 55"],
     ["電話3:03 1234 2026-12-01", "電話3:[REDACTED_PHONE]-12-01"],
     ["電話3:03-2026-12-31 55", "電話3:[REDACTED_PHONE] 55"],
+    ["TEL1T1:03-2026-12-31 55", "TEL1T1:[REDACTED_PHONE] 55"],
+    ["tel + 81.90.123.45 678 99", "tel + [REDACTED_PHONE] 99"],
     ["𠀀1:03 2026-12-01 99", "𠀀1:[REDACTED_PHONE] 99"]
   ])("redacts the phone number in %s", (input, expected) => {
     expect(redactStringExtended(input)).toBe(expected);
@@ -484,8 +486,9 @@ describe("text next to LINE userIds, dates and service accounts", () => {
 
   it("reads many empty sensitive query values in JSON arrays in linear time", () => {
     const started = performance.now();
-    redactStringExtended('["https://x.test/?access_token=",1]'.repeat(16_000));
+    const result = redactStringExtended('["https://x.test/?access_token=",1]'.repeat(16_000));
     expect(performance.now() - started).toBeLessThan(1000);
+    expect(result.startsWith('["https://x.test/?access_token=[REDACTED]",1]["https://x.test/?access_token=[REDACTED]",1]')).toBe(true);
   });
 
   it("reads many full-width sensitive query keys in linear time", () => {

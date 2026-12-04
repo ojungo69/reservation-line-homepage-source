@@ -642,6 +642,8 @@ describe("sanitize", () => {
       ["1#03-2026-12-31 55", "1#[REDACTED] 55"],
       ["電話3:03 1234 2026-12-01", "電話3:[REDACTED]-12-01"],
       ["電話3:03-2026-12-31 55", "電話3:[REDACTED] 55"],
+      ["TEL1T1:03-2026-12-31 55", "TEL1T1:[REDACTED] 55"],
+      ["tel + 81.90.123.45 678 99", "tel + [REDACTED] 99"],
       ["𠀀1:03 2026-12-01 99", "𠀀1:[REDACTED] 99"]
     ])("redacts the phone number in %s", (input, expected) => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
@@ -699,8 +701,9 @@ describe("sanitize", () => {
 
     it("reads many empty sensitive query values in JSON arrays in linear time", () => {
       const started = performance.now();
-      sanitizeValue("error_message", '["https://x.test/?access_token=",1]'.repeat(16_000));
+      const result = sanitizeValue("error_message", '["https://x.test/?access_token=",1]'.repeat(16_000));
       expect(performance.now() - started).toBeLessThan(1000);
+      expect(String(result).startsWith('["https://x.test/?access_token=[REDACTED]",1]["https://x.test/?access_token=[REDACTED]",1]')).toBe(true);
     });
 
     it("reads many full-width sensitive query keys in linear time", () => {

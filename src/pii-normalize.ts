@@ -238,11 +238,13 @@ const OCTET = /^(?:0|[1-9]\d{0,2})$/;
 
 /**
  * Whether groups k to k+3 are an IPv4 address: four octets joined by "." ("81.127.185.214"), and no more. After
- * "+" they are a country code and a phone number ("+81.90.123.45 678").
+ * "+", across spaces or "(", they are a country code and a phone number ("+81.90.123.45 678", "+ 81.90.123.45 678").
  */
 function isIpv4(text: string, groups: readonly DigitGroup[], k: number): boolean {
   const joined = (i: number): boolean => i > 0 && i < groups.length && text.slice(groups[i - 1].end, groups[i].start) === ".";
-  if (joined(k) || joined(k + 4) || text[groups[k].start - 1] === "+") return false;
+  let lead = groups[k].start - 1;
+  while (lead >= 0 && /[\s(]/.test(text[lead])) lead--;
+  if (joined(k) || joined(k + 4) || text[lead] === "+") return false;
   for (let i = k; i < k + 4; i++) {
     if (!OCTET.test(groups[i].digits) || Number(groups[i].digits) > 255) return false;
     if (i > k && !joined(i)) return false;
@@ -252,8 +254,8 @@ function isIpv4(text: string, groups: readonly DigitGroup[], k: number): boolean
 
 /**
  * Whether the digits before the ":" at `colon` read as an hour: one or two digits after no letter, or after the
- * "T" of an ISO 8601 date ("2026-12-04T10:00"). After another letter they number a label ("TEL1:03 …",
- * "電話3:03 …").
+ * "T" that follows an ISO 8601 date ("2026-12-04T10:00"). After another letter they number a label ("TEL1:03 …",
+ * "電話3:03 …", "TEL1T1:03 …").
  */
 function isHour(text: string, colon: number): boolean {
   let start = colon;
@@ -261,7 +263,7 @@ function isHour(text: string, colon: number): boolean {
   if (colon - start < 1 || colon - start > 2) return false;
   // The character before them, a surrogate pair whole.
   const before = text.slice(Math.max(0, start - 2), start);
-  return !/\p{L}$/u.test(before) || (before.endsWith("T") && isDigit(text[start - 2] ?? ""));
+  return !/\p{L}$/u.test(before) || /\d{4}-\d{2}-\d{2}T$/.test(text.slice(Math.max(0, start - 11), start));
 }
 
 /**
