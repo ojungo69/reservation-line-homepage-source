@@ -72,6 +72,7 @@ import {
   isCalendarIdShape,
   isSensitiveContextKey,
   LINE_USER_ID_PATTERN,
+  normalizeForPii,
   redactEmailsInString,
   redactPhonesInString,
   SERVICE_IDENTIFIER_KEY_PATTERN
@@ -185,9 +186,12 @@ function redactString(value: string): string {
   let result = redactQueryParameters(value
     .replace(PRIVATE_KEY_PATTERN, "[REDACTED]")
     .replace(BEARER_PATTERN, "[REDACTED]"));
-  result = redactPhonesInString(result, "[REDACTED]");
+  // Normalise for the ASCII-only patterns (full-width IDs and addresses), and take LINE userIds out
+  // before the phones: a phone shape could otherwise take the digits at the end of an ID.
+  result = normalizeForPii(result);
   LINE_USER_ID_PATTERN.lastIndex = 0;
   result = result.replace(LINE_USER_ID_PATTERN, "[REDACTED]");
+  result = redactPhonesInString(result, "[REDACTED]");
   result = redactEmailsInString(result, "[REDACTED]");
   result = redactJsonFields(result);
   // Code-point aware truncate so surrogate pairs (emoji / CJK Extension B+)

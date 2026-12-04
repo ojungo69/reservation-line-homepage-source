@@ -268,10 +268,34 @@ describe("sanitize", () => {
       const result = sanitize({
         event_type: "webhook_received",
         outcome: "success",
-        error_message: "fw 0901234567"
+        error_message: "fw ０９０１２３４５６７"
       });
-      const value = result.error_message as string;
-      expect(value).toContain("[REDACTED]");
+      expect(result.error_message).toBe("fw [REDACTED]");
+    });
+
+    it("redacts a phone number written with a circled number", () => {
+      expect(sanitizeValue("error_message", "tel 090-⑫34-5678")).toBe("tel [REDACTED]");
+    });
+
+    // A digit group that could start or end a phone shape next to the real number must not
+    // take part of the number with it: every phone-shaped stretch goes, overlapping ones together.
+    it.each([
+      ["a zero-led group before it", "order 0123 090-1234-5678", "order [REDACTED]"],
+      ["a longer zero-led group before it", "order 01234567 090-1234-5678", "order [REDACTED]"],
+      ["a stray zero after another number", "0751234567 0 90 1234 5678", "[REDACTED]"],
+      ["a date before it", "2026-01-23-075-123-4567", "2026-[REDACTED]"],
+      ["one digit after it, which also gives a phone shape", "called 0901234567 1 times", "called [REDACTED] times"]
+    ])("leaves no digit of a phone number with %s", (_name, input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    // The ASCII-only LINE userId and email patterns rely on the text being NFKC-normalised.
+    it.each([
+      ["a full-width email address", "mail ｔａｒｏ＠ｅｘａｍｐｌｅ．ｊｐ", "mail [REDACTED]"],
+      ["a full-width LINE userId", "id Ｕａ１ｂ２ｃ３ｄ４ｅ５ｆ６ａ７ｂ８ｃ９ｄ０ｅ１ｆ２ａ３ｂ４ｃｄ０１", "id [REDACTED]"],
+      ["a LINE userId followed by a date", "user Ua1b2c3d4e5f6a7b8c9d0e1f2a3b4cd01 2026-12-04 09:30 booked", "user [REDACTED] 2026-12-04 09:30 booked"]
+    ])("redacts %s", (_name, input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
     });
 
     // Only a separator stands between these numbers and other digits.
@@ -285,14 +309,7 @@ describe("sanitize", () => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
     });
 
-    it("returns text that holds no phone number as it was", () => {
-      const input = "メニュー コーヒー ＡＢＣ ㈱ 2026-12-04";
-      expect(sanitizeValue("error_message", input)).toBe(input);
-    });
-
     it.each([
-      ["メニュー 0312345678 です", "メニュー [REDACTED] です"],
-      ["メニュー0312345678", "メニュー[REDACTED]"],
       ["tel (090) 1234-5678.", "tel [REDACTED]"],
       ["03-1234-5678/03-8765-4321", "[REDACTED]/[REDACTED]"]
     ])("keeps the text around a redacted phone number: %s", (input, expected) => {

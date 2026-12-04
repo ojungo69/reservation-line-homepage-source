@@ -15,18 +15,22 @@ import { sanitizeValue } from "./logging";
 import {
   isSensitiveContextKey,
   LINE_USER_ID_PATTERN,
+  normalizeForPii,
   redactEmailsInString,
   redactPhonesInString,
   redactPushEndpoints
 } from "./pii-normalize";
 
 function redactStringExtended(value: string): string {
-  // Phase 1: phone normalize + redact first so the [REDACTED_PHONE] label
-  // survives. sanitizeValue would otherwise replace 0\d{9,10} with the
-  // generic [REDACTED] sentinel from logging.ts.
-  let result = redactPhonesInString(value, "[REDACTED_PHONE]");
+  // Phase 1: normalise for the ASCII-only patterns (full-width IDs and
+  // addresses), take LINE userIds out before the phones (a phone shape could
+  // otherwise take the digits at the end of an ID), then redact phones here
+  // so the [REDACTED_PHONE] label survives: sanitizeValue would otherwise
+  // replace them with the generic [REDACTED] sentinel from logging.ts.
+  let result = normalizeForPii(value);
   LINE_USER_ID_PATTERN.lastIndex = 0;
   result = result.replace(LINE_USER_ID_PATTERN, "[REDACTED_LINE_USER_ID]");
+  result = redactPhonesInString(result, "[REDACTED_PHONE]");
   result = redactEmailsInString(result, "[REDACTED_EMAIL]");
   // Web Push endpoints are bearer-equivalent: sanitizeValue below only knows
   // about Bearer headers and `?access_token=`, and the token here is a path

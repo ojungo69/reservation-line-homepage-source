@@ -197,6 +197,17 @@ describe("phone number redaction", () => {
     expect(result?.message).toBe("dup [REDACTED_PHONE] [REDACTED_PHONE]");
     expect(result?.exception?.values?.[0]?.value).toBe("order 1234 [REDACTED_PHONE]");
   });
+
+  it("leaves no digit of a phone number after a zero-led group", () => {
+    expect(redactStringExtended("order 0123 090-1234-5678")).toBe("order [REDACTED_PHONE]");
+  });
+
+  it.each([
+    ["a full-width email address", "mail ｔａｒｏ＠ｅｘａｍｐｌｅ．ｊｐ", "mail [REDACTED_EMAIL]"],
+    ["a LINE userId followed by a date", "user Ua1b2c3d4e5f6a7b8c9d0e1f2a3b4cd01 2026-12-04 09:30 booked", "user [REDACTED_LINE_USER_ID] 2026-12-04 09:30 booked"]
+  ])("redacts %s", (_name, input, expected) => {
+    expect(redactStringExtended(input)).toBe(expected);
+  });
 });
 
 // ── Email ────────────────────────────────────────────────────────────

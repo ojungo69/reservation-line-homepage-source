@@ -13,8 +13,9 @@ export const LINE_USER_ID_PATTERN = /U[0-9a-fA-F]{32}/g;
 // Conservative email pattern. Domain section uses atomic segment alternation
 // `[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}` to avoid catastrophic
 // backtracking the `[A-Za-z0-9.-]+` form would allow when given malicious
-// "a@...........1" input. Combined with the REDACTOR_INPUT_MAX_LEN guard
-// in redactor helpers, worst-case work is bounded to linear in the slice.
+// "a@...........1" input. The local part is still retried from every start,
+// so the work is quadratic in the input; the REDACTOR_INPUT_MAX_LEN guard in
+// redactEmailsInString bounds it (about 8M steps for 4096 characters).
 export const EMAIL_PATTERN =
   /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
 
@@ -115,31 +116,22 @@ export function normalizeForPii(value: string): string {
   return value.normalize("NFKC").replace(NON_ASCII_DASHES, "-");
 }
 
-const SEPARATOR = "separator";
-
-/** One code point as the phone matcher reads it (after normalizeForPii): its ASCII digit, SEPARATOR, or null. */
-function readPhoneChar(ch: string): string | null {
-  const read = normalizeForPii(ch);
-  if (read.length === 1 && read >= "0" && read <= "9") return read;
-  return PHONE_SEPARATORS.test(read) ? SEPARATOR : null;
-}
+const isDigit = (ch: string): boolean => ch >= "0" && ch <= "9";
 
 /**
  * Moves a redaction edge over the punctuation that belongs to the number,
- * such as "(" or "+". It stops at whitespace and at "ー" (U+30FC, as often
- * the end of a katakana word as a dash), keeps punctuation that joins the
- * number to more digits, and never moves back before `floor` (text already
- * written out).
+ * such as "(" or "+". It stops at whitespace, keeps punctuation that joins
+ * the number to more digits, and never moves back before `floor` (text
+ * already written out).
  */
-function widenEdge(value: string, edge: number, step: -1 | 1, floor: number): number {
+function widenEdge(text: string, edge: number, step: -1 | 1, floor: number): number {
   let at = edge;
   for (;;) {
     const i = step < 0 ? at - 1 : at;
-    if (i < 0 || i >= value.length) return at;
-    const ch = value[i];
-    if (ch === "ー" || /\s/.test(ch)) return at;
-    const read = readPhoneChar(ch);
-    if (read !== SEPARATOR) return read === null ? at : edge;
+    if (i < 0 || i >= text.length) return at;
+    const ch = text[i];
+    if (/\s/.test(ch)) return at;
+    if (!PHONE_SEPARATORS.test(ch)) return isDigit(ch) ? edge : at;
     if (i < floor) return edge;
     at += step;
   }
@@ -156,64 +148,73 @@ interface DigitGroup {
 /**
  * Replace phone numbers (with or without separators) by `label`.
  *
- * Each character is read as normalizeForPii turns it, so full-width digits,
- * non-ASCII dashes and the prolonged sound mark count, while the text around
- * a number is returned as it was. A phone number is a stretch of whole digit
- * groups, joined only by separators, whose digits have a phone shape; other
- * digits next to it ("order 1234 090-1234-5678", "0901234567 0801234567")
- * do not hide it, and a group that is part of a longer digit string is never
- * split. The scan is linear, so the whole string is read.
+ * The whole string is NFKC- and dash-normalised first and comes back that
+ * way: full-width digits, circled numbers and non-ASCII dashes then match,
+ * and the ASCII-only patterns run after this (EMAIL_PATTERN) see full-width
+ * addresses in ASCII. A phone number is a stretch of whole digit groups,
+ * joined only by separators, whose digits have a phone shape. Every such
+ * stretch is redacted, overlapping ones together, so other digits next to a
+ * number ("order 0123 090-1234-5678", "0901234567 0801234567") neither hide
+ * it nor keep part of it; a group that is part of a longer digit string is
+ * never split. The scan is linear, so the whole string is read.
  *
  * @param value string to scan
  * @param label replacement label (e.g. `[REDACTED]` or `[REDACTED_PHONE]`)
  */
 export function redactPhonesInString(value: string, label: string): string {
+  const text = normalizeForPii(value);
   let out = "";
   let copied = 0;
   let groups: DigitGroup[] = [];
-  let group: DigitGroup | null = null;
 
   const redactRun = () => {
-    for (let first = 0; first < groups.length; ) {
-      // The longest stretch of groups from `first` whose digits form a phone number.
-      let joined = "";
-      let last = -1;
-      for (let i = first; i < groups.length && joined.length <= PHONE_MAX_DIGITS; i++) {
-        joined += groups[i].digits;
-        if (PHONE_DIGITS.test(joined)) last = i;
-      }
-      if (last < 0) {
-        first++;
-        continue;
-      }
-      const start = widenEdge(value, groups[first].start, -1, copied);
-      const end = widenEdge(value, groups[last].end, 1, copied);
-      out += value.slice(copied, start) + label;
+    let spanFirst = -1;
+    let spanLast = -1;
+    const flush = () => {
+      if (spanFirst < 0) return;
+      const start = widenEdge(text, groups[spanFirst].start, -1, copied);
+      const end = widenEdge(text, groups[spanLast].end, 1, copied);
+      out += text.slice(copied, start) + label;
       copied = end;
-      first = last + 1;
+      spanFirst = -1;
+    };
+    // Each stretch of groups whose digits form a phone number joins the span it overlaps.
+    for (let first = 0; first < groups.length; first++) {
+      let joined = "";
+      for (let last = first; last < groups.length && joined.length <= PHONE_MAX_DIGITS; last++) {
+        joined += groups[last].digits;
+        if (!PHONE_DIGITS.test(joined)) continue;
+        if (spanFirst >= 0 && first > spanLast) flush();
+        if (spanFirst < 0) {
+          spanFirst = first;
+          spanLast = last;
+        } else {
+          spanLast = Math.max(spanLast, last);
+        }
+      }
     }
+    flush();
     groups = [];
   };
 
-  let index = 0;
-  for (const ch of value) {
-    const read = readPhoneChar(ch);
-    if (read === null) {
-      group = null;
-      redactRun();
-    } else if (read === SEPARATOR) {
-      group = null;
-    } else if (group === null) {
-      group = { start: index, end: index + ch.length, digits: read };
-      groups.push(group);
-    } else {
-      group.end = index + ch.length;
-      if (group.digits.length <= PHONE_MAX_DIGITS) group.digits += read;
+  let group: DigitGroup | null = null;
+  for (let index = 0; index < text.length; index++) {
+    const ch = text[index];
+    if (isDigit(ch)) {
+      if (group === null) {
+        group = { start: index, end: index + 1, digits: ch };
+        groups.push(group);
+      } else {
+        group.end = index + 1;
+        if (group.digits.length <= PHONE_MAX_DIGITS) group.digits += ch;
+      }
+      continue;
     }
-    index += ch.length;
+    group = null;
+    if (!PHONE_SEPARATORS.test(ch)) redactRun();
   }
   redactRun();
-  return out + value.slice(copied);
+  return out + text.slice(copied);
 }
 
 // Email-like strings whose domain we treat as non-PII service identifiers
