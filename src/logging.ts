@@ -71,19 +71,15 @@ const acceptCount = (value: unknown): number | undefined =>
 import {
   isCalendarIdShape,
   isSensitiveContextKey,
+  joinedPiiSpans,
   LINE_USER_ID_PATTERN,
   normalizeForPii,
-  PHONE_SEPARATOR,
+  phoneEndAfter,
   redactEmailsAndPhones,
   SERVICE_IDENTIFIER_KEY_PATTERN
 } from "./pii-normalize";
 
-// A token that ends inside a phone number ("Bearer 090 1234 5678") takes the rest of the number too:
-// once the token is gone, the digit groups left after it no longer look like a phone number.
-const BEARER_PATTERN = new RegExp(
-  String.raw`Bearer\s+[A-Z0-9._~+/-]+=*(?:(?<=\d[./+-]*)(?:${PHONE_SEPARATOR.source}+\d+)+)?`,
-  "gi"
-);
+const BEARER_PATTERN = /Bearer\s+[A-Z0-9._~+/-]+=*/gi;
 const QUERY_TOKEN_PATTERN = /([?&])([^?=&\s"']+)=/g;
 // The algorithm word is optional: PKCS#8 keys, such as Google service-account keys, say only
 // `BEGIN PRIVATE KEY`. A key with no END line takes the rest of the string: its first lines can
@@ -214,8 +210,30 @@ const VALID_ERROR_CLASSES: ReadonlySet<string> = new Set<GoogleErrorClass>([
   "unexpected"
 ]);
 
+/**
+ * Redacts bearer tokens. A token that ends inside a phone number or an
+ * address ("Bearer 090 1234 5678") takes the rest of it: once the token is
+ * gone, what is left of the number or the address no longer looks like one.
+ */
+function redactBearerTokens(text: string): string {
+  let spans: Array<{ start: number; end: number }> | undefined;
+  let next = 0;
+  let out = "";
+  let copied = 0;
+  for (const match of text.matchAll(BEARER_PATTERN)) {
+    if (match.index < copied) continue;
+    let end = phoneEndAfter(text, match.index + match[0].length);
+    spans ??= joinedPiiSpans(text);
+    while (next < spans.length && spans[next].end <= end) next++;
+    if (next < spans.length && spans[next].start < end) end = spans[next].end;
+    out += `${text.slice(copied, match.index)}[REDACTED]`;
+    copied = end;
+  }
+  return out + text.slice(copied);
+}
+
 const redactSecretPatterns = (value: string): string =>
-  value.replace(PRIVATE_KEY_PATTERN, "[REDACTED]").replace(BEARER_PATTERN, "[REDACTED]");
+  redactBearerTokens(value.replace(PRIVATE_KEY_PATTERN, "[REDACTED]"));
 
 /**
  * JSON and query values are bounded on the raw text first: normalising can turn a full-width quote,

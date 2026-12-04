@@ -47,8 +47,7 @@ const NON_ASCII_DASHES = /[\u2010-\u2015\u2212\u30FC]/g;
 // bidi controls (U+202A..U+202E), U+2060..U+206F (word joiner, invisible
 // operators, isolates, deprecated format characters) and variation selectors
 // (U+FE00..U+FE0F).
-export const PHONE_SEPARATOR = /[\s()./\\\-+\u0000-\u001F\u007F\u00AD\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F]/;
-const PHONE_SEPARATORS = new RegExp(`^${PHONE_SEPARATOR.source}+$`);
+const PHONE_SEPARATORS = /^[\s()./\\\-+\u0000-\u001F\u007F\u00AD\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F]+$/;
 
 // Digits we recognise as a phone number once its separators are gone:
 //   - 10-11 digit 0-prefixed domestic (0751234567 Kyoto / 09012345678 mobile / 0312345678 Tokyo)
@@ -254,6 +253,34 @@ function phoneSpans(text: string): Array<{ start: number; end: number }> {
   return spans;
 }
 
+/**
+ * Where a phone number that starts in the digits just before `at` (the last
+ * digit groups of a token) and goes on after `at` ends, or `at` when there is
+ * none. The number may start inside a digit group: normalising glues a number
+ * written in full-width digits to the digits in front of it
+ * ("abc1０９０ １２３４ ５６７８" becomes "abc1090 1234 5678").
+ */
+export function phoneEndAfter(text: string, at: number): number {
+  let before = "";
+  for (let i = at - 1; i >= 0 && before.length <= PHONE_MAX_DIGITS; i--) {
+    if (isDigit(text[i])) before = text[i] + before;
+    else if (!PHONE_SEPARATORS.test(text[i])) break;
+  }
+  let end = at;
+  let after = "";
+  let i = at;
+  while (before !== "" && after.length <= PHONE_MAX_DIGITS) {
+    let j = i;
+    while (j < text.length && PHONE_SEPARATORS.test(text[j])) j++;
+    if (j === text.length || !isDigit(text[j])) break;
+    i = j;
+    while (i < text.length && isDigit(text[i])) i++;
+    after += text.slice(j, i);
+    for (let s = 0; s < before.length; s++) if (PHONE_DIGITS.test(before.slice(s) + after)) end = i;
+  }
+  return end;
+}
+
 // Email-like strings whose domain we treat as non-PII service identifiers
 // (Google Calendar shared/import/resource calendars, iam service accounts).
 // Calendar IDs commonly take the form `xxx@group.calendar.google.com` and
@@ -318,14 +345,36 @@ function isExemptEmail(match: string): boolean {
 export function redactEmailsAndPhones(value: string, emailLabel: string, phoneLabel: string): string {
   const text = normalizeForPii(value);
   const cut = scanLimit(text);
+  const spans = emailAndPhoneSpans(text, cut, emailLabel, phoneLabel);
+  if (cut < text.length) spans.push({ start: cut, end: text.length, label: TRUNCATED_MARK });
+  // A number joined to an address is part of the address.
+  return replaceSpans(text, spans, emailLabel);
+}
+
+/** The addresses before `cut` and the phone numbers in normalised `text`. */
+function emailAndPhoneSpans(text: string, cut: number, emailLabel: string, phoneLabel: string): Span[] {
   const spans: Span[] = [];
   for (const match of text.slice(0, cut).matchAll(new RegExp(EMAIL_PATTERN))) {
     if (!isExemptEmail(match[0])) spans.push({ start: match.index, end: match.index + match[0].length, label: emailLabel });
   }
   for (const span of phoneSpans(text)) spans.push({ ...span, label: phoneLabel });
-  if (cut < text.length) spans.push({ start: cut, end: text.length, label: TRUNCATED_MARK });
-  // A number joined to an address is part of the address.
-  return replaceSpans(text, spans, emailLabel);
+  return spans;
+}
+
+/**
+ * The addresses and phone numbers in normalised `text` that
+ * redactEmailsAndPhones would redact, in order, with the ones that overlap
+ * joined as it joins them. Another redaction that ends inside one of them
+ * takes the rest of it.
+ */
+export function joinedPiiSpans(text: string): Array<{ start: number; end: number }> {
+  const joined: Array<{ start: number; end: number }> = [];
+  for (const span of emailAndPhoneSpans(text, scanLimit(text), "", "").sort((a, b) => a.start - b.start)) {
+    const last = joined[joined.length - 1];
+    if (last !== undefined && span.start < last.end) last.end = Math.max(last.end, span.end);
+    else joined.push({ start: span.start, end: span.end });
+  }
+  return joined;
 }
 
 /**

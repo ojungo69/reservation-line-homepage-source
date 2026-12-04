@@ -229,7 +229,11 @@ describe("phone number redaction", () => {
     ["a full-width bearer token in a sensitive query value", "https://x.test/cb?authorization=Ｂearer abcdef&a=1", "https://x.test/cb?authorization=[REDACTED]&a=1"],
     ["a phone number that starts in a bearer token", "Authorization: Bearer 090 1234 5678 end", "Authorization: [REDACTED] end"],
     ["a phone number with brackets and invisible separators that goes on from a bearer token", "bearer abc+81- (90)\u200b1234-5678 end", "[REDACTED] end"],
-    ["numbers after a bearer token that ends in a letter", "Authorization: Bearer abc 200 OK", "Authorization: [REDACTED] 200 OK"],
+    ["two phone numbers that start in bearer tokens", "Bearer 090 1234 5678 and bearer 080 1234 5678", "[REDACTED] and [REDACTED]"],
+    ["an address that a phone number from a bearer token runs into", "Bearer 090 1234 5678@example.com end", "[REDACTED] end"],
+    ["a phone number in full-width digits glued to a bearer token", "Bearer abc1０９０- １２３４ ５６７８ end", "[REDACTED] end"],
+    ["an address that starts in a bearer token", "Bearer taro@example.com end", "[REDACTED] end"],
+    ["numbers after a bearer token that are not part of a phone number", "Authorization: Bearer abc2 403 Forbidden", "Authorization: [REDACTED] 403 Forbidden"],
     ["a full-width key with a full-width quote in its value", '{"ａｃｃｅｓｓｔｏｋｅｎ":"prefix＂,secret"}', '{"[REDACTED]":"[REDACTED]"']
   ])("redacts %s", (_name, input, expected) => {
     expect(redactStringExtended(input)).toBe(expected);
