@@ -679,6 +679,64 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
+  it("undoes the pending marker when recording it uses up the store's time, so the next run writes the day", async () => {
+    const f = fixture("apply");
+    f.booking("10:00", 1, false);
+    let reads = 0;
+    let slowMarker = true;
+    // Kyoto has about 45 seconds: its re-check answers after 19, leaving the 25 a write needs, and the marker then takes 27.
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const response = await f.fetchImpl(input, init);
+      const last = f.requests.at(-1)!;
+      if (last.salon === "salon-kyoto" && last.method === "GET" && last.path.endsWith("/schedule")
+        && new URL(String(input)).searchParams.get("date") === "2026-09-29" && ++reads === 2) f.advance(19_000);
+      return response;
+    };
+    const db = { prepare: f.db.prepare.bind(f.db), batch: async (statements: D1PreparedStatement[]) => {
+      const result = await f.db.batch(statements);
+      if (slowMarker && f.db.sqlite.prepare("SELECT 1 FROM minimo_schedule_state WHERE store_id = 'kyoto' AND status = 'pending'").get()) {
+        slowMarker = false;
+        f.advance(27_000);
+      }
+      return result;
+    } } as unknown as D1Database;
+    const rows = () => f.db.sqlite.prepare("SELECT COUNT(*) AS n FROM minimo_schedule_state WHERE store_id = 'kyoto'").get();
+    expect((await runMinimoSync({ ...f, fetchImpl, db })).stores[0]).toMatchObject({ storeId: "kyoto", outcome: "partial" });
+    expect(kyotoPosts(f)).toBe(0);
+    expect(rows()).toEqual({ n: 0 });
+    f.advance(5 * 60_000);
+    expect((await runMinimoSync({ ...f, db })).stores[0]).toMatchObject({ storeId: "kyoto", outcome: "complete", closed: 1 });
+    expect(kyotoPosts(f)).toBe(1);
+    expect(f.db.sqlite.prepare("SELECT status FROM minimo_schedule_state WHERE store_id = 'kyoto'").get()).toEqual({ status: "verified" });
+    f.db.sqlite.close();
+  });
+
+  it("keeps the error a sweep carries when a later request is cut off by the store's time", async () => {
+    const f = fixture("apply");
+    f.booking("10:00", 1, false);
+    const db = f.db as unknown as D1Database;
+    await runMinimoSync({ ...f, db });
+    f.advance(31 * 60_000);
+    // The sweep resumes at the day with an earlier day's error; a local block is gone, so the day needs a write.
+    f.db.sqlite.prepare("UPDATE minimo_sync_state SET next_date = '2026-09-29', sweep_error = 'minimo_write_review_required' WHERE store_id = 'kyoto'").run();
+    f.db.sqlite.prepare("UPDATE external_blocks SET status = 'cancelled' WHERE id = 'local-kyoto'").run();
+    let reads = 0;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const response = await f.fetchImpl(input, init);
+      const last = f.requests.at(-1)!;
+      if (last.salon === "salon-kyoto" && last.method === "GET" && last.path.endsWith("/schedule")
+        && new URL(String(input)).searchParams.get("date") === "2026-09-29" && ++reads === 2) f.advance(50_000);
+      return response;
+    };
+    const stop = f.now();
+    expect((await runMinimoSync({ ...f, fetchImpl, db })).stores[0])
+      .toMatchObject({ storeId: "kyoto", outcome: "partial", error: "minimo_write_review_required" });
+    expect(f.db.sqlite.prepare("SELECT last_error, sweep_error, outbound_stalls, next_outbound_at FROM minimo_sync_state WHERE store_id = 'kyoto'").get())
+      .toEqual({ last_error: "minimo_write_review_required", sweep_error: "minimo_write_review_required", outbound_stalls: 1,
+        next_outbound_at: new Date(stop + 50_000 + 5 * 60_000).toISOString() });
+    f.db.sqlite.close();
+  });
+
   it.each([["inbound", "/schedule"], ["outbound", "/recruitment/menus"]])(
     "keeps a request with no answer within its full ten seconds a provider failure with the shared cooldown (%s)", async (_phase, path) => {
       const f = fixture("apply");
@@ -1253,10 +1311,21 @@ describe("Minimo four-store synchronization", () => {
 
   it.each([3, 10])("keeps syncing when a day reservation with status %i has a readable time, without importing it", async (status) => {
     const f = fixture("apply");
+    const db = f.db as unknown as D1Database;
+    f.booking("10:00", 1, false);
+    await runMinimoSync({ ...f, db });
+    expect(f.remote.get("salon-kyoto:2026-09-29")).toEqual(["2026-09-29 16:00:00"]);
+    // The local block that closed 13:00 goes; only the held reservation now occupies it, and a new block closes 16:00.
+    f.db.sqlite.prepare("UPDATE external_blocks SET status = 'cancelled' WHERE source = 'admin_block'").run();
+    f.db.sqlite.prepare(`INSERT INTO external_blocks (id, store_id, resource_id, source, start_at, end_at, status)
+      SELECT 'second-' || store_id, store_id, resource_id, 'admin_block', '2026-09-29T07:00:00.000Z', '2026-09-29T08:00:00.000Z', 'active'
+      FROM external_blocks WHERE id LIKE 'local-%'`).run();
     f.booking("13:00", status);
-    const result = await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
-    // closed: 1 is the same day's closure the default fixture makes, so the write phase ran on the held day.
-    for (const store of allStores(result)) expect(store).toMatchObject({ outcome: "complete", imported: 0, closed: 1 });
+    f.advance(31 * 60_000);
+    const result = await runMinimoSync({ ...f, db });
+    for (const store of allStores(result)) expect(store).toMatchObject({ outcome: "complete", imported: 0, reopened: 0 });
+    // 13:00 stays closed on the held day's reservation alone.
+    expect(f.remote.get("salon-kyoto:2026-09-29")).toEqual([]);
     expect((f.db.sqlite.prepare("SELECT COUNT(*) AS n FROM external_blocks WHERE source = 'minimo'").get() as { n: number }).n).toBe(0);
     f.db.sqlite.close();
   });

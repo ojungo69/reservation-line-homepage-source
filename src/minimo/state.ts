@@ -116,10 +116,11 @@ export async function recordSyncConflict(
  */
 export async function recordMinimoLocalFailure(input: {
   db: D1Database; lease: StoreLease; account: MinimoAccount; code: string; nowMs: number; runStartMs: number;
-  phase: "inbound" | "outbound"; outboundStalls?: number;
+  phase: "inbound" | "outbound"; outboundStalls?: number; aborted?: boolean;
 }): Promise<void> {
-  const { db, lease, account, code, nowMs, runStartMs, phase, outboundStalls } = input;
-  const next = new Date(code === "aborted" || code === "minimo_outbound_stalled" ? nowMs + 5 * 60_000
+  const { db, lease, account, code, nowMs, runStartMs, phase, outboundStalls, aborted } = input;
+  // `aborted` is passed apart from `code`, which can be an error the sweep carries.
+  const next = new Date(aborted || code === "minimo_outbound_stalled" ? nowMs + 5 * 60_000
     : runStartMs + (phase === "inbound" ? account.inboundIntervalMinutes ?? MINIMO_DEFAULT_INBOUND_MINUTES : account.intervalMinutes) * 60_000)
     .toISOString();
   const [error, due] = phase === "inbound" ? ["inbound_error", "next_inbound_at"] : ["last_error", "next_outbound_at"];

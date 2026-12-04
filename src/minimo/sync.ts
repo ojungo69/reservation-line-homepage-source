@@ -233,6 +233,16 @@ async function updateAvailability(context: StoreContext, schedule: MinimoSchedul
   if (!await renewStoreLease(db, context.lease, context.now()) || context.now() >= context.lease.expiresAt) {
     throw new Error("minimo_lease_lost");
   }
+  // Recording the marker can use up the store's time; a POST that never started is undone, so the next run plans the day again.
+  if (Math.min(context.deadline, context.lease.expiresAt) - context.now() < WRITE_MS) {
+    await fencedBatch(db, context.lease, [row
+      ? db.prepare(`UPDATE minimo_schedule_state SET status = ?, pending_snapshot_json = NULL, pending_owned_json = NULL
+        WHERE store_id = ? AND date = ? AND status = 'pending'`).bind(closeOnly ? "blocked" : "verified", account.storeId, schedule.date)
+      : db.prepare("DELETE FROM minimo_schedule_state WHERE store_id = ? AND date = ? AND status = 'pending'")
+        .bind(account.storeId, schedule.date)], context.now());
+    result.outcome = "partial";
+    return;
+  }
   await client.postSchedule(plan.schedule, Math.min(context.deadline, context.lease.expiresAt));
   const observed = await client.getSchedule(schedule.date, Math.min(context.deadline, context.lease.expiresAt));
   const afterInputs = await loadAvailabilityInputs(db, account, schedule.date, context.now());
@@ -394,9 +404,10 @@ async function runStore(input: RunStoreInput): Promise<MinimoStoreResult> {
     } else await runOutbound(context, state, windowDays);
     await saveSession(context);
   } catch (error) {
-    result.error = safeError(error);
     // A request cut off by the store's own time says nothing about the provider: the phase ends partial and resumes.
     const aborted = error instanceof MinimoClientError && error.code === "aborted";
+    // Such a cut-off does not hide an error the sweep already carries.
+    result.error = aborted && result.error ? result.error : safeError(error);
     // A hold that waits for review is reported, not failed, so it does not keep the shared cron monitor red.
     result.outcome = aborted ? "partial"
       : !(error instanceof MinimoClientError) && reviewCodes.has(result.error) ? "attention" : "failed";
@@ -407,7 +418,7 @@ async function runStore(input: RunStoreInput): Promise<MinimoStoreResult> {
       // Only a provider error takes the shared cooldown; a local one retries its phase after that phase's interval.
       if (error instanceof MinimoClientError && !aborted) await recordMinimoFailure({ db, lease, account, state, nowMs: now(), phase, error });
       else await recordMinimoLocalFailure({ db, lease, account, code: result.error, nowMs: now(), runStartMs: input.runStart,
-        phase, outboundStalls });
+        phase, outboundStalls, aborted });
       // A restriction drops the session above; after any other error this run's login stays for the next attempt.
       if (context && !MINIMO_RESTRICTION_CODES.has(result.error)) await saveSession(context);
     } catch { /* Lost ownership cannot overwrite the replacement worker's health or session. */ }
