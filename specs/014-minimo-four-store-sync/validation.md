@@ -325,3 +325,28 @@ Inbound ran on 7 of the 14 ticks at `3552b54` (10 behaving as 20), on all 14 at 
 | `git diff --check 3552b54..HEAD` | Passed |
 
 These checks ran at `8cb4b05` (at `1ca909a`: 15 files / 335 tests and 206 files / 4719 tests); the record commits after it change only documentation. Node 24.22.3 with the installed dependencies. This stage includes no remote migration, remote Wrangler command or deployment.
+
+## Test strength check
+
+Date: 2026-12-04 (Asia/Tokyo). Base `5bf9828` (P022). For each of the 21 fix commits of P020, one agent in its own worktree undid the fix's `src/` change and ran the Minimo node tests, tried one realistic near-miss of the fix, and read the fix's tests in depth. A second agent then built each claimed weakness as a wrong version of the code and ran every Minimo node test against it. All provider calls were synthetic.
+
+| Check | Result |
+|---|---|
+| Undoing each fix | 21 of 21 failed at least one test, the fix's own test every time |
+| Near-miss that passed every test | 15 of 21 commits |
+| Claimed weaknesses run as wrong versions | 66 claims: 46 confirmed (every Minimo node test passed on the wrong version), 17 refuted, 3 uncertain |
+| Pinned afterwards | 39 of the 46, in four test-only commits; each new assertion fails on its wrong version and passes on the code |
+| Left as they are | 5: three wrong versions behave exactly like the code; one is the unreachable `inboundIntervalMinutes ?? MINIMO_DEFAULT_INBOUND_MINUTES` fallback (`parseMinimoConfig` always sets the field); one (a `network_error` takes the store's cooldown, not a provider pause) belongs in the state or sync tests |
+
+## Platform limits
+
+Date: 2026-12-04. Sources read that day: Workers limits (https://developers.cloudflare.com/workers/platform/limits/, modified 2026-11-25), D1 limits (https://developers.cloudflare.com/d1/platform/limits/, modified 2026-11-30), the `wrangler d1` commands page, and the installed wrangler 4.166.0.
+
+| Limit | Finding |
+|---|---|
+| Wall time of a Cron Trigger invocation (15 minutes) | The run stops at 180 s (`RUN_MS`) and the task budget is 270 s. No risk. |
+| CPU time (30 s by default; `wrangler.jsonc` sets no `limits.cpu_ms`) | Shared by every task of the `*/10` invocation. The sync mostly awaits I/O. Its CPU time was not measured. |
+| Subrequests (10,000) and open connections (6) | Every Minimo request waits for the shared 1-second pacer, so one run makes at most about 181 fetches. The six connections are shared with the other tasks. |
+| D1 queries per Worker invocation: 1000 on Workers Paid (a `batch()` counts as one) | Can be exceeded (P023). Counted with a wrapped D1 binding in synthetic runs of four stores with 20 stylists each, at one request per second as the pacer allows: the cadence fixture (30-day window, 26 booked days) peaks at 803 calls in one run; a heavy set (90-day window, 300 bookings per store) peaks at 2631 on its first imports (3 of 40 runs over 1000) and runs at 800-1047 afterwards. Inbound makes about 75-80 % of the calls: a cursor save and an existing-block read per booking, about 6 calls per imported booking. An unchanged outbound day costs about 8 calls (four availability reads), a day that writes about 20. The other tasks of the same invocation add to the count. When the limit is reached, D1 throws: the store's run ends `failed` / `internal_error`, the lease release in `finally` throws too, and the leases expire after 90 s and 210 s. |
+| Remote `d1 migrations apply` | wrangler 4.166.0 sends the migration file and its `d1_migrations` INSERT as one `/query` request, and the documentation says a failing migration is rolled back. Not rehearsed on a remote database. |
+
