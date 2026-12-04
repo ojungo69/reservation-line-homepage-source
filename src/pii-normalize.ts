@@ -14,8 +14,8 @@ export const LINE_USER_ID_PATTERN = /U[0-9a-fA-F]{32}/g;
 // `[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}` to avoid catastrophic
 // backtracking the `[A-Za-z0-9.-]+` form would allow when given malicious
 // "a@...........1" input. The local part is still retried from every start,
-// so the work is quadratic in the input; the REDACTOR_INPUT_MAX_LEN guard in
-// redactEmailsInString bounds it (about 8M steps for 4096 characters).
+// so the work is quadratic in the input; the REDACTOR_INPUT_MAX_LEN cut in
+// scanLimit bounds it (about 8M steps for 4096 characters).
 export const EMAIL_PATTERN =
   /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
 
@@ -275,16 +275,24 @@ export function redactEmailsInString(value: string, label: string): string {
 }
 
 const ADDRESS_CHAR = /[A-Za-z0-9._%+@-]/;
+// The longest an address can be (the RFC 5321 path limit); a longer run cannot be one address.
+const MAX_ADDRESS_LEN = 320;
 
 /**
  * Where to stop looking for addresses: REDACTOR_INPUT_MAX_LEN, moved back to
- * the start of an address-character run that crosses it, so no address is
- * cut in two, and off the middle of a surrogate pair.
+ * the start of an address-character run that crosses it (one no longer than
+ * an address), so no address is cut in two, and off the middle of a
+ * surrogate pair.
  */
 function scanLimit(text: string): number {
   if (text.length <= REDACTOR_INPUT_MAX_LEN) return text.length;
   let cut = REDACTOR_INPUT_MAX_LEN;
-  if (ADDRESS_CHAR.test(text[cut])) while (cut > 0 && ADDRESS_CHAR.test(text[cut - 1])) cut--;
+  if (ADDRESS_CHAR.test(text[cut])) {
+    let start = cut;
+    while (start > cut - MAX_ADDRESS_LEN && ADDRESS_CHAR.test(text[start - 1])) start--;
+    // A run that started within an address's length is dropped whole; a longer one is cut where it is.
+    if (start > cut - MAX_ADDRESS_LEN) cut = start;
+  }
   const before = text.charCodeAt(cut - 1);
   if (before >= 0xd800 && before <= 0xdbff) cut--;
   return cut;
@@ -414,7 +422,7 @@ export const PHONE_LIKE_DIGIT_RUN = /\d{8,}/;
  *
  * Note: This intentionally does NOT include backslash (`\`), matching the
  * original calendar-sync.ts semantics. The pii-normalize.ts `PHONE_SEPARATORS`
- * constant (used by redactPhonesInString) additionally strips `\` because
+ * constant (used by phoneSpans) additionally strips `\` because
  * Cloudflare Logs and Sentry payloads may contain escaped paths. Calendar
  * summary input (customer display_name) never contains literal backslashes
  * in phone separators, so the two pattern sets are functionally equivalent

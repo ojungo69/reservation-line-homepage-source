@@ -84,7 +84,10 @@ const QUERY_TOKEN_PATTERN = /([?&])([^?=&\s"']+)=/g;
 // hold the whole secret, and no header is read to the end of the string more than once.
 const PRIVATE_KEY_PATTERN =
   /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|[\s\S]*)/g;
-const INLINE_JSON_KEY_PATTERN = /"((?:[a-z0-9_-]|\\u[\da-f]{4}){1,64})"\s*:\s*/gi;
+// A key escaped inside a JSON string (JSON stringified twice) matches too.
+const INLINE_JSON_KEY_PATTERN = /\\*"((?:[a-z0-9_-]|\\u[\da-f]{4}){1,64})\\*"\s*:\s*/gi;
+// A query value that opens a key or a bearer token, once normalised.
+const SECRET_OPENER = /^[^&\s"']*?-----BEGIN |^Bearer\s/i;
 const JSON_VALUE_CLOSERS: Readonly<Record<string, string>> = { "{": "}", "[": "]" };
 
 function redactQueryParameter(match: string, separator: string, key: string): string {
@@ -95,17 +98,21 @@ function redactQueryParameter(match: string, separator: string, key: string): st
   }
 }
 
-function redactQueryParameters(value: string): string {
+function redactQueryParameters(value: string, normalised = false): string {
   const queries = new RegExp(QUERY_TOKEN_PATTERN);
-  const delimiter = /[&\s"']/g;
   const parts: string[] = [];
   let copiedUntil = 0;
   let match: RegExpExecArray | null;
   while ((match = queries.exec(value)) !== null) {
     const replacement = redactQueryParameter(match[0], match[1], match[2]);
     if (replacement === match[0]) continue;
-    delimiter.lastIndex = queries.lastIndex;
-    const end = delimiter.exec(value)?.index ?? value.length;
+    const start = queries.lastIndex;
+    // On the raw text, a value that opens a key or a token holds spaces, so it ends only at an ampersand
+    // or a quote. On the normalised text, a value the patterns did not redact has no raw end to trust.
+    const opensSecret = !normalised && SECRET_OPENER.test(normalizeForPii(value.slice(start, start + 64)));
+    const delimiter = opensSecret ? /[&"']/g : /[&\s"']/g;
+    delimiter.lastIndex = start;
+    const end = normalised && !value.startsWith("[REDACTED]", start) ? value.length : (delimiter.exec(value)?.index ?? value.length);
     parts.push(value.slice(copiedUntil, match.index), replacement);
     copiedUntil = end;
     queries.lastIndex = end;
@@ -158,7 +165,8 @@ function redactJsonFields(value: string, untilEnd = false): string {
     const key = match[1].replace(/\\u([\da-f]{4})/gi, (_escape, hex: string) =>
       String.fromCodePoint(Number.parseInt(hex, 16)));
     if (!isSensitiveContextKey(key)) continue;
-    let end = untilEnd ? value.length : jsonValueEnd(value, fields.lastIndex);
+    // An escaped key sits inside a string, so its value has no boundary to trust here.
+    let end = untilEnd || match[0].includes('\\"') ? value.length : jsonValueEnd(value, fields.lastIndex);
     boundary.lastIndex = end;
     const next = boundary.exec(value)?.[0];
     // An ambiguous suffix can still belong to the secret in malformed diagnostics.
@@ -191,15 +199,15 @@ const redactSecretPatterns = (value: string): string =>
   value.replace(PRIVATE_KEY_PATTERN, "[REDACTED]").replace(BEARER_PATTERN, "[REDACTED]");
 
 /**
- * The passes that need the raw text, then NFKC and dash normalisation for the ASCII-only patterns.
- * Normalising can turn a full-width quote, ampersand or bracket inside a value into an ASCII
- * delimiter, so JSON and query values are bounded on the raw text, with keys compared once
- * normalised; the key and token patterns run on both forms, so full-width ones match too.
- * Shared with the Sentry filter.
+ * JSON and query values are bounded on the raw text first: normalising can turn a full-width quote,
+ * ampersand or bracket inside a value into an ASCII delimiter. Query keys are compared once normalised.
+ * Then the text is NFKC- and dash-normalised, and the key and token patterns, which a raw-text match
+ * could only take part of, run on it. A query or JSON value that only the normalised text shows has no
+ * raw end to trust, so it takes the rest of the string. Shared with the Sentry filter.
  */
 export function redactSecretsAndNormalise(value: string): string {
-  const raw = redactQueryParameters(redactSecretPatterns(redactJsonFields(value)));
-  return redactQueryParameters(redactSecretPatterns(normalizeForPii(raw)));
+  const text = normalizeForPii(redactQueryParameters(redactJsonFields(value)));
+  return redactJsonFields(redactQueryParameters(redactSecretPatterns(text), true), true);
 }
 
 function redactString(value: string): string {
@@ -210,9 +218,6 @@ function redactString(value: string): string {
   LINE_USER_ID_PATTERN.lastIndex = 0;
   result = result.replace(LINE_USER_ID_PATTERN, "[REDACTED]");
   result = redactEmailsAndPhones(result, "[REDACTED]", "[REDACTED]");
-  // A sensitive key that is ASCII only once normalised has no raw boundary to trust: its value takes
-  // the rest of the string.
-  result = redactJsonFields(result, true);
   // Code-point aware truncate so surrogate pairs (emoji / CJK Extension B+)
   // aren't split mid-character — preserves valid Unicode in Cloudflare Logs.
   const codePoints = Array.from(result);

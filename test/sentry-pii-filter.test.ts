@@ -224,7 +224,10 @@ describe("phone number redaction", () => {
   it.each([
     ["a full-width quote in a sensitive query value", "https://x.test/cb?access_token=abc＂secret", "https://x.test/cb?access_token=[REDACTED]"],
     ["a JSON value opened by a full-width quote", '{"access_token":＂abc,SECRET＂}', '{"[REDACTED]":"[REDACTED]"'],
-    ["a key whose body ends in a phone shape", "-----BEGIN PRIVATE KEY-----\nMIIE09012345678-----END PRIVATE KEY-----", "[REDACTED]"]
+    ["a key whose body ends in a phone shape", "-----BEGIN PRIVATE KEY-----\nMIIE09012345678-----END PRIVATE KEY-----", "[REDACTED]"],
+    ["a bearer token with full-width characters", "Authorization: Bearer abcｄ＋def end", "Authorization: [REDACTED] end"],
+    ["a full-width bearer token in a sensitive query value", "https://x.test/cb?authorization=Ｂearer abcdef&a=1", "https://x.test/cb?authorization=[REDACTED]&a=1"],
+    ["a full-width key with a full-width quote in its value", '{"ａｃｃｅｓｓｔｏｋｅｎ":"prefix＂,secret"}', '{"[REDACTED]":"[REDACTED]"']
   ])("redacts %s", (_name, input, expected) => {
     expect(redactStringExtended(input)).toBe(expected);
   });
