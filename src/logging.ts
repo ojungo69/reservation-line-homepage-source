@@ -197,15 +197,14 @@ function jsonValueEnd(value: string, start: number, escapes: number): number {
   if (value[start] === '"') return jsonStringEnd(value, start);
   let quote = start;
   while (value[quote] === "\\") quote += 1;
-  if (quote > start && value[quote] === '"') return escapedJsonStringEnd(value, quote, quote - start);
-  // A bare value is a number or a literal; any other is malformed and has no end to trust.
-  if (!/^(?:[-\d{[]|(?:true|false|null)(?!\w))/.test(normalizeForPii(value.slice(start, start + 6)))) return value.length;
-  if (!JSON_VALUE_CLOSERS[value[start]]) {
-    const delimiter = /[,}\]\s]/g;
-    delimiter.lastIndex = start;
-    return delimiter.exec(value)?.index ?? value.length;
-  }
-  return jsonContainerEnd(value, start, escapes);
+  // An escaped string is escaped as deep as its key; one escaped to another depth is malformed.
+  if (quote > start && value[quote] === '"' && quote - start === escapes) return escapedJsonStringEnd(value, quote, escapes);
+  if (JSON_VALUE_CLOSERS[value[start]]) return jsonContainerEnd(value, start, escapes);
+  // A bare value is a number or a literal, read to its last character: what follows must end it. Any other
+  // is malformed and has no end to trust.
+  const bare = /-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?|true|false|null/y;
+  bare.lastIndex = start;
+  return bare.exec(value) === null ? value.length : bare.lastIndex;
 }
 
 /**
@@ -265,6 +264,8 @@ function redactJsonFields(value: string, untilEnd = false): string {
     // A key escaped inside a JSON string has its value and its label escaped the same way.
     const escape = /^\\*/.exec(match[0])?.[0] ?? "";
     let end = untilEnd ? value.length : jsonValueEnd(value, fields.lastIndex, escape.length);
+    // A key whose header is in the value and whose END line is not goes on past it.
+    if (end < value.length) end = Math.max(end, keyEnd(value, fields.lastIndex, end));
     // What follows the value must end it (a comma or a closing bracket), past spaces and, in escaped JSON,
     // escaped line breaks and tabs: an ambiguous suffix can still belong to the secret in malformed diagnostics.
     const gap = escape ? /(?:\s|\\+[nrt])*/y : /\s*/y;

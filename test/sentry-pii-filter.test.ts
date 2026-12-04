@@ -321,6 +321,31 @@ describe("phone number redaction", () => {
   });
 });
 
+// An address takes what its label would otherwise leave without the shape a later pass looks for (glued
+// domains, a glued push endpoint), and a JSON value bounded on the raw text ends only where its own syntax ends.
+describe("redactions that run into other text", () => {
+  it.each([
+    ["a second domain glued to an address with a phone number", "0901234567@a.bc@zq.org", "zq.org"],
+    ["an address glued to a carrier address", "09012345678@docomo.ne.jptaro@zqsecret.example.org", "zqsecret"],
+    ["a second domain glued to an address in a bearer token", "Bearer a@x.taro@example.com", "example"],
+    ["a second domain glued to an exempt address with a phone number", "09012345678@group.calendar.google.com@zq.org", "zq.org"],
+    ["two domains glued to an address", "09012345678@b.com@c.net@zq.org", "zq.org"],
+    ["a domain glued to an address", "taro@b.com@zq.org", "zq.org"],
+    ["a push endpoint glued to an address with a phone number", "0312345678@a.bhttps://fcm.googleapis.com/ZQTOKEN", "ZQTOKEN"],
+    ["a push endpoint glued to an address after a full stop", "0901234567@a.https://fcm.googleapis.com/ZQTOKEN", "ZQTOKEN"],
+    ["a push endpoint glued to a second domain", "0901234567@a.bc@c.comhttps://fcm.googleapis.com/ZQTOKEN", "ZQTOKEN"],
+    ["a push endpoint with an upper-case scheme glued to an address", "0312345678@a.bHTTPS://fcm.googleapis.com/ZQTOKEN", "ZQTOKEN"],
+    ["a query key glued to a sensitive JSON number", '"phone":1&phone=,SECRETZQX123', "SECRETZQX123"],
+    ["a full-width comma after a sensitive JSON number", '"phone":1，"email":",SECRETZQX123', "SECRETZQX123"],
+    ["a bracket glued to a sensitive JSON number", '"refreshToken":0015545203[,SECRETZQX123', "SECRETZQX123"],
+    ["a string escaped deeper than its sensitive JSON key", '"email":\\" \\",SECRETZQX123', "SECRETZQX123"],
+    ["an address escaped deeper than its sensitive JSON key", '{"address":\\"Sunny Heights\\", 1-2-3 ZQXSHIBUYA}', "ZQXSHIBUYA"],
+    ["a key that a sensitive JSON value only opens", '"nonce":"-----BEGIN A PRIVATE KEY-----",SECRETZQX123-----END A PRIVATE KEY-----', "SECRETZQX123"]
+  ])("keeps %s out of the event", (_name, input, fragment) => {
+    expect(redactStringExtended(input)).not.toContain(fragment);
+  });
+});
+
 // ── Email ────────────────────────────────────────────────────────────
 
 describe("email redaction", () => {

@@ -365,10 +365,16 @@ const UUID_PATTERN = /(?<![0-9a-z])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 function emailAndPhoneSpans(text: string, cut: number, emailLabel: string, phoneLabel: string): Span[] {
   const spans: Span[] = [];
   const ids: Array<{ start: number; end: number }> = [];
-  for (const match of text.slice(0, cut).matchAll(new RegExp(EMAIL_PATTERN))) {
-    const span = { start: match.index, end: match.index + match[0].length };
-    if (isExemptEmail(match[0])) ids.push({ start: match.index + match[0].lastIndexOf("@") + 1, end: span.end });
-    else spans.push({ ...span, label: emailLabel });
+  const head = text.slice(0, cut);
+  const addresses = new RegExp(EMAIL_PATTERN);
+  for (let match = addresses.exec(head); match !== null; match = addresses.exec(head)) {
+    const end = addressEnd(head, addresses.lastIndex);
+    if (end === addresses.lastIndex && isExemptEmail(match[0])) {
+      ids.push({ start: match.index + match[0].lastIndexOf("@") + 1, end });
+    } else {
+      spans.push({ start: match.index, end, label: emailLabel });
+    }
+    addresses.lastIndex = end;
   }
   const scanned = text.slice(0, phoneScanEnd(text, cut));
   for (const match of scanned.matchAll(UUID_PATTERN)) ids.push({ start: match.index, end: match.index + match[0].length });
@@ -382,6 +388,27 @@ function emailAndPhoneSpans(text: string, cut: number, emailLabel: string, phone
     if (!ids.some((id) => id.start <= first && last <= id.end)) spans.push({ ...span, label: phoneLabel });
   }
   return spans;
+}
+
+// More domains glued to an address, each read as EMAIL_PATTERN reads one.
+const GLUED_DOMAINS = /(?:@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})+/y;
+
+/**
+ * Where an address that EMAIL_PATTERN read up to `end` ends, once it takes what its label would otherwise
+ * leave behind without the shape the later passes look for: more domains glued to it
+ * ("09012345678@b.com@zq.org"), then a push endpoint whose scheme its last label ran into
+ * ("…@x.comhttps://fcm…"). An address that takes either is no service identifier.
+ */
+function addressEnd(text: string, end: number): number {
+  const domains = new RegExp(GLUED_DOMAINS);
+  domains.lastIndex = end;
+  let at = domains.exec(text) === null ? end : domains.lastIndex;
+  if (text.slice(at - "https".length, at).toLowerCase() === "https") {
+    const endpoint = new RegExp(PUSH_ENDPOINT_PATTERN.source, "iy");
+    endpoint.lastIndex = at - "https".length;
+    if (endpoint.exec(text) !== null) at = endpoint.lastIndex;
+  }
+  return at;
 }
 
 /**
