@@ -30,7 +30,8 @@ function redactStringExtended(value: string, toEnd?: () => void): string {
   // so the [REDACTED_EMAIL], [REDACTED_PHONE] and [REDACTED_LINE_USER_ID]
   // labels survive: sanitizeValue would otherwise replace them with the
   // generic [REDACTED] sentinel from logging.ts. `toEnd` hears of a value they hid with no raw end (see
-  // redactSecretsAndNormalise), from this first run of the passes only.
+  // redactSecretsAndNormalise), from both runs of the passes: the second reads escapes that only normalising
+  // made ("%２６").
   let result = redactSecretsAndNormalise(value, toEnd);
   result = redactEmailsAndPhones(result, "[REDACTED_EMAIL]", "[REDACTED_PHONE]", "[REDACTED_LINE_USER_ID]");
   // Web Push endpoints are bearer-equivalent: sanitizeValue below only knows
@@ -40,7 +41,7 @@ function redactStringExtended(value: string, toEnd?: () => void): string {
   // Phase 2: delegate to logging.ts sanitizeValue so Bearer tokens,
   // ?access_token= / sync_token / channel_token query strings, PEM private
   // keys, and inline-JSON secret blobs are stripped before Sentry sees them.
-  const base = sanitizeValue("", result);
+  const base = sanitizeValue("", result, toEnd);
   return typeof base === "string" ? base : result;
 }
 
@@ -354,11 +355,14 @@ function redactDecodedParts(scrubbed: string, toEnd = false): string {
     result += `?${params.join("&")}`;
   }
   if (hash >= 0) {
-    // A fragment also sets a key after the ampersand the query can end in, as the pass over the whole URL read it:
-    // the "#" that starts it then makes an HTML reference for one ("…%26#38;nonce=…").
+    // A fragment also sets a key after the separator the query can end in, as the pass over the whole URL read it:
+    // the key then starts at the "#" that starts the fragment ("…%26#38;nonce=…", "…%26#38;#38;email=…").
     const fragment = url.slice(hash + 1);
-    const afterAmpersand = readingsOf(`&#${fragment}`).some((reading) => setsSensitiveKey(reading));
-    const keepFragment = !ends("fragment") && !afterAmpersand && scrubPart(fragment) === fragment;
+    const keyAtHash = readingsOf(`#${fragment}`).some((reading) => {
+      const key = /^[^?=&\s"']+(?==)/.exec(reading)?.[0];
+      return key !== undefined && isSensitiveContextKey(key);
+    });
+    const keepFragment = !ends("fragment") && !keyAtHash && scrubPart(fragment) === fragment;
     result += `#${keepFragment ? fragment : "[REDACTED]"}`;
   }
   return result + cutTail;

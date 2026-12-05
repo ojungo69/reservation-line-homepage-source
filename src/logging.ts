@@ -490,10 +490,10 @@ export function redactSecretsAndNormalise(value: string, toEnd?: () => void): st
   return clean.replaceAll(RAW_QUERY_LABEL, "[REDACTED]");
 }
 
-function redactString(value: string): string {
+function redactString(value: string, toEnd?: () => void): string {
   // LINE userIds, addresses and phone numbers are found together, so a number in an address takes the
   // whole address, and neither an address nor a LINE userId can leave part of a number.
-  let result = redactEmailsAndPhones(redactSecretsAndNormalise(value), "[REDACTED]", "[REDACTED]", "[REDACTED]");
+  let result = redactEmailsAndPhones(redactSecretsAndNormalise(value, toEnd), "[REDACTED]", "[REDACTED]", "[REDACTED]");
   // A Web Push endpoint is a capability URL (see redactPushEndpoints): its origin stays, its token goes. Run after
   // the numbers and addresses, in the Sentry filter's order, whose second pass calls this again harmlessly.
   result = redactPushEndpoints(result);
@@ -506,7 +506,11 @@ function redactString(value: string): string {
   return result;
 }
 
-export function sanitizeValue(key: string, value: unknown): unknown {
+/**
+ * `value` with secrets and PII redacted under `key`. `toEnd` hears of a value hidden with no raw end (see
+ * redactSecretsAndNormalise).
+ */
+export function sanitizeValue(key: string, value: unknown, toEnd?: () => void): unknown {
   if (isSensitiveContextKey(key)) {
     return "[REDACTED]";
   }
@@ -526,15 +530,15 @@ export function sanitizeValue(key: string, value: unknown): unknown {
         ? valueCodePoints.slice(0, MAX_STRING_LENGTH).join("") + "…(truncated)"
         : value;
     }
-    return redactString(value);
+    return redactString(value, toEnd);
   }
   if (Array.isArray(value)) {
-    return value.map((item, index) => sanitizeValue(String(index), item));
+    return value.map((item, index) => sanitizeValue(String(index), item, toEnd));
   }
   if (typeof value === "object" && value !== null) {
     const sanitized: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      sanitized[k] = sanitizeValue(k, v);
+      sanitized[k] = sanitizeValue(k, v, toEnd);
     }
     return sanitized;
   }
