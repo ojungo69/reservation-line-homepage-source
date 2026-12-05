@@ -732,7 +732,13 @@ describe("sanitize", () => {
     it.each([
       ["GET /x?next=/cb%2526access_token=abc123&z=1", "GET /x?next=/cb%2526access_token=[REDACTED]&z=1"],
       ["?a=1%252526email=SECRET&x=1", "?a=1%252526email=[REDACTED]&x=1"],
-      ["?x%2526email=SECRET&y=1", "?x%2526email=[REDACTED]&y=1"]
+      ["?x%2526email=SECRET&y=1", "?x%2526email=[REDACTED]&y=1"],
+      ["?x%25252526email=SECRET&y=1", "?x%25252526email=[REDACTED]&y=1"],
+      ["?page=x%2526%2561ccess_token=SECRET&y=1", "?page=x%2526%2561ccess_token=[REDACTED]&y=1"],
+      ["?page=x%2526%25EF%25BD%2581ccess_token=SECRET&y=1", "?page=x%2526%25EF%25BD%2581ccess_token=[REDACTED]&y=1"],
+      ["?page=x%2526access_token\\%=SECRET&y=1", "?page=x%2526access_token\\%=[REDACTED]&y=1"],
+      ["?%2561ccess_token=SECRET&y=1", "?%2561ccess_token=[REDACTED]&y=1"],
+      ["?a=1%26%2561ccess_token=SECRET&y=1", "?a=1%26%2561ccess_token=[REDACTED]&y=1"]
     ])("redacts the value of a sensitive key after an ampersand encoded more than once in %s", (input, expected) => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
     });

@@ -1076,6 +1076,10 @@ describe("URL parts read once decoded", () => {
     expect(urlOf(url)).not.toContain(part);
   });
 
+  it("keeps the other segments of a path whose number lies in one segment", () => {
+    expect(urlOf("https://x.test/lookup/090%2D0000%2D0000/details")).toBe("https://x.test/lookup/[REDACTED]/details");
+  });
+
   it("keeps the path of a URL cut short in a part that holds PII but continues no number", () => {
     expect(urlOf(`https://x.test/api/${"a".repeat(200)}/x%2209012345678%22${"b".repeat(100)}`)).toBe(
       `https://x.test/api/${"a".repeat(200)}/[REDACTED]…(truncated)`

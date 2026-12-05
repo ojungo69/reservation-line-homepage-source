@@ -99,7 +99,7 @@ const WHOLE_QUERY_KEY_PATTERN = /([?&])([^?=&\s"']+)=/g;
 // An ampersand encoded twice or more ("%2526", "%252526") separates a key as well. It is a third reading, so the
 // two above still read every key they read: a key holding such a run there still has its value hidden when it
 // cannot be decoded.
-const DEEP_QUERY_TOKEN_PATTERN = /(%(?:25)+26)((?:[^?=&\s"'\\%]|%(?!(?:25)*26))+)=/g;
+const DEEP_QUERY_TOKEN_PATTERN = /(%(?:25)+26)((?:[^?=&\s"'\\%]|%(?!(?:25)*26)|(?=(\\+))\3(?!u0026))+)=/g;
 // The algorithm word is optional: PKCS#8 keys, such as Google service-account keys, say only
 // `BEGIN PRIVATE KEY`. A key with no END line takes the rest of the string: its first lines can
 // hold the whole secret, and no header is read to the end of the string more than once.
@@ -119,12 +119,29 @@ const JSON_VALUE_CLOSERS: Readonly<Record<string, string>> = { "{": "}", "[": "]
 // "[REDACTED]" in the input cannot pass for one. One in the input is replaced first.
 const RAW_QUERY_LABEL = "\uE000";
 
-/** Whether the value of a query key is hidden: the key is sensitive once decoded, or cannot be decoded. */
+/**
+ * Whether the value of a query key is hidden: the key cannot be decoded, or is sensitive once decoded. A key escaped
+ * again ("%2561ccess_token") is read up to four layers deep and hidden if it still changes after the fourth; a "%"
+ * that only an earlier layer decoded ("discount%25" reads "discount%") ends the reading.
+ */
 function hidesQueryValue(key: string): boolean {
+  let text: string;
   try {
-    return isSensitiveContextKey(decodeURIComponent(key));
+    text = decodeURIComponent(key);
   } catch {
     return true;
+  }
+  for (let layer = 1; ; layer += 1) {
+    if (isSensitiveContextKey(text)) return true;
+    let next: string;
+    try {
+      next = decodeURIComponent(text);
+    } catch {
+      return false;
+    }
+    if (next === text) return false;
+    if (layer === 4) return true;
+    text = next;
   }
 }
 
