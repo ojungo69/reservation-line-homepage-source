@@ -998,6 +998,36 @@ describe("URL parts read once decoded", () => {
     expect(urlOf(`/${"a".repeat(255)}`)).toBe(`/${"a".repeat(255)}`);
   });
 
+  it.each([
+    ["a relative path", "/prefix%2Faccess_token=SECRETX/tail"],
+    ["a path", "https://x.test/c/x%2Faccess_token=ya29.AbC/DeFSECRETX/r"],
+    ["a path segment holding a URL", "https://x.test/r/https%3A%2F%2Fapp.test%2Fcb%23access_token%3DSECRETX"],
+    ["a query value", "https://x.test/p?next=x%2Faccess_token%3DSECRETX"],
+    ["a query value holding a URL", "https://x.test/p?next=https%3A%2F%2Fapp.test%2Fcb%23access_token%3DSECRETX"],
+    ["a fragment", "https://x.test/p#x%2Faccess_token=SECRETX"],
+    ["a fragment holding a URL", "https://x.test/p#https://app.test/cb#access_token=SECRETX"]
+  ])("keeps the value of a sensitive key after a slash or a hash in %s out of the event", (_name, url) => {
+    expect(urlOf(url)).not.toContain("SECRETX");
+  });
+
+  it.each([
+    ["a string", "next=x%2Faccess_token%3DSECRETX"],
+    ["ordered pairs", [["next", "https://app.test/cb#access_token=SECRETX"]]]
+  ])("keeps the value of a sensitive key after a slash or a hash in a query string given as %s out", (_name, query_string) => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string } } as ErrorEvent);
+    expect(JSON.stringify(result)).not.toContain("SECRETX");
+  });
+
+  it("keeps the path of a URL cut short in a part that holds PII but continues no number", () => {
+    expect(urlOf(`https://x.test/api/${"a".repeat(200)}/x%2209012345678%22${"b".repeat(100)}`)).toBe(
+      `https://x.test/api/${"a".repeat(200)}/[REDACTED]…(truncated)`
+    );
+  });
+
+  it.each([["/?%25off=10"], ["https://x.test/p?discount%25=10&b=2"]])("keeps a value after a key with a percent sign: %s", (url) => {
+    expect(urlOf(url)).toBe(url);
+  });
+
   it("reads a space in a query value of a URL it cannot parse, which the query writes as a plus", () => {
     expect(urlOf(`/?auth=${["Bea", "rer"].join("")}+abcdef123456`)).not.toContain("abcdef123456");
   });

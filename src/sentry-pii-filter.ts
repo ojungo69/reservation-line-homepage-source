@@ -15,6 +15,7 @@ import { MAX_STRING_LENGTH, redactSecretsAndNormalise, sanitizeValue } from "./l
 import {
   isSensitiveContextKey,
   normalizeForPii,
+  PHONE_SEPARATORS,
   redactEmailsAndPhones,
   redactEmailsInString,
   redactPushEndpoints,
@@ -112,7 +113,9 @@ function holdsPii(text: string, cut = false): boolean {
 function scrubQuery(query: SentryRequest["query_string"], inUrl = false): SentryRequest["query_string"] {
   // A key with no value is still text ("&{"phone":"0901234…"}"). A pair given as such can still hold escapes.
   const read = (text: string, cut = false): string =>
-    !inUrl && [text, ...decodings(text)].some((reading) => holdsPii(reading, cut)) ? "[REDACTED]" : text;
+    !inUrl && [text, ...decodings(text)].some((reading) => holdsPii(reading, cut) || setsSensitiveKey(reading, "/#"))
+      ? "[REDACTED]"
+      : text;
   // A value is read once scrubbed, so a string is already cut to the log's length (a list's items are cut one by one).
   // Its key is read decoded too ("%61ccess_token"), except in the URL's own query, which redactDecodedParts reads.
   const scrubPair = ([key, value]: [string, unknown]): [string, string] => {
@@ -156,9 +159,13 @@ function decodings(text: string): Set<string> {
   return found;
 }
 
-/** Whether text, read as a query, sets a sensitive key ("access_token=…", "x&access_token=…"). */
-function setsSensitiveKey(text: string): boolean {
-  return [...normalizeForPii(`?${text}`).matchAll(/[?&]([^?=&]+)=/g)].some((match) => isSensitiveContextKey(match[1]));
+/**
+ * Whether text sets a sensitive key ("access_token=…") after one of `starters`, its start counting as "?": a URL
+ * inside it can set one after "/" or "#" ("x%2Faccess_token=…", "https%3A%2F%2Fapp.test%2Fcb%23access_token%3D…").
+ */
+function setsSensitiveKey(text: string, starters = "?&/#"): boolean {
+  const key = new RegExp(`[${starters}]([^?=&/#]+)=`, "g");
+  return [...normalizeForPii(`?${text}`).matchAll(key)].some((match) => isSensitiveContextKey(match[1]));
 }
 
 /**
@@ -179,15 +186,22 @@ function redactDecodedParts(url: string): string {
     const query = cut.includes("?") ? Math.max(cut.lastIndexOf("?"), cut.lastIndexOf("&")) : -1;
     const end = (fragment >= 0 ? fragment : query >= 0 ? query : cut.lastIndexOf("/")) + 1;
     url = cut.slice(0, end);
-    // A path cut short is still read whole with what was taken out of it, so a number over its last slash is found.
-    if (fragment < 0 && query < 0) dropped = cut.slice(end);
+    // A path cut short is still read whole with what was taken out of it when that can go on with a number over its
+    // last slash, which then is found: it starts with a digit or a separator.
+    const continues = (reading: string): boolean => {
+      const first = normalizeForPii(reading).charAt(0);
+      return /\d/.test(first) || PHONE_SEPARATORS.test(first);
+    };
+    const tail = cut.slice(end);
+    if (fragment < 0 && query < 0 && [tail, ...decodings(tail)].some(continues)) dropped = tail;
     cutTail = `[REDACTED]${TRUNCATED_MARK}`;
   }
   // A part is read as it is and decoded, each as a query, so a sensitive key that starts it, plain or with an
-  // escaped "=" ("access_token=…", "access_token%3D…"), is found: the passes over the whole URL read neither.
-  // `text` is what it stands for before decoding.
-  const scrub = (part: string, text = part): string =>
-    [...new Set([part, text, ...decodings(text)])].some((reading) => holdsPii(reading)) ? "[REDACTED]" : part;
+  // escaped "=" ("access_token=…", "access_token%3D…"), or follows a "/" or "#" in it, is found: the passes over the
+  // whole URL read none of these. `text` is what the part stands for before decoding.
+  const readings = (part: string, text = part): string[] => [...new Set([part, text, ...decodings(text)])];
+  const holds = (reading: string): boolean => holdsPii(reading) || setsSensitiveKey(reading, "/#");
+  const scrub = (part: string, text = part): string => (readings(part, text).some(holds) ? "[REDACTED]" : part);
   // An absolute URL's path starts at the first "/", "?" or "#" after its authority, which is read like a path
   // segment. A relative URL ("/api/…", "alice%40example.com/profile"), or one whose slashes the pass took
   // ("https://09012345678@x.test/…" reads "https:[REDACTED_EMAIL]/…"), is path from its start.
@@ -201,7 +215,7 @@ function redactDecodedParts(url: string): string {
   // A sensitive key's value in the path runs on past "/" ("access_token=https:/%2Ffcm…"), as a query value runs to
   // "&": the segment that sets the key and every one after it go.
   const raw = pathname.split("/");
-  const keyAt = raw.findIndex((segment) => [segment, ...decodings(segment)].some(setsSensitiveKey));
+  const keyAt = raw.findIndex((segment) => readings(segment).some((reading) => setsSensitiveKey(reading)));
   const segments = (keyAt < 0 ? raw : [...raw.slice(0, keyAt), "[REDACTED]"]).map((segment) => scrub(segment)).join("/");
   // A number can run over a slash with only part of it escaped ("/090%2F1234/5678"), so the path is read whole too.
   const whole = segments + (keyAt < 0 ? dropped : "");
@@ -214,9 +228,11 @@ function redactDecodedParts(url: string): string {
     const params = beforeHash.slice(question + 1).split("&").map((param) => {
       const equals = param.indexOf("=");
       if (equals < 0) return form(param);
-      // A value also goes with a key that is sensitive only once decoded ("%2561ccess_token="), read with the pair.
+      // A value also goes with a key that is sensitive only once decoded ("%2561ccess_token="), read with the pair. A
+      // reading whose key holds a bare "%" was decoded one layer too far: that is a percent sign ("discount%25=").
       const value = param.slice(equals + 1);
-      return `${form(param.slice(0, equals))}=${form(param) === param ? form(value) : "[REDACTED]"}`;
+      const pair = readings(param, param.replaceAll("+", " ")).filter((reading) => !/%(?![\da-f]{2})/i.test(reading.split("=")[0]));
+      return `${form(param.slice(0, equals))}=${pair.some(holds) || form(value) !== value ? "[REDACTED]" : value}`;
     });
     result += `?${params.join("&")}`;
   }

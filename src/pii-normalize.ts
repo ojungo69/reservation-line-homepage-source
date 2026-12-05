@@ -49,7 +49,7 @@ const NON_ASCII_DASHES = /[\u2010-\u2015\u2212\u30FC]/g;
 // bidi controls (U+202A..U+202E), U+2060..U+206F (word joiner, invisible
 // operators, isolates, deprecated format characters) and variation selectors
 // (U+FE00..U+FE0F).
-const PHONE_SEPARATORS = /^(?:[\s()./\\\-+\u0000-\u0008\u000E-\u001F\u007F\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F]|\u034F)+$/;
+export const PHONE_SEPARATORS = /^(?:[\s()./\\\-+\u0000-\u0008\u000E-\u001F\u007F\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F]|\u034F)+$/;
 
 // Digits we recognise as a phone number once its separators are gone:
 //   - 10-11 digit 0-prefixed domestic (0751234567 Kyoto / 09012345678 mobile / 0312345678 Tokyo)
