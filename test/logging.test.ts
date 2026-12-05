@@ -753,10 +753,11 @@ describe("sanitize", () => {
 
     it("reads long runs of escaped percent signs in a query in linear time", () => {
       const started = performance.now();
-      sanitizeValue("error_message", `?a${"%25".repeat(100_000)}=1`);
+      const first = sanitizeValue("error_message", `?a${"%25".repeat(100_000)}=1`);
       sanitizeValue("error_message", `?a%${"25".repeat(200_000)}=1`);
       sanitizeValue("error_message", `?${"%2525".repeat(50_000)}26x=1`);
       expect(performance.now() - started).toBeLessThan(1000);
+      expect(first).toBe(`?a${"%25".repeat(84)}%2…(truncated)`);
     });
 
     it("reads a long run of backslashes in a key in linear time", () => {

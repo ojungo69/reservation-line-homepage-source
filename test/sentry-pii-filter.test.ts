@@ -1060,20 +1060,22 @@ describe("URL parts read once decoded", () => {
   });
 
   it.each([
-    ["an object", { state: `${"%EF%B7%BA".repeat(15)},alice%40example.com` }],
-    ["ordered pairs", [["state", `${"%EF%B7%BA".repeat(15)},alice%40example.com`]]],
-    ["a string", `state=${"%25EF%25B7%25BA".repeat(15)},alice%2540example.com`]
-  ])("reads a query string value given as %s that normalising makes longer than the log keeps", (_name, query_string) => {
-    const result = JSON.stringify(scrubSentryEvent({ type: undefined, request: { query_string } } as ErrorEvent));
-    expect(result).not.toContain("alice");
+    ["an object", { state: `${"%EF%B7%BA".repeat(15)},alice%40example.com` }, [["state", "[REDACTED]"]]],
+    ["ordered pairs", [["state", `${"%EF%B7%BA".repeat(15)},alice%40example.com`]], [["state", "[REDACTED]"]]],
+    ["a string", `state=${"%25EF%25B7%25BA".repeat(15)},alice%2540example.com`, "state=%5BREDACTED%5D"]
+  ])("reads a query string value given as %s that normalising makes longer than the log keeps", (_name, query_string, expected) => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string } } as ErrorEvent);
+    expect(result?.request?.query_string).toEqual(expected);
   });
 
   it.each([
-    ["a URL", "https://x.test/c/%22090-1234/5678%22090-1234-5678%22", "090-1234"],
-    ["a URL, the other way round", "https://x.test/c/%22090-1234-5678%22-090/1234%2D5678", "1234%2D5678"],
-    ["a relative URL", "/c/%22090-1234/5678%22090-1234-5678%22", "090-1234"]
-  ])("takes out the whole path of %s when a number runs over a slash into a segment taken out for another", (_name, url, part) => {
-    expect(urlOf(url)).not.toContain(part);
+    ["a URL", "https://x.test/c/%22090-1234/5678%22090-1234-5678%22", "https://x.test/[REDACTED]"],
+    ["a URL, the other way round", "https://x.test/c/%22090-1234-5678%22-090/1234%2D5678", "https://x.test/[REDACTED]"],
+    ["a relative URL", "/c/%22090-1234/5678%22090-1234-5678%22", "/[REDACTED]"],
+    ["a URL with a doubled slash", "https://x.test/c/%22090-1234//5678%22090-1234-5678%22", "https://x.test/[REDACTED]"],
+    ["a URL with a doubled slash, the other way round", "https://x.test/c/%22090-1234-5678%22-090//1234%2D5678", "https://x.test/[REDACTED]"]
+  ])("takes out the whole path of %s when a number runs over a slash into a segment taken out for another", (_name, url, expected) => {
+    expect(urlOf(url)).toBe(expected);
   });
 
   it("keeps the other segments of a path whose number lies in one segment", () => {

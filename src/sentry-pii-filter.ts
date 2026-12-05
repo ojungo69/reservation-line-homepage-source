@@ -300,10 +300,21 @@ function redactDecodedParts(scrubbed: string): string {
   const segments = cleaned.join("/");
   // A number can run over a slash with only part of it escaped ("/090%2F1234/5678"), so the path is read whole too:
   // a segment taken out for a number of its own goes back in when one can run into it over a slash: it meets the
-  // segment on that side on digits or separators. A cut tail needs no such reading: it is taken out anyway.
-  const joins = (index: number): boolean =>
-    (index > 0 && edgeOnNumber(kept[index]) && edgeOnNumber(kept[index - 1], true)) ||
-    (index + 1 < kept.length && edgeOnNumber(kept[index], true) && edgeOnNumber(kept[index + 1]));
+  // segment on that side (past the empty ones a doubled slash leaves) on digits or separators. A cut tail needs no
+  // such reading: it is taken out anyway.
+  const beside = (index: number, step: number): string | undefined => {
+    let at = index + step;
+    while (kept[at] === "") at += step;
+    return kept[at];
+  };
+  const joins = (index: number): boolean => {
+    const before = beside(index, -1);
+    const after = beside(index, 1);
+    return (
+      (before !== undefined && edgeOnNumber(kept[index]) && edgeOnNumber(before, true)) ||
+      (after !== undefined && edgeOnNumber(kept[index], true) && edgeOnNumber(after))
+    );
+  };
   const reread = kept.map((segment, index) => (cleaned[index] !== segment && joins(index) ? segment : cleaned[index]));
   const whole = reread.join("/") + (keyAt < 0 ? dropped : "");
   const lead = pathname.startsWith("/") ? "/" : "";
