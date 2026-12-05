@@ -1207,7 +1207,8 @@ describe("URL parts read once decoded", () => {
     ["an escaped reference", "http://x?a=%2526email%3D%26#38;%2338%3Bemail=MK1", "http://x/?a=%5BREDACTED%5D#[REDACTED]"],
     ["a full-width equals sign", "http://x/p?q=1%26#38;nonce＝MK1", "http://x/p?q=1%26#[REDACTED]"],
     ["an escaped full-width equals sign", "http://x/p?a=1%26#38;nonce%EF%BC%9DMK1", "http://x/p?a=1%26#[REDACTED]"],
-    ["an equals sign a combining mark joins", "/p?q=1%26#38;nonce=\u0338MK1", "/p?q=1%26#[REDACTED]"]
+    ["an equals sign a combining mark joins", "/p?q=1%26#38;nonce=\u0338MK1", "/p?q=1%26#[REDACTED]"],
+    ["an escaped equals sign a combining mark joins", "http://x/p?q=1%26#38;nonce%3D%CC%B8MK1", "http://x/p?q=1%26#[REDACTED]"]
   ])("takes out a fragment whose key starts at its hash, after %s", (_name, url, expected) => {
     expect(urlOf(url)).toBe(expected);
   });
