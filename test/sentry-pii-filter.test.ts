@@ -1220,7 +1220,12 @@ describe("URL parts read once decoded", () => {
     ["a fragment after a query value hidden to the end", "s:?=%2526email=%26#0000000038;email=MK1", "s:?=%5BREDACTED%5D#[REDACTED]"],
     ["an authority the pass over the URL ran a host key into", "ws://h&email=?a&MK1&k=%26%252565mail=", "ws://[REDACTED]"],
     ["a relative path whose segment hides a key to the end", "MK1%/%2525252561=", "[REDACTED]"],
-    ["a path whose segment hides a key to the end", "https://x.test/MK1%25ZZ/%2525252561=", "https://x.test/[REDACTED]"]
+    ["a path whose segment hides a key to the end", "https://x.test/MK1%25ZZ/%2525252561=", "https://x.test/[REDACTED]"],
+    [
+      "a path whose segment hides a key to the end only without its zero-width no-break space",
+      "https://x.test/a%2540b.co%25EF%25BC%2586%25EF%25BD%2585%25EF%25BB%25BFmail%25EF%25BC%259D/MK1/MK2",
+      "https://x.test/[REDACTED]"
+    ]
   ])("takes out %s", (_name, url, expected) => {
     expect(urlOf(url)).toBe(expected);
   });

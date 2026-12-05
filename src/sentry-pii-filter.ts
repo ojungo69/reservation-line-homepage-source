@@ -113,8 +113,10 @@ function holdsPii(text: string, cut = false, toEnd?: () => void): boolean {
   const clean = redactStringExtended(query, toEnd);
   const fits = cut || Array.from(plain).length <= MAX_STRING_LENGTH + 1;
   const cutOnly = fits && clean.endsWith(TRUNCATED_MARK) && plain.startsWith(clean.slice(0, -TRUNCATED_MARK.length));
-  if (clean !== plain && !cutOnly) return true;
-  return text.includes("\uFEFF") && holdsPii(text.replaceAll("\uFEFF", ""), cut, toEnd);
+  const held = clean !== plain && !cutOnly;
+  // With `toEnd`, the reading without U+FEFF is read even when this one holds PII, so it hears that reading too.
+  const bare = text.includes("\uFEFF") && (toEnd !== undefined || !held);
+  return (bare && holdsPii(text.replaceAll("\uFEFF", ""), cut, toEnd)) || held;
 }
 
 /**
