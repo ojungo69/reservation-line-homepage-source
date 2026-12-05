@@ -104,24 +104,29 @@ function scrubPathSegment(segment: string): string {
  * (a full-width letter, a long vowel mark read as a dash) is no redaction. Text too long to log whole counts, as only
  * its logged head is compared, unless `cut`: text already cut to that length shows no more than its head. The "?"
  * does not make text that fits the log too long. A zero-width no-break space (U+FEFF) is read as the space the
- * passes take it for between a scheme and a token, and as nothing, which it is inside an address.
+ * passes take it for between a scheme and a token, and as nothing, which it is inside an address. `toEnd` hears of a
+ * value the passes hid with no raw end.
  */
-function holdsPii(text: string, cut = false): boolean {
+function holdsPii(text: string, cut = false, toEnd?: () => void): boolean {
   const query = `?${text}`;
   const plain = normalizeForPii(query);
-  const clean = redactStringExtended(query);
+  const clean = redactStringExtended(query, toEnd);
   const fits = cut || Array.from(plain).length <= MAX_STRING_LENGTH + 1;
   const cutOnly = fits && clean.endsWith(TRUNCATED_MARK) && plain.startsWith(clean.slice(0, -TRUNCATED_MARK.length));
   if (clean !== plain && !cutOnly) return true;
-  return text.includes("\uFEFF") && holdsPii(text.replaceAll("\uFEFF", ""), cut);
+  return text.includes("\uFEFF") && holdsPii(text.replaceAll("\uFEFF", ""), cut, toEnd);
 }
 
 /**
  * A query with its values scrubbed. Each key and value that holds PII, read as a query itself ("access_token=…"), is
  * then taken out whole, unless `inUrl`: redactDecodedParts reads the URL's own query after the passes over the whole
- * URL.
+ * URL. `toEnd` hears of a value taken out whole for hiding one with no raw end.
  */
-function scrubQuery(query: SentryRequest["query_string"], inUrl = false): SentryRequest["query_string"] {
+function scrubQuery(
+  query: SentryRequest["query_string"],
+  inUrl = false,
+  toEnd?: () => void
+): SentryRequest["query_string"] {
   // A key with no value is still text ("&{"phone":"0901234…"}"). A pair given as such can still hold escapes. A
   // reading that normalising makes longer than the text it was read from (U+FDFA is 18 letters) was not cut with it.
   const width = (text: string): number => Array.from(normalizeForPii(text)).length;
@@ -138,10 +143,11 @@ function scrubQuery(query: SentryRequest["query_string"], inUrl = false): Sentry
     // A key that ends in a sensitive key after a separator ("x&access_token", from "x%26access_token") is that key.
     const sensitive = readings.some((reading) => isSensitiveContextKey(reading) || setsSensitiveKey(`${reading}=`));
     // A value that hides one with no raw end goes whole, as the part of a URL does (see redactDecodedParts).
-    const [clean, toEnd] = sensitive
+    const [clean, hidesToEnd] = sensitive
       ? (["[REDACTED]", false] as const)
       : withToEnd((note) => deepScrub(value, key, note));
-    return [read(key), toEnd ? "[REDACTED]" : read(String(clean), typeof clean === "string")];
+    if (hidesToEnd) toEnd?.();
+    return [read(key), hidesToEnd ? "[REDACTED]" : read(String(clean), typeof clean === "string")];
   };
   if (typeof query === "string") {
     // URLSearchParams decodes a key leniently: one that cannot be decoded as it was given ("access_token%ZZ%26page")
@@ -212,8 +218,8 @@ function setsSensitiveKey(text: string, key = KEY_AFTER_ANY): boolean {
 }
 
 /** Whether a reading of a part holds PII, or sets a sensitive key after a "/" or "#" in it (see holdsPii). */
-function holdsPiiOrKey(reading: string, cut = false): boolean {
-  return holdsPii(reading, cut) || setsSensitiveKey(reading, KEY_AFTER_SLASH_OR_HASH);
+function holdsPiiOrKey(reading: string, cut = false, toEnd?: () => void): boolean {
+  return holdsPii(reading, cut, toEnd) || setsSensitiveKey(reading, KEY_AFTER_SLASH_OR_HASH);
 }
 
 /**
@@ -262,9 +268,13 @@ function edgeOnNumber(part: string, end = false): boolean {
   });
 }
 
-/** A URL part, or "[REDACTED]" when a reading of it holds PII or sets a sensitive key (see readingsOf). */
-function scrubPart(part: string, text = part): string {
-  return readingsOf(part, text).some((reading) => holdsPiiOrKey(reading)) ? "[REDACTED]" : part;
+/**
+ * A URL part, or "[REDACTED]" when a reading of it holds PII or sets a sensitive key (see readingsOf). Every reading is
+ * read, so `toEnd` hears of each that hides a value with no raw end.
+ */
+function scrubPart(part: string, text = part, toEnd?: () => void): string {
+  const held = readingsOf(part, text).filter((reading) => holdsPiiOrKey(reading, false, toEnd));
+  return held.length > 0 ? "[REDACTED]" : part;
 }
 
 /**
@@ -319,7 +329,9 @@ function redactDecodedParts(scrubbed: string, toEnd = false): string {
   const raw = pathname.split("/");
   const keyAt = raw.findIndex((segment) => readingsOf(segment).some((reading) => setsSensitiveKey(reading)));
   const kept = keyAt < 0 ? raw : [...raw.slice(0, keyAt), "[REDACTED]"];
-  const cleaned = kept.map((segment) => scrubPart(segment));
+  // A segment whose re-read hides a value with no raw end takes the whole path with it, as such a value in the pass
+  // over the URL does: the segments around it could have held a key that only its raw text closed.
+  const [cleaned, segmentToEnd] = withToEnd((note) => kept.map((segment) => scrubPart(segment, segment, note)));
   const segments = cleaned.join("/");
   // A number can run over a slash with only part of it escaped ("/090%2F1234/5678"), so the path is read whole too:
   // a segment taken out for a number of its own goes back in when one can run into it over a slash: it meets the
@@ -342,16 +354,13 @@ function redactDecodedParts(scrubbed: string, toEnd = false): string {
   // It is read with the labels too, which can end a number that a segment put back would make too long to be one.
   const wholes = new Set([reread.join("/"), segments].map((text) => text + (keyAt < 0 ? dropped : "")));
   const lead = pathname.startsWith("/") ? "/" : "";
-  const keepPath = endsIn !== "path" && [...wholes].every((whole) => scrubPart(whole) === whole);
+  const keepPath = endsIn !== "path" && !segmentToEnd && [...wholes].every((whole) => scrubPart(whole) === whole);
   const path = keepPath ? segments : `${lead}[REDACTED]`;
   let result = url.slice(0, from) + (ends("authority") ? "[REDACTED]" : scrubPart(url.slice(from, start))) + path;
   if (question >= 0) {
     const params = beforeHash.slice(question + 1).split("&").map((param) => scrubParam(param));
-    if (ends("query")) {
-      const last = params.length - 1;
-      const equals = params[last].indexOf("=");
-      params[last] = equals < 0 ? "[REDACTED]" : `${params[last].slice(0, equals)}=[REDACTED]`;
-    }
+    // The last parameter goes with its key: the passes may have split it at an "=" that normalising would have joined.
+    if (ends("query")) params[params.length - 1] = "[REDACTED]";
     result += `?${params.join("&")}`;
   }
   if (hash >= 0) {
@@ -375,11 +384,21 @@ function redactDecodedParts(scrubbed: string, toEnd = false): string {
 export function scrubSentryRequest(request: ErrorEvent["request"]): void {
   if (!request) return;
   if (request.url) {
-    const scrub = (url: string): string => redactDecodedParts(...withToEnd((note) => redactStringExtended(url, note)));
+    // A query value the pre-scrub takes out for hiding one with no raw end ran on as well: its text could have held
+    // what the readings of the parts after it needed (see redactDecodedParts).
+    let preScrubToEnd = false;
+    const scrub = (url: string): string => {
+      const [scrubbed, toEnd] = withToEnd((note) => redactStringExtended(url, note));
+      return redactDecodedParts(scrubbed, toEnd || preScrubToEnd);
+    };
     try {
       const url = new URL(request.url);
       url.pathname = url.pathname.split("/").map(scrubPathSegment).join("/");
-      if (url.search) url.search = scrubQuery(url.search, true) as string;
+      if (url.search) {
+        url.search = scrubQuery(url.search, true, () => {
+          preScrubToEnd = true;
+        }) as string;
+      }
       request.url = scrub(url.toString());
     } catch {
       request.url = scrub(request.url);

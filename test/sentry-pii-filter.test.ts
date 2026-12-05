@@ -1160,7 +1160,8 @@ describe("URL parts read once decoded", () => {
     ["the fragment", "https://x.test/p#MK1%26email=&a%40b.co", "https://x.test/p#[REDACTED]"],
     ["the authority", "https://MK7:MK1%26email=&a%40b.co", "https://[REDACTED]"],
     ["the whole path", "https://x.t/MK1/%25252526email=&/090%2F1234/5678", "https://x.t/[REDACTED]"],
-    ["a query value", "https://x.test/p?q=MK101%26%252565mail%3Dx%26%2525%3D", "https://x.test/p?q=%5BREDACTED%5D"]
+    ["a query parameter", "https://x.test/p?q=MK101%26%252565mail%3Dx%26%2525%3D", "https://x.test/p?[REDACTED]"],
+    ["a query parameter whose value hides it before a combining mark", "?MK1%2526email=\u0338a%40b.co", "?[REDACTED]"]
   ])("takes out %s of a URL that hides a value with no raw end", (_name, url, expected) => {
     expect(urlOf(url)).toBe(expected);
   });
@@ -1210,6 +1211,17 @@ describe("URL parts read once decoded", () => {
     ["an equals sign a combining mark joins", "/p?q=1%26#38;nonce=\u0338MK1", "/p?q=1%26#[REDACTED]"],
     ["an escaped equals sign a combining mark joins", "http://x/p?q=1%26#38;nonce%3D%CC%B8MK1", "http://x/p?q=1%26#[REDACTED]"]
   ])("takes out a fragment whose key starts at its hash, after %s", (_name, url, expected) => {
+    expect(urlOf(url)).toBe(expected);
+  });
+
+  // A query value of a URL that the pre-scrub hides with no raw end, or a segment whose re-read does, has no raw end
+  // for the parts around it either: the part the URL ends in goes, or the whole path.
+  it.each([
+    ["a fragment after a query value hidden to the end", "s:?=%2526email=%26#0000000038;email=MK1", "s:?=%5BREDACTED%5D#[REDACTED]"],
+    ["an authority the pass over the URL ran a host key into", "ws://h&email=?a&MK1&k=%26%252565mail=", "ws://[REDACTED]"],
+    ["a relative path whose segment hides a key to the end", "MK1%/%2525252561=", "[REDACTED]"],
+    ["a path whose segment hides a key to the end", "https://x.test/MK1%25ZZ/%2525252561=", "https://x.test/[REDACTED]"]
+  ])("takes out %s", (_name, url, expected) => {
     expect(urlOf(url)).toBe(expected);
   });
 
