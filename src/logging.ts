@@ -119,6 +119,15 @@ const JSON_VALUE_CLOSERS: Readonly<Record<string, string>> = { "{": "}", "[": "]
 // "[REDACTED]" in the input cannot pass for one. One in the input is replaced first.
 const RAW_QUERY_LABEL = "\uE000";
 
+/** Whether the value of a query key is hidden read once decoded: the key cannot be decoded, or is sensitive. */
+function hidesQueryValueOnce(key: string): boolean {
+  try {
+    return isSensitiveContextKey(decodeURIComponent(key));
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Whether the value of a query key is hidden: the key cannot be decoded, or is sensitive once decoded. A key escaped
  * again ("%2561ccess_token") is read up to four layers deep and hidden if it still changes after the fourth; a "%"
@@ -243,7 +252,13 @@ function jsonStrings(value: string): JsonStrings {
   };
 }
 
-/** The values of sensitive query keys that `pattern` reads in `value`, as [start, end) ranges in order. */
+/**
+ * The values of sensitive query keys that `pattern` reads in `value`, as [start, end) ranges in order. On the raw text,
+ * a value ends only after a "?" or "&" and a key that is sensitive once decoded, as values were read before keys after
+ * escaped ampersands and keys escaped again were. Any other value runs to the end of the string, an empty one too: an
+ * end there would take away text the later passes read once normalised, such as a key that only normalising shows
+ * ('＆email＝'), whose value runs to the end of the string.
+ */
 function sensitiveQueryValues(pattern: RegExp, value: string, normalised: boolean): [number, number][] {
   const queries = new RegExp(pattern);
   const strings = jsonStrings(value);
@@ -254,9 +269,11 @@ function sensitiveQueryValues(pattern: RegExp, value: string, normalised: boolea
     const start = queries.lastIndex;
     // In the normalised text, a value the raw pass redacted is its label, which is skipped. Any other value
     // shows only once normalised and has no raw end to trust.
+    const bounded = !normalised && (match[1] === "?" || match[1] === "&") && hidesQueryValueOnce(match[2]);
     let end: number;
-    if (!normalised) end = rawQueryValueEnd(value, start, strings);
-    else end = value.startsWith(RAW_QUERY_LABEL, start) ? start + RAW_QUERY_LABEL.length : value.length;
+    if (bounded) end = rawQueryValueEnd(value, start, strings);
+    else if (normalised && value.startsWith(RAW_QUERY_LABEL, start)) end = start + RAW_QUERY_LABEL.length;
+    else end = value.length;
     ranges.push([start, end]);
     queries.lastIndex = end;
   }

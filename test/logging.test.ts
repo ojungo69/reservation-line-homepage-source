@@ -698,12 +698,12 @@ describe("sanitize", () => {
       ["?a=1&#x26;phone=SECRET&x=1", "?a=1&#x26;phone=[REDACTED]&x=1"],
       ["?a=1&amp;amp;access_token=SECRET&x=1", "?a=1&amp;amp;access_token=[REDACTED]&x=1"],
       ["GET https://fcm.googleapis.com/fcm/send/abc/ 090 1234 5678&amp;email=SECRET&x=1", "GET https://fcm.googleapis.com/[REDACTED_PUSH_ENDPOINT] [REDACTED]&amp;email=[REDACTED]&x=1"],
-      ["?a=1\\u0026email=SECRET&x=1", "?a=1\\u0026email=[REDACTED]&x=1"],
-      ["?flag\\u0026email=SECRET&x=1", "?flag\\u0026email=[REDACTED]&x=1"],
-      ["?a=1\\\\u0026email=SECRET&x=1", "?a=1\\\\u0026email=[REDACTED]&x=1"],
-      ["{\"url\":\"https://x.test/?a=1\\u0026access_token=SECRET\\u0026x=1\"}", "{\"url\":\"https://x.test/?a=1\\u0026access_token=[REDACTED]\"}"],
-      ["?a=1%26email=SECRET&x=1", "?a=1%26email=[REDACTED]&x=1"],
-      ["?a%26email=SECRET&x=1", "?a%26email=[REDACTED]&x=1"],
+      ["?a=1\\u0026email=SECRET&x=1", "?a=1\\u0026email=[REDACTED]"],
+      ["?flag\\u0026email=SECRET&x=1", "?flag\\u0026email=[REDACTED]"],
+      ["?a=1\\\\u0026email=SECRET&x=1", "?a=1\\\\u0026email=[REDACTED]"],
+      ["{\"url\":\"https://x.test/?a=1\\u0026access_token=SECRET\\u0026x=1\"}", "{\"url\":\"https://x.test/?a=1\\u0026access_token=[REDACTED]"],
+      ["?a=1%26email=SECRET&x=1", "?a=1%26email=[REDACTED]"],
+      ["?a%26email=SECRET&x=1", "?a%26email=[REDACTED]"],
       ["?%EF%BD%81ccess_token=SECRET&x=1", "?%EF%BD%81ccess_token=[REDACTED]&x=1"]
     ])("redacts the value of a sensitive key after an escaped ampersand in %s", (input, expected) => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
@@ -718,8 +718,8 @@ describe("sanitize", () => {
       ["?bad%ZZ%26=SECRETVAL&x=1", "?bad%ZZ%26=[REDACTED]&x=1"],
       ["?access_token%ZZ\\u0026page=SECRETVAL&x=1", "?access_token%ZZ\\u0026page=[REDACTED]&x=1"],
       ["?access_token%ZZ%26page=", "?access_token%ZZ%26page=[REDACTED]"],
-      ["?a%ZZ%26b=1%26email=SECRETVAL&x=1", "?a%ZZ%26b=[REDACTED]&x=1"],
-      ["?bad%ZZ%26access_token=SECRETVAL&x=1", "?bad%ZZ%26access_token=[REDACTED]&x=1"]
+      ["?a%ZZ%26b=1%26email=SECRETVAL&x=1", "?a%ZZ%26b=[REDACTED]"],
+      ["?bad%ZZ%26access_token=SECRETVAL&x=1", "?bad%ZZ%26access_token=[REDACTED]"]
     ])("hides the value of a key that cannot be decoded whole, though an escaped ampersand splits it: %s", (input, expected) => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
     });
@@ -730,25 +730,56 @@ describe("sanitize", () => {
     });
 
     it.each([
-      ["GET /x?next=/cb%2526access_token=abc123&z=1", "GET /x?next=/cb%2526access_token=[REDACTED]&z=1"],
-      ["?a=1%252526email=SECRET&x=1", "?a=1%252526email=[REDACTED]&x=1"],
-      ["?x%2526email=SECRET&y=1", "?x%2526email=[REDACTED]&y=1"],
-      ["?x%25252526email=SECRET&y=1", "?x%25252526email=[REDACTED]&y=1"],
-      ["?page=x%2526%2561ccess_token=SECRET&y=1", "?page=x%2526%2561ccess_token=[REDACTED]&y=1"],
-      ["?page=x%2526%25EF%25BD%2581ccess_token=SECRET&y=1", "?page=x%2526%25EF%25BD%2581ccess_token=[REDACTED]&y=1"],
-      ["?page=x%2526access_token\\%=SECRET&y=1", "?page=x%2526access_token\\%=[REDACTED]&y=1"],
-      ["?%2561ccess_token=SECRET&y=1", "?%2561ccess_token=[REDACTED]&y=1"],
-      ["?a=1%26%2561ccess_token=SECRET&y=1", "?a=1%26%2561ccess_token=[REDACTED]&y=1"]
-    ])("redacts the value of a sensitive key after an ampersand encoded more than once in %s", (input, expected) => {
+      ["GET /x?next=/cb%2526access_token=abc123&z=1", "GET /x?next=/cb%2526access_token=[REDACTED]"],
+      ["?a=1%252526email=SECRET&x=1", "?a=1%252526email=[REDACTED]"],
+      ["?x%2526email=SECRET&y=1", "?x%2526email=[REDACTED]"],
+      ["?x%25252526email=SECRET&y=1", "?x%25252526email=[REDACTED]"],
+      ["?page=x%2526%2561ccess_token=SECRET&y=1", "?page=x%2526%2561ccess_token=[REDACTED]"],
+      ["?page=x%2526%25EF%25BD%2581ccess_token=SECRET&y=1", "?page=x%2526%25EF%25BD%2581ccess_token=[REDACTED]"],
+      ["?page=x%2526access_token\\%=SECRET&y=1", "?page=x%2526access_token\\%=[REDACTED]"],
+      ["?%2561ccess_token=SECRET&y=1", "?%2561ccess_token=[REDACTED]"],
+      ["?a=1%26%2561ccess_token=SECRET&y=1", "?a=1%26%2561ccess_token=[REDACTED]"]
+    ])("hides the rest of the string from a key after an ampersand encoded more than once in %s", (input, expected) => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
     });
 
     it.each([
       ["?discount%25=10&b=2", "?discount%25=10&b=2"],
       ["?%25252541=KEEP&b=2", "?%25252541=KEEP&b=2"],
-      ["?%2525252561ccess_token=SECRET&b=2", "?%2525252561ccess_token=[REDACTED]&b=2"]
+      ["?%2525252561ccess_token=SECRET&b=2", "?%2525252561ccess_token=[REDACTED]"]
     ])("reads a query key escaped again at most four layers deep: %s", (input, expected) => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    it.each([
+      ['?%2561ccess_token=A%26email="SECRET"', "?%2561ccess_token=[REDACTED]"],
+      ['?%2561ccess_token=A%26email={"a":"SECRET"}', "?%2561ccess_token=[REDACTED]"],
+      ['?%2561ccess_token=A%26email=[1,"SECRET"]', "?%2561ccess_token=[REDACTED]"],
+      ['GET /cb?next=1&%2561ccess_token=x%26id_token="SECRET"&z=1', "GET /cb?next=1&%2561ccess_token=[REDACTED]"],
+      ["?%2561ccess_token=A%26email=＂MIN＂&z=MARK", "?%2561ccess_token=[REDACTED]"],
+      ["?%2561ccess_token=A＆email＝MIN&z=MARK", "?%2561ccess_token=[REDACTED]"],
+      ["?%2561ccess_token=A＆email＝ab'MARK", "?%2561ccess_token=[REDACTED]"],
+      ['GET /cb?%2561ccess_token=A＆email＝MIN" MARK', "GET /cb?%2561ccess_token=[REDACTED]"],
+      ["?%2561ccess_token=A？email＝MIN&z=MARK", "?%2561ccess_token=[REDACTED]"],
+      ["?%2561ccess_token=A＂email＂：＂MIN＂&z=MARK", "?%2561ccess_token=[REDACTED]"],
+      ["?q=1%2526access_token=A＆email＝MIN&z=MARK", "?q=1%2526access_token=[REDACTED]"],
+      ['{"u":"x？b%ZZ%26%2561ccess_token=","k":"MARK"}', '{"u":"x?b%ZZ%26%2561ccess_token=[REDACTED]'],
+      ['{"u":"x？b%ZZ%2526email=","k":"MARK"}', '{"u":"x?b%ZZ%2526email=[REDACTED]'],
+      ['{"u":"x？b%ZZ%26email=","k":"MARK"}', '{"u":"x?b%ZZ%26email=[REDACTED]'],
+      ["GET /p?a=1%26access_token=＆amp;ｅmail＝'MIN}'MARK", "GET /p?a=1%26access_token=[REDACTED]"],
+      ["GET /p?a=1%26email=1？refresh_token=MIN}&z=MARK", "GET /p?a=1%26email=[REDACTED]"],
+      ['{"u":"https://x.test/?a=1\\u0026access_token=","x":1}', '{"u":"https://x.test/?a=1\\u0026access_token=[REDACTED]']
+    ])("has no raw end for a value after an escaped ampersand or an escaped key: %s", (input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    it("reads many keys inside one hidden value in linear time", () => {
+      const started = performance.now();
+      expect(sanitizeValue("error_message", "?access_token=x".repeat(20_000))).toBe("?access_token=[REDACTED]");
+      expect(sanitizeValue("error_message", `?%2561ccess_token=${"x%26email=1".repeat(20_000)}&z=1`)).toBe(
+        "?%2561ccess_token=[REDACTED]"
+      );
+      expect(performance.now() - started).toBeLessThan(1000);
     });
 
     it("reads long runs of escaped percent signs in a query in linear time", () => {
