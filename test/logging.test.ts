@@ -779,6 +779,7 @@ describe("sanitize", () => {
       ["?﹖phone=MK0&MK1", "??phone=[REDACTED]"],
       ["/p?？email=MK0&z=MK1", "/p??email=[REDACTED]"],
       ["?amp;？email=MK0&z=MK1", "?amp;?email=[REDACTED]"],
+      ["?%3Femail=a&page=2", "?%3Femail=[REDACTED]"],
       ['{"?phone":"？email=",MK2', '{"[REDACTED]":"[REDACTED]"'],
       ['{"?phone":"x","n":"MK2"}', '{"[REDACTED]":"[REDACTED]"']
     ])("has no raw end for the value of a key that is sensitive only without a question mark before it: %s", (input, expected) => {

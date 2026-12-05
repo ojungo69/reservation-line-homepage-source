@@ -1178,6 +1178,24 @@ describe("URL parts read once decoded", () => {
   });
 
   it.each([
+    ["ordered pairs", { query_string: [["a", 'MK1{"?phone":"x","n":"MK2"}']] }, { query_string: [["a", "[REDACTED]"]] }],
+    ["a URL it cannot parse", { url: '/p#MK1{"?phone":"x","n":"MK2"}' }, { url: "/p#[REDACTED]" }]
+  ])("takes out the part of %s that hides a JSON value with no raw end", (_name, request, expected) => {
+    expect(scrubSentryEvent({ type: undefined, request } as ErrorEvent)?.request).toEqual(expected);
+  });
+
+  it("takes out the whole path of a URL cut short past a value hidden with no raw end", () => {
+    expect(urlOf(`https://x.test/MK1/${"a".repeat(250)}/x%26email=y&/0901234/5678`)).toBe(
+      "https://x.test/[REDACTED][REDACTED]…(truncated)"
+    );
+  });
+
+  it("keeps a long harmless fragment of a relative URL", () => {
+    const url = `#${"a".repeat(255)}`;
+    expect(urlOf(url)).toBe(url);
+  });
+
+  it.each([
     ["an escaped ampersand", "https://x.test/p?a=1%2526%252570rivate_key=%22MK1%22%26#38;nonce=MK2", "https://x.test/p?a=%5BREDACTED%5D#[REDACTED]"],
     ["an ampersand", "https://x.test/p?a=1#x26;nonce=MK2", "https://x.test/p?a=1#[REDACTED]"]
   ])("takes out a fragment that sets a sensitive key once read after %s: %s", (_name, url, expected) => {

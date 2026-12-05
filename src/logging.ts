@@ -262,8 +262,9 @@ function jsonStrings(value: string): JsonStrings {
 
 /**
  * The values of sensitive query keys that `pattern` reads in `value`, as [start, end) ranges in order. On the raw text,
- * a value ends only after a "?" or "&" and a key that is sensitive as before once decoded, as values were read before
- * keys after escaped ampersands and keys escaped again were. Any other value runs to the end of the string, an empty
+ * a value keeps the end rawQueryValueEnd finds only when its key follows a raw "?" or "&" and is sensitive as before
+ * once decoded (hidesQueryValueOnce): such values were read so before keys were also read after "%26", "\u0026" and
+ * "%2526", escaped again, or with a question mark before them. Any other value runs to the end of the string, an empty
  * one too: an end there would take away text the later passes read once normalised, such as a key that only
  * normalising shows ('＆email＝'), whose value runs to the end of the string. `toEnd` hears of each such value.
  */
@@ -479,8 +480,8 @@ const redactSecretPatterns = (value: string): string =>
  * Then the text is NFKC- and dash-normalised. A query or JSON value that only the normalised text shows has
  * no raw end to trust, so it takes the rest of the string; the query pass runs before the key and token
  * patterns, which a raw-text match could only take part of, so a token they shorten cannot bound the
- * value either. Shared with the Sentry filter: `toEnd` hears of each query or JSON value hidden with no raw end, which
- * runs to the end of the string.
+ * value either. Shared with the Sentry filter: `toEnd` hears of each query or JSON value these passes run to the end
+ * of the string because it has no raw end to trust (not of one whose raw end the string's end happens to be).
  */
 export function redactSecretsAndNormalise(value: string, toEnd?: () => void): string {
   const raw = redactJsonFields(value.replaceAll(RAW_QUERY_LABEL, "\uFFFD"), false, toEnd);

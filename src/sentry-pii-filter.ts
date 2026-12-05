@@ -292,7 +292,8 @@ function scrubParam(param: string): string {
  * or a push endpoint's slashes are escapes; and it reads a key only after "?" or "&". A part is only ever taken out,
  * never rewritten, so nothing that pass hid comes back. A value that pass hid with no raw end (`toEnd`) ran on to the
  * end of the URL: the part it ran on in goes whole, and a path all of it, as what the value took could have held PII
- * that took the rest of that part out too.
+ * that took the rest of that part out too. A part cut short goes anyway, but a path still goes whole: its cut tail
+ * could have run a number on from the segments before it.
  */
 function redactDecodedParts(scrubbed: string, toEnd = false): string {
   const { url, cutTail, dropped } = uncut(scrubbed);
@@ -353,10 +354,11 @@ function redactDecodedParts(scrubbed: string, toEnd = false): string {
     result += `?${params.join("&")}`;
   }
   if (hash >= 0) {
-    // A fragment is also read after the ampersand the query can end in, as the pass over the whole URL read it: the
-    // "#" that starts it then makes an HTML reference for one ("…%26#38;nonce=…").
+    // A fragment also sets a key after the ampersand the query can end in, as the pass over the whole URL read it:
+    // the "#" that starts it then makes an HTML reference for one ("…%26#38;nonce=…").
     const fragment = url.slice(hash + 1);
-    const keepFragment = !ends("fragment") && [fragment, `&#${fragment}`].every((text) => scrubPart(text) === text);
+    const afterAmpersand = readingsOf(`&#${fragment}`).some((reading) => setsSensitiveKey(reading));
+    const keepFragment = !ends("fragment") && !afterAmpersand && scrubPart(fragment) === fragment;
     result += `#${keepFragment ? fragment : "[REDACTED]"}`;
   }
   return result + cutTail;
