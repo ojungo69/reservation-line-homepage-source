@@ -124,9 +124,16 @@ function scrubQuery(query: SentryRequest["query_string"], inUrl = false): Sentry
     return [read(key), read(String(clean), typeof clean === "string")];
   };
   if (typeof query === "string") {
-    const params = new URLSearchParams(query);
+    // URLSearchParams decodes a key leniently: one that cannot be decoded as it was given ("access_token%ZZ%26page")
+    // has its value hidden, as in a log. The given parameters are the ones it reads: split at "&", empty ones skipped.
+    const given = query.replace(/^\?/, "").split("&").filter(Boolean);
     const clean = new URLSearchParams();
-    for (const [key, value] of params) clean.append(...scrubPair([key, value]));
+    let index = 0;
+    for (const [key, value] of new URLSearchParams(query)) {
+      const decodes = canDecode(given[index]?.split("=")[0] ?? "");
+      index += 1;
+      clean.append(...scrubPair([key, decodes ? value : "[REDACTED]"]));
+    }
     return clean.toString();
   }
   // The SDK also represents queries as ordered pairs, including duplicate keys. An object becomes pairs as well:
@@ -134,6 +141,16 @@ function scrubQuery(query: SentryRequest["query_string"], inUrl = false): Sentry
   if (Array.isArray(query)) return query.map(scrubPair);
   if (query === null || typeof query !== "object") return deepScrub(query) as SentryRequest["query_string"];
   return Object.entries(query).map(scrubPair);
+}
+
+/** Whether text decodes as a URL component as it is, every escape whole and UTF-8. */
+function canDecode(text: string): boolean {
+  try {
+    decodeURIComponent(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // One decoder keeps a byte order mark that starts an escape run, the other drops it; a part is read both ways, and

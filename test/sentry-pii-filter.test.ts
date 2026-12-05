@@ -1047,6 +1047,16 @@ describe("URL parts read once decoded", () => {
     expect(JSON.stringify(result)).not.toContain("SECRETVAL");
   });
 
+  it.each([
+    ["a URL", { url: "https://x.test/p?access_token%ZZ%26page=SECRETVAL&x=KEEPVAL" }],
+    ["a query string", { query_string: "access_token%ZZ%26page=SECRETVAL&x=KEEPVAL" }],
+    ["a query string with empty parameters", { query_string: "?&&bad%ZZ=SECRETVAL&&x=KEEPVAL" }]
+  ])("hides the value of a query key in %s that cannot be decoded as given", (_name, request) => {
+    const result = JSON.stringify(scrubSentryEvent({ type: undefined, request } as ErrorEvent));
+    expect(result).not.toContain("SECRETVAL");
+    expect(result).toContain("KEEPVAL");
+  });
+
   it("keeps the path of a URL cut short in a part that holds PII but continues no number", () => {
     expect(urlOf(`https://x.test/api/${"a".repeat(200)}/x%2209012345678%22${"b".repeat(100)}`)).toBe(
       `https://x.test/api/${"a".repeat(200)}/[REDACTED]…(truncated)`
