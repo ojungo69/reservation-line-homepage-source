@@ -356,13 +356,15 @@ function redactDecodedParts(scrubbed: string, toEnd = false): string {
   }
   if (hash >= 0) {
     // A fragment also sets a key after the separator the query can end in, as the pass over the whole URL read it,
-    // once normalised too: the key then starts at the "#" that starts the fragment ("…%26#38;nonce=…",
+    // raw and once normalised: the key then starts at the "#" that starts the fragment ("…%26#38;nonce=…",
     // "…%26#38;#38;email=…", "…%26#38;nonce＝…"). The URL was cut to the log's length, so normalising it is cheap.
     const fragment = url.slice(hash + 1);
-    const keyAtHash = readingsOf(`#${fragment}`).some((reading) => {
-      const key = /^[^?=&\s"']+(?==)/.exec(normalizeForPii(reading))?.[0];
-      return key !== undefined && isSensitiveContextKey(key);
-    });
+    const keyAtHash = readingsOf(`#${fragment}`).some((reading) =>
+      [reading, normalizeForPii(reading)].some((text) => {
+        const key = /^[^?=&\s"']+(?==)/.exec(text)?.[0];
+        return key !== undefined && isSensitiveContextKey(key);
+      })
+    );
     const keepFragment = !ends("fragment") && !keyAtHash && scrubPart(fragment) === fragment;
     result += `#${keepFragment ? fragment : "[REDACTED]"}`;
   }

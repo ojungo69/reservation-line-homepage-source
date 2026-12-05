@@ -839,15 +839,17 @@ describe("sanitize", () => {
     });
 
     it("finds no sensitive key that holds a combining mark, as no mark normalises away", () => {
-      const marks = Array.from({ length: 0x110000 }, (_, code) => code)
-        .filter((code) => code < 0xd800 || code > 0xdfff)
-        .map((code) => String.fromCodePoint(code))
-        .filter((char) => /\p{M}/u.test(char));
-      for (const mark of marks) {
+      let marks = 0;
+      for (let code = 0; code < 0x110000; code += 1) {
+        if (code >= 0xd800 && code <= 0xdfff) continue;
+        const mark = String.fromCodePoint(code);
+        if (!/\p{M}/u.test(mark)) continue;
+        marks += 1;
         for (const text of [mark, `e${mark}`, `i${mark}`, `${mark}email`]) {
           expect(normalizeForPii(text)).toMatch(/[^\x00-\x7F]/);
         }
       }
+      expect(marks).toBeGreaterThan(2000);
       expect(isSensitiveContextKey(`ema${"i\u0301"}l`)).toBe(false);
       expect(isSensitiveContextKey("email")).toBe(true);
       expect(isSensitiveContextKey("\uFF45mail")).toBe(true);
