@@ -111,9 +111,15 @@ function holdsPii(text: string, cut = false): boolean {
  * URL.
  */
 function scrubQuery(query: SentryRequest["query_string"], inUrl = false): SentryRequest["query_string"] {
-  // A key with no value is still text ("&{"phone":"0901234…"}"). A pair given as such can still hold escapes.
-  const read = (text: string, cut = false): string =>
-    !inUrl && [text, ...decodings(text)].some((reading) => holdsPiiOrKey(reading, cut)) ? "[REDACTED]" : text;
+  // A key with no value is still text ("&{"phone":"0901234…"}"). A pair given as such can still hold escapes. A
+  // reading that normalising makes longer than the text it was read from (U+FDFA is 18 letters) was not cut with it.
+  const width = (text: string): number => Array.from(normalizeForPii(text)).length;
+  const read = (text: string, cut = false): string => {
+    if (inUrl) return text;
+    const limit = cut ? width(text) : 0;
+    const holds = [text, ...decodings(text)].some((reading) => holdsPiiOrKey(reading, cut && width(reading) <= limit));
+    return holds ? "[REDACTED]" : text;
+  };
   // A value is read once scrubbed, so a string is already cut to the log's length (a list's items are cut one by one).
   // Its key is read decoded too ("%61ccess_token"), except in the URL's own query, which redactDecodedParts reads.
   const scrubPair = ([key, value]: [string, unknown]): [string, string] => {
@@ -211,10 +217,7 @@ function uncut(url: string): { url: string; cutTail: string; dropped: string } {
   if (fragment >= 0) end = fragment + 1;
   else if (query >= 0) end = query + 1;
   const tail = cut.slice(end);
-  const continues = (reading: string): boolean => {
-    const first = normalizeForPii(reading).charAt(0);
-    return /\d/.test(first) || PHONE_SEPARATORS.test(first);
-  };
+  const continues = (reading: string): boolean => onNumber(normalizeForPii(reading).charAt(0));
   const dropped = fragment < 0 && query < 0 && [tail, ...decodings(tail)].some(continues) ? tail : "";
   return { url: cut.slice(0, end), cutTail: `[REDACTED]${TRUNCATED_MARK}`, dropped };
 }
@@ -226,6 +229,23 @@ function uncut(url: string): { url: string; cutTail: string; dropped: string } {
  */
 function readingsOf(part: string, text = part): string[] {
   return [...new Set([part, text, ...decodings(text)])];
+}
+
+/** Whether a character can be part of a phone number: a digit or a separator. */
+function onNumber(char: string | undefined): boolean {
+  return char !== undefined && (/\d/.test(char) || PHONE_SEPARATORS.test(char));
+}
+
+/**
+ * Whether a URL part, decoded, starts (or with `end`, ends) with a digit or a separator, where a number can run on over
+ * a "/" ("5678%22…", "…%22090-1234"). Its raw escapes are not read: "%22" ends in digits.
+ */
+function edgeOnNumber(part: string, end = false): boolean {
+  const decoded = [...decodings(part)];
+  return (decoded.length > 0 ? decoded : [part]).some((text) => {
+    const plain = Array.from(normalizeForPii(text));
+    return onNumber(end ? plain.at(-1) : plain[0]);
+  });
 }
 
 /** A URL part, or "[REDACTED]" when a reading of it holds PII or sets a sensitive key (see readingsOf). */
@@ -275,9 +295,28 @@ function redactDecodedParts(scrubbed: string): string {
   // "&": the segment that sets the key and every one after it go.
   const raw = pathname.split("/");
   const keyAt = raw.findIndex((segment) => readingsOf(segment).some((reading) => setsSensitiveKey(reading)));
-  const segments = (keyAt < 0 ? raw : [...raw.slice(0, keyAt), "[REDACTED]"]).map((segment) => scrubPart(segment)).join("/");
-  // A number can run over a slash with only part of it escaped ("/090%2F1234/5678"), so the path is read whole too.
-  const whole = segments + (keyAt < 0 ? dropped : "");
+  const kept = keyAt < 0 ? raw : [...raw.slice(0, keyAt), "[REDACTED]"];
+  const cleaned = kept.map((segment) => scrubPart(segment));
+  const segments = cleaned.join("/");
+  // A number can run over a slash with only part of it escaped ("/090%2F1234/5678"), so the path is read whole too:
+  // a segment taken out for a number of its own goes back in when one can run into it over a slash: it meets the
+  // segment on that side (past the empty ones a doubled slash leaves) on digits or separators. A cut tail needs no
+  // such reading: it is taken out anyway.
+  const beside = (index: number, step: number): string | undefined => {
+    let at = index + step;
+    while (kept[at] === "") at += step;
+    return kept[at];
+  };
+  const joins = (index: number): boolean => {
+    const before = beside(index, -1);
+    const after = beside(index, 1);
+    return (
+      (before !== undefined && edgeOnNumber(kept[index]) && edgeOnNumber(before, true)) ||
+      (after !== undefined && edgeOnNumber(kept[index], true) && edgeOnNumber(after))
+    );
+  };
+  const reread = kept.map((segment, index) => (cleaned[index] !== segment && joins(index) ? segment : cleaned[index]));
+  const whole = reread.join("/") + (keyAt < 0 ? dropped : "");
   const lead = pathname.startsWith("/") ? "/" : "";
   const path = scrubPart(whole) === whole ? segments : `${lead}[REDACTED]`;
   let result = url.slice(0, from) + scrubPart(url.slice(from, start)) + path;

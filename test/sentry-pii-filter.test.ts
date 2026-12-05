@@ -1059,6 +1059,29 @@ describe("URL parts read once decoded", () => {
     expect(result).toContain("KEEPVAL");
   });
 
+  it.each([
+    ["an object", { state: `${"%EF%B7%BA".repeat(15)},alice%40example.com` }, [["state", "[REDACTED]"]]],
+    ["ordered pairs", [["state", `${"%EF%B7%BA".repeat(15)},alice%40example.com`]], [["state", "[REDACTED]"]]],
+    ["a string", `state=${"%25EF%25B7%25BA".repeat(15)},alice%2540example.com`, "state=%5BREDACTED%5D"]
+  ])("reads a query string value given as %s that normalising makes longer than the log keeps", (_name, query_string, expected) => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string } } as ErrorEvent);
+    expect(result?.request?.query_string).toEqual(expected);
+  });
+
+  it.each([
+    ["a URL", "https://x.test/c/%22090-1234/5678%22090-1234-5678%22", "https://x.test/[REDACTED]"],
+    ["a URL, the other way round", "https://x.test/c/%22090-1234-5678%22-090/1234%2D5678", "https://x.test/[REDACTED]"],
+    ["a relative URL", "/c/%22090-1234/5678%22090-1234-5678%22", "/[REDACTED]"],
+    ["a URL with a doubled slash", "https://x.test/c/%22090-1234//5678%22090-1234-5678%22", "https://x.test/[REDACTED]"],
+    ["a URL with a doubled slash, the other way round", "https://x.test/c/%22090-1234-5678%22-090//1234%2D5678", "https://x.test/[REDACTED]"]
+  ])("takes out the whole path of %s when a number runs over a slash into a segment taken out for another", (_name, url, expected) => {
+    expect(urlOf(url)).toBe(expected);
+  });
+
+  it("keeps the other segments of a path whose number lies in one segment", () => {
+    expect(urlOf("https://x.test/lookup/090%2D0000%2D0000/details")).toBe("https://x.test/lookup/[REDACTED]/details");
+  });
+
   it("keeps the path of a URL cut short in a part that holds PII but continues no number", () => {
     expect(urlOf(`https://x.test/api/${"a".repeat(200)}/x%2209012345678%22${"b".repeat(100)}`)).toBe(
       `https://x.test/api/${"a".repeat(200)}/[REDACTED]…(truncated)`
