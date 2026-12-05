@@ -743,6 +743,14 @@ describe("sanitize", () => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
     });
 
+    it.each([
+      ["?discount%25=10&b=2", "?discount%25=10&b=2"],
+      ["?%25252541=KEEP&b=2", "?%25252541=KEEP&b=2"],
+      ["?%2525252561ccess_token=SECRET&b=2", "?%2525252561ccess_token=[REDACTED]&b=2"]
+    ])("reads a query key escaped again at most four layers deep: %s", (input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
     it("reads long runs of escaped percent signs in a query in linear time", () => {
       const started = performance.now();
       sanitizeValue("error_message", `?a${"%25".repeat(100_000)}=1`);

@@ -233,7 +233,7 @@ function readingsOf(part: string, text = part): string[] {
 
 /** Whether a character can be part of a phone number: a digit or a separator. */
 function onNumber(char: string | undefined): boolean {
-  return char !== undefined && char !== "" && (/\d/.test(char) || PHONE_SEPARATORS.test(char));
+  return char !== undefined && (/\d/.test(char) || PHONE_SEPARATORS.test(char));
 }
 
 /**
@@ -300,11 +300,10 @@ function redactDecodedParts(scrubbed: string): string {
   const segments = cleaned.join("/");
   // A number can run over a slash with only part of it escaped ("/090%2F1234/5678"), so the path is read whole too:
   // a segment taken out for a number of its own goes back in when one can run into it over a slash: it meets the
-  // segment (or the cut tail) on that side on digits or separators.
+  // segment on that side on digits or separators. A cut tail needs no such reading: it is taken out anyway.
   const joins = (index: number): boolean =>
     (index > 0 && edgeOnNumber(kept[index]) && edgeOnNumber(kept[index - 1], true)) ||
-    (edgeOnNumber(kept[index], true) &&
-      (index + 1 < kept.length ? edgeOnNumber(kept[index + 1]) : keyAt < 0 && dropped !== ""));
+    (index + 1 < kept.length && edgeOnNumber(kept[index], true) && edgeOnNumber(kept[index + 1]));
   const reread = kept.map((segment, index) => (cleaned[index] !== segment && joins(index) ? segment : cleaned[index]));
   const whole = reread.join("/") + (keyAt < 0 ? dropped : "");
   const lead = pathname.startsWith("/") ? "/" : "";
