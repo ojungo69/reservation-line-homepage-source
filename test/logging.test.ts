@@ -697,9 +697,43 @@ describe("sanitize", () => {
       ["?a=1&#38;customer_name=SECRET&x=1", "?a=1&#38;customer_name=[REDACTED]&x=1"],
       ["?a=1&#x26;phone=SECRET&x=1", "?a=1&#x26;phone=[REDACTED]&x=1"],
       ["?a=1&amp;amp;access_token=SECRET&x=1", "?a=1&amp;amp;access_token=[REDACTED]&x=1"],
-      ["GET https://fcm.googleapis.com/fcm/send/abc/ 090 1234 5678&amp;email=SECRET&x=1", "GET https://fcm.googleapis.com/fcm/send/abc/ [REDACTED]&amp;email=[REDACTED]&x=1"]
+      ["GET https://fcm.googleapis.com/fcm/send/abc/ 090 1234 5678&amp;email=SECRET&x=1", "GET https://fcm.googleapis.com/[REDACTED_PUSH_ENDPOINT] [REDACTED]&amp;email=[REDACTED]&x=1"],
+      ["?a=1\\u0026email=SECRET&x=1", "?a=1\\u0026email=[REDACTED]&x=1"],
+      ["?flag\\u0026email=SECRET&x=1", "?flag\\u0026email=[REDACTED]&x=1"],
+      ["?a=1\\\\u0026email=SECRET&x=1", "?a=1\\\\u0026email=[REDACTED]&x=1"],
+      ["{\"url\":\"https://x.test/?a=1\\u0026access_token=SECRET\\u0026x=1\"}", "{\"url\":\"https://x.test/?a=1\\u0026access_token=[REDACTED]\"}"],
+      ["?a=1%26email=SECRET&x=1", "?a=1%26email=[REDACTED]&x=1"],
+      ["?a%26email=SECRET&x=1", "?a%26email=[REDACTED]&x=1"],
+      ["?%EF%BD%81ccess_token=SECRET&x=1", "?%EF%BD%81ccess_token=[REDACTED]&x=1"]
     ])("redacts the value of a sensitive key after an escaped ampersand in %s", (input, expected) => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    it("hides the value of a key with a lone backslash, which cannot be decoded", () => {
+      expect(sanitizeValue("error_message", "?access_token\\%=TOKSECRET&x=1")).toBe("?access_token\\%=[REDACTED]&x=1");
+    });
+
+    it.each([
+      ["?access_token%ZZ%26page=SECRETVAL&x=1", "?access_token%ZZ%26page=[REDACTED]&x=1"],
+      ["?bad%ZZ%26=SECRETVAL&x=1", "?bad%ZZ%26=[REDACTED]&x=1"],
+      ["?access_token%ZZ\\u0026page=SECRETVAL&x=1", "?access_token%ZZ\\u0026page=[REDACTED]&x=1"],
+      ["?access_token%ZZ%26page=", "?access_token%ZZ%26page=[REDACTED]"],
+      ["?a%ZZ%26b=1%26email=SECRETVAL&x=1", "?a%ZZ%26b=[REDACTED]&x=1"],
+      ["?bad%ZZ%26access_token=SECRETVAL&x=1", "?bad%ZZ%26access_token=[REDACTED]&x=1"]
+    ])("hides the value of a key that cannot be decoded whole, though an escaped ampersand splits it: %s", (input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    it("hides to the end a value found only once normalised, with a shorter one hidden inside it", () => {
+      // The whole key reads the full-width "？" key to the end; the key after "%26" finds the "email" value inside it.
+      expect(sanitizeValue("error_message", "？bad%ZZ%26x=VALUE&email=SECRET&y=TAILVAL")).toBe("?bad%ZZ%26x=[REDACTED]");
+    });
+
+    it("reads a long run of backslashes in a key in linear time", () => {
+      const started = performance.now();
+      sanitizeValue("error_message", `?a${"\\".repeat(200_000)}`);
+      sanitizeValue("error_message", `?${"a\\".repeat(100_000)}`);
+      expect(performance.now() - started).toBeLessThan(1000);
     });
 
     it("reads many empty sensitive query values in JSON arrays in linear time", () => {
@@ -713,6 +747,25 @@ describe("sanitize", () => {
       const started = performance.now();
       expect(sanitizeValue("error_message", "&ｐhone=x".repeat(16_000))).not.toContain("=x");
       expect(performance.now() - started).toBeLessThan(1000);
+    });
+  });
+
+  describe("Web Push endpoint and international number redaction", () => {
+    it.each([
+      ["a Web Push endpoint's token", "push failed https://fcm.googleapis.com/fcm/send/TOKSECRET status 410", "push failed https://fcm.googleapis.com/[REDACTED_PUSH_ENDPOINT] status 410"],
+      ["a Web Push endpoint's token after a port", "sent to https://web.push.apple.com:443/TOKSECRET", "sent to https://web.push.apple.com:443/[REDACTED_PUSH_ENDPOINT]"],
+      ["an international number with the 00 prefix", "tel 0081-90-1234-5678 end", "tel [REDACTED] end"],
+      ["an international landline number with the 00 prefix", "tel 0081 3 1234 5678 end", "tel [REDACTED] end"]
+    ])("redacts %s", (_name, input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    it("keeps a 14-digit number that does not start with 0081", () => {
+      expect(sanitizeValue("error_message", "order 12345678901234 end")).toBe("order 12345678901234 end");
+    });
+
+    it("keeps the minutes of a time before an IPv4 address that starts with 81", () => {
+      expect(sanitizeValue("error_message", "+09:00 - 81.127.185.214:55727")).toBe("+09:00 - 81.127.185.214:55727");
     });
   });
 

@@ -772,6 +772,363 @@ describe("scrubSentryBreadcrumb", () => {
   });
 });
 
+// ── URL parts read once decoded ──────────────────────────────────────
+
+// A path segment, a query key and the fragment are read once decoded, like a
+// query value: percent-encoding glues a quote's %22 to a number, and hides a
+// full-width number, an address's "@" and a push endpoint's slashes.
+describe("URL parts read once decoded", () => {
+  const urlOf = (url: string) => scrubSentryEvent({ type: undefined, request: { url } })?.request?.url ?? "";
+  const shown = (url: string) => decodeURIComponent(url).normalize("NFKC");
+
+  it.each([
+    ["a quoted phone number in a path segment", 'https://x.test/c/"09012345678"/r', "12345678"],
+    ["a full-width phone number in a path segment", "https://x.test/c/\uff10\uff19\uff10\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18/r", "12345678"],
+    ["an encoded push endpoint in a path segment", `https://x.test/r/${encodeURIComponent("https://fcm.googleapis.com/fcm/send/TOKSECRET")}`, "TOKSECRET"],
+    ["a phone number in a JSON query key", 'https://x.test/p?a=1&{"t":"09012345678"}', "12345678"],
+    ["an address in a query key", "https://x.test/p?a=1&taro@example.com", "taro"],
+    ["a push endpoint in a query key", "https://x.test/p?a=1&https://fcm.googleapis.com/fcm/send/TOKSECRET", "TOKSECRET"],
+    ["the value of a sensitive query key after a question mark", "https://x.test/p?a=1&?id_token=TOKSECRET", "TOKSECRET"],
+    ["the value of a first sensitive query key after a question mark", "https://x.test/p??id_token=TOKSECRET", "TOKSECRET"],
+    ["a quoted phone number in the fragment", 'https://x.test/p#"09012345678"', "12345678"],
+    ["a full-width phone number in the fragment", "https://x.test/p#\uff10\uff19\uff10\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18", "12345678"]
+  ])("keeps %s out of the event", (_name, url, secret) => {
+    expect(shown(urlOf(url))).not.toContain(secret);
+  });
+
+  it.each([
+    ["an encoded quote in the value of a sensitive key in the fragment", "https://x.test/p#/?customer_name=O%27Connor", "Connor"],
+    ["an encoded ampersand in the value of a sensitive key in the fragment", "https://x.test/p#/?customer_name=Tom%26Jerry", "Jerry"],
+    ["an encoded quote in the value of a sensitive key in a path segment", "https://x.test/c/x&customer_name=O%27Connor/r", "Connor"],
+    ["the value of a sensitive key first in the fragment", "https://x.test/cb#access_token=TOKSECRET&state=x", "TOKSECRET"],
+    ["a phone number that runs over a slash into another one", "https://x.test/090-1234-56/07-1234-5678", "123456"]
+  ])("keeps %s out of the event", (_name, url, secret) => {
+    expect(shown(urlOf(url)).replace(/[-/]/g, "")).not.toContain(secret);
+  });
+
+  it("keeps the escapes of the segments that hold nothing to redact next to one that does", () => {
+    const result = urlOf('https://x.test/%E3%82%B5%E3%83%BC%E3%83%90%E3%83%BC/x+y/c/"09012345678"');
+    expect(result).toContain("/%E3%82%B5%E3%83%BC%E3%83%90%E3%83%BC/x+y/c/");
+    expect(shown(result)).not.toContain("12345678");
+  });
+
+  it("keeps the escapes of the segments between two that hold something to redact", () => {
+    expect(urlOf('https://x.test/c/"09012345678"/x+y/a%2Fb/https:/"08012345678"/r')).toBe(
+      "https://x.test/c/[REDACTED]/x+y/a%2Fb/https:/[REDACTED]/r"
+    );
+  });
+
+  it("reads an encoded slash in a path segment as the slash it stands for", () => {
+    expect(shown(urlOf("https://x.test/c/090%2F1234%2F5678/r"))).not.toContain("5678");
+  });
+
+  it("reads the escapes in a fragment around one that cannot be decoded", () => {
+    expect(urlOf("https://x.test/p#%2209012345678%22%")).toBe("https://x.test/p#[REDACTED]");
+    expect(urlOf("https://x.test/p#%22%E0%A409012345678%22")).toBe("https://x.test/p#[REDACTED]");
+  });
+
+  it("keeps a fragment with an escape that cannot be decoded and nothing to redact", () => {
+    expect(urlOf("https://x.test/p#%E0%A4%A")).toBe("https://x.test/p#%E0%A4%A");
+  });
+
+  it.each([
+    ["after an encoded quote in a path", "https://x.test/c/https://fcm.googleapis.com/fcm/send/TOK%27SECRET"],
+    ["after an encoded backslash in a path", "https://x.test/c/https://fcm.googleapis.com/fcm/send/TOK%5CSECRET"],
+    ["after an encoded quote in the fragment", "https://x.test/p#x=https://fcm.googleapis.com/fcm/send/TOK%27SECRET"],
+    ["next to a segment with a quoted phone number", "https://x.test/c/%2209012345678%22/https://fcm.googleapis.com/fcm/send/TOK%22SECRET"]
+  ])("keeps the token of a push endpoint %s out of the event", (_name, url) => {
+    expect(urlOf(url)).not.toMatch(/SECRET|12345678/);
+  });
+
+  it("gives the same URL when it scrubs a scrubbed one", () => {
+    const once = urlOf('https://x.test/c/"09012345678"/r?a=100%25&b=1#a=100%25&b="09012345678"');
+    expect(once).not.toContain("12345678");
+    expect(urlOf(once)).toBe(once);
+  });
+
+  it.each([
+    ["an encoded slash", "https://x.test/090%2F1234/5678"],
+    ["an encoded full-width number", "https://x.test/c/%EF%BC%90%EF%BC%99%EF%BC%90/1234/5678"],
+    ["an encoded slash in a relative URL with no leading slash", "090%2F1234/5678"]
+  ])("keeps a phone number that runs over a slash and %s out of the event", (_name, url) => {
+    expect(shown(urlOf(url)).replace(/[-/]/g, "")).not.toContain("12345678");
+  });
+
+  it.each([
+    ["a path segment", `https://x.test/${"a".repeat(228)}/%2209012345678%22/z`, "0901234"],
+    ["a query key", `https://x.test/p?${"a".repeat(222)}=1&taro%40example.com`, "taro"],
+    ["a fragment", `https://x.test/${"a".repeat(225)}#090%2F1234/5678/more-stuff`, "090%2F1234"]
+  ])("takes out %s that a long URL is cut in", (_name, url, secret) => {
+    const result = urlOf(url);
+    expect(result.endsWith("[REDACTED]…(truncated)")).toBe(true);
+    expect(result).not.toContain(secret);
+  });
+
+  it.each([
+    ["a token after a zero-width no-break space", `https://x.test/c/${["Bea", "rer"].join("")}%EF%BB%BFabcdef123456/r`, "abcdef123456"],
+    ["an address with a zero-width no-break space in it", "https://x.test/c/taro%EF%BB%BF%40example.com/r", "taro"],
+    ["a token after zero-width no-break spaces, one inside its scheme", "https://x.test/c/Bea%EF%BB%BFre%72%EF%BB%BFabcdef123456/r", "abcdef123456"]
+  ])("reads %s in a path segment", (_name, url, secret) => {
+    expect(urlOf(url)).not.toContain(secret);
+  });
+
+  it.each([
+    ["a relative URL", "/api/c/%2209012345678%22/r"],
+    ["a URL whose slashes the pass over it took", "https://09012345678@x.test/c/%2209012345678%22"]
+  ])("reads the path of %s decoded", (_name, url) => {
+    expect(shown(urlOf(url))).not.toContain("12345678");
+  });
+
+  it.each([
+    ["the user of an absolute URL", "https://alice%40example.com:pw@x.test/"],
+    ["the first segment of a relative URL", "alice%40example.com/profile"],
+    ["a URL with no path", "mailto:alice%40example.com"],
+    ["a query value of a relative URL", "/?contact=alice%40example.com"],
+    ["a query value of a URL that cannot be parsed", "https://x.test:bad/?contact=alice%40example.com"],
+    ["a relative URL before an absolute one in its query", "/x?contact=alice%40example.com&next=https://host/"],
+    ["a relative URL before an absolute one in its fragment", "/x?contact=alice%40example.com#https://host/"],
+    ["a URL with no path before an absolute one in its fragment", "mailto:alice%40example.com#https://x.test/"]
+  ])("reads an address in %s decoded", (_name, url) => {
+    expect(shown(urlOf(url))).not.toContain("alice");
+  });
+
+  it.each([
+    ["a key whose equals sign is escaped", "/?access_token%3DTOKSECRET"],
+    ["a key whose equals sign is escaped in an absolute URL", "https://x.test/?access_token%3DTOKSECRET"],
+    ["a query value that is a sensitive key and its value", "https://x.test/?state=access_token%3DTOKSECRET"],
+    ["a query value of a relative URL that is a sensitive key and its value", "/?state=access_token%3DTOKSECRET"]
+  ])("keeps the value of %s out of the event", (_name, url) => {
+    expect(urlOf(url)).not.toContain("TOKSECRET");
+  });
+
+  it("keeps a sensitive value written as a query string key or value out of the event", () => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string: "access_token%3DTOKSECRET&state=id_token%3DTOKSECRET" } });
+    expect(JSON.stringify(result)).not.toContain("TOKSECRET");
+  });
+
+  it.each([
+    ["a string", `${"a".repeat(300)},alice@example.com`],
+    ["ordered pairs", [[`${"a".repeat(300)},alice@example.com`, ""]]],
+    ["an object", { [`${"a".repeat(300)},alice@example.com`]: "" }]
+  ])("reads the whole of a long query string key given as %s", (_name, query_string) => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string } } as ErrorEvent);
+    expect(JSON.stringify(result)).not.toContain("alice");
+  });
+
+  it.each([
+    ["path segment", `/${"%EF%B7%BA".repeat(15)},alice%40example.com`],
+    ["fragment", `/x#${"%EF%B7%BA".repeat(15)},alice%40example.com`]
+  ])("reads the whole of a %s whose decoded text is too long to log whole", (_name, url) => {
+    expect(urlOf(url)).not.toContain("alice");
+  });
+
+  it("keeps the path of a URL cut short after a slash", () => {
+    expect(urlOf(`https://x.test/api/a%2Fb/${"a".repeat(230)}/tail`)).toBe(`https://x.test/api/a%2Fb/${"a".repeat(230)}/[REDACTED]…(truncated)`);
+  });
+
+  it("reads a query string value given as a list whole", () => {
+    const query_string = { ids: ["a".repeat(300), 819012345678] };
+    const result = scrubSentryEvent({ type: undefined, request: { query_string } } as unknown as ErrorEvent);
+    expect(JSON.stringify(result)).not.toContain("819012345678");
+  });
+
+  it("keeps a long harmless query string value, cut to the log's length", () => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string: `state=${"a".repeat(300)}` } });
+    expect(result?.request?.query_string).toMatch(/^state=a{200,}/);
+  });
+
+  it.each([
+    ["a path segment", "https://x.test/c/access_token=TOKSECRET/r"],
+    ["a query value", "https://x.test/p?state=access_token=TOKSECRET"],
+    ["a query value of a relative URL", "/p?state=access_token=TOKSECRET"]
+  ])("keeps a sensitive key and its value written in %s out of the event", (_name, url) => {
+    expect(urlOf(url)).not.toContain("TOKSECRET");
+  });
+
+  it.each([
+    ["a path segment", "https://x.test/u/alice%2540example.com"],
+    ["a query value", "https://x.test/p?next=%2Fu%2Falice%2540example.com"]
+  ])("reads an address escaped twice in %s", (_name, url) => {
+    expect(urlOf(url)).not.toContain("alice");
+  });
+
+  it.each([
+    ["ordered pairs", [["access_token%3DTOKSECRET", ""]]],
+    ["an object", { "access_token%3DTOKSECRET": "" }]
+  ])("reads a query string key given as %s decoded", (_name, query_string) => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string } } as ErrorEvent);
+    expect(JSON.stringify(result)).not.toContain("TOKSECRET");
+  });
+
+  it("takes out the whole query parameter a long URL is cut in", () => {
+    const result = urlOf(`/p?${"a".repeat(235)}=1&x=090%2F1234/5678`);
+    expect(result.endsWith("&[REDACTED]…(truncated)")).toBe(true);
+    expect(result).not.toContain("090%2F1234");
+  });
+
+  it.each([
+    ["a push endpoint", "/c/access_token=https:/%2Ffcm.googleapis.com/fcm/send/SYNTHETIC_TOKEN", "SYNTHETIC_TOKEN"],
+    ["a push endpoint in an absolute URL", "https://x.test/c/access_token=https:/%2Ffcm.googleapis.com/fcm/send/SYNTHETIC_TOKEN", "SYNTHETIC_TOKEN"],
+    ["a token", "/c/access_token=tok.part/TAILSECRET/r", "TAILSECRET"]
+  ])("keeps %s that runs over a slash after a sensitive key in the path out of the event", (_name, url, secret) => {
+    expect(urlOf(url)).not.toContain(secret);
+  });
+
+  it.each([
+    ["ordered pairs", [["%61ccess_token", "SECRETVAL"]]],
+    ["an object", { "%EF%BD%81ccess_token": "SECRETVAL" }],
+    ["a string", "%2561ccess_token=SECRETVAL"]
+  ])("hides the value of a query string key given as %s that is sensitive once decoded", (_name, query_string) => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string } } as ErrorEvent);
+    expect(JSON.stringify(result)).not.toContain("SECRETVAL");
+  });
+
+  it.each([["https://x.test/p?%2561ccess_token=SECRETVAL"], ["/p?%2561ccess_token=SECRETVAL"]])(
+    "hides the value of a URL query key that is sensitive once decoded twice: %s",
+    (url) => {
+      expect(urlOf(url)).not.toContain("SECRETVAL");
+    }
+  );
+
+  it.each([[""], ["https://x.test"]])("reads a number over a slash in a path cut short with no query (%s)", (origin) => {
+    expect(urlOf(`${origin}/${"a".repeat(220)}/090%2F1234/5678&${"b".repeat(60)}`)).not.toContain("090%2F1234");
+  });
+
+  it("keeps a harmless relative path that just fits the log", () => {
+    expect(urlOf(`/${"a".repeat(255)}`)).toBe(`/${"a".repeat(255)}`);
+  });
+
+  it.each([
+    ["a relative path", "/prefix%2Faccess_token=SECRETX/tail"],
+    ["a path", "https://x.test/c/x%2Faccess_token=tok.part/TAILSECRETX/r"],
+    ["a path segment holding a URL", "https://x.test/r/https%3A%2F%2Fapp.test%2Fcb%23access_token%3DSECRETX"],
+    ["a query value", "https://x.test/p?next=x%2Faccess_token%3DSECRETX"],
+    ["a query value holding a URL", "https://x.test/p?next=https%3A%2F%2Fapp.test%2Fcb%23access_token%3DSECRETX"],
+    ["a fragment", "https://x.test/p#x%2Faccess_token=SECRETX"],
+    ["a fragment holding a URL", "https://x.test/p#https://app.test/cb#access_token=SECRETX"]
+  ])("keeps the value of a sensitive key after a slash or a hash in %s out of the event", (_name, url) => {
+    expect(urlOf(url)).not.toContain("SECRETX");
+  });
+
+  it.each([
+    ["a string", "next=x%2Faccess_token%3DSECRETX"],
+    ["ordered pairs", [["next", "https://app.test/cb#access_token=SECRETX"]]]
+  ])("keeps the value of a sensitive key after a slash or a hash in a query string given as %s out", (_name, query_string) => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string } } as ErrorEvent);
+    expect(JSON.stringify(result)).not.toContain("SECRETX");
+  });
+
+  it.each([
+    ["a string with an escaped ampersand", "x%26access_token=SECRETVAL"],
+    ["a string with an escaped slash", "x%2Faccess_token=SECRETVAL"],
+    ["ordered pairs", [["x&access_token", "SECRETVAL"]]],
+    ["ordered pairs after a slash", [["next/access_token", "SECRETVAL"]]],
+    ["an object", { "x#access_token": "SECRETVAL" }],
+    ["an object with an escaped ampersand", { "x%26access_token": "SECRETVAL" }]
+  ])("hides the value of a query string key given as %s that ends in a sensitive key after a separator", (_name, query_string) => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string } } as ErrorEvent);
+    expect(JSON.stringify(result)).not.toContain("SECRETVAL");
+  });
+
+  it("keeps a query string key that ends in a harmless key after a separator, and its value", () => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string: "x%26page=1&y%2Fsort=asc" } } as ErrorEvent);
+    expect(result?.request?.query_string).toBe("x%26page=1&y%2Fsort=asc");
+  });
+
+  it.each([["https://x.test/p?x%26access_token=SECRETVAL"], ["https://x.test/p?x%2Faccess_token=SECRETVAL"]])(
+    "hides the value of a URL query key that ends in a sensitive key after a separator: %s",
+    (url) => {
+      expect(urlOf(url)).not.toContain("SECRETVAL");
+    }
+  );
+
+  it("hides the value of a query key in a message that cannot be decoded whole, though an escaped ampersand splits it", () => {
+    const result = scrubSentryEvent({ type: undefined, message: "GET /p?access_token%ZZ%26page=SECRETVAL&x=1 failed" } as ErrorEvent);
+    expect(JSON.stringify(result)).not.toContain("SECRETVAL");
+  });
+
+  it.each([
+    ["a URL", { url: "https://x.test/p?access_token%ZZ%26page=SECRETVAL&x=KEEPVAL" }],
+    ["a query string", { query_string: "access_token%ZZ%26page=SECRETVAL&x=KEEPVAL" }],
+    ["a query string with empty parameters", { query_string: "?&&bad%ZZ=SECRETVAL&&x=KEEPVAL" }],
+    ["ordered pairs", { query_string: [["access_token%ZZ%26page", "SECRETVAL"], ["x", "KEEPVAL"]] }],
+    ["an object", { query_string: { "access_token%ZZ%26page": "SECRETVAL", x: "KEEPVAL" } }]
+  ])("hides the value of a query key in %s that cannot be decoded as given", (_name, request) => {
+    const result = JSON.stringify(scrubSentryEvent({ type: undefined, request } as ErrorEvent));
+    expect(result).not.toContain("SECRETVAL");
+    expect(result).toContain("KEEPVAL");
+  });
+
+  it("keeps the path of a URL cut short in a part that holds PII but continues no number", () => {
+    expect(urlOf(`https://x.test/api/${"a".repeat(200)}/x%2209012345678%22${"b".repeat(100)}`)).toBe(
+      `https://x.test/api/${"a".repeat(200)}/[REDACTED]…(truncated)`
+    );
+  });
+
+  it.each([["/?%25off=10"], ["https://x.test/p?discount%25=10&b=2"]])("keeps a value after a key with a percent sign: %s", (url) => {
+    expect(urlOf(url)).toBe(url);
+  });
+
+  it.each([
+    ["a slash", "https://app.test/cb?x%25%2Faccess_token=SECRETA"],
+    ["a slash, with an escaped equals sign", "https://app.test/cb?x%25%2Faccess_token%3D=SECRETB"],
+    ["a hash", "/cb?x%25%23access_token=SECRETC"],
+    ["an ampersand", "/cb?x%25%26access_token%3D=SECRETD"],
+    ["an ampersand escaped in JSON", "/cb?x%25%5Cu0026access_token%3D=SECRETE"]
+  ])("hides the value of a sensitive key after a percent sign and %s in a query key", (_name, url) => {
+    expect(urlOf(url)).not.toMatch(/SECRET[A-E]/);
+  });
+
+  it.each([["https://app.test/x&%2338;access_token%3DSECRET/tail"], ["https://app.test/x%26%2338%3Baccess_token%3DSECRET/tail"]])(
+    "takes the rest of the path after a sensitive key behind an HTML reference for its ampersand: %s",
+    (url) => {
+      expect(urlOf(url)).not.toMatch(/SECRET|tail/);
+    }
+  );
+
+  it("reads a space in a query value of a URL it cannot parse, which the query writes as a plus", () => {
+    expect(urlOf(`/?auth=${["Bea", "rer"].join("")}+abcdef123456`)).not.toContain("abcdef123456");
+  });
+
+  it("keeps the keys of a query given as an object apart, with addresses out of the event", () => {
+    const query_string = { "a@example.com": "first", "b@example.org": "second", ok: "x" };
+    const result = scrubSentryEvent({ type: undefined, request: { query_string } } as ErrorEvent);
+    expect(result?.request?.query_string).toEqual([
+      ["[REDACTED]", "first"],
+      ["[REDACTED]", "second"],
+      ["ok", "x"]
+    ]);
+  });
+
+  it("reads a space in a query key, which the query writes as a plus", () => {
+    const scheme = ["Bea", "rer"].join("");
+    expect(urlOf(`https://x.test/p?a=1&${scheme} FAKE.TOKEN.PLACEHOLDER`)).not.toContain("PLACEHOLDER");
+  });
+
+  it("keeps a phone number in a query key given as ordered pairs out of the event", () => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string: [['{"t":"09012345678"}', ""]] } } as ErrorEvent);
+    expect(JSON.stringify(result)).not.toContain("12345678");
+  });
+
+  it("keeps the value of a sensitive query key after a question mark out of the query string", () => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string: "a=1&?id_token=TOKSECRET" } });
+    expect(JSON.stringify(result)).not.toContain("TOKSECRET");
+  });
+
+  it("keeps the escapes of a path, a query and a fragment with nothing to redact", () => {
+    const url = "https://x.test/a%2Fb/%E3%82%B5%E3%83%BC%E3%83%90%E3%83%BC/2026-12-04?x=1&z=2#/top";
+    expect(urlOf(url)).toBe(url);
+  });
+
+  it("redacts an international number with the 00 prefix", () => {
+    expect(redactStringExtended("tel 0081-90-1234-5678 end")).toBe("tel [REDACTED_PHONE] end");
+  });
+
+  it("keeps the minutes of a time before an IPv4 address that starts with 81", () => {
+    expect(redactStringExtended("+09:00 - 81.127.185.214:55727")).toBe("+09:00 - 81.127.185.214:55727");
+  });
+});
+
 // ── Security regression tests (iter 1 fixes) ─────────────────────────
 
 describe("redactStringExtended — secret / +81 / cookie regression (iter 1 fixes)", () => {

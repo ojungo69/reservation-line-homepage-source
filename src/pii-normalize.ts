@@ -35,7 +35,7 @@ export const EMAIL_PATTERN =
  * that crosses it.
  */
 export const REDACTOR_INPUT_MAX_LEN = 4096;
-const TRUNCATED_MARK = "…(truncated)";
+export const TRUNCATED_MARK = "…(truncated)";
 
 // Non-ASCII dashes: U+2010 HYPHEN..U+2015 HORIZONTAL BAR, U+2212 MINUS,
 // U+30FC KATAKANA-HIRAGANA PROLONGED SOUND MARK.
@@ -49,13 +49,13 @@ const NON_ASCII_DASHES = /[\u2010-\u2015\u2212\u30FC]/g;
 // bidi controls (U+202A..U+202E), U+2060..U+206F (word joiner, invisible
 // operators, isolates, deprecated format characters) and variation selectors
 // (U+FE00..U+FE0F).
-const PHONE_SEPARATORS = /^(?:[\s()./\\\-+\u0000-\u0008\u000E-\u001F\u007F\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F]|\u034F)+$/;
+export const PHONE_SEPARATORS = /^(?:[\s()./\\\-+\u0000-\u0008\u000E-\u001F\u007F\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F]|\u034F)+$/;
 
 // Digits we recognise as a phone number once its separators are gone:
 //   - 10-11 digit 0-prefixed domestic (0751234567 Kyoto / 09012345678 mobile / 0312345678 Tokyo)
-//   - 11-12 digit 81-prefixed international (+81 stripped of `+`)
-const PHONE_DIGITS = /^(?:0\d{9,10}|81\d{9,10})$/;
-const PHONE_MAX_DIGITS = 12;
+//   - 11-12 digit 81-prefixed international (+81 stripped of `+`), or 13-14 with the 00 prefix (0081)
+const PHONE_DIGITS = /^(?:0\d{9,10}|(?:00)?81\d{9,10})$/;
+const PHONE_MAX_DIGITS = 14;
 
 /**
  * Keys whose values are service identifiers (Google Calendar ID, etc.) and
@@ -120,8 +120,9 @@ const SENSITIVE_KEYS_NORMALIZED: ReadonlySet<string> = new Set<string>([
 export function isSensitiveContextKey(key: string): boolean {
   if (!key) return false;
   // Normalised, so a full-width or other compatibility form of a key (`ａccess_token`) is found too. An ampersand
-  // written as an HTML character reference in front of it ("&amp;email=", "&#38;email=") is not part of it.
-  const name = normalizeForPii(key).toLowerCase().replace(/^(?:(?:amp|#0*38|#x0*26);)+/, "");
+  // written as an HTML character reference in front of it ("&amp;email=", "&#38;email=") is not part of it, nor is
+  // a question mark that a URL's query kept at the start of a key ("??id_token=", "&?id_token=").
+  const name = normalizeForPii(key).toLowerCase().replace(/^(?:\?|(?:amp|#0*38|#x0*26);)+/, "");
   return SENSITIVE_KEYS_NORMALIZED.has(name.replace(/[-_]/g, ""));
 }
 
@@ -338,6 +339,8 @@ function phoneSpans(text: string, lineIds: readonly Range[] = []): Range[] {
         if (!PHONE_DIGITS.test(joined)) continue;
         if (held[first] && (!isWholeRun(text, groups, first, last) || dates.slice(first, last - 1).includes(true))) continue;
         if (first === 0 && time && !isWholeRun(text, groups, first, last) && held.slice(1, last + 1).includes(true)) continue;
+        // Nor are a time's minutes the 00 prefix of an international number ("+09:00 - 81.127.185.214:55727").
+        if (first === 0 && time && /^0081\d{9,10}$/.test(joined)) continue;
         if (spanFirst >= 0 && first > spanLast) flush();
         if (spanFirst < 0) {
           spanFirst = first;

@@ -76,6 +76,7 @@ import {
   phoneEndAfter,
   pushEndpointEnd,
   redactEmailsAndPhones,
+  redactPushEndpoints,
   SERVICE_IDENTIFIER_KEY_PATTERN
 } from "./pii-normalize";
 
@@ -85,7 +86,16 @@ import {
 // "É"), which the token takes, with any mark that composes with nothing (U+0483).
 const BEARER_PATTERN =
   /(?=(Bearer\s+[A-Z0-9._~+/\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F\u1E00-\u1EFF\p{M}-]+=*))/giu;
-const QUERY_TOKEN_PATTERN = /([?&])([^?=&\s"']+)=/g;
+// A key also follows an ampersand escaped in JSON ("\u0026", at any escape depth) or in a URL ("%26"), which
+// must not hide it; so a key holds neither "%26" nor a run of backslashes before "u0026". Other escapes stay in it
+// ("%EF%BD%81ccess_token"), and so does any other run of backslashes, as before: a key that then cannot be decoded
+// ("access_token\%") has its value hidden. An escape run is read only from its first backslash, and taken whole
+// inside a key, so a long run is not retried from each one.
+const QUERY_TOKEN_PATTERN = /([?&]|(?<!\\)\\+u0026|%26)((?:[^?=&\s"'\\%]|%(?!26)|(?=(\\+))\3(?!u0026))+)=/g;
+// A key is also read whole, from a "?" or "&" to "=", escapes included, as it was before escaped ampersands were
+// read: a key that cannot be decoded whole ("access_token%ZZ%26page") keeps its value hidden, though
+// QUERY_TOKEN_PATTERN reads only "page" after its "%26".
+const WHOLE_QUERY_KEY_PATTERN = /([?&])([^?=&\s"']+)=/g;
 // The algorithm word is optional: PKCS#8 keys, such as Google service-account keys, say only
 // `BEGIN PRIVATE KEY`. A key with no END line takes the rest of the string: its first lines can
 // hold the whole secret, and no header is read to the end of the string more than once.
@@ -105,11 +115,12 @@ const JSON_VALUE_CLOSERS: Readonly<Record<string, string>> = { "{": "}", "[": "]
 // "[REDACTED]" in the input cannot pass for one. One in the input is replaced first.
 const RAW_QUERY_LABEL = "\uE000";
 
-function redactQueryParameter(match: string, separator: string, key: string, label: string): string {
+/** Whether the value of a query key is hidden: the key is sensitive once decoded, or cannot be decoded. */
+function hidesQueryValue(key: string): boolean {
   try {
-    return isSensitiveContextKey(decodeURIComponent(key)) ? `${separator}${key}=${label}` : match;
+    return isSensitiveContextKey(decodeURIComponent(key));
   } catch {
-    return `${separator}${key}=${label}`;
+    return true;
   }
 }
 
@@ -211,24 +222,46 @@ function jsonStrings(value: string): JsonStrings {
   };
 }
 
-function redactQueryParameters(value: string, normalised = false): string {
-  const queries = new RegExp(QUERY_TOKEN_PATTERN);
+/** The values of sensitive query keys that `pattern` reads in `value`, as [start, end) ranges in order. */
+function sensitiveQueryValues(pattern: RegExp, value: string, normalised: boolean): [number, number][] {
+  const queries = new RegExp(pattern);
   const strings = jsonStrings(value);
-  const parts: string[] = [];
-  let copiedUntil = 0;
+  const ranges: [number, number][] = [];
   let match: RegExpExecArray | null;
   while ((match = queries.exec(value)) !== null) {
-    const replacement = redactQueryParameter(match[0], match[1], match[2], normalised ? "[REDACTED]" : RAW_QUERY_LABEL);
-    if (replacement === match[0]) continue;
+    if (!hidesQueryValue(match[2])) continue;
     const start = queries.lastIndex;
     // In the normalised text, a value the raw pass redacted is its label, which is skipped. Any other value
     // shows only once normalised and has no raw end to trust.
     let end: number;
     if (!normalised) end = rawQueryValueEnd(value, start, strings);
     else end = value.startsWith(RAW_QUERY_LABEL, start) ? start + RAW_QUERY_LABEL.length : value.length;
-    parts.push(value.slice(copiedUntil, match.index), replacement);
-    copiedUntil = end;
+    ranges.push([start, end]);
     queries.lastIndex = end;
+  }
+  return ranges;
+}
+
+/**
+ * `value` with the values of sensitive query keys replaced by a label. A key is read whole from a "?" or "&"
+ * (WHOLE_QUERY_KEY_PATTERN) and after an escaped ampersand (QUERY_TOKEN_PATTERN), each over the same text, and a
+ * value either reading hides is hidden: neither takes away text the other reads.
+ */
+function redactQueryParameters(value: string, normalised = false): string {
+  const label = normalised ? "[REDACTED]" : RAW_QUERY_LABEL;
+  const ranges = [WHOLE_QUERY_KEY_PATTERN, QUERY_TOKEN_PATTERN]
+    .flatMap((pattern) => sensitiveQueryValues(pattern, value, normalised))
+    .sort((a, b) => a[0] - b[0]);
+  const parts: string[] = [];
+  let copiedUntil = 0;
+  for (const [start, end] of ranges) {
+    // A value that starts inside, or right after, one already hidden goes with it under the same label.
+    if (parts.length > 0 && start <= copiedUntil) {
+      copiedUntil = Math.max(copiedUntil, end);
+      continue;
+    }
+    parts.push(value.slice(copiedUntil, start), label);
+    copiedUntil = end;
   }
   parts.push(value.slice(copiedUntil));
   return parts.join("");
@@ -333,7 +366,7 @@ function redactJsonFields(value: string, untilEnd = false): string {
   return parts.join("");
 }
 
-const MAX_STRING_LENGTH = 256;
+export const MAX_STRING_LENGTH = 256;
 
 const VALID_ERROR_CLASSES: ReadonlySet<string> = new Set<GoogleErrorClass>([
   "google_auth_failure",
@@ -395,6 +428,9 @@ function redactString(value: string): string {
   // LINE userIds, addresses and phone numbers are found together, so a number in an address takes the
   // whole address, and neither an address nor a LINE userId can leave part of a number.
   let result = redactEmailsAndPhones(redactSecretsAndNormalise(value), "[REDACTED]", "[REDACTED]", "[REDACTED]");
+  // A Web Push endpoint is a capability URL (see redactPushEndpoints): its origin stays, its token goes. Run after
+  // the numbers and addresses, in the Sentry filter's order, whose second pass calls this again harmlessly.
+  result = redactPushEndpoints(result);
   // Code-point aware truncate so surrogate pairs (emoji / CJK Extension B+)
   // aren't split mid-character — preserves valid Unicode in Cloudflare Logs.
   const codePoints = Array.from(result);
