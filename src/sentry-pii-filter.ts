@@ -117,8 +117,10 @@ function scrubQuery(query: SentryRequest["query_string"], inUrl = false): Sentry
   // A value is read once scrubbed, so a string is already cut to the log's length (a list's items are cut one by one).
   // Its key is read decoded too ("%61ccess_token"), except in the URL's own query, which redactDecodedParts reads.
   const scrubPair = ([key, value]: [string, unknown]): [string, string] => {
-    const name = inUrl ? key : ([key, ...decodings(key)].find((reading) => isSensitiveContextKey(reading)) ?? key);
-    const clean = deepScrub(value, name);
+    const readings = inUrl ? [] : [key, ...decodings(key)];
+    // A key that ends in a sensitive key after a separator ("x&access_token", from "x%26access_token") is that key.
+    const sensitive = readings.some((reading) => isSensitiveContextKey(reading) || setsSensitiveKey(`${reading}=`));
+    const clean = sensitive ? "[REDACTED]" : deepScrub(value, key);
     return [read(key), read(String(clean), typeof clean === "string")];
   };
   if (typeof query === "string") {

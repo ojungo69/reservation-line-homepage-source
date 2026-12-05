@@ -1018,6 +1018,30 @@ describe("URL parts read once decoded", () => {
     expect(JSON.stringify(result)).not.toContain("SECRETX");
   });
 
+  it.each([
+    ["a string with an escaped ampersand", "x%26access_token=SECRETVAL"],
+    ["a string with an escaped slash", "x%2Faccess_token=SECRETVAL"],
+    ["ordered pairs", [["x&access_token", "SECRETVAL"]]],
+    ["ordered pairs after a slash", [["next/access_token", "SECRETVAL"]]],
+    ["an object", { "x#access_token": "SECRETVAL" }],
+    ["an object with an escaped ampersand", { "x%26access_token": "SECRETVAL" }]
+  ])("hides the value of a query string key given as %s that ends in a sensitive key after a separator", (_name, query_string) => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string } } as ErrorEvent);
+    expect(JSON.stringify(result)).not.toContain("SECRETVAL");
+  });
+
+  it("keeps a query string key that ends in a harmless key after a separator, and its value", () => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string: "x%26page=1&y%2Fsort=asc" } } as ErrorEvent);
+    expect(result?.request?.query_string).toBe("x%26page=1&y%2Fsort=asc");
+  });
+
+  it.each([["https://x.test/p?x%26access_token=SECRETVAL"], ["https://x.test/p?x%2Faccess_token=SECRETVAL"]])(
+    "hides the value of a URL query key that ends in a sensitive key after a separator: %s",
+    (url) => {
+      expect(urlOf(url)).not.toContain("SECRETVAL");
+    }
+  );
+
   it("keeps the path of a URL cut short in a part that holds PII but continues no number", () => {
     expect(urlOf(`https://x.test/api/${"a".repeat(200)}/x%2209012345678%22${"b".repeat(100)}`)).toBe(
       `https://x.test/api/${"a".repeat(200)}/[REDACTED]…(truncated)`
