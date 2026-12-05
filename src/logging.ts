@@ -96,6 +96,10 @@ const QUERY_TOKEN_PATTERN = /([?&]|(?<!\\)\\+u0026|%26)((?:[^?=&\s"'\\%]|%(?!26)
 // read: a key that cannot be decoded whole ("access_token%ZZ%26page") keeps its value hidden, though
 // QUERY_TOKEN_PATTERN reads only "page" after its "%26".
 const WHOLE_QUERY_KEY_PATTERN = /([?&])([^?=&\s"']+)=/g;
+// An ampersand encoded twice or more ("%2526", "%252526") separates a key as well. It is a third reading, so the
+// two above still read every key they read: a key holding such a run there still has its value hidden when it
+// cannot be decoded.
+const DEEP_QUERY_TOKEN_PATTERN = /(%(?:25)+26)((?:[^?=&\s"'\\%]|%(?!(?:25)*26))+)=/g;
 // The algorithm word is optional: PKCS#8 keys, such as Google service-account keys, say only
 // `BEGIN PRIVATE KEY`. A key with no END line takes the rest of the string: its first lines can
 // hold the whole secret, and no header is read to the end of the string more than once.
@@ -244,12 +248,13 @@ function sensitiveQueryValues(pattern: RegExp, value: string, normalised: boolea
 
 /**
  * `value` with the values of sensitive query keys replaced by a label. A key is read whole from a "?" or "&"
- * (WHOLE_QUERY_KEY_PATTERN) and after an escaped ampersand (QUERY_TOKEN_PATTERN), each over the same text, and a
- * value either reading hides is hidden: neither takes away text the other reads.
+ * (WHOLE_QUERY_KEY_PATTERN), after an escaped ampersand (QUERY_TOKEN_PATTERN) and after one encoded again
+ * (DEEP_QUERY_TOKEN_PATTERN), each over the same text, and a value any reading hides is hidden: none takes away text
+ * another reads.
  */
 function redactQueryParameters(value: string, normalised = false): string {
   const label = normalised ? "[REDACTED]" : RAW_QUERY_LABEL;
-  const ranges = [WHOLE_QUERY_KEY_PATTERN, QUERY_TOKEN_PATTERN]
+  const ranges = [WHOLE_QUERY_KEY_PATTERN, QUERY_TOKEN_PATTERN, DEEP_QUERY_TOKEN_PATTERN]
     .flatMap((pattern) => sensitiveQueryValues(pattern, value, normalised))
     .sort((a, b) => a[0] - b[0]);
   const parts: string[] = [];

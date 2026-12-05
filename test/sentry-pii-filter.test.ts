@@ -1059,6 +1059,23 @@ describe("URL parts read once decoded", () => {
     expect(result).toContain("KEEPVAL");
   });
 
+  it.each([
+    ["an object", { state: `${"%EF%B7%BA".repeat(15)},alice%40example.com` }],
+    ["ordered pairs", [["state", `${"%EF%B7%BA".repeat(15)},alice%40example.com`]]],
+    ["a string", `state=${"%25EF%25B7%25BA".repeat(15)},alice%2540example.com`]
+  ])("reads a query string value given as %s that normalising makes longer than the log keeps", (_name, query_string) => {
+    const result = JSON.stringify(scrubSentryEvent({ type: undefined, request: { query_string } } as ErrorEvent));
+    expect(result).not.toContain("alice");
+  });
+
+  it.each([
+    ["a URL", "https://x.test/c/%22090-1234/5678%22090-1234-5678%22", "090-1234"],
+    ["a URL, the other way round", "https://x.test/c/%22090-1234-5678%22-090/1234%2D5678", "1234%2D5678"],
+    ["a relative URL", "/c/%22090-1234/5678%22090-1234-5678%22", "090-1234"]
+  ])("takes out the whole path of %s when a number runs over a slash into a segment taken out for another", (_name, url, part) => {
+    expect(urlOf(url)).not.toContain(part);
+  });
+
   it("keeps the path of a URL cut short in a part that holds PII but continues no number", () => {
     expect(urlOf(`https://x.test/api/${"a".repeat(200)}/x%2209012345678%22${"b".repeat(100)}`)).toBe(
       `https://x.test/api/${"a".repeat(200)}/[REDACTED]…(truncated)`

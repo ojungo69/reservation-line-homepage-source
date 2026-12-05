@@ -111,9 +111,13 @@ function holdsPii(text: string, cut = false): boolean {
  * URL.
  */
 function scrubQuery(query: SentryRequest["query_string"], inUrl = false): SentryRequest["query_string"] {
-  // A key with no value is still text ("&{"phone":"0901234…"}"). A pair given as such can still hold escapes.
+  // A key with no value is still text ("&{"phone":"0901234…"}"). A pair given as such can still hold escapes. A
+  // reading that normalising makes longer than the text it was read from (U+FDFA is 18 letters) was not cut with it.
+  const width = (text: string): number => Array.from(normalizeForPii(text)).length;
   const read = (text: string, cut = false): string =>
-    !inUrl && [text, ...decodings(text)].some((reading) => holdsPiiOrKey(reading, cut)) ? "[REDACTED]" : text;
+    !inUrl && [text, ...decodings(text)].some((reading) => holdsPiiOrKey(reading, cut && width(reading) <= width(text)))
+      ? "[REDACTED]"
+      : text;
   // A value is read once scrubbed, so a string is already cut to the log's length (a list's items are cut one by one).
   // Its key is read decoded too ("%61ccess_token"), except in the URL's own query, which redactDecodedParts reads.
   const scrubPair = ([key, value]: [string, unknown]): [string, string] => {
@@ -228,6 +232,18 @@ function readingsOf(part: string, text = part): string[] {
   return [...new Set([part, text, ...decodings(text)])];
 }
 
+/**
+ * Whether a URL part, decoded, starts or ends with a digit or a separator, where a number can run on over a "/"
+ * ("…%22090-1234" and "5678%22…"). Its raw escapes are not read: "%22" ends in digits.
+ */
+function edgesOnNumber(part: string): boolean {
+  const decoded = [...decodings(part)];
+  return (decoded.length > 0 ? decoded : [part]).some((text) => {
+    const plain = Array.from(normalizeForPii(text));
+    return [plain[0], plain.at(-1)].some((char) => char !== undefined && (/\d/.test(char) || PHONE_SEPARATORS.test(char)));
+  });
+}
+
 /** A URL part, or "[REDACTED]" when a reading of it holds PII or sets a sensitive key (see readingsOf). */
 function scrubPart(part: string, text = part): string {
   return readingsOf(part, text).some((reading) => holdsPiiOrKey(reading)) ? "[REDACTED]" : part;
@@ -275,9 +291,13 @@ function redactDecodedParts(scrubbed: string): string {
   // "&": the segment that sets the key and every one after it go.
   const raw = pathname.split("/");
   const keyAt = raw.findIndex((segment) => readingsOf(segment).some((reading) => setsSensitiveKey(reading)));
-  const segments = (keyAt < 0 ? raw : [...raw.slice(0, keyAt), "[REDACTED]"]).map((segment) => scrubPart(segment)).join("/");
-  // A number can run over a slash with only part of it escaped ("/090%2F1234/5678"), so the path is read whole too.
-  const whole = segments + (keyAt < 0 ? dropped : "");
+  const kept = keyAt < 0 ? raw : [...raw.slice(0, keyAt), "[REDACTED]"];
+  const cleaned = kept.map((segment) => scrubPart(segment));
+  const segments = cleaned.join("/");
+  // A number can run over a slash with only part of it escaped ("/090%2F1234/5678"), so the path is read whole too:
+  // a segment taken out for a number of its own goes back in when one can run into it over a slash.
+  const reread = kept.map((segment, index) => (cleaned[index] !== segment && edgesOnNumber(segment) ? segment : cleaned[index]));
+  const whole = reread.join("/") + (keyAt < 0 ? dropped : "");
   const lead = pathname.startsWith("/") ? "/" : "";
   const path = scrubPart(whole) === whole ? segments : `${lead}[REDACTED]`;
   let result = url.slice(0, from) + scrubPart(url.slice(from, start)) + path;

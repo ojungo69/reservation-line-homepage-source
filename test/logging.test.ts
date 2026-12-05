@@ -729,6 +729,22 @@ describe("sanitize", () => {
       expect(sanitizeValue("error_message", "？bad%ZZ%26x=VALUE&email=SECRET&y=TAILVAL")).toBe("?bad%ZZ%26x=[REDACTED]");
     });
 
+    it.each([
+      ["GET /x?next=/cb%2526access_token=abc123&z=1", "GET /x?next=/cb%2526access_token=[REDACTED]&z=1"],
+      ["?a=1%252526email=SECRET&x=1", "?a=1%252526email=[REDACTED]&x=1"],
+      ["?x%2526email=SECRET&y=1", "?x%2526email=[REDACTED]&y=1"]
+    ])("redacts the value of a sensitive key after an ampersand encoded more than once in %s", (input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    it("reads long runs of escaped percent signs in a query in linear time", () => {
+      const started = performance.now();
+      sanitizeValue("error_message", `?a${"%25".repeat(100_000)}=1`);
+      sanitizeValue("error_message", `?a%${"25".repeat(200_000)}=1`);
+      sanitizeValue("error_message", `?${"%2525".repeat(50_000)}26x=1`);
+      expect(performance.now() - started).toBeLessThan(1000);
+    });
+
     it("reads a long run of backslashes in a key in linear time", () => {
       const started = performance.now();
       sanitizeValue("error_message", `?a${"\\".repeat(200_000)}`);
