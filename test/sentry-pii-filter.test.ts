@@ -1028,6 +1028,23 @@ describe("URL parts read once decoded", () => {
     expect(urlOf(url)).toBe(url);
   });
 
+  it.each([
+    ["a slash", "https://app.test/cb?x%25%2Faccess_token=SECRETA"],
+    ["a slash, with an escaped equals sign", "https://app.test/cb?x%25%2Faccess_token%3D=SECRETB"],
+    ["a hash", "/cb?x%25%23access_token=SECRETC"],
+    ["an ampersand", "/cb?x%25%26access_token%3D=SECRETD"],
+    ["an ampersand escaped in JSON", "/cb?x%25%5Cu0026access_token%3D=SECRETE"]
+  ])("hides the value of a sensitive key after a percent sign and %s in a query key", (_name, url) => {
+    expect(urlOf(url)).not.toMatch(/SECRET[A-E]/);
+  });
+
+  it.each([["https://app.test/x&%2338;access_token%3DSECRET/tail"], ["https://app.test/x%26%2338%3Baccess_token%3DSECRET/tail"]])(
+    "takes the rest of the path after a sensitive key behind an HTML reference for its ampersand: %s",
+    (url) => {
+      expect(urlOf(url)).not.toMatch(/SECRET|tail/);
+    }
+  );
+
   it("reads a space in a query value of a URL it cannot parse, which the query writes as a plus", () => {
     expect(urlOf(`/?auth=${["Bea", "rer"].join("")}+abcdef123456`)).not.toContain("abcdef123456");
   });

@@ -112,10 +112,10 @@ function holdsPii(text: string, cut = false): boolean {
  */
 function scrubQuery(query: SentryRequest["query_string"], inUrl = false): SentryRequest["query_string"] {
   // A key with no value is still text ("&{"phone":"0901234…"}"). A pair given as such can still hold escapes.
+  const holds = (reading: string, cut: boolean): boolean =>
+    holdsPii(reading, cut) || setsSensitiveKey(reading, KEY_AFTER_SLASH_OR_HASH);
   const read = (text: string, cut = false): string =>
-    !inUrl && [text, ...decodings(text)].some((reading) => holdsPii(reading, cut) || setsSensitiveKey(reading, "/#"))
-      ? "[REDACTED]"
-      : text;
+    !inUrl && [text, ...decodings(text)].some((reading) => holds(reading, cut)) ? "[REDACTED]" : text;
   // A value is read once scrubbed, so a string is already cut to the log's length (a list's items are cut one by one).
   // Its key is read decoded too ("%61ccess_token"), except in the URL's own query, which redactDecodedParts reads.
   const scrubPair = ([key, value]: [string, unknown]): [string, string] => {
@@ -159,13 +159,18 @@ function decodings(text: string): Set<string> {
   return found;
 }
 
+// A key ("access_token=…") after any separator, and after a "/" or "#" only: a URL inside a part can set one there
+// ("x%2Faccess_token=…", "https%3A%2F%2Fapp.test%2Fcb%23access_token%3D…").
+const KEY_AFTER_ANY = /[?&/#]([^?=&/#]+)=/g;
+const KEY_AFTER_SLASH_OR_HASH = /[/#]([^?=&/#]+)=/g;
+
 /**
- * Whether text sets a sensitive key ("access_token=…") after one of `starters`, its start counting as "?": a URL
- * inside it can set one after "/" or "#" ("x%2Faccess_token=…", "https%3A%2F%2Fapp.test%2Fcb%23access_token%3D…").
+ * Whether text, its start counting as "?", sets a sensitive key after a separator `key` reads. An ampersand escaped
+ * as an HTML reference ("&#38;") or in JSON ("\u0026") separates as "&" does.
  */
-function setsSensitiveKey(text: string, starters = "?&/#"): boolean {
-  const key = new RegExp(`[${starters}]([^?=&/#]+)=`, "g");
-  return [...normalizeForPii(`?${text}`).matchAll(key)].some((match) => isSensitiveContextKey(match[1]));
+function setsSensitiveKey(text: string, key = KEY_AFTER_ANY): boolean {
+  const query = normalizeForPii(`?${text}`).replace(/&(?:amp|#0*38|#x0*26);|(?<!\\)\\+u0026/gi, "&");
+  return [...query.matchAll(key)].some((match) => isSensitiveContextKey(match[1]));
 }
 
 /**
@@ -200,7 +205,7 @@ function redactDecodedParts(url: string): string {
   // escaped "=" ("access_token=…", "access_token%3D…"), or follows a "/" or "#" in it, is found: the passes over the
   // whole URL read none of these. `text` is what the part stands for before decoding.
   const readings = (part: string, text = part): string[] => [...new Set([part, text, ...decodings(text)])];
-  const holds = (reading: string): boolean => holdsPii(reading) || setsSensitiveKey(reading, "/#");
+  const holds = (reading: string): boolean => holdsPii(reading) || setsSensitiveKey(reading, KEY_AFTER_SLASH_OR_HASH);
   const scrub = (part: string, text = part): string => (readings(part, text).some(holds) ? "[REDACTED]" : part);
   // An absolute URL's path starts at the first "/", "?" or "#" after its authority, which is read like a path
   // segment. A relative URL ("/api/…", "alice%40example.com/profile"), or one whose slashes the pass took
@@ -228,11 +233,13 @@ function redactDecodedParts(url: string): string {
     const params = beforeHash.slice(question + 1).split("&").map((param) => {
       const equals = param.indexOf("=");
       if (equals < 0) return form(param);
-      // A value also goes with a key that is sensitive only once decoded ("%2561ccess_token="), read with the pair. A
-      // reading whose key holds a bare "%" was decoded one layer too far: that is a percent sign ("discount%25=").
+      // A value also goes with a key that is sensitive only once decoded ("%2561ccess_token="), read with the pair. In a
+      // reading whose key holds a bare "%", a percent sign decoded one layer too far ("discount%25="), only a sensitive
+      // key counts: the passes hide a value after a key they cannot decode.
       const value = param.slice(equals + 1);
-      const pair = readings(param, param.replaceAll("+", " ")).filter((reading) => !/%(?![\da-f]{2})/i.test(reading.split("=")[0]));
-      return `${form(param.slice(0, equals))}=${pair.some(holds) || form(value) !== value ? "[REDACTED]" : value}`;
+      const bare = (reading: string): boolean => /%(?![\da-f]{2})/i.test(reading.split("=")[0]);
+      const pair = readings(param, param.replaceAll("+", " ")).some((reading) => (bare(reading) ? setsSensitiveKey(reading) : holds(reading)));
+      return `${form(param.slice(0, equals))}=${pair || form(value) !== value ? "[REDACTED]" : value}`;
     });
     result += `?${params.join("&")}`;
   }
