@@ -1194,17 +1194,31 @@ describe("URL parts read once decoded", () => {
   // which hides the value after it to the end of the string: that run tells the filter too.
   it.each([
     ["ordered pairs", { query_string: [["a", "MK1?%㉖email=&/email="]] }, { query_string: [["a", "[REDACTED]"]] }],
-    ["ordered pairs, with a key escaped again", { query_string: [["a", "MK1&%２５252561ccess_token=x'b%40c.de"]] }, { query_string: [["a", "[REDACTED]"]] }],
+    [
+      "ordered pairs, with a key escaped again",
+      { query_string: [["a", "MK1&%２５252561ccess_token=x'b%40c.de"]] },
+      { query_string: [["a", "[REDACTED]"]] }
+    ],
     ["a URL it cannot parse", { url: "MK0&%２６%ZZ=&a%40b.co" }, { url: "[REDACTED]" }],
     ["the authority of a URL", { url: "https://MK0&%２６email=&a%40b.co" }, { url: "https://[REDACTED]" }],
-    ["ordered pairs, with a full-width backslash", { query_string: [["a", "MK1?%＼u0026email=&/email="]] }, { query_string: [["a", "[REDACTED]"]] }]
+    [
+      "ordered pairs, with a full-width backslash",
+      { query_string: [["a", "MK1?%＼u0026email=&/email="]] },
+      { query_string: [["a", "[REDACTED]"]] }
+    ]
   ])("takes out %s that hides a value to the end on the second run of the passes", (_name, request, expected) => {
     expect(scrubSentryEvent({ type: undefined, request } as ErrorEvent)?.request).toEqual(expected);
   });
 
   it.each([
     ["two references", "http://x?a=%2526email%3D%26#38;#38;email=MK1", "http://x/?a=%5BREDACTED%5D#[REDACTED]"],
-    ["an escaped reference", "http://x?a=%2526email%3D%26#38;%2338%3Bemail=MK1", "http://x/?a=%5BREDACTED%5D#[REDACTED]"]
+    [
+      "an escaped reference",
+      "http://x?a=%2526email%3D%26#38;%2338%3Bemail=MK1",
+      "http://x/?a=%5BREDACTED%5D#[REDACTED]"
+    ],
+    ["a full-width equals sign", "http://x/p?q=1%26#38;nonce＝MK1", "http://x/p?q=1%26#[REDACTED]"],
+    ["an escaped full-width equals sign", "http://x/p?a=1%26#38;nonce%EF%BC%9DMK1", "http://x/p?a=1%26#[REDACTED]"]
   ])("takes out a fragment whose key starts at its hash, after %s", (_name, url, expected) => {
     expect(urlOf(url)).toBe(expected);
   });

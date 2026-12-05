@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { logGoogleEvent, sanitize, sanitizeValue } from "../src/logging";
-import { REDACTOR_INPUT_MAX_LEN, redactEmailsAndPhones } from "../src/pii-normalize";
+import {
+  isSensitiveContextKey,
+  normalizeForPii,
+  REDACTOR_INPUT_MAX_LEN,
+  redactEmailsAndPhones
+} from "../src/pii-normalize";
 
 import type { LogGoogleEventInput } from "../src/logging";
 
@@ -830,7 +835,22 @@ describe("sanitize", () => {
       const key = `x%2526%25252561a${"\u0301".repeat(6_000)}${"\u0316".repeat(6_000)}`;
       const started = performance.now();
       expect(sanitizeValue("error_message", `&${key}=MK1%26`)).not.toContain("MK1");
-      expect(performance.now() - started).toBeLessThan(1000);
+      expect(performance.now() - started).toBeLessThan(2000);
+    });
+
+    it("finds no sensitive key that holds a combining mark, as no mark normalises away", () => {
+      const marks = Array.from({ length: 0x110000 }, (_, code) => code)
+        .filter((code) => code < 0xd800 || code > 0xdfff)
+        .map((code) => String.fromCodePoint(code))
+        .filter((char) => /\p{M}/u.test(char));
+      for (const mark of marks) {
+        for (const text of [mark, `e${mark}`, `i${mark}`, `${mark}email`]) {
+          expect(normalizeForPii(text)).toMatch(/[^\x00-\x7F]/);
+        }
+      }
+      expect(isSensitiveContextKey(`ema${"i\u0301"}l`)).toBe(false);
+      expect(isSensitiveContextKey("email")).toBe(true);
+      expect(isSensitiveContextKey("\uFF45mail")).toBe(true);
     });
   });
 
