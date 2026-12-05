@@ -112,10 +112,8 @@ function holdsPii(text: string, cut = false): boolean {
  */
 function scrubQuery(query: SentryRequest["query_string"], inUrl = false): SentryRequest["query_string"] {
   // A key with no value is still text ("&{"phone":"0901234…"}"). A pair given as such can still hold escapes.
-  const holds = (reading: string, cut: boolean): boolean =>
-    holdsPii(reading, cut) || setsSensitiveKey(reading, KEY_AFTER_SLASH_OR_HASH);
   const read = (text: string, cut = false): string =>
-    !inUrl && [text, ...decodings(text)].some((reading) => holds(reading, cut)) ? "[REDACTED]" : text;
+    !inUrl && [text, ...decodings(text)].some((reading) => holdsPiiOrKey(reading, cut)) ? "[REDACTED]" : text;
   // A value is read once scrubbed, so a string is already cut to the log's length (a list's items are cut one by one).
   // Its key is read decoded too ("%61ccess_token"), except in the URL's own query, which redactDecodedParts reads.
   const scrubPair = ([key, value]: [string, unknown]): [string, string] => {
@@ -173,6 +171,11 @@ function setsSensitiveKey(text: string, key = KEY_AFTER_ANY): boolean {
   return [...query.matchAll(key)].some((match) => isSensitiveContextKey(match[1]));
 }
 
+/** Whether a reading of a part holds PII, or sets a sensitive key after a "/" or "#" in it (see holdsPii). */
+function holdsPiiOrKey(reading: string, cut = false): boolean {
+  return holdsPii(reading, cut) || setsSensitiveKey(reading, KEY_AFTER_SLASH_OR_HASH);
+}
+
 /**
  * The scrubbed URL with each part that still holds PII taken out whole: its authority, path segments and whole path,
  * query keys and values, and fragment, each read as it is and decoded, as a query ("#access_token=…"). The pass over
@@ -205,8 +208,8 @@ function redactDecodedParts(url: string): string {
   // escaped "=" ("access_token=…", "access_token%3D…"), or follows a "/" or "#" in it, is found: the passes over the
   // whole URL read none of these. `text` is what the part stands for before decoding.
   const readings = (part: string, text = part): string[] => [...new Set([part, text, ...decodings(text)])];
-  const holds = (reading: string): boolean => holdsPii(reading) || setsSensitiveKey(reading, KEY_AFTER_SLASH_OR_HASH);
-  const scrub = (part: string, text = part): string => (readings(part, text).some(holds) ? "[REDACTED]" : part);
+  const scrub = (part: string, text = part): string =>
+    readings(part, text).some((reading) => holdsPiiOrKey(reading)) ? "[REDACTED]" : part;
   // An absolute URL's path starts at the first "/", "?" or "#" after its authority, which is read like a path
   // segment. A relative URL ("/api/…", "alice%40example.com/profile"), or one whose slashes the pass took
   // ("https://09012345678@x.test/…" reads "https:[REDACTED_EMAIL]/…"), is path from its start.
@@ -238,7 +241,7 @@ function redactDecodedParts(url: string): string {
       // key counts: the passes hide a value after a key they cannot decode.
       const value = param.slice(equals + 1);
       const bare = (reading: string): boolean => /%(?![\da-f]{2})/i.test(reading.split("=")[0]);
-      const pair = readings(param, param.replaceAll("+", " ")).some((reading) => (bare(reading) ? setsSensitiveKey(reading) : holds(reading)));
+      const pair = readings(param, param.replaceAll("+", " ")).some((reading) => (bare(reading) ? setsSensitiveKey(reading) : holdsPiiOrKey(reading)));
       return `${form(param.slice(0, equals))}=${pair || form(value) !== value ? "[REDACTED]" : value}`;
     });
     result += `?${params.join("&")}`;
