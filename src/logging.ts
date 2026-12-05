@@ -410,7 +410,6 @@ function redactJsonFields(value: string, untilEnd = false, toEnd?: () => void): 
     // only once normalised, or sensitive only without a question mark before it, has no raw end to trust.
     const escape = /^\\*/.exec(match[0])?.[0] ?? "";
     const bounded = !untilEnd && sensitiveAsBefore(key);
-    if (!bounded) toEnd?.();
     let end = bounded ? jsonValueEnd(value, fields.lastIndex, escape.length) : value.length;
     // A key whose header is in the value and whose END line is not goes on past it.
     if (end < value.length) end = Math.max(end, keyEnd(value, fields.lastIndex, end));
@@ -420,6 +419,7 @@ function redactJsonFields(value: string, untilEnd = false, toEnd?: () => void): 
     gap.lastIndex = end;
     gap.exec(value);
     if (gap.lastIndex < value.length && !",]}".includes(value[gap.lastIndex])) end = value.length;
+    if (end === value.length) toEnd?.();
     parts.push(value.slice(copiedUntil, match.index), `${escape}"[REDACTED]${escape}":${escape}"[REDACTED]${escape}"`);
     copiedUntil = end;
     // Skip the complete value once, including nested containers and strings.
@@ -480,8 +480,9 @@ const redactSecretPatterns = (value: string): string =>
  * Then the text is NFKC- and dash-normalised. A query or JSON value that only the normalised text shows has
  * no raw end to trust, so it takes the rest of the string; the query pass runs before the key and token
  * patterns, which a raw-text match could only take part of, so a token they shorten cannot bound the
- * value either. Shared with the Sentry filter: `toEnd` hears of each query or JSON value these passes run to the end
- * of the string because it has no raw end to trust (not of one whose raw end the string's end happens to be).
+ * value either. Shared with the Sentry filter: `toEnd` hears of each query value these passes run to the end of the
+ * string because it has no raw end to trust (not of one whose raw end the string's end happens to be), and of each
+ * JSON value they hide to the end of the string: its end not trusted, not found, or the string's own.
  */
 export function redactSecretsAndNormalise(value: string, toEnd?: () => void): string {
   const raw = redactJsonFields(value.replaceAll(RAW_QUERY_LABEL, "\uFFFD"), false, toEnd);

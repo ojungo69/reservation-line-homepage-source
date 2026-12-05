@@ -154,7 +154,9 @@ export function createApp() {
     // routes → `:id`, admin SPA deep-links → `/admin/*`); Sentry tags are NOT
     // run through the beforeSend PII scrubber, so a genuinely untemplated path
     // is dropped rather than leaking a raw UUID/token into telemetry. The
-    // scrubbed request.url still carries the full path for those cases.
+    // scrubbed request.url still carries the full path for those cases,
+    // unless the scrubber hides a value in it to the end of the URL: then
+    // only its web scheme is kept (see scrubSentryRequest).
     const routeTemplate = matchPathnameTemplate(c.req.path);
     safeCaptureException(error, {
       tags: {

@@ -1150,7 +1150,9 @@ describe("URL parts read once decoded", () => {
     ["ordered pairs, after an ampersand encoded twice", [["a", "MK1%2526email="]], [["a", "[REDACTED]"]]],
     ["ordered pairs, with a key escaped again", [["a", "MK1&%2565mail="]], [["a", "[REDACTED]"]]],
     ["a string", "a=MK1%2526email%3D%26%23email%3D", "a=%5BREDACTED%5D"],
-    ["an object", { a: "MK1%26email=&a%40b.co" }, [["a", "[REDACTED]"]]]
+    ["an object", { a: "MK1%26email=&a%40b.co" }, [["a", "[REDACTED]"]]],
+    ["ordered pairs, with JSON whose end is not trusted", [["a", 'MK1{"email":"x"tail']], [["a", "[REDACTED]"]]],
+    ["ordered pairs, with a JSON string left open", [["a", 'MK1{"email":"x']], [["a", "[REDACTED]"]]]
   ])("takes out a query string value given as %s that hides a value with no raw end", (_name, query_string, expected) => {
     const result = scrubSentryEvent({ type: undefined, request: { query_string } } as ErrorEvent);
     expect(result?.request?.query_string).toEqual(expected);
@@ -1189,7 +1191,9 @@ describe("URL parts read once decoded", () => {
     ["a relative URL, read across its fragment", "/p?q=1%26#38;nonce=\u0338MK1", "[REDACTED]"],
     ["a scheme with digits", "tel+090-1234-5678:x%26email=y", "[REDACTED]"],
     ["a word before a colon", "alice:x%26email=y", "[REDACTED]"],
-    ["a word before a colon and slashes", "yamada://x%26email=y", "[REDACTED]"]
+    ["a word before a colon and slashes", "yamada://x%26email=y", "[REDACTED]"],
+    ["its fragment, with JSON whose end is not trusted", 'https://x.test/p#MK1{"email":"x"tail', "https://[REDACTED]"],
+    ["its query, with a JSON string left open", 'https://x.test/p?q=MK1{"email":"x', "https://[REDACTED]"]
   ])("keeps only the web scheme of a URL that hides a value with no raw end in %s", (_name, url, expected) => {
     expect(urlOf(url)).toBe(expected);
   });
