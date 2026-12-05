@@ -119,6 +119,9 @@ const SENSITIVE_KEYS_NORMALIZED: ReadonlySet<string> = new Set<string>([
 
 export function isSensitiveContextKey(key: string): boolean {
   if (!key) return false;
+  // A combining mark stays in a key once normalised, alone or in the letter it composes with, and no sensitive key
+  // holds one. Such a key is not normalised: a long run of marks out of order takes time that grows with its square.
+  if (/\p{M}/u.test(key)) return false;
   // Normalised, so a full-width or other compatibility form of a key (`ａccess_token`) is found too. An ampersand
   // written as an HTML character reference in front of it ("&amp;email=", "&#38;email=") is not part of it, nor is
   // a question mark that a URL's query kept at the start of a key ("??id_token=", "&?id_token=").

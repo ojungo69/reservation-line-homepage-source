@@ -823,6 +823,15 @@ describe("sanitize", () => {
       expect(sanitizeValue("error_message", "&ｐhone=x".repeat(16_000))).not.toContain("=x");
       expect(performance.now() - started).toBeLessThan(1000);
     });
+
+    // Normalising a run of combining marks out of order takes time that grows with its square; a key that holds one
+    // is no sensitive key, so it is not normalised for each reading of it.
+    it("reads a query key with a long run of combining marks without normalising it again for each reading", () => {
+      const key = `x%2526%25252561a${"\u0301".repeat(6_000)}${"\u0316".repeat(6_000)}`;
+      const started = performance.now();
+      expect(sanitizeValue("error_message", `&${key}=MK1%26`)).not.toContain("MK1");
+      expect(performance.now() - started).toBeLessThan(1000);
+    });
   });
 
   describe("Web Push endpoint and international number redaction", () => {
