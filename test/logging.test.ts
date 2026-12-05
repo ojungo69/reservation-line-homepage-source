@@ -773,6 +773,18 @@ describe("sanitize", () => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
     });
 
+    // A key that is sensitive only once a question mark before it is dropped ("？email") was no key to the raw passes
+    // before that: its value has no raw end, as the rest of the string went once normalised.
+    it.each([
+      ["?﹖phone=MK0&MK1", "??phone=[REDACTED]"],
+      ["/p?？email=MK0&z=MK1", "/p??email=[REDACTED]"],
+      ["?amp;？email=MK0&z=MK1", "?amp;?email=[REDACTED]"],
+      ['{"?phone":"？email=",MK2', '{"[REDACTED]":"[REDACTED]"'],
+      ['{"?phone":"x","n":"MK2"}', '{"[REDACTED]":"[REDACTED]"']
+    ])("has no raw end for the value of a key that is sensitive only without a question mark before it: %s", (input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
     it("reads many keys inside one hidden value in linear time", () => {
       const started = performance.now();
       expect(sanitizeValue("error_message", "?access_token=x".repeat(20_000))).toBe("?access_token=[REDACTED]");

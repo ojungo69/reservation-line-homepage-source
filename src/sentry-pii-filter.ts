@@ -22,15 +22,16 @@ import {
   TRUNCATED_MARK
 } from "./pii-normalize";
 
-function redactStringExtended(value: string): string {
+function redactStringExtended(value: string, toEnd?: () => void): string {
   // Phase 1, in redactString's order: the raw-text passes and normalisation
   // (redactSecretsAndNormalise in logging.ts), then LINE userIds, addresses
   // and phone numbers together (a number in an address takes the address,
   // and a LINE userId cannot leave part of a number). They are redacted here
   // so the [REDACTED_EMAIL], [REDACTED_PHONE] and [REDACTED_LINE_USER_ID]
   // labels survive: sanitizeValue would otherwise replace them with the
-  // generic [REDACTED] sentinel from logging.ts.
-  let result = redactSecretsAndNormalise(value);
+  // generic [REDACTED] sentinel from logging.ts. `toEnd` hears of a value they hid with no raw end (see
+  // redactSecretsAndNormalise), from this first run of the passes only.
+  let result = redactSecretsAndNormalise(value, toEnd);
   result = redactEmailsAndPhones(result, "[REDACTED_EMAIL]", "[REDACTED_PHONE]", "[REDACTED_LINE_USER_ID]");
   // Web Push endpoints are bearer-equivalent: sanitizeValue below only knows
   // about Bearer headers and `?access_token=`, and the token here is a path
@@ -50,7 +51,7 @@ function redactStringExtended(value: string): string {
  * from src/logging.ts because that function's extended blocklist does
  * not cover LINE userId, email, or the wider isSensitiveContextKey set.
  */
-function deepScrub(value: unknown, key: string = ""): unknown {
+function deepScrub(value: unknown, key: string = "", toEnd?: () => void): unknown {
   if (key && isSensitiveContextKey(key)) return "[REDACTED]";
   // Note: deepScrub deliberately does NOT honor SERVICE_IDENTIFIER_KEY_PATTERN
   // because the Sentry path walks arbitrary capture context shapes — any
@@ -61,12 +62,12 @@ function deepScrub(value: unknown, key: string = ""): unknown {
   // to [REDACTED_EMAIL] in Sentry events. The typed input flow through
   // src/logging.ts retains the SERVICE_IDENTIFIER_KEY_PATTERN bypass because
   // LogGoogleEventInput.calendar_id is a structurally constrained field.
-  if (typeof value === "string") return redactStringExtended(value);
-  if (Array.isArray(value)) return value.map((item, i) => deepScrub(item, String(i)));
+  if (typeof value === "string") return redactStringExtended(value, toEnd);
+  if (Array.isArray(value)) return value.map((item, i) => deepScrub(item, String(i), toEnd));
   if (typeof value === "object" && value !== null) {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      out[k] = deepScrub(v, k);
+      out[k] = deepScrub(v, k, toEnd);
     }
     return out;
   }
@@ -74,6 +75,15 @@ function deepScrub(value: unknown, key: string = ""): unknown {
 }
 
 // ── Sentry hooks ─────────────────────────────────────────────────────
+
+/** What `scrub` returns, and whether the passes it ran hid a value with no raw end (see redactSecretsAndNormalise). */
+function withToEnd<T>(scrub: (toEnd: () => void) => T): [T, boolean] {
+  let toEnd = false;
+  const result = scrub(() => {
+    toEnd = true;
+  });
+  return [result, toEnd];
+}
 
 type SentryRequest = NonNullable<ErrorEvent["request"]>;
 
@@ -126,8 +136,11 @@ function scrubQuery(query: SentryRequest["query_string"], inUrl = false): Sentry
     const readings = inUrl ? [] : [key, ...decodings(key)];
     // A key that ends in a sensitive key after a separator ("x&access_token", from "x%26access_token") is that key.
     const sensitive = readings.some((reading) => isSensitiveContextKey(reading) || setsSensitiveKey(`${reading}=`));
-    const clean = sensitive ? "[REDACTED]" : deepScrub(value, key);
-    return [read(key), read(String(clean), typeof clean === "string")];
+    // A value that hides one with no raw end goes whole, as the part of a URL does (see redactDecodedParts).
+    const [clean, toEnd] = sensitive
+      ? (["[REDACTED]", false] as const)
+      : withToEnd((note) => deepScrub(value, key, note));
+    return [read(key), toEnd ? "[REDACTED]" : read(String(clean), typeof clean === "string")];
   };
   if (typeof query === "string") {
     // URLSearchParams decodes a key leniently: one that cannot be decoded as it was given ("access_token%ZZ%26page")
@@ -277,9 +290,11 @@ function scrubParam(param: string): string {
  * query keys and values, and fragment, each read as it is and decoded, as a query ("#access_token=…"). The pass over
  * the whole URL reads it encoded, where a quote's %22 glues onto a number, and a full-width number, an address's "@"
  * or a push endpoint's slashes are escapes; and it reads a key only after "?" or "&". A part is only ever taken out,
- * never rewritten, so nothing that pass hid comes back.
+ * never rewritten, so nothing that pass hid comes back. A value that pass hid with no raw end (`toEnd`) ran on to the
+ * end of the URL: the part it ran on in goes whole, and a path all of it, as what the value took could have held PII
+ * that took the rest of that part out too.
  */
-function redactDecodedParts(scrubbed: string): string {
+function redactDecodedParts(scrubbed: string, toEnd = false): string {
   const { url, cutTail, dropped } = uncut(scrubbed);
   // An absolute URL's path starts at the first "/", "?" or "#" after its authority, which is read like a path
   // segment. A relative URL ("/api/…", "alice%40example.com/profile"), or one whose slashes the pass took
@@ -291,6 +306,12 @@ function redactDecodedParts(scrubbed: string): string {
   const beforeHash = url.slice(start, hash < 0 ? url.length : hash);
   const question = beforeHash.indexOf("?");
   const pathname = question < 0 ? beforeHash : beforeHash.slice(0, question);
+  // The part a value hidden with no raw end ran on into to the end of the URL; one cut short goes anyway.
+  let endsIn = "";
+  if (toEnd && hash >= 0) endsIn = "fragment";
+  else if (toEnd && question >= 0) endsIn = "query";
+  else if (toEnd) endsIn = pathname === "" ? "authority" : "path";
+  const ends = (part: string): boolean => endsIn === part && cutTail === "";
   // A sensitive key's value in the path runs on past "/" ("access_token=https:/%2Ffcm…"), as a query value runs to
   // "&": the segment that sets the key and every one after it go.
   const raw = pathname.split("/");
@@ -316,12 +337,28 @@ function redactDecodedParts(scrubbed: string): string {
     );
   };
   const reread = kept.map((segment, index) => (cleaned[index] !== segment && joins(index) ? segment : cleaned[index]));
-  const whole = reread.join("/") + (keyAt < 0 ? dropped : "");
+  // It is read with the labels too, which can end a number that a segment put back would make too long to be one.
+  const wholes = new Set([reread.join("/"), segments].map((text) => text + (keyAt < 0 ? dropped : "")));
   const lead = pathname.startsWith("/") ? "/" : "";
-  const path = scrubPart(whole) === whole ? segments : `${lead}[REDACTED]`;
-  let result = url.slice(0, from) + scrubPart(url.slice(from, start)) + path;
-  if (question >= 0) result += `?${beforeHash.slice(question + 1).split("&").map((param) => scrubParam(param)).join("&")}`;
-  if (hash >= 0) result += `#${scrubPart(url.slice(hash + 1))}`;
+  const keepPath = endsIn !== "path" && [...wholes].every((whole) => scrubPart(whole) === whole);
+  const path = keepPath ? segments : `${lead}[REDACTED]`;
+  let result = url.slice(0, from) + (ends("authority") ? "[REDACTED]" : scrubPart(url.slice(from, start))) + path;
+  if (question >= 0) {
+    const params = beforeHash.slice(question + 1).split("&").map((param) => scrubParam(param));
+    if (ends("query")) {
+      const last = params.length - 1;
+      const equals = params[last].indexOf("=");
+      params[last] = equals < 0 ? "[REDACTED]" : `${params[last].slice(0, equals)}=[REDACTED]`;
+    }
+    result += `?${params.join("&")}`;
+  }
+  if (hash >= 0) {
+    // A fragment is also read after the ampersand the query can end in, as the pass over the whole URL read it: the
+    // "#" that starts it then makes an HTML reference for one ("…%26#38;nonce=…").
+    const fragment = url.slice(hash + 1);
+    const keepFragment = !ends("fragment") && [fragment, `&#${fragment}`].every((text) => scrubPart(text) === text);
+    result += `#${keepFragment ? fragment : "[REDACTED]"}`;
+  }
   return result + cutTail;
 }
 
@@ -329,13 +366,14 @@ function redactDecodedParts(scrubbed: string): string {
 export function scrubSentryRequest(request: ErrorEvent["request"]): void {
   if (!request) return;
   if (request.url) {
+    const scrub = (url: string): string => redactDecodedParts(...withToEnd((note) => redactStringExtended(url, note)));
     try {
       const url = new URL(request.url);
       url.pathname = url.pathname.split("/").map(scrubPathSegment).join("/");
       if (url.search) url.search = scrubQuery(url.search, true) as string;
-      request.url = redactDecodedParts(redactStringExtended(url.toString()));
+      request.url = scrub(url.toString());
     } catch {
-      request.url = redactDecodedParts(redactStringExtended(request.url));
+      request.url = scrub(request.url);
     }
   }
   if (request.headers) request.headers = deepScrub(request.headers) as Record<string, string>;

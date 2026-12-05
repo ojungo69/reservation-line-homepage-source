@@ -119,10 +119,18 @@ const JSON_VALUE_CLOSERS: Readonly<Record<string, string>> = { "{": "}", "[": "]
 // "[REDACTED]" in the input cannot pass for one. One in the input is replaced first.
 const RAW_QUERY_LABEL = "\uE000";
 
-/** Whether one decoding hides the value of a query key: the key cannot be decoded, or is sensitive once decoded. */
+/**
+ * Whether a key is sensitive as keys were read before a question mark at their start was dropped: "？email" and
+ * "amp;﹖phone" were no keys then, and the value of one that is sensitive only without it has no raw end to trust.
+ */
+function sensitiveAsBefore(key: string): boolean {
+  return isSensitiveContextKey(key) && !/^(?:(?:amp|#0*38|#x0*26);)*\?/i.test(normalizeForPii(key));
+}
+
+/** Whether one decoding hides a query key's value: it cannot be decoded, or is sensitive as before once decoded. */
 function hidesQueryValueOnce(key: string): boolean {
   try {
-    return isSensitiveContextKey(decodeURIComponent(key));
+    return sensitiveAsBefore(decodeURIComponent(key));
   } catch {
     return true;
   }
@@ -254,12 +262,17 @@ function jsonStrings(value: string): JsonStrings {
 
 /**
  * The values of sensitive query keys that `pattern` reads in `value`, as [start, end) ranges in order. On the raw text,
- * a value ends only after a "?" or "&" and a key that is sensitive once decoded, as values were read before keys after
- * escaped ampersands and keys escaped again were. Any other value runs to the end of the string, an empty one too: an
- * end there would take away text the later passes read once normalised, such as a key that only normalising shows
- * ('＆email＝'), whose value runs to the end of the string.
+ * a value ends only after a "?" or "&" and a key that is sensitive as before once decoded, as values were read before
+ * keys after escaped ampersands and keys escaped again were. Any other value runs to the end of the string, an empty
+ * one too: an end there would take away text the later passes read once normalised, such as a key that only
+ * normalising shows ('＆email＝'), whose value runs to the end of the string. `toEnd` hears of each such value.
  */
-function sensitiveQueryValues(pattern: RegExp, value: string, normalised: boolean): [number, number][] {
+function sensitiveQueryValues(
+  pattern: RegExp,
+  value: string,
+  normalised: boolean,
+  toEnd?: () => void
+): [number, number][] {
   const queries = new RegExp(pattern);
   const strings = jsonStrings(value);
   const ranges: [number, number][] = [];
@@ -273,7 +286,10 @@ function sensitiveQueryValues(pattern: RegExp, value: string, normalised: boolea
     let end: number;
     if (bounded) end = rawQueryValueEnd(value, start, strings);
     else if (normalised && value.startsWith(RAW_QUERY_LABEL, start)) end = start + RAW_QUERY_LABEL.length;
-    else end = value.length;
+    else {
+      end = value.length;
+      toEnd?.();
+    }
     ranges.push([start, end]);
     queries.lastIndex = end;
   }
@@ -286,10 +302,14 @@ function sensitiveQueryValues(pattern: RegExp, value: string, normalised: boolea
  * (DEEP_QUERY_TOKEN_PATTERN), each over the same text, and a value any reading hides is hidden: none takes away text
  * another reads.
  */
-function redactQueryParameters(value: string, normalised = false): string {
+function redactQueryParameters(value: string, normalised = false, toEnd?: () => void): string {
   const label = normalised ? "[REDACTED]" : RAW_QUERY_LABEL;
-  const ranges = [WHOLE_QUERY_KEY_PATTERN, QUERY_TOKEN_PATTERN, DEEP_QUERY_TOKEN_PATTERN]
-    .flatMap((pattern) => sensitiveQueryValues(pattern, value, normalised))
+  // With no escaped ampersand in the text, the other two readings find only keys the whole one reads.
+  const patterns = [WHOLE_QUERY_KEY_PATTERN];
+  if (value.includes("%26") || value.includes("u0026")) patterns.push(QUERY_TOKEN_PATTERN);
+  if (/%(?:25)+26/.test(value)) patterns.push(DEEP_QUERY_TOKEN_PATTERN);
+  const ranges = patterns
+    .flatMap((pattern) => sensitiveQueryValues(pattern, value, normalised, toEnd))
     .sort((a, b) => a[0] - b[0]);
   const parts: string[] = [];
   let copiedUntil = 0;
@@ -376,7 +396,7 @@ function jsonContainerEnd(value: string, start: number, escapes: number): number
   return value.length;
 }
 
-function redactJsonFields(value: string, untilEnd = false): string {
+function redactJsonFields(value: string, untilEnd = false, toEnd?: () => void): string {
   const fields = new RegExp(INLINE_JSON_KEY_PATTERN);
   const parts: string[] = [];
   let copiedUntil = 0;
@@ -385,9 +405,12 @@ function redactJsonFields(value: string, untilEnd = false): string {
     const key = match[1].replace(/\\+u([\da-f]{4})/gi, (_escape, hex: string) =>
       String.fromCodePoint(Number.parseInt(hex, 16)));
     if (!isSensitiveContextKey(key)) continue;
-    // A key escaped inside a JSON string has its value and its label escaped the same way.
+    // A key escaped inside a JSON string has its value and its label escaped the same way. The value of a key read
+    // only once normalised, or sensitive only without a question mark before it, has no raw end to trust.
     const escape = /^\\*/.exec(match[0])?.[0] ?? "";
-    let end = untilEnd ? value.length : jsonValueEnd(value, fields.lastIndex, escape.length);
+    const bounded = !untilEnd && sensitiveAsBefore(key);
+    if (!bounded) toEnd?.();
+    let end = bounded ? jsonValueEnd(value, fields.lastIndex, escape.length) : value.length;
     // A key whose header is in the value and whose END line is not goes on past it.
     if (end < value.length) end = Math.max(end, keyEnd(value, fields.lastIndex, end));
     // What follows the value must end it (a comma or a closing bracket), past spaces and, in escaped JSON,
@@ -456,11 +479,14 @@ const redactSecretPatterns = (value: string): string =>
  * Then the text is NFKC- and dash-normalised. A query or JSON value that only the normalised text shows has
  * no raw end to trust, so it takes the rest of the string; the query pass runs before the key and token
  * patterns, which a raw-text match could only take part of, so a token they shorten cannot bound the
- * value either. Shared with the Sentry filter.
+ * value either. Shared with the Sentry filter: `toEnd` hears of each query or JSON value hidden with no raw end, which
+ * runs to the end of the string.
  */
-export function redactSecretsAndNormalise(value: string): string {
-  const text = normalizeForPii(redactQueryParameters(redactJsonFields(value.replaceAll(RAW_QUERY_LABEL, "\uFFFD"))));
-  return redactJsonFields(redactSecretPatterns(redactQueryParameters(text, true)), true).replaceAll(RAW_QUERY_LABEL, "[REDACTED]");
+export function redactSecretsAndNormalise(value: string, toEnd?: () => void): string {
+  const raw = redactJsonFields(value.replaceAll(RAW_QUERY_LABEL, "\uFFFD"), false, toEnd);
+  const text = normalizeForPii(redactQueryParameters(raw, false, toEnd));
+  const clean = redactJsonFields(redactSecretPatterns(redactQueryParameters(text, true, toEnd)), true, toEnd);
+  return clean.replaceAll(RAW_QUERY_LABEL, "[REDACTED]");
 }
 
 function redactString(value: string): string {
