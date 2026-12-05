@@ -969,7 +969,7 @@ describe("URL parts read once decoded", () => {
   it.each([
     ["a push endpoint", "/c/access_token=https:/%2Ffcm.googleapis.com/fcm/send/SYNTHETIC_TOKEN", "SYNTHETIC_TOKEN"],
     ["a push endpoint in an absolute URL", "https://x.test/c/access_token=https:/%2Ffcm.googleapis.com/fcm/send/SYNTHETIC_TOKEN", "SYNTHETIC_TOKEN"],
-    ["a token", "/c/access_token=ya29.AbC/DeFSECRET/r", "DeFSECRET"]
+    ["a token", "/c/access_token=tok.part/TAILSECRET/r", "TAILSECRET"]
   ])("keeps %s that runs over a slash after a sensitive key in the path out of the event", (_name, url, secret) => {
     expect(urlOf(url)).not.toContain(secret);
   });
@@ -1000,7 +1000,7 @@ describe("URL parts read once decoded", () => {
 
   it.each([
     ["a relative path", "/prefix%2Faccess_token=SECRETX/tail"],
-    ["a path", "https://x.test/c/x%2Faccess_token=ya29.AbC/DeFSECRETX/r"],
+    ["a path", "https://x.test/c/x%2Faccess_token=tok.part/TAILSECRETX/r"],
     ["a path segment holding a URL", "https://x.test/r/https%3A%2F%2Fapp.test%2Fcb%23access_token%3DSECRETX"],
     ["a query value", "https://x.test/p?next=x%2Faccess_token%3DSECRETX"],
     ["a query value holding a URL", "https://x.test/p?next=https%3A%2F%2Fapp.test%2Fcb%23access_token%3DSECRETX"],
