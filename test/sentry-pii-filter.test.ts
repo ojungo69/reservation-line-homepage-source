@@ -1143,8 +1143,8 @@ describe("URL parts read once decoded", () => {
     expect(urlOf(url)).toBe(url);
   });
 
-  // A value hidden with no raw end (after an escaped ampersand, or with a key escaped again) takes the part it is in
-  // with it, and a path all of it: the text before its key went too while the rest of the part, left in, held PII.
+  // A value hidden with no raw end (after an escaped ampersand, or with a key escaped again) takes the query value it
+  // is in with it: the text before its key went too while the rest of the value, left in, held PII.
   it.each([
     ["ordered pairs", [["a", "MK1%26email=&#email="]], [["a", "[REDACTED]"]]],
     ["ordered pairs, after an ampersand encoded twice", [["a", "MK1%2526email="]], [["a", "[REDACTED]"]]],
@@ -1156,13 +1156,39 @@ describe("URL parts read once decoded", () => {
     expect(result?.request?.query_string).toEqual(expected);
   });
 
+  // In a URL, such a value, found by the pre-scrub of its query, the pass over the whole URL or a re-read of a part,
+  // leaves only a scheme of letters: a hide can merge parts, and any part could hold what took it out before.
   it.each([
-    ["the fragment", "https://x.test/p#MK1%26email=&a%40b.co", "https://x.test/p#[REDACTED]"],
-    ["the authority", "https://MK7:MK1%26email=&a%40b.co", "https://[REDACTED]"],
-    ["the whole path", "https://x.t/MK1/%25252526email=&/090%2F1234/5678", "https://x.t/[REDACTED]"],
-    ["a query parameter", "https://x.test/p?q=MK101%26%252565mail%3Dx%26%2525%3D", "https://x.test/p?[REDACTED]"],
-    ["a query parameter whose value hides it before a combining mark", "?MK1%2526email=\u0338a%40b.co", "?[REDACTED]"]
-  ])("takes out %s of a URL that hides a value with no raw end", (_name, url, expected) => {
+    ["its fragment", "https://x.test/p#MK1%26email=&a%40b.co", "https://[REDACTED]"],
+    ["its authority", "https://MK7:MK1%26email=&a%40b.co", "https://[REDACTED]"],
+    ["its path", "https://x.t/MK1/%25252526email=&/090%2F1234/5678", "https://[REDACTED]"],
+    ["its query", "https://x.test/p?q=MK101%26%252565mail%3Dx%26%2525%3D", "https://[REDACTED]"],
+    ["a relative URL, before a combining mark", "?MK1%2526email=\u0338a%40b.co", "[REDACTED]"],
+    ["a relative URL with JSON in its fragment", '/p#MK1{"?phone":"x","n":"MK2"}', "[REDACTED]"],
+    ["its path, cut short", `https://x.test/MK1/${"a".repeat(250)}/x%26email=y&/0901234/5678`, "https://[REDACTED]"],
+    ["its query, found by the pre-scrub", "http://x?a=%2526email%3D%26#38;#38;email=MK1", "http://[REDACTED]"],
+    [
+      "its query, found by the pre-scrub, with an escaped reference",
+      "http://x?a=%2526email%3D%26#38;%2338%3Bemail=MK1",
+      "http://[REDACTED]"
+    ],
+    ["an opaque URL's query, found by the pre-scrub", "s:?=%2526email=%26#0000000038;email=MK1", "s:[REDACTED]"],
+    ["its authority, which a host key ran on into", "ws://h&email=?a&MK1&k=%26%252565mail=", "ws://[REDACTED]"],
+    ["a relative URL, in a segment's re-read", "MK1%/%2525252561=", "[REDACTED]"],
+    ["a segment's re-read", "https://x.test/MK1%25ZZ/%2525252561=", "https://[REDACTED]"],
+    [
+      "a segment's re-read without its zero-width no-break space",
+      "https://x.test/a%2540b.co%25EF%25BC%2586%25EF%25BD%2585%25EF%25BB%25BFmail%25EF%25BC%259D/MK1/MK2",
+      "https://[REDACTED]"
+    ],
+    [
+      "its query, read across its fragment",
+      "https://x.test/p?a=1%2526%252570rivate_key=%22MK1%22%26#38;nonce=MK2",
+      "https://[REDACTED]"
+    ],
+    ["a relative URL, read across its fragment", "/p?q=1%26#38;nonce=\u0338MK1", "[REDACTED]"],
+    ["a scheme with digits", "tel+090-1234-5678:x%26email=y", "[REDACTED]"]
+  ])("keeps only the scheme of a URL that hides a value with no raw end in %s", (_name, url, expected) => {
     expect(urlOf(url)).toBe(expected);
   });
 
@@ -1179,16 +1205,9 @@ describe("URL parts read once decoded", () => {
   });
 
   it.each([
-    ["ordered pairs", { query_string: [["a", 'MK1{"?phone":"x","n":"MK2"}']] }, { query_string: [["a", "[REDACTED]"]] }],
-    ["a URL it cannot parse", { url: '/p#MK1{"?phone":"x","n":"MK2"}' }, { url: "/p#[REDACTED]" }]
+    ["ordered pairs", { query_string: [["a", 'MK1{"?phone":"x","n":"MK2"}']] }, { query_string: [["a", "[REDACTED]"]] }]
   ])("takes out the part of %s that hides a JSON value with no raw end", (_name, request, expected) => {
     expect(scrubSentryEvent({ type: undefined, request } as ErrorEvent)?.request).toEqual(expected);
-  });
-
-  it("takes out the whole path of a URL cut short past a value hidden with no raw end", () => {
-    expect(urlOf(`https://x.test/MK1/${"a".repeat(250)}/x%26email=y&/0901234/5678`)).toBe(
-      "https://x.test/[REDACTED][REDACTED]…(truncated)"
-    );
   });
 
   // An escape that only normalising makes ("%２６", "%㉖", "%＼u0026") is read on the second run of the passes,
@@ -1204,29 +1223,10 @@ describe("URL parts read once decoded", () => {
   });
 
   it.each([
-    ["two references", "http://x?a=%2526email%3D%26#38;#38;email=MK1", "http://x/?a=%5BREDACTED%5D#[REDACTED]"],
-    ["an escaped reference", "http://x?a=%2526email%3D%26#38;%2338%3Bemail=MK1", "http://x/?a=%5BREDACTED%5D#[REDACTED]"],
     ["a full-width equals sign", "http://x/p?q=1%26#38;nonce＝MK1", "http://x/p?q=1%26#[REDACTED]"],
     ["an escaped full-width equals sign", "http://x/p?a=1%26#38;nonce%EF%BC%9DMK1", "http://x/p?a=1%26#[REDACTED]"],
-    ["an equals sign a combining mark joins", "/p?q=1%26#38;nonce=\u0338MK1", "/p?q=1%26#[REDACTED]"],
     ["an escaped equals sign a combining mark joins", "http://x/p?q=1%26#38;nonce%3D%CC%B8MK1", "http://x/p?q=1%26#[REDACTED]"]
   ])("takes out a fragment whose key starts at its hash, after %s", (_name, url, expected) => {
-    expect(urlOf(url)).toBe(expected);
-  });
-
-  // A query value of a URL that the pre-scrub hides with no raw end, or a segment whose re-read does, has no raw end
-  // for the parts around it either: the part the URL ends in goes, or the whole path.
-  it.each([
-    ["a fragment after a query value hidden to the end", "s:?=%2526email=%26#0000000038;email=MK1", "s:?=%5BREDACTED%5D#[REDACTED]"],
-    ["an authority the pass over the URL ran a host key into", "ws://h&email=?a&MK1&k=%26%252565mail=", "ws://[REDACTED]"],
-    ["a relative path whose segment hides a key to the end", "MK1%/%2525252561=", "[REDACTED]"],
-    ["a path whose segment hides a key to the end", "https://x.test/MK1%25ZZ/%2525252561=", "https://x.test/[REDACTED]"],
-    [
-      "a path whose segment hides a key to the end only without its zero-width no-break space",
-      "https://x.test/a%2540b.co%25EF%25BC%2586%25EF%25BD%2585%25EF%25BB%25BFmail%25EF%25BC%259D/MK1/MK2",
-      "https://x.test/[REDACTED]"
-    ]
-  ])("takes out %s", (_name, url, expected) => {
     expect(urlOf(url)).toBe(expected);
   });
 
@@ -1236,7 +1236,6 @@ describe("URL parts read once decoded", () => {
   });
 
   it.each([
-    ["an escaped ampersand", "https://x.test/p?a=1%2526%252570rivate_key=%22MK1%22%26#38;nonce=MK2", "https://x.test/p?a=%5BREDACTED%5D#[REDACTED]"],
     ["an ampersand", "https://x.test/p?a=1#x26;nonce=MK2", "https://x.test/p?a=1#[REDACTED]"]
   ])("takes out a fragment that sets a sensitive key once read after %s: %s", (_name, url, expected) => {
     expect(urlOf(url)).toBe(expected);
