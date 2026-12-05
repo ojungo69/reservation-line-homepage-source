@@ -716,9 +716,17 @@ describe("sanitize", () => {
     it.each([
       ["?access_token%ZZ%26page=SECRETVAL&x=1", "?access_token%ZZ%26page=[REDACTED]&x=1"],
       ["?bad%ZZ%26=SECRETVAL&x=1", "?bad%ZZ%26=[REDACTED]&x=1"],
-      ["?access_token%ZZ\\u0026page=SECRETVAL&x=1", "?access_token%ZZ\\u0026page=[REDACTED]&x=1"]
+      ["?access_token%ZZ\\u0026page=SECRETVAL&x=1", "?access_token%ZZ\\u0026page=[REDACTED]&x=1"],
+      ["?access_token%ZZ%26page=", "?access_token%ZZ%26page=[REDACTED]"],
+      ["?a%ZZ%26b=1%26email=SECRETVAL&x=1", "?a%ZZ%26b=[REDACTED]&x=1"],
+      ["?bad%ZZ%26access_token=SECRETVAL&x=1", "?bad%ZZ%26access_token=[REDACTED]&x=1"]
     ])("hides the value of a key that cannot be decoded whole, though an escaped ampersand splits it: %s", (input, expected) => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
+    it("hides to the end a value found only once normalised, with a shorter one hidden inside it", () => {
+      // The whole key reads the full-width "？" key to the end; the key after "%26" finds the "email" value inside it.
+      expect(sanitizeValue("error_message", "？bad%ZZ%26x=VALUE&email=SECRET&y=TAILVAL")).toBe("?bad%ZZ%26x=[REDACTED]");
     });
 
     it("reads a long run of backslashes in a key in linear time", () => {

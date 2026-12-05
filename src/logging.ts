@@ -251,7 +251,7 @@ function redactQueryParameters(value: string, normalised = false): string {
   const label = normalised ? "[REDACTED]" : RAW_QUERY_LABEL;
   const ranges = [WHOLE_QUERY_KEY_PATTERN, QUERY_TOKEN_PATTERN]
     .flatMap((pattern) => sensitiveQueryValues(pattern, value, normalised))
-    .sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+    .sort((a, b) => a[0] - b[0]);
   const parts: string[] = [];
   let copiedUntil = 0;
   for (const [start, end] of ranges) {

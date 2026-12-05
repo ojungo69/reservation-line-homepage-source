@@ -137,10 +137,11 @@ function scrubQuery(query: SentryRequest["query_string"], inUrl = false): Sentry
     return clean.toString();
   }
   // The SDK also represents queries as ordered pairs, including duplicate keys. An object becomes pairs as well:
-  // two of its keys can be taken out to the same label.
-  if (Array.isArray(query)) return query.map(scrubPair);
+  // two of its keys can be taken out to the same label. A key given so that cannot be decoded hides its value too.
+  const given = ([key, value]: [string, unknown]): [string, unknown] => [key, canDecode(key) ? value : "[REDACTED]"];
+  if (Array.isArray(query)) return query.map((pair) => scrubPair(given(pair)));
   if (query === null || typeof query !== "object") return deepScrub(query) as SentryRequest["query_string"];
-  return Object.entries(query).map(scrubPair);
+  return Object.entries(query).map((pair) => scrubPair(given(pair)));
 }
 
 /** Whether text decodes as a URL component as it is, every escape whole and UTF-8. */

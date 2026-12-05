@@ -1050,7 +1050,9 @@ describe("URL parts read once decoded", () => {
   it.each([
     ["a URL", { url: "https://x.test/p?access_token%ZZ%26page=SECRETVAL&x=KEEPVAL" }],
     ["a query string", { query_string: "access_token%ZZ%26page=SECRETVAL&x=KEEPVAL" }],
-    ["a query string with empty parameters", { query_string: "?&&bad%ZZ=SECRETVAL&&x=KEEPVAL" }]
+    ["a query string with empty parameters", { query_string: "?&&bad%ZZ=SECRETVAL&&x=KEEPVAL" }],
+    ["ordered pairs", { query_string: [["access_token%ZZ%26page", "SECRETVAL"], ["x", "KEEPVAL"]] }],
+    ["an object", { query_string: { "access_token%ZZ%26page": "SECRETVAL", x: "KEEPVAL" } }]
   ])("hides the value of a query key in %s that cannot be decoded as given", (_name, request) => {
     const result = JSON.stringify(scrubSentryEvent({ type: undefined, request } as ErrorEvent));
     expect(result).not.toContain("SECRETVAL");
