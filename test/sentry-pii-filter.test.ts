@@ -1157,7 +1157,7 @@ describe("URL parts read once decoded", () => {
   });
 
   // In a URL, such a value, found by the pre-scrub of its query, the pass over the whole URL or a re-read of a part,
-  // leaves only a scheme of letters: a hide can merge parts, and any part could hold what took it out before.
+  // leaves only a web scheme before "//": a hide can merge parts, and any part could hold what took it out before.
   it.each([
     ["its fragment", "https://x.test/p#MK1%26email=&a%40b.co", "https://[REDACTED]"],
     ["its authority", "https://MK7:MK1%26email=&a%40b.co", "https://[REDACTED]"],
@@ -1172,7 +1172,7 @@ describe("URL parts read once decoded", () => {
       "http://x?a=%2526email%3D%26#38;%2338%3Bemail=MK1",
       "http://[REDACTED]"
     ],
-    ["an opaque URL's query, found by the pre-scrub", "s:?=%2526email=%26#0000000038;email=MK1", "s:[REDACTED]"],
+    ["an opaque URL's query, found by the pre-scrub", "s:?=%2526email=%26#0000000038;email=MK1", "[REDACTED]"],
     ["its authority, which a host key ran on into", "ws://h&email=?a&MK1&k=%26%252565mail=", "ws://[REDACTED]"],
     ["a relative URL, in a segment's re-read", "MK1%/%2525252561=", "[REDACTED]"],
     ["a segment's re-read", "https://x.test/MK1%25ZZ/%2525252561=", "https://[REDACTED]"],
@@ -1187,8 +1187,10 @@ describe("URL parts read once decoded", () => {
       "https://[REDACTED]"
     ],
     ["a relative URL, read across its fragment", "/p?q=1%26#38;nonce=\u0338MK1", "[REDACTED]"],
-    ["a scheme with digits", "tel+090-1234-5678:x%26email=y", "[REDACTED]"]
-  ])("keeps only the scheme of a URL that hides a value with no raw end in %s", (_name, url, expected) => {
+    ["a scheme with digits", "tel+090-1234-5678:x%26email=y", "[REDACTED]"],
+    ["a word before a colon", "alice:x%26email=y", "[REDACTED]"],
+    ["a word before a colon and slashes", "yamada://x%26email=y", "[REDACTED]"]
+  ])("keeps only the web scheme of a URL that hides a value with no raw end in %s", (_name, url, expected) => {
     expect(urlOf(url)).toBe(expected);
   });
 

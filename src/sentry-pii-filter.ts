@@ -378,7 +378,8 @@ export function scrubSentryRequest(request: ErrorEvent["request"]): void {
     const given = request.url;
     // A value hidden with no raw end, by the pre-scrub of the URL's query, the pass over the whole URL or a re-read of
     // a part, was read otherwise than the releases before read it: what it took could have taken any part of the URL
-    // out there, and a hide can merge parts (a host key that runs on into the query). Only a scheme of letters is kept.
+    // out there, and a hide can merge parts (a host key that runs on into the query). Only a web scheme before "//" is
+    // kept: a word before ":" alone could be a name that the releases before took out with the path.
     const [scrubbed, toEnd] = withToEnd((note) => {
       const scrub = (url: string): string => redactDecodedParts(redactStringExtended(url, note), note);
       try {
@@ -390,7 +391,7 @@ export function scrubSentryRequest(request: ErrorEvent["request"]): void {
         return scrub(given);
       }
     });
-    request.url = toEnd ? `${/^[a-z]{1,16}:(?:\/\/)?/i.exec(given)?.[0] ?? ""}[REDACTED]` : scrubbed;
+    request.url = toEnd ? `${/^(?:https?|wss?):\/\//i.exec(given)?.[0] ?? ""}[REDACTED]` : scrubbed;
   }
   if (request.headers) request.headers = deepScrub(request.headers) as Record<string, string>;
   if (request.query_string !== undefined) request.query_string = scrubQuery(request.query_string);
