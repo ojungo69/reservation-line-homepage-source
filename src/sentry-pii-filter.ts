@@ -179,39 +179,70 @@ function holdsPiiOrKey(reading: string, cut = false): boolean {
 }
 
 /**
+ * A URL the pass over the whole URL cut short, without the part it cut: a part cut short is no whole part to read, so
+ * it is taken out whole, a fragment, a query parameter or a path segment. Its label (`cutTail`) goes back on at the
+ * end, after the rest is read. What was taken out of a path is still read with it (`dropped`) when that can go on with
+ * a number over its last slash, which then is found: it starts with a digit or a separator.
+ */
+function uncut(url: string): { url: string; cutTail: string; dropped: string } {
+  if (!url.endsWith(TRUNCATED_MARK)) return { url, cutTail: "", dropped: "" };
+  const cut = url.slice(0, -TRUNCATED_MARK.length);
+  const fragment = cut.indexOf("#");
+  const query = cut.includes("?") ? Math.max(cut.lastIndexOf("?"), cut.lastIndexOf("&")) : -1;
+  let end = cut.lastIndexOf("/") + 1;
+  if (fragment >= 0) end = fragment + 1;
+  else if (query >= 0) end = query + 1;
+  const tail = cut.slice(end);
+  const continues = (reading: string): boolean => {
+    const first = normalizeForPii(reading).charAt(0);
+    return /\d/.test(first) || PHONE_SEPARATORS.test(first);
+  };
+  const dropped = fragment < 0 && query < 0 && [tail, ...decodings(tail)].some(continues) ? tail : "";
+  return { url: cut.slice(0, end), cutTail: `[REDACTED]${TRUNCATED_MARK}`, dropped };
+}
+
+/**
+ * A URL part read as it is and decoded, each as a query, so a sensitive key that starts it, plain or with an escaped
+ * "=" ("access_token=…", "access_token%3D…"), or follows a "/" or "#" in it, is found: the passes over the whole URL
+ * read none of these. `text` is what the part stands for before decoding.
+ */
+function readingsOf(part: string, text = part): string[] {
+  return [...new Set([part, text, ...decodings(text)])];
+}
+
+/** A URL part, or "[REDACTED]" when a reading of it holds PII or sets a sensitive key (see readingsOf). */
+function scrubPart(part: string, text = part): string {
+  return readingsOf(part, text).some((reading) => holdsPiiOrKey(reading)) ? "[REDACTED]" : part;
+}
+
+/**
+ * A URL's query parameter with its key and value taken out when they hold PII. The query is form-encoded, where "+"
+ * stands for a space. Its values are read too: a relative URL's were not decoded before. A value also goes with a key
+ * that is sensitive only once decoded ("%2561ccess_token="), read with the pair. In a reading whose key holds a bare
+ * "%", a percent sign decoded one layer too far ("discount%25="), only a sensitive key counts: the passes hide a value
+ * after a key they cannot decode.
+ */
+function scrubParam(param: string): string {
+  const form = (part: string): string => scrubPart(part, part.replaceAll("+", " "));
+  const equals = param.indexOf("=");
+  if (equals < 0) return form(param);
+  const value = param.slice(equals + 1);
+  const bare = (reading: string): boolean => /%(?![\da-f]{2})/i.test(reading.split("=")[0]);
+  const pair = readingsOf(param, param.replaceAll("+", " ")).some((reading) =>
+    bare(reading) ? setsSensitiveKey(reading) : holdsPiiOrKey(reading)
+  );
+  return `${form(param.slice(0, equals))}=${pair || form(value) !== value ? "[REDACTED]" : value}`;
+}
+
+/**
  * The scrubbed URL with each part that still holds PII taken out whole: its authority, path segments and whole path,
  * query keys and values, and fragment, each read as it is and decoded, as a query ("#access_token=…"). The pass over
  * the whole URL reads it encoded, where a quote's %22 glues onto a number, and a full-width number, an address's "@"
  * or a push endpoint's slashes are escapes; and it reads a key only after "?" or "&". A part is only ever taken out,
  * never rewritten, so nothing that pass hid comes back.
  */
-function redactDecodedParts(url: string): string {
-  // A part the pass over the whole URL cut short is no whole part to read: it is taken out whole, a fragment, a query
-  // parameter or a path segment. Its label goes back on at the end, after the rest is read.
-  let cutTail = "";
-  let dropped = "";
-  if (url.endsWith(TRUNCATED_MARK)) {
-    const cut = url.slice(0, -TRUNCATED_MARK.length);
-    const fragment = cut.indexOf("#");
-    const query = cut.includes("?") ? Math.max(cut.lastIndexOf("?"), cut.lastIndexOf("&")) : -1;
-    const end = (fragment >= 0 ? fragment : query >= 0 ? query : cut.lastIndexOf("/")) + 1;
-    url = cut.slice(0, end);
-    // A path cut short is still read whole with what was taken out of it when that can go on with a number over its
-    // last slash, which then is found: it starts with a digit or a separator.
-    const continues = (reading: string): boolean => {
-      const first = normalizeForPii(reading).charAt(0);
-      return /\d/.test(first) || PHONE_SEPARATORS.test(first);
-    };
-    const tail = cut.slice(end);
-    if (fragment < 0 && query < 0 && [tail, ...decodings(tail)].some(continues)) dropped = tail;
-    cutTail = `[REDACTED]${TRUNCATED_MARK}`;
-  }
-  // A part is read as it is and decoded, each as a query, so a sensitive key that starts it, plain or with an
-  // escaped "=" ("access_token=…", "access_token%3D…"), or follows a "/" or "#" in it, is found: the passes over the
-  // whole URL read none of these. `text` is what the part stands for before decoding.
-  const readings = (part: string, text = part): string[] => [...new Set([part, text, ...decodings(text)])];
-  const scrub = (part: string, text = part): string =>
-    readings(part, text).some((reading) => holdsPiiOrKey(reading)) ? "[REDACTED]" : part;
+function redactDecodedParts(scrubbed: string): string {
+  const { url, cutTail, dropped } = uncut(scrubbed);
   // An absolute URL's path starts at the first "/", "?" or "#" after its authority, which is read like a path
   // segment. A relative URL ("/api/…", "alice%40example.com/profile"), or one whose slashes the pass took
   // ("https://09012345678@x.test/…" reads "https:[REDACTED_EMAIL]/…"), is path from its start.
@@ -225,33 +256,15 @@ function redactDecodedParts(url: string): string {
   // A sensitive key's value in the path runs on past "/" ("access_token=https:/%2Ffcm…"), as a query value runs to
   // "&": the segment that sets the key and every one after it go.
   const raw = pathname.split("/");
-  const keyAt = raw.findIndex((segment) => readings(segment).some((reading) => setsSensitiveKey(reading)));
-  const segments = (keyAt < 0 ? raw : [...raw.slice(0, keyAt), "[REDACTED]"]).map((segment) => scrub(segment)).join("/");
+  const keyAt = raw.findIndex((segment) => readingsOf(segment).some((reading) => setsSensitiveKey(reading)));
+  const segments = (keyAt < 0 ? raw : [...raw.slice(0, keyAt), "[REDACTED]"]).map((segment) => scrubPart(segment)).join("/");
   // A number can run over a slash with only part of it escaped ("/090%2F1234/5678"), so the path is read whole too.
   const whole = segments + (keyAt < 0 ? dropped : "");
-  const path = scrub(whole) === whole ? segments : `${pathname.startsWith("/") ? "/" : ""}[REDACTED]`;
-  let result = url.slice(0, from) + scrub(url.slice(from, start)) + path;
-  if (question >= 0) {
-    // The query is form-encoded, where "+" stands for a space. Its values are read too: a relative URL's were not
-    // decoded before.
-    const form = (part: string): string => scrub(part, part.replaceAll("+", " "));
-    const params = beforeHash.slice(question + 1).split("&").map((param) => {
-      const equals = param.indexOf("=");
-      if (equals < 0) return form(param);
-      // A value also goes with a key that is sensitive only once decoded ("%2561ccess_token="), read with the pair. In a
-      // reading whose key holds a bare "%", a percent sign decoded one layer too far ("discount%25="), only a sensitive
-      // key counts: the passes hide a value after a key they cannot decode.
-      const value = param.slice(equals + 1);
-      const bare = (reading: string): boolean => /%(?![\da-f]{2})/i.test(reading.split("=")[0]);
-      const pair = readings(param, param.replaceAll("+", " ")).some((reading) => (bare(reading) ? setsSensitiveKey(reading) : holdsPiiOrKey(reading)));
-      return `${form(param.slice(0, equals))}=${pair || form(value) !== value ? "[REDACTED]" : value}`;
-    });
-    result += `?${params.join("&")}`;
-  }
-  if (hash >= 0) {
-    const fragment = url.slice(hash + 1);
-    result += `#${scrub(fragment)}`;
-  }
+  const lead = pathname.startsWith("/") ? "/" : "";
+  const path = scrubPart(whole) === whole ? segments : `${lead}[REDACTED]`;
+  let result = url.slice(0, from) + scrubPart(url.slice(from, start)) + path;
+  if (question >= 0) result += `?${beforeHash.slice(question + 1).split("&").map((param) => scrubParam(param)).join("&")}`;
+  if (hash >= 0) result += `#${scrubPart(url.slice(hash + 1))}`;
   return result + cutTail;
 }
 
