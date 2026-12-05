@@ -1042,6 +1042,11 @@ describe("URL parts read once decoded", () => {
     }
   );
 
+  it("hides the value of a query key in a message that cannot be decoded whole, though an escaped ampersand splits it", () => {
+    const result = scrubSentryEvent({ type: undefined, message: "GET /p?access_token%ZZ%26page=SECRETVAL&x=1 failed" } as ErrorEvent);
+    expect(JSON.stringify(result)).not.toContain("SECRETVAL");
+  });
+
   it("keeps the path of a URL cut short in a part that holds PII but continues no number", () => {
     expect(urlOf(`https://x.test/api/${"a".repeat(200)}/x%2209012345678%22${"b".repeat(100)}`)).toBe(
       `https://x.test/api/${"a".repeat(200)}/[REDACTED]…(truncated)`

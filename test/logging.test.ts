@@ -713,6 +713,14 @@ describe("sanitize", () => {
       expect(sanitizeValue("error_message", "?access_token\\%=TOKSECRET&x=1")).toBe("?access_token\\%=[REDACTED]&x=1");
     });
 
+    it.each([
+      ["?access_token%ZZ%26page=SECRETVAL&x=1", "?access_token%ZZ%26page=[REDACTED]&x=1"],
+      ["?bad%ZZ%26=SECRETVAL&x=1", "?bad%ZZ%26=[REDACTED]&x=1"],
+      ["?access_token%ZZ\\u0026page=SECRETVAL&x=1", "?access_token%ZZ\\u0026page=[REDACTED]&x=1"]
+    ])("hides the value of a key that cannot be decoded whole, though an escaped ampersand splits it: %s", (input, expected) => {
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
     it("reads a long run of backslashes in a key in linear time", () => {
       const started = performance.now();
       sanitizeValue("error_message", `?a${"\\".repeat(200_000)}`);
