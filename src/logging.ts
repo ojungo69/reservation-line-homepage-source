@@ -119,7 +119,7 @@ const JSON_VALUE_CLOSERS: Readonly<Record<string, string>> = { "{": "}", "[": "]
 // "[REDACTED]" in the input cannot pass for one. One in the input is replaced first.
 const RAW_QUERY_LABEL = "\uE000";
 
-/** Whether the value of a query key is hidden read once decoded: the key cannot be decoded, or is sensitive. */
+/** Whether one decoding hides the value of a query key: the key cannot be decoded, or is sensitive once decoded. */
 function hidesQueryValueOnce(key: string): boolean {
   try {
     return isSensitiveContextKey(decodeURIComponent(key));
@@ -267,8 +267,8 @@ function sensitiveQueryValues(pattern: RegExp, value: string, normalised: boolea
   while ((match = queries.exec(value)) !== null) {
     if (!hidesQueryValue(match[2])) continue;
     const start = queries.lastIndex;
-    // In the normalised text, a value the raw pass redacted is its label, which is skipped. Any other value
-    // shows only once normalised and has no raw end to trust.
+    // On the raw text, a value read as before ends at its raw end. In the normalised text, a value the raw pass
+    // redacted is its label, which is skipped. Any other value has no raw end to trust and runs to the end.
     const bounded = !normalised && (match[1] === "?" || match[1] === "&") && hidesQueryValueOnce(match[2]);
     let end: number;
     if (bounded) end = rawQueryValueEnd(value, start, strings);

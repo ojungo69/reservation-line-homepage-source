@@ -705,7 +705,7 @@ describe("sanitize", () => {
       ["?a=1%26email=SECRET&x=1", "?a=1%26email=[REDACTED]"],
       ["?a%26email=SECRET&x=1", "?a%26email=[REDACTED]"],
       ["?%EF%BD%81ccess_token=SECRET&x=1", "?%EF%BD%81ccess_token=[REDACTED]&x=1"]
-    ])("redacts the value of a sensitive key after an escaped ampersand in %s", (input, expected) => {
+    ])("hides the value after an ampersand reference, and the rest after an escaped one: %s", (input, expected) => {
       expect(sanitizeValue("error_message", input)).toBe(expected);
     });
 
