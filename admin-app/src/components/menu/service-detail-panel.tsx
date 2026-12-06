@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, type Ref } from "react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -47,6 +47,10 @@ type Props = {
   /** owner/system_admin、または自店舗メニューを開いている staff (呼び出し側で判定)。 */
   canEdit: boolean;
   onClose: () => void;
+  /** 閉じた後のフォーカスの行き先を呼び出し側が決める (Radix の返しは、トリガーの無いこのパネルでは body に落ちる)。 */
+  onCloseAutoFocus?: (event: Event) => void;
+  /** 削除の成功で、onClose の前に呼ぶ (削除で閉じたことを呼び出し側が知るため)。 */
+  onDeleted?: (id: string) => void;
 };
 
 // 保存不可判定は追加ダイアログと共通 (computeCommonServiceInvalid, category-select.tsx)。
@@ -350,6 +354,7 @@ function ServiceActions({
   onEdit,
   onToggleActive,
   onDelete,
+  deleteRef,
 }: Readonly<{
   service: Service;
   editing: boolean;
@@ -358,6 +363,7 @@ function ServiceActions({
   onEdit: () => void;
   onToggleActive: () => void;
   onDelete: () => void;
+  deleteRef: Ref<HTMLButtonElement>;
 }>) {
   if (editing || !privileged) return null;
   return (
@@ -368,14 +374,22 @@ function ServiceActions({
       <Button variant="outline" onClick={onToggleActive} disabled={pending}>
         {service.active ? "無効化" : "有効化"}
       </Button>
-      <Button variant="destructive" onClick={onDelete}>
+      <Button ref={deleteRef} variant="destructive" onClick={onDelete}>
         削除
       </Button>
     </div>
   );
 }
 
-export function ServiceDetailPanel({ service, stores, services, canEdit, onClose }: Readonly<Props>) {
+export function ServiceDetailPanel({
+  service,
+  stores,
+  services,
+  canEdit,
+  onClose,
+  onCloseAutoFocus,
+  onDeleted,
+}: Readonly<Props>) {
   const updateMutation = useServiceUpdate();
   const deleteMutation = useServiceDelete();
 
@@ -391,6 +405,8 @@ export function ServiceDetailPanel({ service, stores, services, canEdit, onClose
   const [comboPriceInput, setComboPriceInput] = useState("");
   const [comboPrefix, setComboPrefix] = useState("");
   const [deleteConfirm, setDeleteConfirm] = useState(false);
+  // 確認のダイアログを取り消したとき、フォーカスを削除のボタンへ戻す (トリガーの無いダイアログは body に落ちる)。
+  const deleteButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setEditing(false);
@@ -504,6 +520,7 @@ export function ServiceDetailPanel({ service, stores, services, canEdit, onClose
     deleteMutation.mutate(service.id, {
       onSuccess: () => {
         setDeleteConfirm(false);
+        onDeleted?.(service.id);
         onClose();
       },
       onSettled: () => {
@@ -518,7 +535,12 @@ export function ServiceDetailPanel({ service, stores, services, canEdit, onClose
   return (
     <>
       <Sheet open={!!service} onOpenChange={(open) => !open && onClose()}>
-        <SheetContent side="right" className="w-full sm:max-w-lg" aria-describedby={undefined}>
+        <SheetContent
+          side="right"
+          className="w-full sm:max-w-lg"
+          aria-describedby={undefined}
+          onCloseAutoFocus={onCloseAutoFocus}
+        >
           {!service ? (
             <div className="space-y-4 pt-6">
               {Array.from({ length: 5 }).map((_, i) => (
@@ -573,6 +595,7 @@ export function ServiceDetailPanel({ service, stores, services, canEdit, onClose
                 onEdit={startEdit}
                 onToggleActive={handleToggleActive}
                 onDelete={() => setDeleteConfirm(true)}
+                deleteRef={deleteButtonRef}
               />
             </div>
           )}
@@ -583,8 +606,9 @@ export function ServiceDetailPanel({ service, stores, services, canEdit, onClose
         open={deleteConfirm}
         pending={deleteMutation.isPending}
         title="メニューを削除"
-        description={`「${service?.name ?? ""}」を削除しますか？将来の予約がある場合は削除できません。`}
+        description={`「${service?.name ?? ""}」を削除しますか？削除すると、お客様の予約画面とメニュー一覧（無効を表示していないとき）に出なくなります。これまでの予約の記録は残ります。将来の予約がある場合は削除できません。`}
         confirmLabel="削除する"
+        returnFocusRef={deleteButtonRef}
         onOpenChange={setDeleteConfirm}
         onConfirm={handleDelete}
       />

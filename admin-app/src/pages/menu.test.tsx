@@ -471,6 +471,19 @@ describe("MenuPage 閉じた後のフォーカス (spec 012 US2)", () => {
     expect(document.activeElement).toBe(rowB);
   });
 
+  it("フォーカスがどこにも無い (body) ときも、行が消えて checkbox へ動かさない", async () => {
+    services = active();
+    const { rerender } = render(<MenuPage />);
+    expect(document.activeElement).toBe(document.body);
+
+    services = [services[1], services[2]];
+    rerender(<MenuPage />);
+    await Promise.resolve();
+
+    expect(document.activeElement).toBe(document.body);
+    expect(toggle()).toBeTruthy();
+  });
+
   it("同じ行の再描画 (付け替え) では、フォーカスを動かさない", async () => {
     services = active();
     const { rerender } = render(<MenuPage />);
@@ -482,5 +495,21 @@ describe("MenuPage 閉じた後のフォーカス (spec 012 US2)", () => {
     await Promise.resolve();
 
     expect(document.activeElement).toBe(rowA());
+  });
+
+  it("付け替えの直後にフォーカスが外れても、行が DOM に残っていれば checkbox へ動かさない", async () => {
+    services = active();
+    const { rerender } = render(<MenuPage />);
+    rowA().focus();
+    expect(toggle()).toBeTruthy();
+
+    services = [{ ...services[0], priceLabel: "¥1,000" }, services[1], services[2]];
+    rerender(<MenuPage />);
+    // 付け替えで積まれた確認 (microtask) は、この同期の処理の後で走る。
+    (document.activeElement as HTMLElement).blur();
+    await Promise.resolve();
+
+    expect(document.activeElement).toBe(document.body);
+    expect(rowA()).toBeTruthy();
   });
 });

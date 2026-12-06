@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -39,6 +39,37 @@ export default function MenuPage() {
   const visibleServices = showInactive ? serviceList : serviceList.filter((s) => s.active);
 
   const selectedService = visibleServices.find((s) => s.id === selectedServiceId) ?? null;
+
+  // 選んでいた行が一覧から消えたら (無効化・削除・読み込み直し・選びを外す)、選びも外す。
+  // 外さないと、同じ ID のメニューが戻ったときに、パネルが勝手に開き直る。
+  useEffect(() => {
+    if (selectedServiceId !== null && !isPending && selectedService === null) {
+      setSelectedServiceId(null);
+    }
+  }, [selectedServiceId, isPending, selectedService]);
+
+  // 閉じた後のフォーカスの行き先は、閉じる時点でここが決める。Radix の返しは、トリガーの無い
+  // 詳細パネルでは body に落ちるので当てにしない (research.md R4)。
+  const rowRefs = useRef(new Map<string, HTMLTableRowElement>());
+  const openedIdRef = useRef<string | null>(null);
+  const deletedIdRef = useRef<string | null>(null);
+
+  const openService = (id: string) => {
+    openedIdRef.current = id;
+    setSelectedServiceId(id);
+  };
+
+  const handleCloseAutoFocus = (event: Event) => {
+    event.preventDefault();
+    const openedId = openedIdRef.current;
+    const deleted = openedId !== null && deletedIdRef.current === openedId;
+    deletedIdRef.current = null;
+    const row = openedId === null ? undefined : rowRefs.current.get(openedId);
+    // 削除が成功して無効を出していないときは、行がまもなく消える。再取得が閉じる動きより遅くても、
+    // 行ではなく checkbox へ渡す。
+    const target = row && !(deleted && !showInactive) ? row : showInactiveRef.current;
+    target?.focus();
+  };
 
   const toggleShowInactive = (checked: boolean) => {
     setShowInactive(checked);
@@ -96,11 +127,26 @@ export default function MenuPage() {
                   tabIndex={0}
                   aria-label={`${s.name}の詳細を開く`}
                   className="cursor-pointer hover:bg-muted/50"
-                  onClick={() => setSelectedServiceId(s.id)}
+                  ref={(element) => {
+                    if (!element) return;
+                    rowRefs.current.set(s.id, element);
+                    // 行が外れるとき、フォーカスを持ったまま外れたら checkbox へ渡す。同じ行の再描画での
+                    // 付け替えでは、要素がまだ DOM にあるので動かさない。
+                    return () => {
+                      if (rowRefs.current.get(s.id) === element) rowRefs.current.delete(s.id);
+                      if (document.activeElement !== element) return;
+                      queueMicrotask(() => {
+                        if (!element.isConnected && document.activeElement === document.body) {
+                          showInactiveRef.current?.focus();
+                        }
+                      });
+                    };
+                  }}
+                  onClick={() => openService(s.id)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
-                      setSelectedServiceId(s.id);
+                      openService(s.id);
                     }
                   }}
                 >
@@ -170,6 +216,10 @@ export default function MenuPage() {
         services={allServices}
         canEdit={canEditSelected}
         onClose={() => setSelectedServiceId(null)}
+        onCloseAutoFocus={handleCloseAutoFocus}
+        onDeleted={(id) => {
+          deletedIdRef.current = id;
+        }}
       />
 
       {canManageMenus && (
