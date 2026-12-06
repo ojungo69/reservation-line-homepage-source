@@ -1291,10 +1291,10 @@ const CONSOLE_METHODS = new Set(["log", "info", "warn", "error", "debug"]);
  * Lines where a console call in `source` logs an error's text without errorText (see errorText in logging.ts). It reads
  * the arguments of console calls, and the bindings of the names they log: declarations, assignments (compound ones
  * too), parameters, caught errors and the parts a destructuring pattern takes. The reading is lexical, not a data flow:
- * every binding of a name in the function it is made in counts, in any order, and an assignment counts in the function
- * it is written in. So it can stop a log that is safe (a rename fixes that; a name a pattern takes out of a list or
- * object written in place reads the whole of it), and it misses a raw value that an inner function assigns to an outer
- * variable or that a function it calls returns; the forms the tests below list are found.
+ * every binding of a name counts, in any order, in the function that declares the name (an assignment too, wherever it
+ * is written). So it can stop a log that is safe (a rename fixes that; a name a pattern takes out of a list or object
+ * written in place reads the whole of it), and it misses a raw value that a function it calls returns; the forms the
+ * tests below list are found.
  */
 function rawErrorLogs(fileName: string, source: string): number[] {
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
@@ -1310,7 +1310,7 @@ function rawErrorLogs(fileName: string, source: string): number[] {
   // error itself out of a value by name (a message, a stack, a part named for an error); otherwise it holds what its
   // values hold. It is opaque when it can hold a value the file does not show (a parameter, a caught error, a named part
   // of another value, a loop's key), so it is never taken as safe. `let x;` binds nothing: it holds no value until an
-  // assignment, which is bound where it is written.
+  // assignment, which binds in the scope that declares the name.
   type Binding = { scope: ts.Node; values: ts.Expression[]; raw: boolean; opaque: boolean };
   const declared = new Map<string, Binding[]>();
   const scopeOf = (node: ts.Node): ts.Node => {
@@ -1318,6 +1318,23 @@ function rawErrorLogs(fileName: string, source: string): number[] {
     while (at && !ts.isFunctionLike(at) && !ts.isSourceFile(at)) at = at.parent;
     return at ?? file;
   };
+  // The scopes that declare each name, so an assignment binds where the variable it sets lives, even from an inner
+  // function; a name the file declares nowhere lives in the file.
+  const declaredIn = new Map<string, ts.Node[]>();
+  const declare = (name: ts.BindingName, scope: ts.Node): void => {
+    if (ts.isIdentifier(name)) declaredIn.set(name.text, [...(declaredIn.get(name.text) ?? []), scope]);
+    else for (const element of name.elements) if (!ts.isOmittedExpression(element)) declare(element.name, scope);
+  };
+  const declarations = (node: ts.Node): void => {
+    if (ts.isCatchClause(node) && node.variableDeclaration) declare(node.variableDeclaration.name, node);
+    else if (ts.isParameter(node)) declare(node.name, node.parent);
+    else if (ts.isVariableDeclaration(node) && !ts.isCatchClause(node.parent)) declare(node.name, scopeOf(node));
+    ts.forEachChild(node, declarations);
+  };
+  declarations(file);
+  const holderOf = (name: ts.Identifier): ts.Node =>
+    (declaredIn.get(name.text) ?? []).filter((scope) => scope.pos <= name.pos && name.end <= scope.end)
+      .reduce<ts.Node>((inner, scope) => (scope.end - scope.pos < inner.end - inner.pos ? scope : inner), file);
   // `path` is the parts a pattern takes on the way to the name ("" for an element of a list or the rest), and
   // `defaults` the values it falls back to.
   const bind = (name: ts.Identifier, scope: ts.Node, from: ts.Expression | undefined, path: string[] = [],
@@ -1342,27 +1359,27 @@ function rawErrorLogs(fileName: string, source: string): number[] {
     }
   };
   // The targets of a destructuring assignment, `({ message: m } = err)` or `[m = fallback] = list`, or of a loop.
-  const bindTarget = (target: ts.Expression, scope: ts.Node, from: ts.Expression | undefined, path: string[],
+  const bindTarget = (target: ts.Expression, from: ts.Expression | undefined, path: string[],
     defaults: ts.Expression[], unseen = false): void => {
-    if (ts.isIdentifier(target)) return bind(target, scope, from, path, defaults, unseen);
-    if (ts.isParenthesizedExpression(target)) return bindTarget(target.expression, scope, from, path, defaults, unseen);
+    if (ts.isIdentifier(target)) return bind(target, holderOf(target), from, path, defaults, unseen);
+    if (ts.isParenthesizedExpression(target)) return bindTarget(target.expression, from, path, defaults, unseen);
     if (ts.isBinaryExpression(target) && target.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-      return bindTarget(target.left, scope, from, path, [...defaults, target.right], unseen);
+      return bindTarget(target.left, from, path, [...defaults, target.right], unseen);
     }
     if (ts.isArrayLiteralExpression(target)) {
       for (const element of target.elements) {
-        const each = ts.isSpreadElement(element) ? element.expression : element;
-        bindTarget(each, scope, from, [...path, ""], defaults, unseen);
+        bindTarget(ts.isSpreadElement(element) ? element.expression : element, from, [...path, ""], defaults, unseen);
       }
     } else if (ts.isObjectLiteralExpression(target)) {
       for (const property of target.properties) {
         if (ts.isPropertyAssignment(property)) {
-          bindTarget(property.initializer, scope, from, [...path, partName(property.name)], defaults, unseen);
+          bindTarget(property.initializer, from, [...path, partName(property.name)], defaults, unseen);
         } else if (ts.isShorthandPropertyAssignment(property)) {
-          bind(property.name, scope, from, [...path, property.name.text], property.objectAssignmentInitializer
-            ? [...defaults, property.objectAssignmentInitializer] : defaults, unseen);
+          const fallback = property.objectAssignmentInitializer;
+          bind(property.name, holderOf(property.name), from, [...path, property.name.text],
+            fallback ? [...defaults, fallback] : defaults, unseen);
         } else if (ts.isSpreadAssignment(property)) {
-          bindTarget(property.expression, scope, from, [...path, ""], defaults, unseen);
+          bindTarget(property.expression, from, [...path, ""], defaults, unseen);
         }
       }
     }
@@ -1387,12 +1404,10 @@ function rawErrorLogs(fileName: string, source: string): number[] {
     } else if ((ts.isForOfStatement(node) || ts.isForInStatement(node)) &&
       !ts.isVariableDeclarationList(node.initializer)) {
       const of = ts.isForOfStatement(node);
-      bindTarget(node.initializer, scopeOf(node), of ? node.expression : undefined, [""], [], !of);
+      bindTarget(node.initializer, of ? node.expression : undefined, [""], [], !of);
     } else if (ts.isBinaryExpression(node) && assigns(node.operatorToken.kind)) {
-      if (ts.isIdentifier(node.left)) bind(node.left, scopeOf(node), node.right);
-      else if (node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-        bindTarget(node.left, scopeOf(node), node.right, [], []);
-      }
+      if (ts.isIdentifier(node.left)) bind(node.left, holderOf(node.left), node.right);
+      else if (node.operatorToken.kind === ts.SyntaxKind.EqualsToken) bindTarget(node.left, node.right, [], []);
     }
     ts.forEachChild(node, collect);
   };
@@ -1403,12 +1418,13 @@ function rawErrorLogs(fileName: string, source: string): number[] {
     ts.isStringLiteral(value) || ts.isNumericLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value) ||
     value.kind === ts.SyntaxKind.TrueKeyword || value.kind === ts.SyntaxKind.FalseKeyword ||
     value.kind === ts.SyntaxKind.NullKeyword;
-  // A value errorText made (or a literal) in every binding of its name in scope is safe already, whatever the name says.
+  // A value errorText made (a list it makes too, or a literal) in every binding of its name in scope is safe already,
+  // whatever the name says.
   const madeByErrorText = (node: ts.Node): boolean => {
     if (!ts.isIdentifier(node)) return false;
     const bindings = bindingsOf(node);
-    return bindings.length > 0 && bindings.every(({ values, raw, opaque }) =>
-      !raw && !opaque && values.length === 1 && (calls(values[0]!, "errorText") || isLiteral(values[0]!)));
+    return bindings.length > 0 && bindings.every(({ values, raw, opaque }) => !raw && !opaque && values.length === 1 &&
+      (calls(values[0]!, "errorText") || mapsThroughErrorText(values[0]!) || isLiteral(values[0]!)));
   };
   // Whether a value passes an error along whole: the error itself (by its name, or a part named for one), a branch of
   // it, or an element or field of a list or object it builds.
@@ -1437,7 +1453,7 @@ function rawErrorLogs(fileName: string, source: string): number[] {
   // value a name is set to, which an error it passes along whole also makes raw; `errors` is off where only the text
   // counts (a field that describes the value, `payload.code`, is not the error's text, but `text.slice()` still is).
   const holdsRawText = (node: ts.Node, seen: Set<Binding>, whole = false, errors = true): boolean => {
-    if (calls(node, "errorText")) return false;
+    if (calls(node, "errorText") || mapsThroughErrorText(node)) return false;
     if (whole && errors && passesError(node)) return true;
     if (ts.isPropertyAccessExpression(node) && ["message", "stack"].includes(node.name.text)) return true;
     if (calls(node, "readErrorMessage")) return true;
@@ -1608,10 +1624,13 @@ describe("console calls in src", () => {
       "const holder = { failure: err }; console.warn(holder.failure);",
       'const { failure: error = "none" } = result; console.warn(error);',
       "function w() { let reason = errorText(a); for (reason of failures) {} console.warn(reason); }",
-      "for (const item of results.map((r) => r.error.message)) console.warn(item);"
+      "for (const item of results.map((r) => r.error.message)) console.warn(item);",
+      "function q() { let reason; run(() => { reason = err.message; });",
+      "  reason ??= errorText(f); console.warn(reason); }",
+      'function q2() { let note; run(() => { note = err.message; }); console.warn("x", note); }'
     ].join("\n");
     expect(rawErrorLogs("bad.ts", source)).toEqual([
-      2, 4, 6, 8, 10, 12, 14, 17, 19, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31
+      2, 4, 6, 8, 10, 12, 14, 17, 19, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34
     ]);
   });
 
@@ -1627,7 +1646,9 @@ describe("console calls in src", () => {
       'function u() { const error = "insufficient-role"; console.warn("x", error); }',
       'function m() { const failed = [err]; console.warn("x", { reasons: failed.map((r) => errorText(r)) }); }',
       'function y() { try { run(); } catch (err) { const payload = err; console.warn("x", payload.status); } }',
-      'function z() { for (const text of failures.map((f) => errorText(f))) console.warn("x", text); }'
+      "function z() { const failures = [err.message];",
+      '  for (const text of failures.map((f) => errorText(f))) console.warn("x", text); }',
+      'function n() { const all = [err]; const reasons = all.map((r) => errorText(r)); console.warn("x", reasons); }'
     ].join("\n");
     expect(rawErrorLogs("good.ts", source)).toEqual([]);
   });
