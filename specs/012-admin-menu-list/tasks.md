@@ -29,7 +29,8 @@
 - [ ] T001 公開 source の `origin/main`（`8660f71` 以降）の作業ツリーで、今のコードのまま `npm run test:unit`・`npm run test:worker`・`npm run typecheck`（`src/worker-configuration.d.ts` が無ければ先に `npm run cf:types`）・`npm run knip`（`package.json`）と `npm run admin:test`・`npm run admin:typecheck`（`admin-app/package.json`）を一度通し、もともと落ちる試験が無いことを記録する（以後の赤が、この変更で書いた試験か、この変更が壊したものだけになるように）。負荷による時間の試験が落ちたら、単独で流し直して記録する
 - [X] T002 spec の文書（`specs/012-admin-menu-list/` の spec.md・plan.md・research.md・contracts/・quickstart.md・checklists/・tasks.md）を、ブランチ `012-admin-menu-list` の最初の commit にする
   - 2026-12-06: ブランチ `012-admin-menu-list`、基点 `8660f71`。commit の SHA は本ファイルを含む commit（`git log -1 -- specs/012-admin-menu-list`）。
-- [ ] T003 `/speckit-analyze` を流し、spec.md・plan.md・tasks.md の食い違いを確かめる。CRITICAL が残る間は Phase 2 に進まない（憲法の流れ 2）。結果をこの作業の下に書く
+- [X] T003 `/speckit-analyze` を流し、spec.md・plan.md・tasks.md の食い違いを確かめる。CRITICAL が残る間は Phase 2 に進まない（憲法の流れ 2）。結果をこの作業の下に書く
+  - 2026-12-06: 読み取り専用で実行（FR 16 件・SC 6 件・作業 35 件、FR・SC の作業対応 100%）。CRITICAL 1 件（A1、憲法 III）、HIGH なし、MEDIUM 3 件、LOW 4 件。A1: spec.md の Input・Clarifications・Assumptions と research.md R10 が、本番のメニューの状態（すでに無効のもの）と、オーナーが消す・残すメニューの具体を公開 source に書いていた → 具体を外し、「消すもの・残すものはオーナーが決める」にした。MEDIUM（直した）: T025 が公開 source に無い `scripts/public-source.mjs` を指していた → 非公開側の一覧と突き合わせ、読めなければ「未確認」にする。plan.md の「共有の部品は任意の prop だけ」が、削除の確認の文と取り消し時のフォーカスの返し（T015・T018）と食い違っていた → 範囲を書き直した。T009 に、全店舗の件数（US1 の 4）と、種類によらず有効な行が出ること（Edge Cases）の試験が無かった → 足した。LOW（直さない）: 役割ごとの同じ規則（US1 の 8）の専用の試験が無い（既存の権限の試験が前後とも緑）、FR-015 の触れる高さは試験で固定せず目視（T032）、plan.md の「管理画面の 4 ファイル」は実際は 3 つのソース、「停止中」と「無効」の語が画面で分かれる（FR-009 に理由あり）。再実行して CRITICAL・HIGH が 0 件になることは、文書の変更が小さいので省いた。
 
 ---
 
@@ -69,6 +70,8 @@
   - 店舗の切り替え（`useStores` のモックの `selectedStoreId` と `useServiceList` の戻りを変えて再描画）で、選びが残り、件数が変わる（FR-003）。一度閉じて開き直す（再描画ではなくマウントし直し）と、選ばれていない状態に戻る。
   - 切り替えると、`role="status"` に「無効のメニューを N 件表示しました」「無効のメニューを隠しました」が出る（FR-016）。
   - メンズの印: 有効なメニューで、`mensMenu` の印は今どおり出る（FR-004）。
+  - 全店舗（`selectedStoreId` が `null`）では、件数が全店舗の無効の数になり、店舗を選ぶとその店舗の数になる（US1 の 4・FR-002）。
+  - 隠す条件は有効かどうかだけ: ネイル・フットケアなどの種類の有効なメニューも、既定の一覧に出る（Edge Cases の「オーナーが残すメニュー」）。
   - 今のコードで赤になる理由: 今は `serviceList` を全部出し、checkbox が無い。既存の権限の試験（`MenuPage 権限マトリクス`）は、有効なメニューだけを使うので、前後とも緑。
 
 ### Implementation for User Story 1
@@ -147,7 +150,7 @@
 ## Phase 6: Polish & Cross-Cutting Concerns（公開の PR）
 
 - [ ] T024 CI と同じ確認を通す: `npm run test:unit`、`npm run test:worker`、`npm run typecheck`（型の定義が無ければ先に `npm run cf:types`）、`npm run knip`、`npm run admin:test`、`npm run admin:typecheck`、`npm run admin:build`、`git diff --check`。デザイン token の試験（`npm run test:unit -- test/design-tokens-parity.test.ts`）が通ることも、単独で確かめる（FR-015）。build の出力を commit しない。負荷による時間切れは、単独で流し直して記録する
-- [ ] T025 FR-014 の確認として、`git diff --name-only origin/main` に、`public/`・`src/line/`・`migrations/`・`docs/admin-authz-matrix.md`・`.public-source.json` が入っていないことを確かめる。変更が、`src/reservations/service-order.ts`・`src/reservations/public-options.ts`・`src/admin/operations.ts`・`admin-app/src/` の 3 つのソース（`pages/menu.tsx`・`pages/reservations.tsx`・`components/menu/service-detail-panel.tsx`）・試験・`specs/012-admin-menu-list/` だけであること。`QUALITY_FILES`・`TOOLCHAIN_QUALITY_FILES`（`scripts/public-source.mjs`）に当たるファイルが入っていないことも確かめる（非公開側の採用が止まらないように）
+- [ ] T025 FR-014 の確認として、`git diff --name-only origin/main` に、`public/`・`src/line/`・`migrations/`・`docs/admin-authz-matrix.md`・`.public-source.json` が入っていないことを確かめる。変更が、`src/reservations/service-order.ts`・`src/reservations/public-options.ts`・`src/admin/operations.ts`・`admin-app/src/` の 3 つのソース（`pages/menu.tsx`・`pages/reservations.tsx`・`components/menu/service-detail-panel.tsx`）・試験・`specs/012-admin-menu-list/` だけであること。`QUALITY_FILES`・`TOOLCHAIN_QUALITY_FILES` に当たるファイルが入っていないことも確かめる（非公開側の採用が止まらないように。この一覧は非公開リポジトリの `scripts/public-source.mjs` にあり、公開 source には無い。非公開リポジトリの checkout でその一覧を読み、公開の差と突き合わせる。読めないときは「未確認」と書き、T030 の import の前にもう一度確かめる）
 - [ ] T026 `/speckit-converge` で、spec.md・plan.md・tasks.md と実装の差を確かめ、残りがあれば作業を足して終える（憲法の流れ 3）。FR-001〜FR-016、SC-001〜SC-006 の対応表（下）の抜けも見る
 - [ ] T027 新しいセッションで、`specs/012-admin-menu-list/tasks.md` の全体に `/speckit-verify-tasks` を流し、`[X]` の作業が実装と試験で裏付けられていることを確かめる（`.specify/extensions.yml` の任意の hook。実装の文脈を持たない新しいサブエージェントで）。指摘は 1 件ずつコードで確かめて直し、結果をこの作業の下に書いて PR に含める
 - [ ] T028 `review-changes` を `reviewers: ["ocr", "codex", "ponytail"]` で実行する（commit の前。`mode: "workspace"` か、commit の後なら `"range"`）。指摘は 1 件ずつコードで確かめ、妥当なものを直す。直した部分を、同じ 3 つで確かめ直す
