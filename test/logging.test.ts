@@ -1291,10 +1291,10 @@ const CONSOLE_METHODS = new Set(["log", "info", "warn", "error", "debug"]);
  * Lines where a console call in `source` logs an error's text without errorText (see errorText in logging.ts). It reads
  * the arguments of console calls, and the bindings of the names they log: declarations, assignments (compound ones
  * too), parameters, caught errors and the parts a destructuring pattern takes. The reading is lexical, not a data flow:
- * every binding of a name counts, in any order, in the function that declares the name (an assignment too, wherever it
- * is written). So it can stop a log that is safe (a rename fixes that; a name a pattern takes out of a list or object
- * written in place reads the whole of it), and it misses a raw value that a function it calls returns; the forms the
- * tests below list are found.
+ * every binding of a name counts, in any order, in the innermost function that declares the name (an assignment too,
+ * wherever it is written; a name declared again in an inner function hides the outer one there). So it can stop a log
+ * that is safe (a rename fixes that; a name a pattern takes out of a list or object written in place reads the whole of
+ * it), and it misses a raw value that a function it calls returns; the forms the tests below list are found.
  */
 function rawErrorLogs(fileName: string, source: string): number[] {
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
@@ -1412,8 +1412,11 @@ function rawErrorLogs(fileName: string, source: string): number[] {
     ts.forEachChild(node, collect);
   };
   collect(file);
-  const bindingsOf = (name: ts.Identifier): Binding[] =>
-    (declared.get(name.text) ?? []).filter(({ scope }) => scope.pos <= name.pos && name.end <= scope.end);
+  // A read sees the bindings of the innermost scope that declares its name (the file when none does).
+  const bindingsOf = (name: ts.Identifier): Binding[] => {
+    const holder = holderOf(name);
+    return (declared.get(name.text) ?? []).filter(({ scope }) => scope === holder);
+  };
   const isLiteral = (value: ts.Expression): boolean =>
     ts.isStringLiteral(value) || ts.isNumericLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value) ||
     value.kind === ts.SyntaxKind.TrueKeyword || value.kind === ts.SyntaxKind.FalseKeyword ||
@@ -1627,10 +1630,12 @@ describe("console calls in src", () => {
       "for (const item of results.map((r) => r.error.message)) console.warn(item);",
       "function q() { let reason; run(() => { reason = err.message; });",
       "  reason ??= errorText(f); console.warn(reason); }",
-      'function q2() { let note; run(() => { note = err.message; }); console.warn("x", note); }'
+      'function q2() { let note; run(() => { note = err.message; }); console.warn("x", note); }',
+      'function q3() { let note; run(() => { ({ message: note } = err); }); console.warn("x", note); }',
+      'function q4() { let stack = "none"; run(() => { ({ stack } = err); }); console.warn("x", stack); }'
     ].join("\n");
     expect(rawErrorLogs("bad.ts", source)).toEqual([
-      2, 4, 6, 8, 10, 12, 14, 17, 19, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34
+      2, 4, 6, 8, 10, 12, 14, 17, 19, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36
     ]);
   });
 
@@ -1648,7 +1653,9 @@ describe("console calls in src", () => {
       'function y() { try { run(); } catch (err) { const payload = err; console.warn("x", payload.status); } }',
       "function z() { const failures = [err.message];",
       '  for (const text of failures.map((f) => errorText(f))) console.warn("x", text); }',
-      'function n() { const all = [err]; const reasons = all.map((r) => errorText(r)); console.warn("x", reasons); }'
+      'function n() { const all = [err]; const reasons = all.map((r) => errorText(r)); console.warn("x", reasons); }',
+      "let shared; function a1() { shared = err.message; }",
+      'function b1() { const shared = "ready"; console.warn(shared); }'
     ].join("\n");
     expect(rawErrorLogs("good.ts", source)).toEqual([]);
   });
