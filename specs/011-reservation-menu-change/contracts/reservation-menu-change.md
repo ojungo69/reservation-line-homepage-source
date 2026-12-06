@@ -4,10 +4,10 @@
 
 ## 1. 切り替え
 
-- サーバーの判断は `isReservationMenuChangeEnabled(env)`。`ENVIRONMENT` が `staging` か `local` のときだけ true。本番は、確認用環境で確かめて問題が無かった後の別の変更で開く（オーナー承認済み、2026-12-06）。
+- サーバーの判断は `isReservationMenuChangeEnabled(env)`。`ENVIRONMENT` が `production`・`staging`・`local` のときだけ true。オーナーの承認（2026-12-06）に沿って確認用環境で確かめ、PR-C（2026-12-07）で本番を有効にした。
 - `GET /api/admin/me` は、2 つの返し方（`local` と通常）のどちらも `menuChange: boolean` を足して返す。管理画面は、欠けている・真偽でないときは false として扱う。
 - オフのとき: preview は認可の後に `feature_disabled`。commit（照合を含む）は、認可と要求の形の検査の後、同じ鍵の既存の行から replay・`idempotency_conflict`・`idempotency_in_progress` だけを返し、それ以外は書き込まずに `feature_disabled`（照合でも行を書かない）。
-- 本番でオフであることは、`ENVIRONMENT=production` の単体の試験で確かめる（本番の配備の smoke の試験は `/me` を読めない）。
+- 本番でオンであることは、`ENVIRONMENT=production` での `/me`・preview・commit の試験で確かめる。オフのときの応答と書き込みがないことは、`ENVIRONMENT` 未設定の試験で確かめる。本番の配備の smoke の試験は `/me` を読めない。
 
 ## 2. Preview
 

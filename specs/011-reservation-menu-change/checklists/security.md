@@ -29,11 +29,11 @@
 - [X] CHK012 成功の後に所属が変わったスタッフへの replay と照合の応答（本文を返さない）が書かれているか？ [Edge Case, contracts §3]
 - [X] CHK013 競合の応答（`version_conflict` など）に入れてよい項目（今の版と状態）と、入れない項目（ほかの予約・お客様の情報）が書かれているか？ [Clarity, contracts §4]
 
-## 切り替え（本番で閉じる）
+## 切り替え
 
 - [X] CHK014 切り替えがオフのときの preview・commit・照合の応答が、行が無い場合と、`started`・`succeeded`・`not_applied` の行がある場合のそれぞれで決まっていて、照合も新しい行を書かないことが明記されているか？ [Coverage, Spec §FR-018, contracts §1, data-model.md §6]
-- [X] CHK015 切り替えの判断が環境の名前だけで決まり、本番で設定の値を変えて開けないこと（開くのはコードを変える PR-C だけ）が書かれているか？ [Clarity, research.md D9]
-- [X] CHK016 本番でオフであることの証拠（単体の試験と配備した SHA）が測れる形で書かれ、本番を読めない証拠（配備の smoke の試験）に頼っていないか？ [Measurability, Spec §SC-006, quickstart.md §3]
+- [X] CHK015 `ENVIRONMENT` の値だけで切り替えを判定し、PR-C（2026-12-07）で `production` をコードに加えたことが書かれているか？ [Clarity, research.md D9]
+- [X] CHK016 本番でオンであることを単体の試験と配備した SHA で確かめる手順と、環境名が未設定のときのオフの試験が書かれているか？ [Measurability, Spec §SC-006, quickstart.md §1・§3]
 - [X] CHK017 `/me` の 2 つの返し方（`local` と通常）の両方が `menuChange` を返すことと、画面が欠けた値・真偽でない値を false と読むことが、両方書かれているか？ [Completeness, contracts §1, research.md D9]
 
 ## 冪等・照合・要求の形
@@ -64,7 +64,7 @@
 ## 権限の表と文書
 
 - [X] CHK031 権限の表に足す 2 行の守りの書き方（`adminWriteGuard`、予約の行の条件付きの書き込み、通常の保存・照合・replay の確かめ直し）が、008 の行と同じ水準で決まっているか？ [Consistency, Spec §FR-003, plan.md §2]
-- [X] CHK032 権限の表の `/me` の行・店舗スタッフの役割の操作の一覧・書き込みの中で操作者を確かめ直す操作の一覧を直すこと、同期の試験が見ないので手で確かめること、PR-C で `/me` の行を直すことが書かれているか？ [Completeness, plan.md §2・§5]
+- [X] CHK032 権限の表の `/me` の行・店舗スタッフの役割の操作の一覧・書き込みの中で操作者を確かめ直す操作の一覧を直すこと、同期の試験が見ないので手で確かめること、PR-C で `/me` と `menu-change` の行を直すことが書かれているか？ [Completeness, plan.md §2・§5]
 
 ## データと移行
 

@@ -31,7 +31,9 @@
 
 2026-09-29 (specs/015): #664の残19ルート（同期・競合解消・外部ブロック・LINE友だち・顧客タブ承認・push・繰り返し作成・管理起動auto-complete）にも同じ書込時actor検査を適用する。claim、分割batch、最終監査も対象にし、権限失効後の新たな業務副作用を拒否する。失効前に完了した部分成功は保持し、自分が取得したclaimの解除や発行したchallengeの補償は失効後も行う。外部メール／push／provider読取は直前に最新actorを検査するが、DB検査と外部APIを原子的にはできないため、その間の失効raceまで消える保証ではない。Cron共有処理は管理起動時だけactorを渡し、自律処理を維持する。共通rate-limit、last_seen_at、staging診断をこの業務書込保証へ暗黙に含めない。詳細は このマトリクスの該当操作 を参照。 (うち顧客タブ承認の2ルートは2026-10-14に撤去)
 
-2026-12-06 (specs/011): 予約のメニュー変更の確定 (`menu-change/commit`) にも同じ書込時actor検査を適用する。操作の行の claim (`started`)、`?mode=check` の `not_applied` の追加と更新は、`changeWriteAuthorization` で現在のactorと予約の店舗を条件にする。予約の更新は `adminWriteGuard` の後に置き、権限の失効は batch 全体の rollback と 403 `forbidden` にする。通常保存・`?mode=check`・replay は、結果を返す前に認可を確かめ直す。preview は読み取りだけで書込はない。切り替えがオフのときは、認可の後、同じ actor・鍵の既存行から返せる保存済みの replay・`idempotency_in_progress`・`idempotency_conflict` を返す。それ以外（`not_applied` の行を含む）は書き込まずに `feature_disabled` を返す。
+2026-12-06 (specs/011): 予約のメニュー変更の確定 (`menu-change/commit`) にも同じ書込時actor検査を適用する。操作の行の claim (`started`)、`?mode=check` の `not_applied` の追加と更新は、`changeWriteAuthorization` で現在のactorと予約の店舗を条件にする。予約の更新は `adminWriteGuard` の後に置き、権限の失効は batch 全体の rollback と 403 `forbidden` にする。通常保存・`?mode=check`・replay は、結果を返す前に認可を確かめ直す。preview は読み取りだけで書込はない。切り替えがオフのとき（PR-C の後は `ENVIRONMENT` が `production`・`staging`・`local` 以外のとき）は、認可の後、同じ actor・鍵の既存行から返せる保存済みの replay・`idempotency_in_progress`・`idempotency_conflict` を返す。それ以外（`not_applied` の行を含む）は書き込まずに `feature_disabled` を返す。
+
+PR-C（2026-12-07）で、予約のメニュー変更の切り替えに `production` を加えた。
 
 凡例:
 - ✅ 既存 server-side ガードあり (data layer or handler)
@@ -44,7 +46,7 @@
 
 | Endpoint | staff | owner | system_admin | 既存ガード位置 |
 |---|---|---|---|---|
-| `GET /api/admin/me` | ✅ 自分の email / role / staffMemberId / storeId、VAPID 公開鍵、新しい予定表の切り替え `calendarV2`（配備の設定。`ENVIRONMENT` が `staging` か `local` で `ADMIN_CALENDAR_V2_ENABLED` が `"true"` のときだけ true）と、予約のメニュー変更の切り替え `menuChange`（配備の設定。`ENVIRONMENT` が `staging` か `local` のときだけ true。環境変数は無く、本番は常に false。`isReservationMenuChangeEnabled`、runtime-config.ts）のみ。どちらも role で変わらない | ✅ | ✅ | `authenticateAdmin` (access.ts)。role 分岐なし。local 環境は dev owner を返す。認可ゲートというより SPA のセッション確認用 |
+| `GET /api/admin/me` | ✅ 自分の email / role / staffMemberId / storeId、VAPID 公開鍵、新しい予定表の切り替え `calendarV2`（配備の設定。`ENVIRONMENT` が `staging` か `local` で `ADMIN_CALENDAR_V2_ENABLED` が `"true"` のときだけ true）と、予約のメニュー変更の切り替え `menuChange`（`ENVIRONMENT` が `production`・`staging`・`local` のときだけ true。`runtime-config.ts` の `isReservationMenuChangeEnabled` で決める）のみ。どちらも role で変わらない | ✅ | ✅ | `authenticateAdmin` (access.ts)。role 分岐なし。local 環境は dev owner を返す。認可ゲートというより SPA のセッション確認用 |
 
 ### 予約 (reservations)
 
@@ -69,8 +71,8 @@
 | `POST /api/admin/reservations/:id/reschedule` | ✅ 自店舗のみ (全期間) | ✅ | ✅ | `rescheduleAdminReservation` の store scope (reservation-reschedule.ts)。2026-07-14 に当日ガード撤廃。空き枠取得は `resolveRescheduleAvailabilityContext` (admin-api.ts) で予約の店舗・状態を確認し、`getAvailableSlots` (operations.ts) で営業時間/空き判定を行う | ✅ 2026-07-14 更新 |
 | `POST /api/admin/reservations/:id/reschedule/preview` | ✅ 自店舗のみ (全期間) | ✅ | ✅ | `authenticateAdminWithDb` で認証し、`previewAdminRescheduleReservation` が対象予約の店舗を主DBで確認する。認可後に切り替えがオフなら `feature_disabled`。予約変更候補の検証は読み取り専用 | ✅ 2026-11-22 追加 |
 | `POST /api/admin/reservations/:id/reschedule/commit` | ✅ 自店舗のみ (全期間) | ✅ | ✅ | `authenticateAdminWithDb` と `commitAdminRescheduleReservation` で現在の権限・店舗を照合する。通常保存・Undo・`?mode=check` に適用し、結果を返す前と、`adminWriteGuard` または操作行の条件付き書込で再確認する | ✅ 2026-11-23 追加 |
-| `POST /api/admin/reservations/:id/menu-change/preview` | ✅ 自店舗のみ (全期間) | ✅ | ✅ | `authenticateAdminWithDb` で認証し、`previewAdminReservationMenuChange` が対象予約の店舗を主DBで確認する。認可後に切り替え (`isReservationMenuChangeEnabled`) がオフなら `feature_disabled`。メニュー変更の検証は読み取り専用 | ✅ 2026-12-06 追加 |
-| `POST /api/admin/reservations/:id/menu-change/commit` | ✅ 自店舗のみ (全期間) | ✅ | ✅ | `authenticateAdminWithDb` と `commitAdminReservationMenuChange` で現在の権限・店舗を照合する。通常保存・`?mode=check`・replay の認可を結果を返す前に確かめ直す。操作の行の `started` の確保、照合時の `not_applied` の追加と `started` → `not_applied` の更新は `changeWriteAuthorization` で現在の actor と予約の店舗を条件にし、予約の更新は `adminWriteGuard` の後に行う | ✅ 2026-12-06 追加 |
+| `POST /api/admin/reservations/:id/menu-change/preview` | ✅ 自店舗のみ (全期間) | ✅ | ✅ | `authenticateAdminWithDb` で認証し、`previewAdminReservationMenuChange` が対象予約の店舗を主DBで確認する。切り替えは `/me` の `menuChange` と同じ条件。認可後にオフなら 404 `feature_disabled`。メニュー変更の検証は読み取り専用 | ✅ 2026-12-06 追加 |
+| `POST /api/admin/reservations/:id/menu-change/commit` | ✅ 自店舗のみ (全期間) | ✅ | ✅ | `authenticateAdminWithDb` と `commitAdminReservationMenuChange` で現在の権限・店舗を照合する。通常保存・`?mode=check`・replay の認可を結果を返す前に確かめ直す。操作の行の `started` の確保、照合時の `not_applied` の追加と `started` → `not_applied` の更新は `changeWriteAuthorization` で現在の actor と予約の店舗を条件にし、予約の更新は `adminWriteGuard` の後に行う。切り替えは `/me` の `menuChange` と同じ条件。オフのときは、認可と要求の形の検査の後、既存の行から replay・`idempotency_conflict`・`idempotency_in_progress` を返す。ほかは書き込まずに 404 `feature_disabled` | ✅ 2026-12-06 追加 |
 | `PUT /api/admin/reservations/:id/cancellation-fee` | ✅ 自店舗のみ | ✅ | ✅ | route で `isAdminPrivileged` 以外は `store_id` 照合 (admin-api.ts)。no_show 時の未納フラグ set/clear。version は増やさない | ✅ 2026-08-09 追記 |
 | `POST /api/admin/reservations/auto-complete-overdue` | ❌ | ✅ | ✅ | `authenticateAdminWithDb` + `requireOwnerWithDb` (admin-api.ts)。期限超過の確定予約を一括完了する backfill (`autoCompleteReservations` graceMs=0)。日次 cron と同一の副作用・冪等・全店舗横断のため owner 限定 | ✅ 2026-07-21 追加 |
 

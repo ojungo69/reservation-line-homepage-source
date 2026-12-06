@@ -78,11 +78,11 @@
 - **Decision**: 保存の batch で `calendar_sync_jobs` に upsert の仕事を入れる（鍵 `reservation:<id>:google:upsert:revision:<新しい版>`、`reservation-reschedule.ts:411`）。`calendar-sync.ts` は変えない。予定の題名は `reservation_services.name_snapshot` から、終了は `end_at` から作られる（`src/google/calendar-sync.ts:230–261,363–371`）。
 - **Rationale**: 時刻の変更と同じ仕組みで、仕事は予約と同じ取引で確定する。控えの無い古い予約は、今は Google の題名が「メニュー未登録」になるが、変えた後は控えができて直る。
 
-## D9. 切り替え（本番を閉じる）と、画面への受け渡し
+## D9. 切り替えと画面への受け渡し
 
-- **Decision**: `src/runtime-config.ts` に `isReservationMenuChangeEnabled(env)` を足し、`ENVIRONMENT` が `staging` か `local` のときだけ true にする。環境変数は足さない。`GET /api/admin/me` の 2 つの返し方（`local` と通常、`src/routes/admin-api.ts:280–315` 付近）の両方が `menuChange: isReservationMenuChangeEnabled(c.env)` を返す。管理画面は `admin-app/src/providers/auth-provider.tsx` で `data.menuChange === true`（欠けている・真偽でないときは false）を context に入れ、`auth-context.ts` に `menuChange?: boolean` を足す。本番で開くのは、確認用環境で確かめて問題が無かった後の別の PR（条件に `production` を足す）とする（オーナー承認、2026-12-06）。
-- 本番でオフであることの証拠は、`ENVIRONMENT=production` の単体の試験（`test/admin-calendar-v2-switch.test.ts` を手本にする: `/me` の `menuChange` が false、preview・commit・照合が書かずに `feature_disabled`、staging と local では true）と、配備した SHA にする。本番の配備の smoke の試験は `/api/health` と管理画面の入口の応答しか見ず、`/me`（Access の JWT が要る）を読めないので、証拠にしない。PR-C は、この試験の本番の期待を true に変える。
-- **Rationale**: 憲法 I（新しい書き込みの経路は staging だけで有効な切り替えの後ろ、本番は別の変更）。確認用環境で止めたり付けたりする必要は無いので、`ADMIN_CALENDAR_V2_ENABLED` のような値（配備の手順・`--keep-vars` の注意・値の検査）を増やさない。
+- **Decision**: `src/runtime-config.ts` の `isReservationMenuChangeEnabled(env)` は、`ENVIRONMENT` が `production`・`staging`・`local` のときだけ true を返す。オーナーの承認（2026-12-06）に沿って確認用環境で確かめ、PR-C（2026-12-07）で `production` を加えた。`GET /api/admin/me` の 2 つの返し方（`local` と通常）はどちらも `menuChange: isReservationMenuChangeEnabled(c.env)` を返す。管理画面は `admin-app/src/providers/auth-provider.tsx` で `data.menuChange === true`（欠けている・真偽でないときは false）を `auth-context.ts` の `menuChange?: boolean` に入れる。
+- `test/admin-reservation-menu-change-switch.test.ts` で、本番の `/me`・preview・commit の成功と、`ENVIRONMENT` 未設定時の応答と書き込みがないことを確かめる。配備時は試験を通した SHA と配備した SHA を照合する。本番の配備の smoke の試験は `/api/health` と管理画面の入口の応答を見る。`/me` には Access の JWT が要る。
+- **Rationale**: 憲法 I に沿って、確認用環境で確かめた後に別の PR で本番を有効にした。切り替えはコードで `ENVIRONMENT` の値だけを判定するので、`--keep-vars` で残った機能フラグは切り替えに影響しない。
 - **Alternatives considered**: 環境変数（`ADMIN_RESERVATION_MENU_CHANGE_ENABLED`）: 非公開側の値の適用・検査の手順と文書が増える。本番で値が残る心配もある。
 
 ## D10. 画面

@@ -14,7 +14,7 @@
 
 お客様への通知は作らない。リマインダーは、メニューの変更が無かったときと同じに届く: メニューの変更だけで上がった版では、前の版で作った仕事をそのまま送り、作り直さない（D7）。
 
-本番では切り替え（`ENVIRONMENT` が `staging` か `local` のときだけオン）で閉じる。確認用環境で確かめて問題が無ければ、判断の条件を変える別の PR で本番を開く（憲法 I、D9。オーナーは 2026-12-06 に、問題が無ければ本番に出してよいと承認した）。
+切り替えは `ENVIRONMENT` が `production`・`staging`・`local` のときだけオン。オーナーの承認（2026-12-06）に沿って確認用環境で確かめ、PR-C（2026-12-07）で本番を有効にした（憲法 I、D9）。
 
 ## Technical Context
 
@@ -42,7 +42,7 @@
 
 | 原則 | 確かめ | 結果 |
 |---|---|---|
-| I. 本番を壊さない | 新しい入口と画面は、`ENVIRONMENT` が `staging`・`local` のときだけオンの切り替えの後ろに置く。本番は、確認用環境で問題が無かった後の別の PR で開く（オーナー承認済み）。今の画面の部品には任意の prop だけを足す。作業は採用・staging・昇格まで行う。 | 合格 |
+| I. 本番を壊さない | 新しい入口と画面は環境ごとの切り替えで制御する。PR-B では `staging`・`local` で有効にし、確認用環境で確かめた後に PR-C で `production` を加えた。今の画面の部品には任意の prop だけを足す。作業は採用・staging・昇格まで行う。 | 合格 |
 | II. 計画してから作る | spec・Clarifications（2026-12-06）・この plan・tasks の順。食い違えば spec と plan を先に直す。 | 合格 |
 | III. 公開と非公開を分ける | 実装・試験・レビューは公開 source。非公開側は固定の SHA の採用（migration の関門の番号の更新を含む）、`docs/SPEC.md`（非公開）の追記、staging の確認、昇格。公開に店舗の値・個人情報を入れない。 | 合格 |
 | IV. データ・個人情報 | 本番データの一括の書き換えはしない（古い予約のメニューの控えは、変えたときだけ作る）。監査とログにお客様の名前・電話番号・LINE の ID を書かない。staging の試しの予約は架空のお客様と先の日付だけ。 | 合格 |
@@ -66,7 +66,7 @@ Phase 1 の後の見直し: 設計（[data-model.md](data-model.md)、[contracts
 - **契約と入口**: `POST /api/admin/reservations/:id/menu-change/preview` と `POST /api/admin/reservations/:id/menu-change/commit`（照合は同じ本体を `?mode=check`）。契約 `reservation-menu-change-v1`。詳しくは [contracts/reservation-menu-change.md](contracts/reservation-menu-change.md)。
 - **要求の形**（入口で DB の前に）: preview はちょうど 3 項目、commit は 5 項目。`idempotencyKey`（`menu-v1:<UUID>:<照合値の SHA-256>`）と `previewFingerprint` の形は、[data-model.md](data-model.md) §7 の正規表現。`serviceIds` の各要素は 1〜128 字の文字列（ほかは `invalid_request`。黙って捨てない）。
 - **新しいモジュール**: `src/admin/reservation-menu-change.ts`。確認・保存・照合を置く。`reservation-reschedule.ts` の非公開の部品（予約の読み取りと認可、重なりの読み取り、Google の仕事の鍵、外部ブロックの SQL）は、振る舞いを変えずに export して共有する。ロックの付け直しは `src/reservations/transitions.ts` から、予約の UPDATE を含まない関数として切り出し、今の `buildAdminRescheduleStatements` もそれを呼ぶ（振る舞いは同じ）。切り出した関数を新しい経路から呼ぶときは、`applied` の条件を必ず渡す（型で必須にする。条件なしは今の旧い `/reschedule` の経路だけ）。
-- **切り替え**: `src/runtime-config.ts` に `isReservationMenuChangeEnabled(env)`（`ENVIRONMENT` が `staging` か `local` のときだけ true）。`GET /api/admin/me` の 2 つの返し方（`local` と通常）の両方が `menuChange` を返す。オフのときの入口の応答は ADR 0001 の「停止」と同じ（preview は認可の後に `feature_disabled`、commit・照合は既存の行からの replay・`idempotency_conflict`・`idempotency_in_progress` だけを返し、ほかは書かずに `feature_disabled`）。
+- **切り替え**: `src/runtime-config.ts` の `isReservationMenuChangeEnabled(env)` は、`ENVIRONMENT` が `production`・`staging`・`local` のときだけ true。`GET /api/admin/me` の 2 つの返し方（`local` と通常）の両方が `menuChange` を返す。オフのときの入口の応答は ADR 0001 の「停止」と同じ（preview は認可の後に `feature_disabled`、commit・照合は既存の行からの replay・`idempotency_conflict`・`idempotency_in_progress` だけを返し、ほかは書かずに `feature_disabled`）。
 - **確かめ（preview と commit で同じ関数、`validateRescheduleProposal` と同じ順）**: 認可（店舗スタッフは自店舗）→ 版（`version_conflict` を状態より先に返す。commit の replay が 008 と同じに働くため）→ 状態（`pending_approval` か `confirmed`、チェックイン済みも可）→ メニュー（1〜12 件・重複なし・同じ店舗・新しく足すものは有効・今付いているものは無効でも可・5 分刻み）→ 予約の長さ（`resolveTotalTreatmentDuration` の `durationMinutes` がそのまま予約の長さ。片付けの 5 分を含む。施術時間はそこから 5 分を引いた値。235 分の上限はこの関数の中）→ 変更が無ければ `no_change` → 予約の長さが変わるとき（`lockPlan = rewrite`）だけ、営業時間と休業（`ensureBusinessTime`、メンズの受付時間は当てはめない）と、枠・お客様の時間・外部ブロックの重なり（`findPreviewConflict`、自分の予約を除く）。長さが同じなら、重なりも外部ブロックも見ない。
 - **操作行の書き込み**: 確保（`started`）、照合の挿入（`not_applied`）、未適用への更新は、どれも 008 の `changeWriteAuthorization` と同じ条件（`adminWriteSnapshot(admin)` と `EXISTS (SELECT 1 FROM reservations WHERE id = ? AND store_id = ?)`）を付けた `INSERT … SELECT … WHERE` / `UPDATE … WHERE` にする。確保が権限で 0 行なら行を読み直し、自分の行でなければ `forbidden` を返して何も書かない。
 - **保存の batch**（ADR 0001 の不変条件 1）:
@@ -104,9 +104,9 @@ Phase 1 の後の見直し: 設計（[data-model.md](data-model.md)、[contracts
 ### 5. 出し方の順序
 
 1. PR-A（migration 0062）を公開 main へ → 非公開へ採用（migration の関門の番号を上げる）→ staging → 本番へ昇格（今の Worker のまま動くことを確かめる）。
-2. PR-B（サーバーと管理画面。本番では切り替えでオフ）。PR を出す前に `/speckit-converge` と、新しいセッションの `/speckit-verify-tasks` を行い、結果を `tasks.md` に書いて PR に含める（憲法の流れ 3・4。PR-A と PR-C も、その PR の作業の分を同じく確かめる）→ 採用（staging へ出る）→ staging でオーナーのアカウントの Chrome から試す（架空のお客様・先の日付の予約）→ 本番へ昇格（オフのまま）。本番でオフであることは、`ENVIRONMENT=production` の単体の試験（`test/admin-calendar-v2-switch.test.ts` を手本にした新しい試験: `/me` の `menuChange` が false、preview・commit・照合が書かずに `feature_disabled`）と、配備した SHA で確かめる（本番の配備の smoke の試験は `/me` を読めない）。
+2. PR-B（サーバーと管理画面。PR-B 時点の切り替えは `staging`・`local` でオン）。PR を出す前に `/speckit-converge` と、新しいセッションの `/speckit-verify-tasks` を行い、結果を `tasks.md` に書いて PR に含める（憲法の流れ 3・4。PR-A と PR-C も、その PR の作業の分を同じく確かめる）→ 採用（staging へ出る）→ staging でオーナーのアカウントの Chrome から試す（架空のお客様・先の日付の予約）→ 本番へ昇格。切り替えは PR-B の SHA の単体の試験と配備した SHA で確かめる（本番の配備の smoke の試験は `/me` を読めない）。
 3. 確認用環境で問題が無ければ、オーナーの確認を待たずに次へ進む（2026-12-06 の承認）。問題があれば、直す PR を新しく作り（試験・レビュー・CI）、採用し直してから staging で確かめ直す。
-4. PR-C（本番を開く: 切り替えの条件に `production` を足し、上の試験の本番の期待を true にする。権限の表の `/me` の行も直す）→ 採用 → staging → 本番へ昇格。本番では読むだけの確かめもしない（本番の管理画面は開かない）。確かめは試験と配備した SHA。確認用環境の画面は、この後にオーナーへ報告する。本番の予約は変えない。
+4. PR-C（2026-12-07）。切り替えに `production` を加えて本番を有効にした。本番の `/me`・preview・commit と、`ENVIRONMENT` 未設定での拒否を試験で確かめる。権限の表は `/me` と `menu-change` の行を更新する。採用 → staging → 本番へ昇格。本番では読むだけの確かめもしない（本番の管理画面は開かない）。確かめは試験と配備した SHA。確認用環境の画面は、この後にオーナーへ報告する。本番の予約は変えない。
 
 PR-A と PR-B は、公開 main へ別々にマージする（憲法 V）。PR-B は、PR-A の採用と本番への昇格（今の Worker のまま動くことの確かめ）が終わるまで、公開 main へマージしない。実装と試験は、#124 と PR-A が公開 main に入った後の main から始めてよい（T010）。
 

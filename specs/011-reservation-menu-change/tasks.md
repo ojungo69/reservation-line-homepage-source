@@ -262,8 +262,10 @@
 
 **Goal**: staging で問題が無ければ、判断の条件を変える別の PR で本番を開く（FR-018、オーナー承認済み 2026-12-06）。
 
-- [ ] T057 [US5] `test/admin-reservation-menu-change-switch.test.ts` の本番の期待を true に変え（`/me` の `menuChange`、preview と commit が使える）、赤を確かめる
-- [ ] T058 [US5] `src/runtime-config.ts` の `isReservationMenuChangeEnabled` の条件に `production` を足して T057 を緑にし、`docs/admin-authz-matrix.md` の `/me` の行の条件を直す（CHK015・CHK032）
+- [X] T057 [US5] `test/admin-reservation-menu-change-switch.test.ts` の本番の期待を true に変え（`/me` の `menuChange`、preview と commit が使える）、赤を確かめる
+  - 2026-12-07: `test/admin-reservation-menu-change-switch.test.ts` の単体の表と `/me` の `production` の期待を true にし、`production` で確認（200）と保存（版が 4、メニューが変わる）が通る「in production > previews and saves a menu change」を足した。変更の前は 3 件が赤（判定が false、`/me` の `menuChange` が false、確認が 404 `feature_disabled`）。オフの経路の試験（書かずに `feature_disabled`、既存の行からの replay・`idempotency_in_progress`・`idempotency_conflict`、要求の形の検査が切り替えより先、`counts()` が変わらない）は、`ENVIRONMENT` 未設定（切り替えの後もオフのまま）の「when the switch is off」「when the switch is off and a row exists for the same key」に移し、確かめは 1 つも減らしていない。
+- [X] T058 [US5] `src/runtime-config.ts` の `isReservationMenuChangeEnabled` の条件に `production` を足して T057 を緑にし、`docs/admin-authz-matrix.md` の `/me` の行の条件を直す（CHK015・CHK032）
+  - 2026-12-07: `src/runtime-config.ts` の `isReservationMenuChangeEnabled` に `production` を足して T057 を緑にした（環境変数は足さない。コードで決めるので、残った値で開け閉めされない）。`docs/admin-authz-matrix.md` の `/me` の行と `menu-change` の 2 行、spec・plan・research・quickstart・契約 §1・security のチェックリストの「本番はオフ」の文を、PR-C で本番を開いた形に直した（オフの動きの説明は、ほかの環境の値に当てはまるので残した）。関門: `typecheck`・`knip`・`test:unit`（205 ファイル 5403 件）・`test:worker`（35 件）・`admin:typecheck`・`admin:test`（123 ファイル 2280 件）・`git diff --check` が緑。
 - [ ] T059 [US5] `/speckit-verify-tasks` を、実装の文脈を持たない新しいサブエージェントで `specs/011-reservation-menu-change/tasks.md` の T057・T058 に流し、結果をこの作業の下に書いて PR-C に含める（憲法の流れ 4）
 - [ ] T060 [US5] PR-C（`src/runtime-config.ts`、`test/admin-reservation-menu-change-switch.test.ts`、`docs/admin-authz-matrix.md`）を出してマージする: T050 と同じ確認 → `review-changes`（ocr・codex・ponytail）→ 公開の PR → CI と GitHub の CodeRabbit → `review-changes`（すべてのレビュー）→ `gh pr merge --squash --match-head-commit <SHA> --delete-branch`
 - [ ] T061 [US5] （非公開）PR-C を採用し（T054 と同じ手順。`docs/SPEC.md` の本番の切り替えの記述も直す）、昇格して run を見届ける。配備した SHA を確かめる。本番の管理画面は開かず、本番の予約は変えない
