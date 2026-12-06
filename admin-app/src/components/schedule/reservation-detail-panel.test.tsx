@@ -1318,6 +1318,8 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
   const toCommit = async (user: ReturnType<typeof userEvent.setup>) => {
     await open(user);
     await press(user, "確認（試験用）");
+    // The preview answers first; under load the button is not there yet when 確認 has just been pressed.
+    await screen.findByRole("button", { name: "変更する（試験用）" });
     await press(user, "変更する（試験用）");
   };
 
