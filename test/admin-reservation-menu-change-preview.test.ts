@@ -307,6 +307,55 @@ describe("admin reservation menu change preview", () => {
     });
   });
 
+  // Holds the menu read of the next request just before it runs (a batch that holds it waits as a whole).
+  const holdMenuRead = () => {
+    let release!: () => void;
+    let enter!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    const held = new Set<D1PreparedStatement>();
+    const batch = db.batch.bind(db);
+    db.batch = async (statements) => {
+      if (statements.some((statement) => held.has(statement))) { enter(); await released; }
+      return batch(statements);
+    };
+    const prepare = db.prepare.bind(db);
+    let intercepted = false;
+    db.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (intercepted || !sql.includes("FROM reservation_services WHERE reservation_id")) return statement;
+      intercepted = true;
+      const bind = statement.bind.bind(statement);
+      statement.bind = (...values) => {
+        const bound = bind(...values);
+        const all = bound.all.bind(bound);
+        bound.all = async <T>() => { enter(); await released; return all<T>(); };
+        held.add(bound);
+        return bound;
+      };
+      return statement;
+    };
+    return { entered, release };
+  };
+
+  it("answers version_conflict, not a table of mixed versions, when another save lands between the reservation and the menu read", async () => {
+    const held = holdMenuRead();
+    const pending = preview(["menu_massage_60"]);
+    try {
+      await held.entered;
+      // Another save: version 4, color 90, as a committed change leaves it.
+      setMenuRows([["menu_color_90", "Color", 90]]);
+      db.sqlite.prepare(`
+        UPDATE reservations SET service_id = 'menu_color_90', duration_minutes = 95, end_at = '2026-06-01T02:35:00.000Z', version = 4
+        WHERE id = ?
+      `).run(RESERVATION_ID);
+    } finally {
+      held.release();
+    }
+
+    await expect((await pending).json()).resolves.toEqual({ ok: false, reason: "version_conflict", version: 4, status: "confirmed" });
+  });
+
   it("writes nothing, and keeps the customer out of the answer", async () => {
     const tables = [
       "reservations", "reservation_services", "slot_locks", "customer_time_locks", "slot_lock_history",

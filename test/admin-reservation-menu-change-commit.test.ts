@@ -385,8 +385,11 @@ describe("admin reservation menu change commit", () => {
   const holdNextBatch = () => {
     const batch = db.batch.bind(db);
     const held = pause();
-    vi.spyOn(db, "batch").mockImplementationOnce(async (statements) => {
-      await held.wait();
+    let waited = false;
+    // The read batches of the checks pass; the save's batch is the one with the audit mark (it follows the claim).
+    vi.spyOn(db, "batch").mockImplementation(async (statements) => {
+      const writes = statements.some((statement) => (statement as unknown as { sql: string }).sql.includes("INSERT INTO audit_logs"));
+      if (writes && !waited) { waited = true; await held.wait(); }
       return batch(statements);
     });
     return held;

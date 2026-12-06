@@ -156,13 +156,9 @@ const menuStatements = (db: D1Database, reservationId: string) => [
   `).bind(reservationId),
 ] as const;
 
-const readMenus = async (db: D1Database, reservationId: string): Promise<Menu[]> => {
-  const [saved, legacy] = menuStatements(db, reservationId);
-  const rows = await saved.all<Menu>();
-  if (rows.results.length > 0) return rows.results;
-  const row = await legacy.first<Menu>();
-  return row ? [row] : [];
-};
+// The legacy row answers only when the saved list is empty.
+const pickMenus = (saved: { results: unknown[] }, legacy: { results: unknown[] }) =>
+  (saved.results.length > 0 ? saved.results : legacy.results) as Menu[];
 
 // Preview and commit run the same checks in the same order: version, status, menus, length, change, then the hours
 // and overlaps of a new length.
@@ -179,12 +175,21 @@ async function validateMenuChange(
   }
 
   const placeholders = serviceIds.map(() => "?").join(", ");
-  const [current, rows] = await Promise.all([
-    readMenus(db, reservation.id),
+  // One batch, so the version, the menus and the chosen services are one snapshot: a save landing between the
+  // reservation read and these reads shows as a changed version, never as a table that mixes two versions.
+  const [fresh, saved, legacy, rows] = await db.batch([
+    db.prepare("SELECT status, version, checked_in_at FROM reservations WHERE id = ?").bind(reservation.id),
+    ...menuStatements(db, reservation.id),
     db.prepare(`SELECT id, store_id, name, duration_minutes, active FROM services WHERE id IN (${placeholders})`)
-      .bind(...serviceIds).all<ServiceRow>(),
+      .bind(...serviceIds),
   ]);
-  const byId = new Map(rows.results.map((row) => [row.id, row]));
+  const now = fresh.results[0] as Pick<ReservationRow, "status" | "version" | "checked_in_at"> | undefined;
+  if (!now) return { ok: false, reason: "not_found" };
+  if (now.version !== reservation.version) {
+    return { ok: false, reason: "version_conflict", version: now.version, status: answeredStatus(now) };
+  }
+  const current = pickMenus(saved, legacy);
+  const byId = new Map((rows.results as ServiceRow[]).map((row) => [row.id, row]));
   // A menu the reservation already has may stay even if it was turned off since (research D5).
   const attached = new Set(current.map((menu) => menu.serviceId));
   const chosen = serviceIds.map((id) => byId.get(id));
@@ -381,7 +386,7 @@ const readMenuChangeSuccess = async (
   if (isReservationAccessRefused(input.admin, reservation, reservation.actor_authorized)) {
     return { ok: false, reason: "forbidden" };
   }
-  const menus = (saved.results.length > 0 ? saved.results : legacy.results) as Menu[];
+  const menus = pickMenus(saved, legacy);
   const calendar = job.results[0] as { status: string } | undefined;
   // The Google job's state as it is now; the operation row keeps only its ID (data-model §4).
   if (calendar) effects.calendar.status = calendar.status;
