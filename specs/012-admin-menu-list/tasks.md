@@ -41,13 +41,16 @@
 
 **⚠️ CRITICAL**: T004〜T006 の試験を先に書いて赤（T004）と緑（T005）を確かめてから、T007 に進む。
 
-- [ ] T004 [US3] `test/admin-settings-service-order.test.ts` を新しく書き、赤を確かめる。形は `test/booking-catalog-races.test.ts` と同じ（`createMigratedSqliteD1`、架空の店舗とメニューを `services` に直に入れる）。2 店舗以上に、脱毛（`脱毛｜…`）・メンズ向けの印のあるメニュー（`mens_menu = 1`）・フェイシャル・マッサージ・ネイル・フットケア・名前に種類の無いメニュー（管理画面から足した UUID の ID を想定）を、ID の末尾の順位の表（`%hair_removal_full_60` など）に当たるものと当たらないものの両方で、有効と無効の両方で入れる。管理画面の設定の応答（`getAdminSettingsSnapshot` を直接。HTTP の経路は `test/admin-operations.test.ts` の設定の試験が既に覆う）と、予約画面の応答（`listPublicReservationOptions({ db, env })`。使い方は `test/publication-config.test.ts` に倣う。メニューの読みは `getCached`（`src/cache/kv-cache.ts`）を通るので、KV を渡さない形で、試験の間に古い値が残らないことを確かめる）を読み、次を確かめる（FR-010・SC-003）。
+- [X] T004 [US3] `test/admin-settings-service-order.test.ts` を新しく書き、赤を確かめる。形は `test/booking-catalog-races.test.ts` と同じ（`createMigratedSqliteD1`、架空の店舗とメニューを `services` に直に入れる）。2 店舗以上に、脱毛（`脱毛｜…`）・メンズ向けの印のあるメニュー（`mens_menu = 1`）・フェイシャル・マッサージ・ネイル・フットケア・名前に種類の無いメニュー（管理画面から足した UUID の ID を想定）を、ID の末尾の順位の表（`%hair_removal_full_60` など）に当たるものと当たらないものの両方で、有効と無効の両方で入れる。管理画面の設定の応答（`getAdminSettingsSnapshot` を直接。HTTP の経路は `test/admin-operations.test.ts` の設定の試験が既に覆う）と、予約画面の応答（`listPublicReservationOptions({ db, env })`。使い方は `test/publication-config.test.ts` に倣う。メニューの読みは `getCached`（`src/cache/kv-cache.ts`）を通るので、KV を渡さない形で、試験の間に古い値が残らないことを確かめる）を読み、次を確かめる（FR-010・SC-003）。
+  - 2026-12-06: `test/admin-settings-service-order.test.ts` を新規作成（店舗 `order-a`・`order-b`、架空のメニュー 19 件。有効・無効、メンズ向けの印、ID の末尾の順位に当たる・当たらない、名前に種類の無い UUID の ID を含む。設定の応答は `getAdminSettingsSnapshot`、予約画面の応答は KV なしの `listPublicReservationOptions`）。新しい振る舞いの 3 件（有効なメニューが予約画面と同じ列（店舗ごと 2 件）、店舗の ID が先頭の鍵、無効のメニューが規則の位置に入る）は、今のコードで赤を確認。赤の理由は並びの違い（名前順なので脱毛が最後、UUID の ID が前に出る）で、例外や読み込みの失敗ではない。
   - 店舗ごとに、設定の応答の有効なメニューの ID の列 ＝ 予約画面の応答の ID の列。
   - 店舗の ID が先頭の鍵（2 店舗のメニューが混ざらない）。
   - 無効のメニューが、後ろにまとまらず、同じ規則の位置に入る（固定の期待の列を試験に直に書く）。
   - 今のコードで赤になる理由: 設定の応答は `ORDER BY store_id ASC, name ASC`（名前順。脱毛が最後）で、予約画面は種類の順位順（脱毛が先頭）。
-- [ ] T005 [US3] `test/admin-settings-service-order.test.ts` に、予約画面の応答の ID の列が、試験の中に直に書いた固定の期待の列と一致する試験を足す（SC-004、FR-011 の「予約画面の並びは変えない」）。今のコードで緑で、変更の後も緑。
-- [ ] T006 [US3] T005 の固定の試験が、並びの条件を守っていることを確かめる。`src/reservations/public-options.ts` の ORDER BY のメンズ向けの印の順位（`WHEN mens_menu = 1 THEN 15`）と、ID の末尾の順位の 1 行を、それぞれ一時的に外して、T005 が赤になることを見てから戻す。記録を作業の下に書く
+- [X] T005 [US3] `test/admin-settings-service-order.test.ts` に、予約画面の応答の ID の列が、試験の中に直に書いた固定の期待の列と一致する試験を足す（SC-004、FR-011 の「予約画面の並びは変えない」）。今のコードで緑で、変更の後も緑。
+  - 2026-12-06: 同じファイルに、予約画面の応答の ID の列が固定の期待の列（試験の中に直書き）と一致する試験を足した（店舗 A・B の 2 件）。今のコードで緑（6 件中 4 件が赤、2 件が緑）。
+- [X] T006 [US3] T005 の固定の試験が、並びの条件を守っていることを確かめる。`src/reservations/public-options.ts` の ORDER BY のメンズ向けの印の順位（`WHEN mens_menu = 1 THEN 15`）と、ID の末尾の順位の 1 行を、それぞれ一時的に外して、T005 が赤になることを見てから戻す。記録を作業の下に書く
+  - 2026-12-06: `src/reservations/public-options.ts` の `WHEN mens_menu = 1 THEN 15` の 1 行を消すと T005 の店舗 A が赤（1 failed | 1 passed）、`WHEN id LIKE '%hair_removal_full_60' THEN 11` の 1 行を消すと同じく店舗 A が赤（店舗 B は、その ID の脱毛メニューが無効で予約画面に出ないため緑のまま）。どちらも `git checkout` で戻し、`git status` で src の差が無いことを確認済み。
 - [ ] T007 [US3] `src/reservations/service-order.ts` を新しく作り、`store_id` の後の並びの鍵（メンズ向けの印と名前の種類の順位 → ID の末尾の順位 → 名前）を、SQL の断片の文字列の定数 1 つとして持つ。今の SQL の中のコメント（メンズ向けの印を名前の種類より先に調べる理由）も移す。`src/reservations/public-options.ts` の `fetchCatalogFromD1`（574 行〜、ORDER BY は 607〜652 行）の services の問い合わせを `ORDER BY store_id ASC, ${定数}`、`src/admin/operations.ts` の `getAdminSettingsSnapshot`（1672 行〜、services は 1775〜1776 行）も同じ形にする。`WHERE` は足さない（無効のメニューも返す。R2）。定数の使われ方が `knip` に引っかからない形にする
 - [ ] T008 [US3] T004・T005 が緑、`test/booking-catalog-races.test.ts`・`test/admin-operations.test.ts`・`test/admin-settings-services.test.ts`・予約画面のメニューの `public-reservation-*.dom.test.ts` が変更なしで緑、`npm run typecheck`・`npm run knip` が通ることを確かめる。結果をこの作業の下に書く
 
