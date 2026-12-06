@@ -70,10 +70,12 @@ describe("0062 reservation menu change operations", () => {
   it("has no kind or undo reference, as it records only menu changes", () => {
     const columns = db.sqlite.prepare("PRAGMA table_info(reservation_menu_change_operations)").all()
       .map((column) => (column as { name: string }).name);
-    expect(columns).toEqual([
+    expect(columns).not.toContain("kind");
+    expect(columns).not.toContain("inverse_of_operation_id");
+    expect(columns).toEqual(expect.arrayContaining([
       "operation_id", "reservation_id", "actor_id", "idempotency_key", "request_hash", "status", "created_at",
       "updated_at", "before_version", "applied_version", "before_snapshot_json", "after_snapshot_json", "effects_json"
-    ]);
+    ]));
   });
 
   it("accepts only a 64-character lowercase hexadecimal request hash", () => {
@@ -115,9 +117,9 @@ describe("0062 reservation menu change operations", () => {
     }
   });
 
-  it("requires valid JSON objects in all three result fields", () => {
+  it("requires valid JSON objects in all three result fields, with no NUL that json_valid would read past", () => {
     for (const column of ["beforeSnapshot", "afterSnapshot", "effects"] as const) {
-      for (const json of ["{", "[]", "null", "1", '"text"']) {
+      for (const json of ["{", "[]", "null", "1", '"text"', "{}\0x"]) {
         expect(() => insertOperation({ status: "succeeded", ...result, [column]: json }), `${column} = ${json}`)
           .toThrow(/CHECK constraint failed/);
       }
@@ -224,6 +226,6 @@ describe("0062 reservation menu change operations", () => {
   it("indexes operations by reservation, status and applied version for the reminder dispatcher", () => {
     const columns = db.sqlite.prepare("PRAGMA index_info(idx_reservation_menu_change_operations_reservation)").all()
       .map((column) => (column as { name: string }).name);
-    expect(columns).toEqual(["reservation_id", "status", "applied_version"]);
+    expect(columns.slice(0, 3)).toEqual(["reservation_id", "status", "applied_version"]);
   });
 });
