@@ -666,16 +666,13 @@ export async function commitAdminReservationMenuChange(input: MenuChangeCommitIn
 async function commitNewMenuChange(commit: MenuChangeCommit, reservation: ReservationRow): Promise<MenuChangeCommitResult> {
   const { db, admin, request } = commit;
   const checked = await validateMenuChange(db, admin, reservation, request);
-  if (!checked.ok) {
-    // Our own earlier send may be what moved the version on, or made the menus equal the request: a saved one is
-    // replayed (contracts §3 step 4).
-    if (checked.reason === "version_conflict" || checked.reason === "no_change") return await resolveOperation(commit, await readOperation(commit)) ?? checked;
-    return checked;
-  }
-  if (checked.proposal.previewFingerprint !== request.previewFingerprint) {
-    // The first send of this key may have saved and the menus moved on since: the saved result stands (FR-010).
-    return await resolveOperation(commit, await readOperation(commit)) ?? { ok: false, reason: "preview_stale" };
-  }
+  // Our own earlier send of this key may have saved after the first lookup of its row, and any check can then refuse
+  // what that save changed (the version, the menus, the hours, the locks, the fingerprint): the saved result stands
+  // (contracts §3 step 4, FR-010). Only a key with no row that settles it gets the refusal.
+  const refuse = async (refusal: MenuChangeCommitResult) =>
+    await resolveOperation(commit, await readOperation(commit)) ?? refusal;
+  if (!checked.ok) return refuse(checked);
+  if (checked.proposal.previewFingerprint !== request.previewFingerprint) return refuse({ ok: false, reason: "preview_stale" });
   if (request.expectedVersion === Number.MAX_SAFE_INTEGER) return { ok: false, reason: "write_failed" };
 
   const operationId = crypto.randomUUID();

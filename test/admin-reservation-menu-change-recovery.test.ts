@@ -556,6 +556,67 @@ describe("admin reservation menu change recovery", () => {
     });
   });
 
+  // Every refusal of the commit's own re-validation resolves the key's row first (contracts §3 step 4), not only the
+  // reasons a resend most often meets. The fixtures put the reservation back at version 3 with its old menu, so the
+  // second send's checks run in full against the state each case sets up after the first send saved.
+  describe("any refusal of the re-validation on a resend of a saved key", () => {
+    const putBackBeforeTheSave = () => db.sqlite.exec(`
+      UPDATE reservation_services SET service_id = '${CUT}', name_snapshot = 'カット', duration_minutes = 60
+        WHERE reservation_id = '${RESERVATION}';
+      UPDATE reservations SET version = 3 WHERE id = '${RESERVATION}';
+    `);
+    const refusals: Array<[string, number, () => void]> = [
+      ["outside_business_hours", 400, () => db.sqlite.exec(
+        "UPDATE store_business_hours SET closes_at = '11:00' WHERE store_id = 'kyoto' AND weekday = 1"
+      )],
+      ["store_closed", 400, () => {
+        db.sqlite.exec("DROP TRIGGER IF EXISTS trg_store_closures_reject_active_reservation_insert");
+        db.sqlite.exec(`
+          INSERT INTO store_closures (id, store_id, starts_at, ends_at, source)
+          VALUES ('menu-recovery-closure', 'kyoto', '2026-12-21T02:20:00.000Z', '2026-12-21T03:00:00.000Z', 'admin')
+        `);
+      }],
+      ["slot_unavailable", 409, () => insertExternalBlock("2026-12-21T02:10:00.000Z", "2026-12-21T02:30:00.000Z")],
+      ["service_not_available", 400, () => db.sqlite.prepare("UPDATE services SET active = 0 WHERE id = ?").run(COLOR)],
+    ];
+
+    it.each(refusals)("answers the saved change, not %s, when the first send saved after the second's reads", async (_reason, _status, arrange) => {
+      const request = await confirm([COLOR]);
+      const held = holdMenuRead();
+      const second = post("commit", request);
+      let first!: Awaited<ReturnType<typeof readSuccess>>;
+      let before!: ReturnType<typeof domainState>;
+      let savedOperations!: ReturnType<typeof operations>;
+      try {
+        await held.entered;
+        first = await readSuccess(await post("commit", request));
+        putBackBeforeTheSave();
+        arrange();
+        before = domainState();
+        savedOperations = operations();
+      } finally {
+        held.release();
+      }
+
+      expect(await readSuccess(await second)).toMatchObject({
+        replayed: true, operationId: first.operationId, change: first.change,
+      });
+      expect(domainState()).toEqual(before);
+      expect(operations()).toEqual(savedOperations);
+    });
+
+    it.each(refusals)("still answers %s when no row exists for the key", async (reason, status, arrange) => {
+      const request = await confirm([COLOR]);
+      arrange();
+      const before = domainState();
+
+      await expectError(await post("commit", request), status, reason);
+
+      expect(domainState()).toEqual(before);
+      expect(operations()).toEqual([]);
+    });
+  });
+
   describe("two sends of one key at the same time", () => {
     it("answers the saved change to the second send, not no_change, when the first commits after the second's reads", async () => {
       const request = await confirm([COLOR]);
