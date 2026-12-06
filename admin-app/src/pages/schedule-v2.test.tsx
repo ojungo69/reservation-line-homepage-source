@@ -6,6 +6,8 @@ import { QueryClient, QueryClientProvider, notifyManager } from "@tanstack/react
 import { MemoryRouter, Outlet, Route, Routes, useLocation, useNavigate, type NavigateFunction } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestQueryClient } from "@/test-utils/query-client";
+import { ApiOutcomeUnknownError } from "@/lib/api-client";
+import type { ReservationMenuChange } from "@/hooks/use-reservation-menu-change";
 import { FRAME_MS, frameAt } from "@/components/calendar-v2/swipe";
 import { HOUR_PX, PX_PER_MINUTE } from "@/components/calendar-v2/geometry";
 import { calendarReturnScope, calendarReturnState } from "@/components/calendar-v2/return-context";
@@ -218,6 +220,8 @@ function LocationProbe() {
 // Renders the pages again as a store switch or a /me read does: the useStores and
 // useAuth mocks are read while rendering, by the shell's reset too.
 let refreshPage = () => {};
+// What AppRoutes is told about a write whose key the page holds (it keeps the page while one is held).
+const commitSession = vi.fn<(open: boolean) => void>();
 // The shell's switch as the shell has it: the pick lands and the pages render again. Off (a no-op)
 // except where a test turns it on, since LoginChangeReset also picks, once on mount.
 const switchStores = () => {
@@ -238,7 +242,7 @@ function PagesUnderTest() {
     <>
       <Routes>
         <Route element={<><LoginChangeReset /><Outlet /></>}>
-          <Route path="/" element={<ScheduleV2Page />} />
+          <Route path="/" element={<ScheduleV2Page onCommitSessionChange={commitSession} />} />
           <Route path="/customers" element={<p>顧客カルテ</p>} />
         </Route>
       </Routes>
@@ -317,6 +321,8 @@ beforeEach(() => {
   auth.privileged = true;
   auth.email = "owner@example.invalid";
   auth.menuChange = undefined;
+  commitSession.mockClear();
+  mocks.api.post.mockReset();
   storeState.selected = "s1";
   storeState.stores = STORES.slice(0, 2);
   storeState.selectCalls = [];
@@ -700,6 +706,74 @@ describe("ScheduleV2Page のメニュー変更の入口（011 T031）", () => {
     await user.click(await eventButton(/^山田 花子、/));
     expect(captured.detail?.reservationId).toBe("res-a");
     expect(captured.detail?.menuChange).toBeUndefined();
+  });
+});
+
+describe("ScheduleV2Page: メニュー変更の保存が済んでいない間（011 PR-B review）", () => {
+  const MENU = "/api/admin/reservations/res-a/menu-change";
+  const CONTRACT = "reservation-menu-change-v1";
+  const snapshot = { services: [], treatmentMinutes: 55, occupancyMinutes: 60, startAt: jst("2026-11-20", "10:00"), endAt: jst("2026-11-20", "11:00") };
+  const menu = () => (captured.detail?.menuChange as { change: ReservationMenuChange }).change;
+  let finishCommit: (response: unknown) => void;
+
+  // Opens the detail of 山田 花子's booking and sends the menu change; the commit answers as `outcome`.
+  async function holdMenuKey(outcome: "committing" | "unknown") {
+    auth.menuChange = true;
+    mocks.api.post.mockImplementation(async (path: string) => {
+      if (path === `${MENU}/preview`) {
+        return { ok: true, contractVersion: CONTRACT, reservationId: "res-a", version: 3, before: snapshot, after: snapshot, lockPlan: "unchanged", previewFingerprint: "0123456789abcdef".repeat(4) };
+      }
+      if (outcome === "unknown") throw new ApiOutcomeUnknownError(new Error("lost"));
+      return new Promise((resolve) => { finishCommit = resolve; });
+    });
+    const user = userEvent.setup();
+    const shell = fakeShell();
+    const view = renderPage({ shell });
+    await user.click(await eventButton(/^山田 花子、/));
+    await act(async () => { await menu().preview({ id: "res-a", version: 3 }, ["svc"]); });
+    await act(async () => { menu().confirm(); });
+    await waitFor(() => expect(menu().state.kind).toBe(outcome));
+    return { view, shell };
+  }
+
+  it.each(["committing", "unknown"] as const)("%s の間は、詳細を閉じても、予約を動かす操作（ハンドル）とパレットを止めたままにする", async (outcome) => {
+    const { shell } = await holdMenuKey(outcome);
+    act(() => captured.detail?.onClose());
+    await eventButton(/^山田 花子、/);
+    expect(shell.calls.blocked.at(-1)).toBe(true);
+    expect(screen.queryByRole("button", { name: "予約を移動" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "施術終了時刻を変更" })).toBeNull();
+  });
+
+  it.each(["committing", "unknown"] as const)("%s の間は、予定表を表示している画面の保持を AppRoutes に知らせ、終わったら離す", async (outcome) => {
+    await holdMenuKey(outcome);
+    expect(commitSession).toHaveBeenLastCalledWith(true);
+    if (outcome === "committing") {
+      await act(async () => { finishCommit({ ok: true, contractVersion: CONTRACT, replayed: false }); });
+      await waitFor(() => expect(menu().state.kind).toBe("idle"));
+      expect(commitSession).toHaveBeenLastCalledWith(false);
+    } else {
+      // A check that finds it saved ends the hold as well.
+      mocks.api.post.mockImplementation(async () => ({ ok: true, contractVersion: CONTRACT, replayed: true }));
+      await act(async () => { menu().check?.(); });
+      await waitFor(() => expect(menu().state.kind).toBe("idle"));
+      expect(commitSession).toHaveBeenLastCalledWith(false);
+    }
+  });
+
+  it("画面を離れるときも、保持を離す", async () => {
+    const { view } = await holdMenuKey("unknown");
+    expect(commitSession).toHaveBeenLastCalledWith(true);
+    view.unmount();
+    expect(commitSession).toHaveBeenLastCalledWith(false);
+  });
+
+  it("メニュー変更の保持がないときは、AppRoutes に何も知らせない", async () => {
+    auth.menuChange = true;
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await eventButton(/^山田 花子、/));
+    expect(commitSession).not.toHaveBeenCalledWith(true);
   });
 });
 

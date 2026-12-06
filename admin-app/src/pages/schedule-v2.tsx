@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router";
@@ -175,16 +175,31 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   const calendarScope = loginScope(user);
   // One hook per screen: its key and unknown result outlive the detail (spec 011 D10).
   const menuChange = useReservationMenuChange({ scope: calendarScope, enabled: menuChangeOn === true });
+  // The save in flight or not known yet holds the key, so nothing else is written from the grid meanwhile.
+  const menuBusy = menuChange?.change.busy === true;
   const queryClient = useQueryClient();
   // The next successful /me response takes precedence over a rejection observed here.
   const meRevision = () => queryClient.getQueryState(["auth", "me"])?.dataUpdateCount ?? 0;
   const [rescheduleUnavailableAt, setRescheduleUnavailableAt] = useState<number | null>(null);
   const rescheduleDisabled = calendarV2 !== true || rescheduleUnavailableAt === meRevision();
+  // AppRoutes keeps this page while a write holds its key, the time change's or the menu change's: both report
+  // here, and it hears whether either still does.
+  const heldKeys = useRef({ timeChange: false, menuChange: false });
+  const reportHeld = useCallback((source: "timeChange" | "menuChange", open: boolean) => {
+    heldKeys.current[source] = open;
+    onCommitSessionChange?.(heldKeys.current.timeChange || heldKeys.current.menuChange);
+  }, [onCommitSessionChange]);
+  const reportCalendarHeld = useCallback((open: boolean) => reportHeld("timeChange", open), [reportHeld]);
+  useEffect(() => {
+    if (!menuBusy) return;
+    reportHeld("menuChange", true);
+    return () => reportHeld("menuChange", false);
+  }, [menuBusy, reportHeld]);
   const calendarChange = useCalendarReschedule({
     scope: calendarScope,
     disabled: rescheduleDisabled,
     onUnavailable: () => setRescheduleUnavailableAt(meRevision()),
-    onCommitSessionChange,
+    onCommitSessionChange: reportCalendarHeld,
   });
   const { stores, selectedStoreId } = useStores();
   const storeId = visibleStoreId(selectedStoreId, stores);
@@ -276,7 +291,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   }, [periodKey]);
 
   // Page move stays shut while a sheet of this page is open (see ShellV2).
-  const sheetOpen = detailId !== null || createDefaults !== null || pendingOpen || searchOpen || cancelBlock !== null || calendarChange.busy;
+  const sheetOpen = detailId !== null || createDefaults !== null || pendingOpen || searchOpen || cancelBlock !== null || calendarChange.busy || menuBusy;
   useEffect(() => {
     if (!shell) return;
     shell.setPaletteBlocked(sheetOpen);
