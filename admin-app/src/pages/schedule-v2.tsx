@@ -480,14 +480,15 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
       rebookConsumed.current = false;
       return;
     }
-    // One sheet at a time, and nothing written while a key is held: the rebook waits for a free calendar.
-    if (rebookConsumed.current || sheetOpen) return;
+    if (rebookConsumed.current) return;
     rebookConsumed.current = true;
+    navigate(".", { replace: true, state: null });
+    // A held menu-change key writes nothing from the calendar: the rebook is dropped, and the grid says why.
+    if (menuBusy) return;
     // Nothing on this page opened the form: closing it goes to the grid.
     opener.current = document.body;
     setCreateDefaults({ ...NO_DEFAULTS, customer: rebook });
-    navigate(".", { replace: true, state: null });
-  }, [location.state, navigate, sheetOpen]);
+  }, [location.state, navigate, menuBusy]);
 
   const createFromGrid = (column: CalendarColumn, minutes: number, from: HTMLElement, range?: Span) => {
     if (!settings || sheetOpen) return;
