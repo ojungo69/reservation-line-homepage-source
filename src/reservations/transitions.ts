@@ -21,6 +21,8 @@
  *   and writes a follow-up idempotency_keys row. Do not reorder.
  *   Versioned reschedule callers insert the operation's audit mark after the
  *   update and pass its SQL condition to the lock and history statements.
+ *   Writers with their own reservation UPDATE use buildLockRewriteStatements,
+ *   which requires that condition.
  *
  * Bind-parameter budget (D1 limit per query = 100):
  *   - per-slot INSERT: 7-8 binds plus the versioned condition, if supplied.
@@ -251,50 +253,25 @@ const validateRescheduleSlots = (
   return slotTimesIso;
 };
 
-const buildAdminRescheduleStatements = (
-  input: AdminRescheduleInput,
-  slotTimesIso: ReadonlyArray<string>
-): D1PreparedStatement[] => {
-  const statusPlaceholders = buildExpectedStatusPlaceholders(input.expectedStatusList);
-  const applied = input.versioned?.applied;
-  const insertCondition = applied ? `WHERE ${applied.sql}` : "";
-  const updateStmt = input.db
-    .prepare(
-      `
-        UPDATE reservations
-        SET start_at = ?,
-            end_at = ?,
-            duration_minutes = ?,
-            updated_by = ?,
-            updated_at = ?,
-            google_sync_state = 'pending',
-            version = version + 1
-        WHERE id = ?
-          AND store_id = ?
-          AND status IN (${statusPlaceholders})
-          AND checked_in_at IS NULL
-          ${andCondition(input.versioned?.update)}
-      `
-    )
-    .bind(
-      input.newStartAt,
-      input.newEndAt,
-      input.newDurationMinutes,
-      input.versioned?.updatedBy ?? input.actor.adminId,
-      input.nowIso,
-      input.reservationId,
-      input.storeId,
-      ...input.expectedStatusList,
-      ...conditionBindings(input.versioned?.update)
-    );
+type LockRewriteInput = Pick<
+  RescheduleCommon,
+  "db" | "reservationId" | "customerId" | "storeId" | "resourceId" | "newLockExpiresAt" | "newLockStatus"
+> & { adminId: string; reason: string };
 
+// Release history, both DELETEs, then a (slot lock, customer time lock, created history) triple per slot.
+// Kept private: only the legacy /reschedule path may omit `applied`.
+const buildLockRewrite = (
+  input: LockRewriteInput,
+  slotTimesIso: ReadonlyArray<string>,
+  applied?: RescheduleCondition
+): D1PreparedStatement[] => {
+  const insertCondition = applied ? `WHERE ${applied.sql}` : "";
   const statements: D1PreparedStatement[] = [
-    updateStmt,
     buildSlotLockReleaseHistoryStatement({
       db: input.db,
       reservationId: input.reservationId,
-      adminId: input.actor.adminId,
-      reason: "admin_reschedule",
+      adminId: input.adminId,
+      reason: input.reason,
       condition: applied
     }),
     buildSlotLocksDeleteStatement(input.db, input.reservationId, applied),
@@ -345,7 +322,7 @@ const buildAdminRescheduleStatements = (
           `
             INSERT INTO slot_lock_history (
               id, slot_lock_id, store_id, resource_id, new_slot_at, new_owner_id, action, actor_type, actor_id, reason
-            ) SELECT ?, ?, ?, ?, ?, ?, 'created', 'staff', ?, 'admin_reschedule' ${insertCondition}
+            ) SELECT ?, ?, ?, ?, ?, ?, 'created', 'staff', ?, ? ${insertCondition}
           `
         )
         .bind(
@@ -355,13 +332,66 @@ const buildAdminRescheduleStatements = (
           input.resourceId,
           slotAt,
           input.reservationId,
-          input.actor.adminId,
+          input.adminId,
+          input.reason,
           ...conditionBindings(applied)
         )
     );
   }
 
   return statements;
+};
+
+// For writers that issue their own reservation UPDATE: a 0-row UPDATE does not stop the rest of a D1 batch,
+// so every lock write must carry the caller's `applied` condition (spec 008 ADR 0001 invariant 1).
+export const buildLockRewriteStatements = (
+  input: LockRewriteInput & Pick<RescheduleCommon, "newStartAt" | "newEndAt"> & { applied: RescheduleCondition }
+): D1PreparedStatement[] =>
+  buildLockRewrite(input, validateRescheduleSlots(input.newStartAt, input.newEndAt), input.applied);
+
+const buildAdminRescheduleStatements = (
+  input: AdminRescheduleInput,
+  slotTimesIso: ReadonlyArray<string>
+): D1PreparedStatement[] => {
+  const statusPlaceholders = buildExpectedStatusPlaceholders(input.expectedStatusList);
+  const updateStmt = input.db
+    .prepare(
+      `
+        UPDATE reservations
+        SET start_at = ?,
+            end_at = ?,
+            duration_minutes = ?,
+            updated_by = ?,
+            updated_at = ?,
+            google_sync_state = 'pending',
+            version = version + 1
+        WHERE id = ?
+          AND store_id = ?
+          AND status IN (${statusPlaceholders})
+          AND checked_in_at IS NULL
+          ${andCondition(input.versioned?.update)}
+      `
+    )
+    .bind(
+      input.newStartAt,
+      input.newEndAt,
+      input.newDurationMinutes,
+      input.versioned?.updatedBy ?? input.actor.adminId,
+      input.nowIso,
+      input.reservationId,
+      input.storeId,
+      ...input.expectedStatusList,
+      ...conditionBindings(input.versioned?.update)
+    );
+
+  return [
+    updateStmt,
+    ...buildLockRewrite(
+      { ...input, adminId: input.actor.adminId, reason: "admin_reschedule" },
+      slotTimesIso,
+      input.versioned?.applied
+    )
+  ];
 };
 
 export const buildRescheduleStatements = (
