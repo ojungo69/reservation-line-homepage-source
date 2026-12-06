@@ -412,4 +412,3 @@ describe("ServiceDetailPanel 閉じた後のフォーカスと削除の確認 (s
     expect(screen.getByRole("button", { name: "削除する" })).toBeTruthy();
   });
 });
-
