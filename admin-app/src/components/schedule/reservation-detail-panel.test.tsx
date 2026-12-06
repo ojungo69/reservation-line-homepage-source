@@ -1278,6 +1278,8 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
   const CONTRACT = "reservation-menu-change-v1";
   const PREVIEW_PATH = "/api/admin/reservations/reservation-1/menu-change/preview";
   const COMMIT_PATH = "/api/admin/reservations/reservation-1/menu-change/commit";
+  const CHECK_PATH = `${COMMIT_PATH}?mode=check`;
+  const NOT_APPLIED = "保存されていません。この変更はこの後も保存されません。";
   const snapshot = {
     services: [{ serviceId: "service-1", name: "基本メニュー", durationMinutes: 60 }],
     treatmentMinutes: 60,
@@ -1296,18 +1298,23 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
 
   let post: ReturnType<typeof vi.spyOn>;
   // `preview` and `commit` answer for their step: a value is returned, a thrown error is the refusal.
-  const answer = (steps: { preview?: (body: { expectedVersion: number }) => unknown; commit?: () => unknown } = {}) => {
+  const answer = (steps: { preview?: (body: { expectedVersion: number }) => unknown; commit?: () => unknown; check?: () => unknown } = {}) => {
     post.mockImplementation((async (path: string, body: { expectedVersion: number }) => {
       if (path === PREVIEW_PATH) return steps.preview ? steps.preview(body) : previewAt(body.expectedVersion);
       if (path === COMMIT_PATH) return steps.commit ? steps.commit() : saved;
+      if (path === CHECK_PATH && steps.check) return steps.check();
       throw new Error(`unexpected POST ${path}`);
     }) as never);
   };
   const refuse = (error: ApiError) => () => { throw error; };
+  const unknownThenNotApplied = {
+    commit: () => { throw new ApiOutcomeUnknownError(new Error("lost")); },
+    check: refuse(refusal(409, "operation_not_applied")),
+  };
 
-  function LivePanel() {
+  function LivePanel({ reservationId = "reservation-1" }: { reservationId?: string | null }) {
     const menu = useReservationMenuChange({ scope: "login-1", enabled: true });
-    return <ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} menuChange={menu} />;
+    return <ReservationDetailPanel reservationId={reservationId} onClose={() => {}} menuChange={menu} />;
   }
   const renderLive = () => render(<LivePanel />, { wrapper: createQueryWrapper(createTestQueryClient()) });
 
@@ -1330,6 +1337,47 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
     await screen.findByRole("button", { name: "変更する（試験用）" });
     await press(user, "変更する（試験用）");
   };
+
+  it("取得に失敗した詳細で保存結果を確認すると未保存の通知を出す", async () => {
+    const user = userEvent.setup();
+    answer(unknownThenNotApplied);
+    const view = renderLive();
+    await toCommit(user);
+    view.rerender(<LivePanel reservationId={null} />);
+    detailRead = "failed";
+    view.rerender(<LivePanel />);
+    expect(screen.getByRole("alert").textContent).toContain("予約情報の取得に失敗しました");
+
+    await press(user, "確認する");
+
+    expect(sent().at(-1)?.[0]).toBe(CHECK_PATH);
+    expect((await screen.findByText(NOT_APPLIED)).getAttribute("role")).toBe("alert");
+  });
+
+  it("詳細の取得中は結果不明の確認だけを出し、取得失敗後は対象の予約だけに通知を出す", async () => {
+    const user = userEvent.setup();
+    answer(unknownThenNotApplied);
+    const view = renderLive();
+    await toCommit(user);
+    view.rerender(<LivePanel reservationId={null} />);
+    detailRead = "pending";
+    view.rerender(<LivePanel />);
+    expect(shown("保存できたか確認できていません")).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await press(user, "確認する");
+    await waitFor(() => expect(shown("保存できたか確認できていません")).toHaveLength(0));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(shown(NOT_APPLIED)).toHaveLength(0);
+
+    detailRead = "failed";
+    view.rerender(<LivePanel reservationId="reservation-2" />);
+    expect(screen.getByRole("alert").textContent).toContain("予約情報の取得に失敗しました");
+    expect(shown(NOT_APPLIED)).toHaveLength(0);
+
+    view.rerender(<LivePanel />);
+    expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toContain(NOT_APPLIED);
+  });
 
   // T066: red before the fix. The detail kept the booking as it was when the dialog opened (version 1) and
   // sent that version again, so the staff met version_conflict again until they closed and opened the dialog.
@@ -1355,7 +1403,7 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
 
     await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
     expect(sent()[1]).toEqual([PREVIEW_PATH, { contractVersion: CONTRACT, expectedVersion: 2, serviceIds: ["service-1"] }]);
-    await press(user, "変更する（試験用）");
+    await user.click(await screen.findByRole("button", { name: "変更する（試験用）" }));
     await waitFor(() => expect(post).toHaveBeenCalledTimes(3));
     expect(sent()[2][0]).toBe(COMMIT_PATH);
     expect(sent()[2][1].expectedVersion).toBe(2);
@@ -1429,7 +1477,7 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
     renderLive();
     await open(user);
     await press(user, "確認（試験用）");
-    if (stage === "commit") await press(user, "変更する（試験用）");
+    if (stage === "commit") await user.click(await screen.findByRole("button", { name: "変更する（試験用）" }));
 
     await waitFor(() => expect(dialog()).toBeNull());
     expect(shown("変更がありません")[0].getAttribute("role")).toBeNull();
@@ -1563,7 +1611,7 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
     // The save raises the version: the booking is read again from here on.
     fetching = true;
     await press(user, "確認（試験用）");
-    await press(user, "変更する（試験用）");
+    await user.click(await screen.findByRole("button", { name: "変更する（試験用）" }));
     await waitFor(() => expect(dialog()).toBeNull());
     expect(entry.disabled).toBe(true);
     expect(document.activeElement).not.toBe(entry);

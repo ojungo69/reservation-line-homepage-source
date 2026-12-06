@@ -650,7 +650,9 @@ export function ReservationDetailPanel({
         {!reservation && calendarReschedule?.change.unknown && (
           <CalendarRescheduleFeedback change={calendarReschedule.change} disabled={calendarReschedule.disabled} />
         )}
-        {!reservation && menuChangeState?.unknown && <MenuChangeFeedback change={menuChangeState} reservationId={reservationId ?? ""} />}
+        {!reservation && menuChangeState && (!isPending || menuChangeState.unknown) && (
+          <MenuChangeFeedback change={menuChangeState} reservationId={reservationId ?? ""} />
+        )}
         {reservation && (
           <div data-look={look} className={cn("space-y-4 pt-4", v2 && V2_TEXT)}>
             {/* pr-8: 44px Close (右端 52px 占有) に折返した Badge が潜らないため。 */}
