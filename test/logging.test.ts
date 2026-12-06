@@ -1298,8 +1298,7 @@ const CONSOLE_METHODS = new Set(["log", "info", "warn", "error", "debug"]);
  * that joins an error-named value, is read as an error's text), and it misses a raw value that a function it calls
  * returns, one written into a field of an object or added to a list after the value is made, one destructured out of
  * an object literal, an error read with brackets (`err["message"]`), a caught error under a name that does not say
- * error, and a console reached by another name; the
- * forms the tests below list are found.
+ * error, and a console reached by another name; the forms the tests below list are found.
  */
 function rawErrorLogs(fileName: string, source: string): number[] {
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
@@ -1426,9 +1425,11 @@ function rawErrorLogs(fileName: string, source: string): number[] {
   // A value errorText made (a list it makes too, mapped or written in place, or a literal) in every binding of its
   // name in scope is safe already, whatever the name says.
   const madeSafe = (value: ts.Expression): boolean => calls(value, "errorText") || mapsThroughErrorText(value) ||
-    isLiteral(value) || (ts.isArrayLiteralExpression(value) && value.elements.every(madeSafe));
+    isLiteral(value) || (ts.isArrayLiteralExpression(value) && value.elements.every(madeSafe)) ||
+    (ts.isConditionalExpression(value) && madeSafe(value.whenTrue) && madeSafe(value.whenFalse));
   const madeByErrorText = (node: ts.Node): boolean => {
-    if (!ts.isIdentifier(node)) return false;
+    // A name after a dot (`result.error`) is a field, not the variable of that name.
+    if (!ts.isIdentifier(node) || isNamePosition(node)) return false;
     const bindings = bindingsOf(node);
     return bindings.length > 0 && bindings.every(({ values, raw, opaque }) => !raw && !opaque && values.length === 1 &&
       madeSafe(values[0]!));
@@ -1466,7 +1467,8 @@ function rawErrorLogs(fileName: string, source: string): number[] {
   // `err.toString()` and `err.toJSON()` give an error's text as String(err) does.
   const readsErrorAsText = (node: ts.Node): boolean =>
     ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
-    ["toString", "toJSON"].includes(node.expression.name.text) && isErrorName(named(node.expression.expression));
+    ["toString", "toJSON"].includes(node.expression.name.text) && isErrorName(named(node.expression.expression)) &&
+    !madeByErrorText(node.expression.expression);
   const holdsRawText = (node: ts.Node, seen: Set<Binding>, whole = false, errors = true): boolean => {
     if (calls(node, "errorText") || mapsThroughErrorText(node)) return false;
     if (whole && errors && passesError(node)) return true;
@@ -1597,9 +1599,13 @@ describe("console calls in src", () => {
       'function joined() { const m = "f: " + err; console.error(m); }',
       'console.error("x", err.message + "!");',
       'console.error("failed", error.toString());',
-      "function shows() { const shown = err.toString(); console.error(shown); }"
+      "function shows() { const shown = err.toString(); console.error(shown); }",
+      "function viaProp(r) { const error = errorText(c); const body = String(r.error); console.error(body); }",
+      "console.error(err.toJSON());"
     ].join("\n");
-    expect(rawErrorLogs("bad.ts", source)).toEqual([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18, 20, 22, 24, 25, 26, 27, 28, 29, 30, 31, 32]);
+    expect(rawErrorLogs("bad.ts", source)).toEqual([
+      1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18, 20, 22, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34
+    ]);
   });
 
   it("let errorText, nested calls in it, lists it makes and literals through", () => {
@@ -1623,7 +1629,10 @@ describe("console calls in src", () => {
       'console.error("x" + errorText(err));',
       'console.log("count " + count);',
       'function shorthand() { const error = errorText(err); console.error("x", { error }); }',
-      'function plus() { const error = errorText(err); console.error("a" + error); }'
+      'function plus() { const error = errorText(err); console.error("a" + error); }',
+      "function viaToString() { const error = errorText(err); console.warn(error.toString()); }",
+      'function cond() { const message = err ? errorText(err) : "unknown"; console.warn("failed: " + message); }',
+      "console.log(count.toString());"
     ].join("\n");
     expect(rawErrorLogs("good.ts", source)).toEqual([]);
   });
