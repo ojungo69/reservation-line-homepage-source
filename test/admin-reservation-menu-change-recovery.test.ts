@@ -581,7 +581,7 @@ describe("admin reservation menu change recovery", () => {
       expect(operations()).toEqual(savedOperations);
     });
 
-    it("answers the saved change, not preview_stale, when the first send saved and a later save changed the menus after the second's reads", async () => {
+    it("answers the saved change, not version_conflict, when the first send saved and a later save moved the version on after the second's reads", async () => {
       const request = await confirm([COLOR]);
       const held = holdMenuRead();
       const second = post("commit", request);
@@ -604,6 +604,50 @@ describe("admin reservation menu change recovery", () => {
       });
       expect(domainState()).toEqual(before);
       expect(operations()).toEqual(savedOperations);
+    });
+
+    // The version stays what the second send read, so its check reaches the fingerprint comparison itself.
+    it("answers the saved change, not preview_stale, when the first send saved and the menus differ from the preview at an unchanged version", async () => {
+      const request = await confirm([COLOR]);
+      const held = holdMenuRead();
+      const second = post("commit", request);
+      let first!: Awaited<ReturnType<typeof readSuccess>>;
+      try {
+        await held.entered;
+        first = await readSuccess(await post("commit", request));
+        db.sqlite.exec(`
+          UPDATE reservation_services SET service_id = '${SHORT}' WHERE reservation_id = '${RESERVATION}';
+          UPDATE reservations SET version = 3 WHERE id = '${RESERVATION}';
+        `);
+      } finally {
+        held.release();
+      }
+      const before = domainState();
+      const savedOperations = operations();
+
+      expect(await readSuccess(await second)).toMatchObject({
+        replayed: true, operationId: first.operationId, change: first.change,
+      });
+      expect(domainState()).toEqual(before);
+      expect(operations()).toEqual(savedOperations);
+    });
+
+    it("answers preview_stale when no send of the key saved and the menus differ from the preview at an unchanged version", async () => {
+      const request = await confirm([COLOR]);
+      const held = holdMenuRead();
+      const second = post("commit", request);
+      try {
+        await held.entered;
+        db.sqlite.exec(`UPDATE reservation_services SET service_id = '${SHORT}' WHERE reservation_id = '${RESERVATION}'`);
+      } finally {
+        held.release();
+      }
+      const before = domainState();
+
+      await expectError(await second, 409, "preview_stale");
+
+      expect(domainState()).toEqual(before);
+      expect(operations()).toEqual([]);
     });
 
     it("answers one snapshot of the reservation and its menus when another write lands while the saved change is read again", async () => {
