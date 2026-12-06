@@ -24,6 +24,7 @@ import { sha256Hex } from "../crypto-utils";
 import { toIso, addMinutes } from "../time-utils";
 import { safeCaptureException } from "../sentry-helpers";
 import { classifyReservationWriteError } from "./write-error";
+import { errorText } from "../logging";
 
 export type PublicReservationRequest = {
   idempotencyKey: string;
@@ -1311,7 +1312,7 @@ export async function createPublicReservation(input: {
     } catch (error) {
       console.error("getUpcomingReservations failed during public submit", {
         customerId: existingLineIdentity.customer_id,
-        error: error instanceof Error ? error.message : String(error)
+        error: errorText(error)
       });
       return { ok: false, reason: "write_failed" };
     }

@@ -15,6 +15,7 @@
 
 import { safeCaptureException } from "../sentry-helpers";
 import { mapConcurrent } from "../concurrency";
+import { errorText } from "../logging";
 
 export type ReminderDispatchResult = {
   scanned: number;
@@ -147,7 +148,7 @@ export async function dispatchReservationReminders(
       console.error("reservation_reminder_enqueue_failed", {
         reservation_id: row.reservation_id,
         store_id: row.store_id,
-        error: error instanceof Error ? error.message : String(error)
+        error: errorText(error)
       });
       // B1: per-row enqueue failure — no PII in contexts (line_identity_id excluded)
       safeCaptureException(error, {

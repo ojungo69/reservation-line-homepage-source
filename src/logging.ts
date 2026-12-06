@@ -79,6 +79,7 @@ import {
   redactPushEndpoints,
   SERVICE_IDENTIFIER_KEY_PATTERN
 } from "./pii-normalize";
+import { readErrorMessage } from "./outbound-timeout";
 
 // Every "Bearer" starts a token, one at the end of the token before it too: normalising turns a full-width
 // separator such as "／" into a token character, so "Bearer a／Bearer b" reads as one token followed by "b".
@@ -544,6 +545,20 @@ export function sanitizeValue(key: string, value: unknown, toEnd?: () => void): 
     return sanitized;
   }
   return value;
+}
+
+/**
+ * An error's message for a log line, with secrets and PII hidden as in a Sentry event's exception: a console call is
+ * not passed through the log pass on its own.
+ */
+export function errorText(error: unknown): string {
+  try {
+    return String(sanitizeValue("error_message", readErrorMessage(error)));
+  } catch {
+    // A message that cannot be read as a string (no prototype, a throwing getter) must not turn a logged failure
+    // into a thrown one.
+    return "[unreadable error]";
+  }
 }
 
 function addStrField(out: Record<string, unknown>, key: string, value: string | undefined): void {

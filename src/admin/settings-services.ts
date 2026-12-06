@@ -19,6 +19,7 @@ import {
   type IdempotencyRow
 } from "./settings-common";
 import { SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
+import { errorText } from "../logging";
 
 // Tier C.3 4b — first slice of the settings editor stack. PR #63 shipped
 // the read-only services display in the settings tab; this module adds
@@ -420,7 +421,7 @@ async function handleServiceUpdateBatchError(
   // the route layer so the operator sees a documented error code, not 500.
   console.error("updateAdminService batch failed", {
     serviceId,
-    error: error instanceof Error ? error.message : String(error)
+    error: errorText(error)
   });
   return { ok: false, error: "write_failed" };
 }
@@ -779,7 +780,7 @@ export const softDeleteAdminService = async (input: {
     }
     console.error("softDeleteAdminService batch failed", {
       serviceId: input.serviceId,
-      error: error instanceof Error ? error.message : String(error)
+      error: errorText(error)
     });
     return { ok: false, error: "write_failed" };
   }

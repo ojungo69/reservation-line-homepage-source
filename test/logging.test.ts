@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { logGoogleEvent, sanitize, sanitizeValue } from "../src/logging";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import ts from "typescript-ast";
+import { errorText, logGoogleEvent, sanitize, sanitizeValue } from "../src/logging";
 import {
   isSensitiveContextKey,
   normalizeForPii,
@@ -1234,5 +1237,112 @@ describe("sanitize", () => {
       expect(result).not.toHaveProperty("d1_tracked_count");
       expect(result).not.toHaveProperty("drift");
     });
+  });
+});
+
+describe("errorText", () => {
+  it("hides PII in an error's message, as the log pass does", () => {
+    expect(errorText(new Error("send failed for alice@example.com"))).toBe("send failed for [REDACTED]");
+  });
+
+  it("reads the message of a plain object, as a serialized D1 error carries one", () => {
+    expect(errorText({ message: "retry 090-1234-5678" })).toBe("retry [REDACTED]");
+  });
+
+  it("keeps a message with nothing to hide, and reads anything else as a string", () => {
+    expect(errorText(new Error("D1_ERROR: UNIQUE constraint failed: customers.line_user_id"))).toBe(
+      "D1_ERROR: UNIQUE constraint failed: customers.line_user_id"
+    );
+    expect(errorText("Error: boom")).toBe("Error: boom");
+    expect(errorText(undefined)).toBe("undefined");
+  });
+
+  it("never throws, as a logged failure must not become a thrown one", () => {
+    expect(errorText(Object.create(null))).toBe("[unreadable error]");
+    expect(errorText({ message: Object.create(null) })).toBe("[unreadable error]");
+  });
+});
+
+// Fields of a logged object that carry an error's text.
+const ERROR_FIELDS = new Set(["error", "message", "reason", "reasons", "cause", "stack"]);
+const CONSOLE_METHODS = new Set(["log", "info", "warn", "error", "debug"]);
+
+/** Lines where a console call in `source` logs an error's text without errorText (see errorText in logging.ts). */
+function rawErrorLogs(fileName: string, source: string): number[] {
+  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
+  const lines: number[] = [];
+  const mark = (node: ts.Node): void => {
+    lines.push(file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1);
+  };
+  const calls = (node: ts.Node, name: string): node is ts.CallExpression =>
+    ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name;
+  // A field passes when errorText makes it, when it is a list errorText makes, or when it is a literal.
+  const passes = (value: ts.Expression): boolean => {
+    if (calls(value, "errorText") || ts.isStringLiteral(value) || ts.isNumericLiteral(value)) return true;
+    if (ts.isNoSubstitutionTemplateLiteral(value)) return true;
+    if (!ts.isCallExpression(value) || !ts.isPropertyAccessExpression(value.expression)) return false;
+    const [each] = value.arguments;
+    return value.expression.name.text === "map" && each !== undefined && ts.isArrowFunction(each) &&
+      calls(each.body, "errorText");
+  };
+  const check = (node: ts.Node): void => {
+    if (calls(node, "errorText")) return;
+    if (ts.isPropertyAccessExpression(node) && ["message", "stack"].includes(node.name.text)) mark(node);
+    else if (calls(node, "String") || calls(node, "readErrorMessage") || ts.isTemplateExpression(node)) mark(node);
+    else if (ts.isShorthandPropertyAssignment(node) && ERROR_FIELDS.has(node.name.text)) mark(node);
+    else if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && ERROR_FIELDS.has(node.name.text) &&
+      !passes(node.initializer)) mark(node);
+    ts.forEachChild(node, check);
+  };
+  const visit = (node: ts.Node): void => {
+    const callee = ts.isCallExpression(node) ? node.expression : undefined;
+    if (callee && ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) &&
+      callee.expression.text === "console" && CONSOLE_METHODS.has(callee.name.text)) {
+      (node as ts.CallExpression).arguments.forEach(check);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return [...new Set(lines)];
+}
+
+describe("console calls in src", () => {
+  // An error's message can carry PII that the log pass hides (an address, a number), and a console call is not
+  // passed through it: such a call logs errorText(error), never the message as it is.
+  it("log no raw error message", () => {
+    const walk = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) return walk(path);
+        return path.endsWith(".ts") && !path.endsWith(".test.ts") ? [path] : [];
+      });
+    const offenders = walk("src").flatMap((file) =>
+      rawErrorLogs(file, readFileSync(file, "utf8")).map((line) => `${file}:${line}`)
+    );
+    expect(offenders).toEqual([]);
+  });
+
+  it("are read whole: a bracket in a string, a message kept in a variable, a template and a stack are found", () => {
+    const source = [
+      'console.error("parse failed (", { error: err.message });',
+      "const msg = error instanceof Error ? error.message : String(error);",
+      'console.error("link failed", { error: msg });',
+      "console.warn(`kick failed: ${error}`);",
+      'console.error("x", { detail: e.stack });',
+      'console.error("x", String(cause));',
+      'console.error("x", { error });'
+    ].join("\n");
+    expect(rawErrorLogs("bad.ts", source)).toEqual([1, 3, 4, 5, 6, 7]);
+  });
+
+  it("let errorText, nested calls in it, lists it makes and literals through", () => {
+    const source = [
+      'console.error("x", { error: errorText(error) });',
+      'console.error("x", { error: errorText(describe(cause(e.message))) });',
+      'console.error("x", { reasons: failed.map((r) => errorText(r.reason)) });',
+      'console.warn("x", { reason: "insufficient-role", count: 3 });',
+      'console.log("a ) b", { id });'
+    ].join("\n");
+    expect(rawErrorLogs("good.ts", source)).toEqual([]);
   });
 });

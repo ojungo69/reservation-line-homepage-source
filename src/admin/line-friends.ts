@@ -3,6 +3,7 @@ import type { AdminUser } from "./access";
 import { isActorTypeBatchError, isAdminPrivileged, storeExists, sha256Hex, trimAndCap, MAX_ID_LENGTH } from "./settings-common";
 import { escapeLikePattern, exceedsLikePatternBudget, isAcceptedPhoneForWrite, normalizePhone } from "./shared";
 import { fetchLineFollowerIds, fetchLineProfile } from "../line/friends-api";
+import { errorText } from "../logging";
 
 // U + 32 hex（LINE user id）。紐付け対象を厳格に検証する。
 export const LINE_USER_ID_RE = /^U[0-9a-f]{32}$/;
@@ -103,7 +104,7 @@ const importLineFollowerIds = async (
   } catch (error) {
     if (await adminWriteWasRevoked(input.db, input.admin, error)) return { ok: false, error: "forbidden" };
     console.error("syncLineFriendDirectory: followers/ids failed", {
-      error: error instanceof Error ? error.message : String(error)
+      error: errorText(error)
     });
     // best-effort 失敗監査（誰が実行したか追跡可能に・PII本体なし）。先行ページの
     // upsert が部分的に済んだ失敗 sync でも actor を audit_logs から追える。
@@ -152,7 +153,7 @@ const fetchPendingProfileUpdates = async (
       // 401/403/429/5xx → pending のまま（次回再試行）。失敗件数を集計。
       failed++;
       console.error("syncLineFriendDirectory: profile fetch failed", {
-        error: error instanceof Error ? error.message : String(error)
+        error: errorText(error)
       });
       continue;
     }
@@ -428,7 +429,7 @@ const recoverLinkBatchFailure = async (
   const msg = error instanceof Error ? error.message : String(error);
   // UNIQUE(provider, channel_id, line_user_id) → 競合（同時紐付け）。
   if (msg.toUpperCase().includes("UNIQUE")) return { ok: false, error: "already_linked" };
-  console.error("linkLineFriend batch failed", { error: msg });
+  console.error("linkLineFriend batch failed", { error: errorText(msg) });
   return { ok: false, error: "write_failed" };
 };
 
