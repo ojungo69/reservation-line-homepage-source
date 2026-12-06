@@ -121,7 +121,7 @@ type MenuChangeCommitRequest = MenuChangePreviewRequest & {
 - 「メニューを変更」は、状態が承認待ち・確定（チェックイン済みは、予約の詳細では確定として届く）のときだけ出す（`canChangeReservationMenu`）。
 - **ダイアログ**（モーダル）: 作成の画面と同じメニューの選び方（`service-picker.tsx`）。一覧は予約の店舗の有効なメニューと、予約に今付いているメニュー（無効でも）。今付いている無効のメニューには「使われていないメニューです。外すと選び直せません」。最初の選択は予約の今のメニューの並び（無ければ代表のメニュー 1 件）。件数（12 件）と施術時間（235 分）の限度の説明は、作成の画面と同じ文。「確認」で preview →「メニュー」「施術時間」「予約の長さ」「終了」の前後、Google の行（店舗が Google につながっているとき。判断は管理画面の設定の `stores[].googleCalendarId` で、予約の詳細と同じ）、「お客様へは通知されません」→「変更する」で commit。冪等キーは「変更する」ごとに 1 回作り、照合まで同じものを使う。閉じたら「メニューを変更」へフォーカスを戻す。
 - 成功: 「メニューを変更しました」。`['reservations']`・`['customers']` を読み直す（前方一致で詳細の鍵も含む）。Google の同期の遅れ・失敗は、今の同期の注意（FR-013）に出す。「Googleへ同期中」の別表示は作らない（008 の時刻の変更の画面にも無く、spec の FR にも無い。2026-12-06 に決めた）。確認の表の Google の行（「Googleカレンダーへ反映されます」）は、店舗がつながっているときだけ出す。
-- **画面の文と動き**（フックの `notice` は `{ text, error? }`。`error` が true の文は、ダイアログの中の `role="alert"` に出して選び直せる状態で残す。`error` が無い文は、ダイアログを閉じて詳細の外に出す。止まる失敗（`feature_disabled`・`unsupported_contract`・404・405）は `disabled` にして閉じる）。2026-12-06 に決めた。文は、008 の時刻の変更と共有の `error-messages.ts` の文を使い回す。メニューの変更に合わない 4 つ（下）と、共有の文が無い 2 つだけを新しく決める:
+- **画面の文と動き**（フックの `notice` は `{ text, error?, ends? }`。`error` が true の文は、ダイアログの中の `role="alert"` に出して選び直せる状態で残す。ただし `ends` が true の失敗（`invalid_transition`・`not_found`・`forbidden`。選び直しても通らない）は、ダイアログを閉じ、詳細に `role="alert"` の失敗の文（`text-destructive`）として出す。`error` が無い文（成功と `no_change`）は、ダイアログを閉じて詳細に通常の文（`font-medium`）で出す。止まる失敗（`feature_disabled`・`unsupported_contract`・404・405）は `disabled` にして閉じる）。2026-12-06 に決めた。文は、008 の時刻の変更と共有の `error-messages.ts` の文を使い回す。メニューの変更に合わない 4 つ（下）と、共有の文が無い 2 つだけを新しく決める:
 
   | 場面 | 文 | `error` | 動き |
   |---|---|---|---|
@@ -135,8 +135,8 @@ type MenuChangeCommitRequest = MenuChangePreviewRequest & {
   | `store_closed` | 休業日にかかるため変更できません。 | あり | 残す |
   | `preview_stale` | メニューの内容が確認のあとで変わりました。もう一度確認してください。 | あり | 残す（鍵は捨てる） |
   | `operation_not_applied`（保存でも照合でも） | 保存されていません。この変更はこの後も保存されません。 | あり | `['reservations']` を読み直し、鍵を捨てる |
-  | `invalid_transition`・`not_found` | 共有の文 | あり | `['reservations']` を読み直し、閉じて詳細の外に出す |
-  | `forbidden` | 共有の文 | あり | 閉じて詳細の外に出す（読み直しは要らない） |
+  | `invalid_transition`・`not_found` | 共有の文 | あり（`ends`） | `['reservations']` を読み直し、ダイアログを閉じて詳細に失敗として出す |
+  | `forbidden` | 共有の文 | あり（`ends`） | ダイアログを閉じて詳細に失敗として出す（読み直しは要らない） |
   | `rate_limited` | 共有の文 | あり | 残す。自動で送り直さない |
   | 24 時間の期限切れ | 保存結果の確認期限が過ぎました。最新の予約情報をご確認ください。 | なし | `['reservations']` を読み直し、鍵を捨てる |
 

@@ -30,8 +30,8 @@ export type MenuDialogChange = {
   preview: (serviceIds: string[]) => void;
   commit: () => void;
   confirmation?: { before: MenuChangeSnapshot; after: MenuChangeSnapshot };
-  // A refusal (error) stays here on the picker; a notice that is not an error ends the dialog.
-  notice?: { text: string; error?: boolean };
+  // A refusal (error) stays here on the picker; a notice that is not an error, or that `ends` it, closes the dialog.
+  notice?: { text: string; error?: boolean; ends?: boolean };
 };
 
 export function ReservationMenuDialog({
@@ -87,7 +87,7 @@ function MenuForm({
   // A notice left from an earlier visit is not this dialog's to show.
   const [openingNotice] = useState(notice);
   const fresh = notice !== undefined && notice !== openingNotice ? notice : undefined;
-  const ended = fresh !== undefined && !fresh.error;
+  const ended = fresh !== undefined && (!fresh.error || fresh.ends === true);
   useEffect(() => {
     if (ended) onClose();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fires once per notice; onClose is a new function each render
@@ -123,7 +123,7 @@ function MenuForm({
         />
       )}
 
-      {fresh?.error && <p role="alert" className="text-sm text-destructive">{fresh.text}</p>}
+      {fresh?.error && !fresh.ends && <p role="alert" className="text-sm text-destructive">{fresh.text}</p>}
 
       <DialogFooter>
         <Button variant="outline" onClick={onClose} disabled={phase === "committing"}>

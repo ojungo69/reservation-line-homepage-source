@@ -125,7 +125,9 @@ function MenuChangeFeedback({ change }: Readonly<{ change: ReservationMenuChange
   if (!notice && !unknown) return null;
   return (
     <div className="space-y-2 text-sm">
-      {notice && <p className={notice.error ? undefined : "font-medium"}>{notice.text}</p>}
+      {notice && (notice.error
+        ? <p role="alert" className="text-destructive">{notice.text}</p>
+        : <p className="font-medium">{notice.text}</p>)}
       {unknown && <p>保存できたか確認できていません</p>}
       {unknown && change.check && (
         <Button size="sm" variant="outline" onClick={change.check} disabled={unknown.checking}>
@@ -361,7 +363,8 @@ export function ReservationDetailPanel({
     } else if (menuWorking.current) {
       menuWorking.current = false;
       // A refusal stays in the dialog so the staff can choose again; a stopped entry has nothing to choose.
-      if (menuDisabledRef.current || !menuChangeRef.current?.notice?.error) setMenuTarget(null);
+      const notice = menuChangeRef.current?.notice;
+      if (menuDisabledRef.current || !notice?.error || notice.ends) setMenuTarget(null);
     }
   }, [menuPhase]);
   // 変更を戻す pressed here and not over yet: like a form, it gives focus back when it ends.

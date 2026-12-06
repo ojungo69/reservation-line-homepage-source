@@ -550,7 +550,7 @@ describe("useReservationMenuChange: a failure after the save (T067)", () => {
   ])("%s from the save reads the reservations again and says it in the shared words", async (reason, status, text) => {
     const { harness, invalidate } = await failedSave(rejection(status, reason));
     expect(readsReservations(invalidate)).toBe(true);
-    expect(harness.state()).toMatchObject({ kind: "idle", notice: { text } });
+    expect(harness.state()).toMatchObject({ kind: "idle", notice: { text, error: true, ends: true } });
     expect(harness.menu().disabled).toBe(false);
     nothingResentOrSentElsewhere();
   });
@@ -558,7 +558,7 @@ describe("useReservationMenuChange: a failure after the save (T067)", () => {
   // Green before T067: the table says forbidden needs no new read.
   it("forbidden from the save says it in the shared words and reads nothing again", async () => {
     const { harness, invalidate } = await failedSave(rejection(403, "forbidden"));
-    expect(harness.state()).toMatchObject({ kind: "idle", notice: { text: "権限がありません" } });
+    expect(harness.state()).toMatchObject({ kind: "idle", notice: { text: "権限がありません", error: true, ends: true } });
     expect(readsReservations(invalidate)).toBe(false);
     nothingResentOrSentElsewhere();
   });

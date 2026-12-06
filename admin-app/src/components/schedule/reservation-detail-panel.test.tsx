@@ -1349,7 +1349,7 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
     if (stage === "commit") await press(user, "変更する（試験用）");
 
     await waitFor(() => expect(dialog()).toBeNull());
-    expect(screen.getByText("変更がありません")).toBeTruthy();
+    expect(screen.getByText("変更がありません").getAttribute("role")).toBeNull();
     expect(screen.getByRole("button", { name: ENTRY })).toBeTruthy();
   });
 
@@ -1359,7 +1359,7 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
     await toCommit(user);
 
     await waitFor(() => expect(dialog()).toBeNull());
-    expect(screen.getByText("メニューを変更しました")).toBeTruthy();
+    expect(screen.getByText("メニューを変更しました").getAttribute("role")).toBeNull();
     expect(screen.getByRole("button", { name: ENTRY })).toBeTruthy();
   });
 
@@ -1382,7 +1382,7 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
   });
 
   // T067 (red before it): choosing again would not get through, so these close the dialog too and the
-  // shared words show in the detail. The error flag keeps them in the dialog today.
+  // shared words show in the detail as an error, not as a success.
   it.each([
     ["forbidden", 403, "権限がありません"],
     ["invalid_transition", 409, "この操作は現在の状態では実行できません"],
@@ -1394,7 +1394,10 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
     await toCommit(user);
 
     await waitFor(() => expect(dialog()).toBeNull());
-    expect(screen.getByText(text)).toBeTruthy();
+    // A failure must not look like a success: the same error style and role as the panel's other failures.
+    const shown = screen.getByText(text);
+    expect(shown.getAttribute("role")).toBe("alert");
+    expect(shown.className).toContain("text-destructive");
     expect(post).toHaveBeenCalledTimes(2);
   });
 });

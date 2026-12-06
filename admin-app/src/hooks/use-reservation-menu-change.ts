@@ -30,7 +30,8 @@ type MenuChangeCommitBody = Readonly<{
 }>;
 // The reservation as the detail read it: `version` is the one the preview and the save are checked against.
 export type MenuChangeTarget = Readonly<{ id: string; version?: number }>;
-type Notice = Readonly<{ text: string; error?: boolean }>;
+// `ends`: choosing again would not get through, so the dialog closes and the detail shows the error.
+type Notice = Readonly<{ text: string; error?: boolean; ends?: boolean }>;
 type Operation = Readonly<{ reservationId: string; body: MenuChangeCommitBody; sentAt: number }>;
 export type MenuChangeState =
   | { kind: "idle"; notice?: Notice }
@@ -57,7 +58,7 @@ const MENU_MESSAGES = new Map([
   ["preview_stale", "メニューの内容が確認のあとで変わりました。もう一度確認してください。"],
   ["operation_not_applied", "保存されていません。この変更はこの後も保存されません。"],
 ]);
-// Choosing again would not get through: the dialog closes and the sentence shows in the detail.
+// Choosing again would not get through: the dialog closes and the sentence shows in the detail as an error.
 const ENDS_DIALOG = new Set(["invalid_transition", "not_found", "forbidden"]);
 const READS_RESERVATIONS = new Set(["version_conflict", "operation_not_applied", "invalid_transition", "not_found"]);
 const IDLE: MenuChangeState = { kind: "idle" };
@@ -156,8 +157,8 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
     if (reason === "service_not_available") void queryClient?.invalidateQueries({ queryKey: ["settings"] });
     if (reason === "no_change") return move({ kind: "idle", notice: { text: "変更がありません" } });
     const text = (reason && MENU_MESSAGES.get(reason)) || actionErrorMessage(error);
-    // Without `error` the dialog ends and the detail shows the sentence.
-    move({ kind: "idle", notice: reason && ENDS_DIALOG.has(reason) ? { text } : { text, error: true } });
+    // Without `error`, or with `ends`, the dialog closes and the detail shows the sentence.
+    move({ kind: "idle", notice: reason && ENDS_DIALOG.has(reason) ? { text, error: true, ends: true } : { text, error: true } });
   };
 
   const preview = async (reservation: MenuChangeTarget, serviceIds: string[]) => {
