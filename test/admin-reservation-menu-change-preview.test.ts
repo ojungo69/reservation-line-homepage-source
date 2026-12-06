@@ -383,7 +383,11 @@ describe("admin reservation menu change preview", () => {
 
     const token = seedActor("menu-preview-system-admin", "system_admin");
     const otherActor = await preview(["menu_color_90"], { token });
-    expect(((await otherActor.json()) as { previewFingerprint: string }).previewFingerprint).not.toBe(first);
+    // A refused request has no fingerprint, which would pass `not.toBe` for the wrong reason.
+    expect(otherActor.status).toBe(200);
+    const otherFingerprint = ((await otherActor.json()) as { previewFingerprint: string }).previewFingerprint;
+    expect(otherFingerprint).toMatch(/^[0-9a-f]{64}$/);
+    expect(otherFingerprint).not.toBe(first);
 
     const pair = (await previewOk(["menu_half_30_a", "menu_half_30_b"])).previewFingerprint;
     expect((await previewOk(["menu_half_30_b", "menu_half_30_a"])).previewFingerprint).not.toBe(pair);
