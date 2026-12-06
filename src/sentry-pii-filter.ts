@@ -136,14 +136,16 @@ function scrubQuery(
     if (inUrl) return text;
     const limit = cut ? width(text) : 0;
     const holds = [text, ...decodings(text)].some((reading) => holdsPiiOrKey(reading, cut && width(reading) <= limit));
-    return holds ? "[REDACTED]" : text;
+    return holds || escapedDeeper(text) ? "[REDACTED]" : text;
   };
   // A value is read once scrubbed, so a string is already cut to the log's length (a list's items are cut one by one).
   // Its key is read decoded too ("%61ccess_token"), except in the URL's own query, which redactDecodedParts reads.
   const scrubPair = ([key, value]: [string, unknown]): [string, string] => {
     const readings = inUrl ? [] : [key, ...decodings(key)];
     // A key that ends in a sensitive key after a separator ("x&access_token", from "x%26access_token") is that key.
-    const sensitive = readings.some((reading) => isSensitiveContextKey(reading) || setsSensitiveKey(`${reading}=`));
+    const sensitive =
+      (!inUrl && escapedDeeper(key)) ||
+      readings.some((reading) => isSensitiveContextKey(reading) || setsSensitiveKey(`${reading}=`));
     // A value that hides one with no raw end goes whole, as the part of a URL does (see redactDecodedParts).
     const [clean, hidesToEnd] = sensitive
       ? (["[REDACTED]", false] as const)
@@ -186,23 +188,42 @@ function canDecode(text: string): boolean {
 // holdsPii reads each with and without the marks.
 const DECODERS = [new TextDecoder("utf-8", { ignoreBOM: true }), new TextDecoder()];
 
+// The layers a part is decoded to: as deep as a log reads a query key (see hidesQueryValue in logging.ts).
+const LAYERS = 4;
+
+const decodeOnce = (decoder: TextDecoder, text: string): string =>
+  text.replace(/(?:%[\da-f]{2})+/gi, (run) =>
+    decoder.decode(Uint8Array.from(run.slice(1).split("%"), (hex) => Number.parseInt(hex, 16))));
+
 /**
- * What percent-encoded text decodes to, other than itself: up to three layers, as a URL can be escaped again inside
- * another ("next=%2Fu%2Falice%2540example.com"). Bytes that are no UTF-8 read as U+FFFD, so this never fails.
- * shortcut: three layers bound the reads per part; raise it if deeper escapes show up in events.
+ * What percent-encoded text decodes to, other than itself: up to four layers, as a URL can be escaped again inside
+ * another ("next=%2Fu%2Falice%2540example.com"). Bytes that are no UTF-8 read as U+FFFD, so this never fails. A part
+ * that still decodes after the fourth layer is taken out whole (see escapedDeeper).
  */
 function decodings(text: string): Set<string> {
-  const escapes = (decoder: TextDecoder) => (run: string) => decoder.decode(Uint8Array.from(run.slice(1).split("%"), (hex) => Number.parseInt(hex, 16)));
   const found = new Set<string>();
   for (const decoder of DECODERS) {
-    for (let layer = 0, current = text; layer < 3; layer += 1) {
-      const next = current.replace(/(?:%[\da-f]{2})+/gi, escapes(decoder));
+    for (let layer = 0, current = text; layer < LAYERS; layer += 1) {
+      const next = decodeOnce(decoder, current);
       if (next === current) break;
       found.add(next);
       current = next;
     }
   }
   return found;
+}
+
+/** Whether text still decodes after the layers it is read to, as a log hides the value of a key escaped deeper. */
+function escapedDeeper(text: string): boolean {
+  return DECODERS.some((decoder) => {
+    let current = text;
+    for (let layer = 0; layer <= LAYERS; layer += 1) {
+      const next = decodeOnce(decoder, current);
+      if (next === current) return false;
+      current = next;
+    }
+    return true;
+  });
 }
 
 // A key ("access_token=…") after any separator, and after a "/" or "#" only: a URL inside a part can set one there
@@ -271,12 +292,12 @@ function edgeOnNumber(part: string, end = false): boolean {
 }
 
 /**
- * A URL part, or "[REDACTED]" when a reading of it holds PII or sets a sensitive key (see readingsOf). Every reading is
- * read, so `toEnd` hears of each that hides a value with no raw end.
+ * A URL part, or "[REDACTED]" when a reading of it holds PII or sets a sensitive key (see readingsOf), or it is escaped
+ * deeper than it is read. Every reading is read, so `toEnd` hears of each that hides a value with no raw end.
  */
 function scrubPart(part: string, text = part, toEnd?: () => void): string {
   const held = readingsOf(part, text).filter((reading) => holdsPiiOrKey(reading, false, toEnd));
-  return held.length > 0 ? "[REDACTED]" : part;
+  return held.length > 0 || escapedDeeper(text) ? "[REDACTED]" : part;
 }
 
 /**

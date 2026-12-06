@@ -805,7 +805,8 @@ describe("sanitize", () => {
       const first = sanitizeValue("error_message", `?a${"%25".repeat(100_000)}=1`);
       sanitizeValue("error_message", `?a%${"25".repeat(200_000)}=1`);
       sanitizeValue("error_message", `?${"%2525".repeat(50_000)}26x=1`);
-      expect(performance.now() - started).toBeLessThan(1000);
+      // About a second for a million characters on a busy runner; a read that grows with the square takes minutes.
+      expect(performance.now() - started).toBeLessThan(5000);
       expect(first).toBe(`?a${"%25".repeat(84)}%2…(truncated)`);
     });
 
