@@ -34,7 +34,7 @@ vi.mock("@/hooks/use-settings", () => ({
 }));
 vi.mock("@/hooks/use-stores", () => ({
   useStores: () => ({
-    stores: [{ id: "store-1", name: "和歌山店" }],
+    stores: [{ id: "store-1", name: "テスト中央店" }],
     selectedStoreId: null,
     selectStore: () => {},
     isStoreFixed: false,
@@ -45,7 +45,7 @@ vi.mock("@/hooks/use-services", async () => {
   return {
     useServiceList: () => ({
       serviceList: useSyncExternalStore(menuStore.subscribe, menuStore.get) as Service[],
-      storeNames: new Map([["store-1", "和歌山店"]]),
+      storeNames: new Map([["store-1", "テスト中央店"]]),
       isPending: false,
     }),
     useServiceUpdate: () => ({ mutate: updateService, isPending: false }),
