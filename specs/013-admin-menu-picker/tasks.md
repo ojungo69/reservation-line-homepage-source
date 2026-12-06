@@ -173,7 +173,7 @@
 - [ ] T025 `review-changes` を、`"mode": "range", "from": "origin/main", "to": "HEAD"`、`"reviewers": ["ocr", "codex", "ponytail"]` で実行する。指摘は 1 件ずつコードで確かめて直す（`code-review.md`）。
 - [ ] T026 マージの前に、`/speckit-converge` で、計画に書いたのにまだ作っていない作業を確かめ、新しい実装の文脈を持たないセッションで `/speckit-verify-tasks`（対象は公開 source の `specs/013-admin-menu-picker`）を実行する。指摘は 1 件ずつコードで確かめて直し、report をこの PR に含める（commit する）。この後に head を動かす作業は、T036 の指摘の修正だけにする。
 - [ ] T027 PR を開く（本文は `mattpocock-skills:pr`。公開 source の specs/013-admin-menu-picker と、公開 #127・公開 #128 への依存、非公開側の作業が残ることを書く）。T026 の report を含む head で開く。マージは T036 で、公開 source の specs/011-reservation-menu-change の PR-B2 と PR-C の採用と昇格の後に行う（T028 の止める条件）。CodeRabbit が head をレビューしているかを確かめ、していなければ手で始める。
-- [ ] T036 T026・T027 の後に、PR の head（T026 の report を含む）で、`review-changes` をすべてのレビューで実行し、CI とボットのレビューを待って、指摘を 1 件ずつコードで確かめて直す。直して head が動いたら、動いた head でレビューをやり直す。レビューした head とマージする head を同じにする。マージの方法は、過去の PR と同じものを `--match-head-commit` つきで指定する。マージは、公開 source の specs/011-reservation-menu-change の PR-B2 と PR-C が非公開側に採用され、昇格まで済んでから行う（T028 の止める条件。済んでいなければ待つ）。このマージが、公開の PR の最後の作業。
+- [ ] T036 T026・T027 の後に、PR の head（T026 の report を含む）で、`review-changes` をすべてのレビューで実行し、CI とボットのレビューを待って、指摘を 1 件ずつコードで確かめて直す。直して head が動いたら、動いた head でレビューをやり直す。レビューした head とマージする head を同じにする。マージの方法は、過去の PR と同じものを `--match-head-commit` つきで指定する。マージは、公開 source の specs/011-reservation-menu-change の PR-B2 と PR-C が非公開側に採用され、昇格まで済んでから行う（T028 の止める条件。済んでいなければ待つ）。待つ間に main が進んで枝を載せ直したら、載せ直しが選択部品・作成パネル・メニュー変更のダイアログ（`service-picker.tsx`・`reservation-create-panel.tsx`・`reservation-menu-dialog.tsx` とその試験）に触れていれば、T035 の測定・T025 の関門・T026 の report をやり直してから、ここに戻る。このマージが、公開の PR の最後の作業。
 
 ---
 
