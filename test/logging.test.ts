@@ -1295,30 +1295,40 @@ function rawErrorLogs(fileName: string, source: string): number[] {
   const calls = (node: ts.Node, name: string): node is ts.CallExpression =>
     ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name;
   // What each name in the file is first set to, so a message kept in a variable is found where it is logged.
-  // Each declaration is kept with the function (or file) it is in, so a name is read in its own scope.
-  const declared = new Map<string, { scope: ts.Node; value: ts.Expression }[]>();
+  // Every binding of a name (a declaration, a later assignment, a parameter, a caught error) is kept with the scope it
+  // holds in, so a name is read in its own scope. A parameter or a caught error has no value to read.
+  const declared = new Map<string, { scope: ts.Node; value: ts.Expression | undefined }[]>();
   const scopeOf = (node: ts.Node): ts.Node => {
     let at = node.parent;
     while (at && !ts.isFunctionLike(at) && !ts.isSourceFile(at)) at = at.parent;
     return at ?? file;
   };
+  const bind = (name: ts.Identifier, scope: ts.Node, value: ts.Expression | undefined): void => {
+    declared.set(name.text, [...(declared.get(name.text) ?? []), { scope, value }]);
+  };
   const collect = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      const found = declared.get(node.name.text) ?? [];
-      declared.set(node.name.text, [...found, { scope: scopeOf(node), value: node.initializer }]);
+    if (ts.isCatchClause(node) && node.variableDeclaration && ts.isIdentifier(node.variableDeclaration.name)) {
+      bind(node.variableDeclaration.name, node, undefined);
+    } else if (ts.isParameter(node) && ts.isIdentifier(node.name)) {
+      bind(node.name, node.parent, undefined);
+    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && !ts.isCatchClause(node.parent)) {
+      bind(node.name, scopeOf(node), node.initializer);
+    } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isIdentifier(node.left)) {
+      bind(node.left, scopeOf(node), node.right);
     }
     ts.forEachChild(node, collect);
   };
   collect(file);
-  const valuesOf = (name: ts.Identifier): ts.Expression[] =>
+  const valuesOf = (name: ts.Identifier): (ts.Expression | undefined)[] =>
     (declared.get(name.text) ?? [])
       .filter(({ scope }) => scope.pos <= name.pos && name.end <= scope.end)
       .map(({ value }) => value);
-  // A value errorText made in every declaration of its name is hidden already, whatever the name says.
+  // A value errorText made in every binding of its name in scope is hidden already, whatever the name says.
   const madeByErrorText = (node: ts.Node): boolean => {
     if (!ts.isIdentifier(node)) return false;
     const values = valuesOf(node);
-    return values.length > 0 && values.every((value) => calls(value, "errorText"));
+    return values.length > 0 && values.every((value) => value !== undefined && calls(value, "errorText"));
   };
   // Whether an expression holds an error's text not made by errorText, through the variables it reads.
   const holdsRawText = (node: ts.Node, seen: Set<string>): boolean => {
@@ -1328,7 +1338,7 @@ function rawErrorLogs(fileName: string, source: string): number[] {
     if ((calls(node, "String") || ts.isTemplateExpression(node)) && containsErrorName(node)) return true;
     if (ts.isIdentifier(node) && !seen.has(node.text) && !isNamePosition(node)) {
       seen.add(node.text);
-      if (valuesOf(node).some((value) => holdsRawText(value, seen))) return true;
+      if (valuesOf(node).some((value) => value !== undefined && holdsRawText(value, seen))) return true;
     }
     return ts.forEachChild(node, (child) => holdsRawText(child, seen) || undefined) ?? false;
   };
@@ -1414,9 +1424,13 @@ describe("console calls in src", () => {
       'console.warn("x", { detail: reason, ...error });',
       "const text = err.message;",
       'console.error("x", text);',
-      'console.error("x", { note: text });'
+      'console.error("x", { note: text });',
+      "function caught() { const error = errorText(x); try { run(); } catch (error) {",
+      "  console.error(error); } }",
+      "function later() { let note = errorText(x); note = y.message;",
+      '  console.error("x", note); }'
     ].join("\n");
-    expect(rawErrorLogs("bad.ts", source)).toEqual([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14]);
+    expect(rawErrorLogs("bad.ts", source)).toEqual([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18]);
   });
 
   it("let errorText, nested calls in it, lists it makes and literals through", () => {
