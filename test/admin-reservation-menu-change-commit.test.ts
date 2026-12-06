@@ -370,9 +370,12 @@ describe("admin reservation menu change commit", () => {
     expect(rows("SELECT display_order FROM reservation_services WHERE reservation_id = ? ORDER BY display_order", RESERVATION))
       .toEqual(Array.from({ length: 12 }, (_, index) => ({ display_order: index })));
 
-    expect(batches.length).toBeGreaterThan(0);
+    // The save is one batch: a split would leave part of it committed if a later statement failed.
+    const saves = batches.filter((statements) =>
+      statements.some((statement) => /UPDATE reservations\b/.test((statement as unknown as { sql: string }).sql)));
+    expect(saves).toHaveLength(1);
     // Three statements per slot alone are 144, so a smaller number means the test is not looking at the save.
-    expect(Math.max(...batches.map((statements) => statements.length))).toBeGreaterThan(144);
+    expect(saves[0].length).toBeGreaterThan(144);
     for (const statements of batches) {
       expect(statements.length).toBeLessThanOrEqual(167);
       for (const statement of statements) {

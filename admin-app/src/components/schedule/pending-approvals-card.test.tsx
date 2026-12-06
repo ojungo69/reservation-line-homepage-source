@@ -1,4 +1,4 @@
-import { act, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -163,6 +163,21 @@ describe("PendingApprovalsCard", () => {
       expect(mocks.post).toHaveBeenCalledTimes(1);
       expect(dialog.getByText("成功 1 件 / 失敗 1 件")).toBeTruthy();
       expect(dialog.getByRole("listitem").textContent).toContain(`予約 花子 様: ${reason}`);
+    });
+    // After the card is gone its own copy of the held id is stale: only the app-wide key counts.
+    it("カードを閉じた後は、カードが最後に見た保留ではなく管理画面全体の鍵で決める", async () => {
+      const user = userEvent.setup();
+      let finishFirst: (() => void) | undefined;
+      mocks.post.mockImplementationOnce(() => new Promise((resolve) => {
+        finishFirst = () => resolve({ ok: true });
+      }));
+      const { rerender, unmount } = render(card());
+      await user.click(screen.getByRole("button", { name: "表示中の2件をまとめて承認" }));
+      await user.click(screen.getByRole("button", { name: "2 件を承認する" }));
+      rerender(card("A"));
+      unmount();
+      await act(async () => { finishFirst?.(); });
+      await waitFor(() => expect(mocks.post).toHaveBeenCalledWith("/api/admin/reservations/A/approve", expect.anything()));
     });
     it("カードを閉じた後に保留になった予約を一括承認から外す", async () => {
       const user = userEvent.setup();

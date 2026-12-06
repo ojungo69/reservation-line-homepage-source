@@ -232,8 +232,9 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
       if (scopeRef.current !== scope || !holds(operation)) return;
       if (rejectionReason(error) === "operation_not_applied") {
         fail(error, operation.reservationId);
-      } else if (check || error instanceof ApiOutcomeUnknownError || (error instanceof ApiError && error.status >= 500)) {
-        // A write that may have landed is never retried or dropped; 5xx cannot say "not applied".
+      } else if (check || error instanceof ApiOutcomeUnknownError || (error instanceof ApiError && error.status >= 500)
+        || rejectionReason(error) === "idempotency_in_progress") {
+        // A write that may have landed is never retried or dropped; 5xx and a copy still in progress cannot say "not applied".
         if (stopsEntry(error)) setStoppedAt(meRevision());
         move({ kind: "unknown", operation, checking: false });
       } else {

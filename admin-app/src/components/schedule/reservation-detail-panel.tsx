@@ -531,7 +531,9 @@ export function ReservationDetailPanel({
 
   // 「次回予約」の本体。破棄確認を挟むかどうかで呼び出し元が 2 つあるので切り出す。
   const rebookAndClose = () => {
-    if (!reservation || !onRebook || rebookBlocked) return;
+    // Blocked after the discard dialog opened: close it and keep the notes, as 次回予約 itself is shut.
+    if (rebookBlocked) { setDiscardDraftNext(null); return; }
+    if (!reservation || !onRebook) return;
     onRebook({
       customerId: reservation.customerId,
       customerName: reservation.customerDisplayName,

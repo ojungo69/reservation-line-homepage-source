@@ -125,9 +125,11 @@ export function PendingApprovalsCard({
   const [bulkState, setBulkState] = useState<BulkState>(null);
   const [deadlineTick, setDeadlineTick] = useState(0);
   const latestData = useRef(data);
-  const latestHeldReservationId = useRef(heldReservationId);
+  // The card's own copy of the held id is current only while the card is on screen; afterwards the app-wide key decides.
+  const latestHeldReservationId = useRef<string | undefined>(heldReservationId);
   useLayoutEffect(() => {
     latestHeldReservationId.current = heldReservationId;
+    return () => { latestHeldReservationId.current = undefined; };
   }, [heldReservationId]);
 
   const pending = useMemo<PendingReservation[]>(() => {

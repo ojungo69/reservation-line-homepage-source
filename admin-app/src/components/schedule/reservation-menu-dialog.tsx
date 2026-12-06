@@ -80,7 +80,7 @@ function MenuForm({
     .map((s) => ({ id: s.id, name: s.name, durationMinutes: s.durationMinutes, inactive: !s.active }));
   const missingAttached = Boolean(settings && [...attached].some((id) => !services.some((s) => s.id === id)));
   useEffect(() => {
-    if (missingAttached) void refetch();
+    if (missingAttached) void refetch({ cancelRefetch: false });
   }, [missingAttached, refetch]);
 
   // A menu switched off since it was chosen has left the list: it is neither shown nor sent. Until the settings are read, nothing is dropped.
