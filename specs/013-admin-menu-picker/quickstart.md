@@ -43,7 +43,7 @@ npm run knip
 
 式は research.md R3 の「測り方」に 1 か所だけ書き、ここでは参照する。
 
-- 何で測るか: 手元の build（公開の PR の枝。`npm run admin:build` の出力）を、開発用の seed（`seeds/dev.sql`。架空のデータ）で開く。手元の mode（`ENVIRONMENT=local`）は、Cloudflare Access のログインが要らず、メニュー変更の切り替えもオンだが、`/api/admin/me` 以外の管理の API は、Cloudflare Access の身元が無いと 403 を返す。手元の管理者の身元が要るので、リポジトリにある方法（文書・スクリプト・設定）を探して使う（コードを直して通さない）。見つからなければ、測らずに止めて報告する。
+- 何で測るか: 手元の build（公開の PR の枝。`npm run admin:build` の出力）を、開発用の seed（`seeds/dev.sql`。架空のデータ）で開く。手元の mode（`ENVIRONMENT=local`）は、`/api/admin/me` と画面の読み込みだけが Cloudflare Access の認証を飛ばし（メニュー変更の切り替えはオン）、ほかの管理の API は身元が無いと 403 を返す。リポジトリには手元の身元の仕組みが無いので、tasks.md の T035 のとおり、使い捨ての作業場所でだけ `src/admin/access.ts` を手元用に変えて測り、その変更は残さない。
 - 画面: chrome-devtools の `emulate` で幅 343px・高さ 670px。
 - 店舗: 有効なメニューが最も多い店舗（46 件・6 グループ）と、28 件の店舗。ダイアログは、その店舗の、状態が `pending_approval` か `confirmed` の予約で開く（完了・キャンセルの予約では「メニューを変更」が出ない）。seed に無ければ、手元の D1 にだけ作る（架空のデータ）。
 
