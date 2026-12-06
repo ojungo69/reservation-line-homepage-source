@@ -29,7 +29,7 @@ nvm use 24 >/dev/null && (cd admin-app && npm test)
     - queued（または retryable）のリマインダーがある予約のメニューを変え、送信側がその仕事を古いとして閉じる: 次の選び出しで新しい版の仕事を 1 件作る。
     - 届いたリマインダー → 時刻の変更で作られた未送信の仕事 → メニューの変更でその仕事が古くなる: 新しい版の仕事を作る。
     - dead のリマインダー、月の上限で送らなかったリマインダー → メニューの変更: 作らない。
-    - processing のリマインダー → メニューの変更: この回は作らない。
+    - processing のリマインダー → メニューの変更: この回は作らない。続けて古いとして閉じられる → 次の選び出しで新しい版の仕事を 1 件作る（届けば作らない）。
 11. 権限（research D15）: 店舗スタッフが他店舗の予約に送ると `forbidden`（予約の中身を返さない）。確保の後・batch の前に権限を取り消す、または予約の店舗が変わると、`forbidden` で予約・メニュー・ロック・仕事・監査が変わらない。成功の後に所属が変わったスタッフの同じ鍵の commit・照合も `forbidden`。
 12. batch の割り込み（research D16、`admin-reschedule-commit.test.ts:581–612` の `holdNextStatement` が手本）: 確保と batch の間に照合を挟む場面と、別の書き込みで版を上げる場面。どちらも `reservation_services`・予約・ロック・仕事・監査が変わらず、結果は `operation_not_applied`。
 13. 要求の形: preview の 4 項目目、commit の項目の過不足、形の違う冪等キー・照合値、129 字のメニュー ID、文字列でない要素は、DB に触れずに `invalid_request`。preview・commit・照合は、管理画面の書き込みの回数の制限（共通の入口）に入り、上限では 429 の `rate_limited`。

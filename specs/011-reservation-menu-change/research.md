@@ -50,16 +50,16 @@
   - 届いた: `status = 'succeeded' AND last_error IS NULL`（`markJobSuccess` だけが `last_error` を空にする、`src/line/notifications.ts:1396` 付近）。
   - 送らないと決めた: `status = 'succeeded'` で `last_error` が `suppressed_line_monthly_soft_cap`（月の上限、`:1960` 付近）か `suppressed_non_production_line_channel`（本番以外の共有の LINE チャネル、`:1942` 付近。staging で本番と同じ「作り直さない」を確かめるため）。
   - あきらめた: `status IN ('dead', 'failed')`。メニューの変更で、あきらめた送信を生き返らせない。
-  - 送信中: `status = 'processing'`。この回は作らず、次の回（10 分後）に結果を見て決める。届けば「届いた」で作らず、古いとして閉じられれば作る。止まった送信は今の仕組み（`locked_until` の期限で取り直すか dead にする、`:729`・`:821` 付近）で終わる。
+  - 送信中: `status = 'processing'`。この回は作らず、次の回（10 分後）に結果を見て決める。届けば「届いた」で作らず、古いとして閉じられれば作る（作り直しは今の動きより 1 回分遅れる。下の「残る窓」）。止まった送信は今の仕組み（`locked_until` の期限で取り直すか dead にする、`:729`・`:821` 付近）で終わる。
 - 次のものは「扱い済み」に数えない: 送らずに古くなった仕事（`status = 'succeeded'` で `last_error = 'superseded_by_reservation_state'`、`markJobSuperseded`、`:850–872`）、送る前の仕事（`queued`・`retryable`）、ほかの理由の `last_error`。これらは、新しい版で作り直す今の動きのまま（古い仕事は、版が合わないので送られずに閉じられる。判定は `src/line/notifications.ts:916–922`）。
-- **残る窓**: 送る前の仕事が古いとして閉じられた後、次の選び出し（10 分ごと）より前に開始を過ぎると、リマインダーは作り直されない（選び出しは開始前の予約だけを見る、`reminder-dispatcher.ts:75`）。開始時刻の変更などで版が上がったときの今の動きと同じで、メニューの変更で新しく生まれる窓ではない。リマインダーは開始のかなり前（店舗の設定の時間前）に作られて数分で送られるので、送る前の仕事が開始の直前まで残るのは、LINE の障害などで送れないときに限られる。
+- **残る窓**: 送る前の仕事が古いとして閉じられた後、次の選び出し（10 分ごと）より前に開始を過ぎると、リマインダーは作り直されない（選び出しは開始前の予約だけを見る、`reminder-dispatcher.ts:75`）。開始時刻の変更などで版が上がったときの今の動きと同じで、メニューの変更で新しく生まれる窓ではない。リマインダーは開始のかなり前（店舗の設定の時間前）に作られて数分で送られるので、送る前の仕事が開始の直前まで残るのは、LINE の障害などで送れないときに限られる。一方、送信中の仕事を待つことで生まれる窓は、メニューの変更だけのもの: 送信中の数秒にメニューの変更が重なり、その仕事が古いとして閉じられ、次の選び出しより前に開始を過ぎると、リマインダーは届かない。送信中の仕事が開始の 10 分前より後に残るのは、店舗の設定が開始の 10 分前より近いときか、送れずに開始の直前まで残ったときだけ。二度送らないための代わりに、この窓を受け入れる（送信中でも作ると、届いた古い仕事と新しい仕事の 2 通が届く。鍵は版ごとなので、重ねて送るのを止められない）。
 - **Rationale**: 今の選び出しは、版が上がると、送り終えていてもリマインダーをもう一度作る（`reminder-dispatcher.ts:77–80` は版ごとの鍵しか見ない。時刻の変更のため）。メニューの変更では開始時刻は変わらず、リマインダーの文面にメニューも無いので、もう一度送る理由が無い。一方、`status = 'succeeded'` だけを見ると、送らずに古くなった仕事も「送った」に見え、メニューの変更の前に作られた未送信のリマインダーが、送られないまま二度と作られなくなる（送信の consumer が選び出しより先に走ると起きる）。条件は「作らない」側にしか働かず、メニューの変更だけで版が上がった予約にしか効かないので、ほかの経路のリマインダーの振る舞いは変わらない。
 - **試験**（`test/reservation-reminder-dispatch.test.ts`）:
   - (a) 版 `r` のリマインダーが届いた → メニューの変更 → 新しい仕事を作らない。続けて開始時刻を変えると、今どおり作る。
   - (b) 版 `r` が queued（または retryable）→ メニューの変更 → 送信側が古いとして閉じる → 次の選び出しで `r+1` を 1 件作る。
   - (c) 版 `r` が届いた → 時刻の変更で `r+1` が作られ未送信 → メニューの変更で `r+2` → `r+1` が古いとして閉じられる → `r+2` を作る。
   - (d) 版 `r` が dead → メニューの変更 → 作らない。月の上限で送らなかった仕事も同じ。
-  - (e) 版 `r` が processing → メニューの変更 → この回は作らない。
+  - (e) 版 `r` が processing → メニューの変更 → この回は作らない。続けて `r` が古いとして閉じられる → 次の選び出しで `r+1` を 1 件作る。`r` が届けば作らない。
 - **Alternatives considered**:
   - 保存の batch で、新しい版のリマインダーの仕事を「送り済み」の印として入れる: 送っていない通知が送り済みに見え、通知の記録と運用の集計を汚す。
   - リマインダーの鍵を版ではなく開始時刻にする: 既存の鍵との移行が要り、時刻の変更などほかの経路の振る舞いも変わる。
@@ -80,8 +80,8 @@
 ## D10. 画面
 
 - **Decision**:
-  - `ReservationDetailPanel` に任意の prop `menuChange` を足し、ある時だけ「メニューを変更」を出す。詳細は `useAuth` を読まず、prop だけを切り替えにする（今の詳細の試験は AuthProvider 無しで描く）。
-  - 状態（送信中・結果不明と冪等キー）は、4 つの画面（`pages/schedule.tsx`・`pages/schedule-v2.tsx`・`pages/reservations.tsx`・`pages/customers.tsx` → `customer-detail-panel.tsx`）がそれぞれ 1 つ作るフック `use-reservation-menu-change.ts` が持ち、`menuChange={{ change }}` で詳細へ渡す（008 の `useCalendarReschedule` と `calendarReschedule.change` と同じ）。ダイアログや詳細の中では作らない。フックは `useAuth().menuChange` を読み、`feature_disabled` を受けたら `/me` を取り直すまで止める（`schedule-v2.tsx:177–183` の `meRevision`・`unavailableAt` と同じ形）。フックは、切り替えがオフか、`feature_disabled` を受けて止まっている間（`/me` を取り直すまで）は、新しい変更の入口（「メニューを変更」）を出さない。ただし鍵を持っている間（送信中・結果不明）は、その状態・「確認する」・ほかの書き込みとの排他を返し続ける（ADR 0001 の照合期間。停止中も手で照合する）。鍵も無くオフのときは何も返さず、画面は prop を渡さない。
+  - `ReservationDetailPanel` に任意の prop `menuChange`（`{ disabled: boolean; change }`。008 の `calendarReschedule` の `disabled`・`change` と同じ形）を足し、prop があり `disabled` が false のときだけ「メニューを変更」を出す。`disabled` が true のときは入口を出さず、`change` が持つ状態（送信中・結果不明）・「確認する」・排他だけを効かせる。詳細は `useAuth` を読まず、prop だけを切り替えにする（今の詳細の試験は AuthProvider 無しで描く）。
+  - 状態（送信中・結果不明と冪等キー）は、4 つの画面（`pages/schedule.tsx`・`pages/schedule-v2.tsx`・`pages/reservations.tsx`・`pages/customers.tsx` → `customer-detail-panel.tsx`）がそれぞれ 1 つ作るフック `use-reservation-menu-change.ts` が持ち、`menuChange={{ disabled, change }}` で詳細へ渡す（008 の `useCalendarReschedule` と `calendarReschedule` と同じ）。ダイアログや詳細の中では作らない。フックは `useAuth().menuChange` を読み、`feature_disabled` を受けたら `/me` を取り直すまで止める（`schedule-v2.tsx:177–183` の `meRevision`・`unavailableAt` と同じ形）。フックは、切り替えがオフか、`feature_disabled` を受けて止まっている間（`/me` を取り直すまで）は `disabled` を true にし、詳細は新しい変更の入口（「メニューを変更」）を出さない。ただし鍵を持っている間（送信中・結果不明）は、その状態・「確認する」・ほかの書き込みとの排他を返し続ける（ADR 0001 の照合期間。停止中も手で照合する）。鍵も無くオフのときは何も返さず、画面は prop を渡さない。
   - 結果不明は、ダイアログや詳細を閉じても、別の予約を開いても消えない。鍵を捨てるのは、照合の結果・成功・送った時刻から 24 時間（画面に戻ったときにも確かめる）のときだけ。閉じる操作は保存中（送信中）だけ受け付けない（詳細の閉じる守り `reservation-detail-panel.tsx:550` は時刻の変更の `pending` を見ているので、メニューの送信中もそこに足す）。結果不明の間は閉じてよい。
   - 詳細の中のほかの書き込みとの排他: メニューの送信中・結果不明を今の `calendarChangePending`（`reservation-detail-panel.tsx:398`）にまとめ、カルテ（`:620`・`:848`）・変更を戻す（`:833`）・承認や却下などの操作（`:452`・`:789`）・離れる理由・`calendarChangeUnavailable`（`:402`）に効かせる（閉じる守りは上のとおり送信中だけ）。`calendarReschedule` を持たない画面でも、承認・却下・時刻・長さのボタンを止める。逆に、時刻の変更が送信中・結果不明・読み直し中のときは「メニューを変更」を押せない。予約が変わったときの初期化（`:365`）は詳細の中の状態だけを戻し、画面のフックが持つ結果不明と鍵には触れない。
   - ボタンを出す条件は `canChangeReservationMenu(reservation)` = 状態が `pending_approval` か `confirmed`。チェックイン済みは、予約の詳細の API では `confirmed` と `checked_in_at` で届く（`checked_in` を返すのは 008 と 011 の preview・commit の応答だけ、`reservation-reschedule.ts:540`・`:1003`）。`use-reservation-menu-change.ts` に置き、`use-calendar-reschedule.ts:154` の `canChangeReservationTime` と同じ形にして、名前で意図を分ける。
