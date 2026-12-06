@@ -57,7 +57,7 @@ Phase 1 の後の見直し: 設計（[data-model.md](data-model.md)、[contracts
 
 ### 1. DB（PR-A、先に入れる）
 
-`migrations/0062_reservation_menu_change_operations.sql` で `reservation_menu_change_operations` を作る。列・CHECK・trigger は `0061` の `reservation_change_operations` と同じ形にし、`kind`・`inverse_of_operation_id` は持たない。冪等キーの長さの CHECK（128 字まで）を足す。前後のスナップショットはメニューの一覧と時刻（[data-model.md](data-model.md)）。試験は `test/migration-reservation-change-operations.test.ts` を手本に、新しいファイルで CHECK・trigger・外部キーの連動を確かめる。
+`migrations/0062_reservation_menu_change_operations.sql` で `reservation_menu_change_operations` を作る。列・CHECK・trigger は `0061` の `reservation_change_operations` と同じ形にし、`kind`・`inverse_of_operation_id` は持たない。冪等キーの長さの CHECK（128 字まで、NUL を含まない）を足す。前後のスナップショットはメニューの一覧と時刻（[data-model.md](data-model.md)）。試験は `test/migration-reservation-change-operations.test.ts` を手本に、新しいファイルで CHECK・trigger・外部キーの連動を確かめる。
 
 非公開側への採用では、`.github/workflows/migrations-guard.yml` の `THRESHOLD` を `63` にして `0062` の説明を足し、`test/migrations-guard.test.ts` の受け入れる一覧に `0062_reservation_menu_change_operations.sql` を足し、拒む例を `0063_unreviewed.sql` にする（`0061` の採用 #787 と同じ）。
 
@@ -89,7 +89,7 @@ Phase 1 の後の見直し: 設計（[data-model.md](data-model.md)、[contracts
 ### 3. 管理画面（PR-B に同梱）
 
 - **`/me` の受け渡し**: `admin-app/src/providers/auth-context.ts` に `menuChange?: boolean`、`auth-provider.tsx` で `data.menuChange === true`（欠けている・真偽でないときは false）。
-- **状態の持ち主**: `admin-app/src/hooks/use-reservation-menu-change.ts` は、4 つの画面（`pages/schedule.tsx`・`pages/schedule-v2.tsx`・`pages/reservations.tsx`・`pages/customers.tsx`）がそれぞれ 1 つ作り、`ReservationDetailPanel` に `menuChange={{ change }}` として渡す（008 の `calendarReschedule.change` と同じ）。ダイアログや詳細の中では作らない。フックは `useAuth().menuChange` を読み、`feature_disabled` を受けたら `/me` を取り直すまで止める（`schedule-v2.tsx` の `meRevision`・`unavailableAt` と同じ形）。切り替えがオフか止まっているときは何も渡さない。
+- **状態の持ち主**: `admin-app/src/hooks/use-reservation-menu-change.ts` は、4 つの画面（`pages/schedule.tsx`・`pages/schedule-v2.tsx`・`pages/reservations.tsx`・`pages/customers.tsx`）がそれぞれ 1 つ作り、`ReservationDetailPanel` に `menuChange={{ change }}` として渡す（008 の `calendarReschedule.change` と同じ）。ダイアログや詳細の中では作らない。フックは `useAuth().menuChange` を読み、`feature_disabled` を受けたら `/me` を取り直すまで止める（`schedule-v2.tsx` の `meRevision`・`unavailableAt` と同じ形）。フックは、切り替えがオフか、`feature_disabled` を受けて止まっている間（`/me` を取り直すまで）は、新しい変更の入口（「メニューを変更」）を出さない。ただし鍵を持っている間（送信中・結果不明）は、その状態・「確認する」・ほかの書き込みとの排他を返し続ける（ADR 0001 の照合期間。停止中も手で照合する）。鍵も無くオフのときは何も返さず、画面は prop を渡さない。
 - **フックの状態**: 待機・確認中・確認済み・保存中・結果不明（鍵・本体・送った時刻）。ログインの範囲が変わったら捨てる。結果不明の間は、ダイアログや詳細を閉じても、別の予約を開いても鍵を捨てず、その予約の詳細で「保存できたか確認できていません」と「確認する」を出す。鍵を捨てるのは、照合の結果・成功・24 時間（送った時刻から。画面に戻ったときにも確かめる）のときだけ。閉じる操作は、保存中（送信中）だけ受け付けない。詳細の `onOpenChange` の守り（`reservation-detail-panel.tsx:550`）は今、時刻の変更の `pending`（送信中だけ）を見ているので、メニューの送信中もそこに足す。結果不明の間は閉じてよく、鍵は画面のフックに残る。予約が変わったときの初期化（`:365`）は詳細の中の状態だけを戻し、画面のフックが持つ結果不明と鍵には触れない。
 - **ほかの操作との排他**: 詳細の中で `menuChangeBusy = menuChange?.change の 送信中 または 結果不明` を、今の `calendarChangePending`（`:398`。時刻の変更の `busy`）にまとめ、カルテ（`:620`・`:848`）・変更を戻す（`:833`）・承認や却下などの操作（`:452`・`:789`）・離れる理由・`calendarChangeUnavailable`（`:402`）に効かせる（閉じる守りは上のとおり送信中だけ）。`calendarReschedule` を持たない画面でも、承認・却下・時刻・長さのボタンを止める。逆に、時刻の変更が送信中・結果不明・読み直し中のときは「メニューを変更」を押せない。
 - **ボタンを出す条件**: `canChangeReservationMenu(reservation)` = 状態が `pending_approval` か `confirmed`（チェックイン済みは画面には `confirmed` で届く。注記を付ける）。`use-reservation-menu-change.ts` に置き、`use-calendar-reschedule.ts:154` の `canChangeReservationTime` と同じ形にする。

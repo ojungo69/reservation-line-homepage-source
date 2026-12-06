@@ -112,7 +112,7 @@ type MenuChangeCommitRequest = MenuChangePreviewRequest & {
 
 ## 5. 画面（管理画面）
 
-- **受け渡し**: `/me` の `menuChange` は `auth-provider.tsx` が context に入れる（`data.menuChange === true`）。4 つの画面（予定表の今の画面と新しい画面・予約一覧・顧客の画面）は、それぞれ 1 つのフック `use-reservation-menu-change.ts` を作り、返った値を `ReservationDetailPanel` の任意の prop `menuChange={{ change }}` として渡す（顧客の画面は `customer-detail-panel.tsx` を通す）。フックは、切り替えがオフか、`feature_disabled` を受けて止まっている間（`/me` を取り直すまで）は何も返さない。無いときの詳細の見た目と動きは今と同じ。
+- **受け渡し**: `/me` の `menuChange` は `auth-provider.tsx` が context に入れる（`data.menuChange === true`）。4 つの画面（予定表の今の画面と新しい画面・予約一覧・顧客の画面）は、それぞれ 1 つのフック `use-reservation-menu-change.ts` を作り、返った値を `ReservationDetailPanel` の任意の prop `menuChange={{ change }}` として渡す（顧客の画面は `customer-detail-panel.tsx` を通す）。フックは、切り替えがオフか、`feature_disabled` を受けて止まっている間（`/me` を取り直すまで）は、新しい変更の入口（「メニューを変更」）を出さない。ただし鍵を持っている間（送信中・結果不明）は、その状態・「確認する」・ほかの書き込みとの排他を返し続ける（ADR 0001 の照合期間。停止中も手で照合する）。鍵も無くオフのときは何も返さず、画面は prop を渡さない。無いときの詳細の見た目と動きは今と同じ。サーバーは、オフの間の照合に、既存の行からの replay・`idempotency_in_progress` を返し、行が無ければ書かずに `feature_disabled` を返す（§1）。
 - **状態の持ち主**: 送信中・結果不明と冪等キーは画面のフックが持ち、ダイアログや詳細は持たない。結果不明は、ダイアログや詳細を閉じても、別の予約を開いても消えず、その予約の詳細で「保存できたか確認できていません」と「確認する」（同じ鍵・同じ本体で `?mode=check`）を出す。鍵を捨てるのは、照合の結果・成功・送った時刻から 24 時間（画面に戻ったときにも確かめる）のときだけ。自動で送り直さない。ログインの範囲が変わったら捨てる。
 - **ほかの操作との排他**: メニューの送信中・結果不明の間は、詳細のほかの書き込み（承認・却下などの操作、時刻・長さの変更、変更を戻す、カルテ）を押せない。閉じる操作は、保存中（送信中）だけ受け付けない。結果不明の間は閉じてよく、鍵は画面のフックに残る。逆に、時刻の変更が送信中・結果不明・読み直し中の間は「メニューを変更」を押せない。
 - 「メニューを変更」は、状態が承認待ち・確定（チェックイン済みは、予約の詳細では確定として届く）のときだけ出す（`canChangeReservationMenu`）。

@@ -8,7 +8,7 @@
 |---|---|
 | `operation_id` | `TEXT NOT NULL PRIMARY KEY`。サーバーが作る UUID。監査の行の `id` と同じ値（操作の印） |
 | `reservation_id` | `TEXT NOT NULL REFERENCES reservations(id) ON DELETE CASCADE` |
-| `actor_id`, `idempotency_key` | `TEXT NOT NULL`。`UNIQUE (actor_id, idempotency_key)`。操作者は認証済みの管理者 ID。`idempotency_key` は `CHECK (length(idempotency_key) <= 128)`（形は入口で §7 の正規表現に縛るので 109 字。CHECK は重ねる守り） |
+| `actor_id`, `idempotency_key` | `TEXT NOT NULL`。`UNIQUE (actor_id, idempotency_key)`。操作者は認証済みの管理者 ID。`idempotency_key` は `CHECK (length(idempotency_key) <= 128 AND instr(idempotency_key, char(0)) = 0)`（`length()` は文字列の NUL で止まるので、NUL を断って上限を保つ）（形は入口で §7 の正規表現に縛るので 109 字。CHECK は重ねる守り） |
 | `request_hash` | `TEXT NOT NULL`。SHA-256 の 16 進 64 文字（`0061` と同じ CHECK） |
 | `status` | `TEXT NOT NULL`。`started`・`succeeded`・`not_applied`（成功と未適用は終端） |
 | `created_at`, `updated_at` | `TEXT NOT NULL`。UTC の記録用（判断には使わない） |

@@ -2,7 +2,8 @@ CREATE TABLE reservation_menu_change_operations (
   operation_id TEXT NOT NULL PRIMARY KEY,
   reservation_id TEXT NOT NULL REFERENCES reservations(id) ON DELETE CASCADE,
   actor_id TEXT NOT NULL,
-  idempotency_key TEXT NOT NULL CHECK (length(idempotency_key) <= 128),
+  -- length() stops at a NUL in text, so a NUL is refused for the limit to hold.
+  idempotency_key TEXT NOT NULL CHECK (length(idempotency_key) <= 128 AND instr(idempotency_key, char(0)) = 0),
   request_hash TEXT NOT NULL CHECK (
     typeof(request_hash) = 'text'
     AND length(request_hash) = 64

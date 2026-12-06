@@ -15,7 +15,7 @@ nvm use 24 >/dev/null && (cd admin-app && npm test)
 
 確かめる場面（[contracts](contracts/reservation-menu-change.md)・[data-model](data-model.md)・[research](research.md) を参照）:
 
-1. 確定の予約（10:00 開始、カット 60 分、予約の長さ 65 分）をカラー 90 分に変える: 予約の長さ 95 分、終了 11:35、枠が付け直され、`reservation_services` が 1 行、`service_id` がカラー、版 +1、Google の仕事 1 件、監査 1 件、通知の仕事 0 件、操作行 `succeeded`。施術の合計 235 分なら予約の長さ 240 分、236 分なら `invalid_request`（片付けの 5 分を二重に足さない）。
+1. 確定の予約（10:00 開始、カット 60 分、予約の長さ 65 分）をカラー 90 分に変える: 予約の長さ 95 分、終了 11:35、枠が付け直され、`reservation_services` が 1 行、`service_id` がカラー、版 +1、Google の仕事 1 件、監査 1 件、通知の仕事 0 件、操作行 `succeeded`。施術の合計 235 分なら予約の長さ 240 分、240 分なら `invalid_request`（5 分刻みのメニューで作れる、上限を超える最小の合計）（片付けの 5 分を二重に足さない）。
 2. 直後に別の予約・同じお客様の予約・外部ブロックがある: `slot_unavailable` / `customer_time_conflict`、何も書かれない。
 3. 閉店を過ぎる・休業日にかかる: `outside_business_hours` / `store_closed`。
 4. 予約の長さが同じメニューへの変更: 枠は付け直さない（`lockPlan: "unchanged"`）、メニューの一覧と `service_id` だけが変わる。外部ブロックに重なっている今の予約でも `succeeded`（長さが同じなら外部ブロックを条件にしない）。
