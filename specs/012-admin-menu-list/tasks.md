@@ -26,7 +26,8 @@
 
 ## Phase 1: Setup
 
-- [ ] T001 公開 source の `origin/main`（`8660f71` 以降）の作業ツリーで、今のコードのまま `npm run test:unit`・`npm run test:worker`・`npm run typecheck`（`src/worker-configuration.d.ts` が無ければ先に `npm run cf:types`）・`npm run knip`（`package.json`）と `npm run admin:test`・`npm run admin:typecheck`（`admin-app/package.json`）を一度通し、もともと落ちる試験が無いことを記録する（以後の赤が、この変更で書いた試験か、この変更が壊したものだけになるように）。負荷による時間の試験が落ちたら、単独で流し直して記録する
+- [X] T001 公開 source の `origin/main`（`8660f71` 以降）の作業ツリーで、今のコードのまま `npm run test:unit`・`npm run test:worker`・`npm run typecheck`（`src/worker-configuration.d.ts` が無ければ先に `npm run cf:types`）・`npm run knip`（`package.json`）と `npm run admin:test`・`npm run admin:typecheck`（`admin-app/package.json`）を一度通し、もともと落ちる試験が無いことを記録する（以後の赤が、この変更で書いた試験か、この変更が壊したものだけになるように）。負荷による時間の試験が落ちたら、単独で流し直して記録する
+  - 2026-12-06: 基点の作業ツリー（ブランチ `012-admin-menu-list`、`npm ci` ×2・`npm run cf:types` の後、Node 24.22.3）。`test:unit` は 197 ファイル・5184 件すべて緑。`test:worker` は 5 ファイル・35 件すべて緑。`typecheck` は通過。`knip` は終了 0（未使用の警告の表示のみ）。`admin:typecheck` は通過。`admin:test` は 119 ファイル・2000 件中 1 件が `src/pages/schedule-v2.test.tsx`「承認待ちを外すと承認待ちの予約だけを隠し、空き枠の数は変えない」で 5000ms のタイムアウト（負荷による）。同ファイルを単独で流し直すと 278 件すべて緑。もともと落ちる試験は無い。
 - [X] T002 spec の文書（`specs/012-admin-menu-list/` の spec.md・plan.md・research.md・contracts/・quickstart.md・checklists/・tasks.md）を、ブランチ `012-admin-menu-list` の最初の commit にする
   - 2026-12-06: ブランチ `012-admin-menu-list`、基点 `8660f71`。commit の SHA は本ファイルを含む commit（`git log -1 -- specs/012-admin-menu-list`）。
 - [X] T003 `/speckit-analyze` を流し、spec.md・plan.md・tasks.md の食い違いを確かめる。CRITICAL が残る間は Phase 2 に進まない（憲法の流れ 2）。結果をこの作業の下に書く
