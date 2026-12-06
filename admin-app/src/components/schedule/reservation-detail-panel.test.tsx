@@ -1238,6 +1238,16 @@ describe("ReservationDetailPanel のメニューの変更の排他", () => {
       expect(onClose).not.toHaveBeenCalled();
     });
 
+    it("この予約の送信中は、詳細を読み込む前でも Esc と外側の押下で閉じない", async () => {
+      const user = userEvent.setup();
+      const onClose = vi.fn();
+      detailRead = "pending";
+      render(<ReservationDetailPanel reservationId="reservation-1" layout="popover" anchor={anchor} onClose={onClose} menuChange={menuProp("sending")} />);
+      await user.keyboard("{Escape}");
+      await outsidePress();
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
     it("別の予約の送信中なら、この詳細は Esc で閉じられる", async () => {
       const user = userEvent.setup();
       const onClose = vi.fn();

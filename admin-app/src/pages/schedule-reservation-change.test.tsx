@@ -134,6 +134,7 @@ function TestNavigation() {
     <>
       <button onClick={() => navigate("/reservations", { state: { reservationView: "pending" } })}>予約管理へ</button>
       <button onClick={() => navigate("/")}>予定表へ</button>
+      <button onClick={() => navigate("/", { state: { rebook: { id: "c-9", displayName: "鈴木 次回" } } })}>次回予約で予定表へ</button>
     </>
   );
 }
@@ -2834,9 +2835,36 @@ it("新しい予定表は、ほかのページから持ち越した鍵のあい�
   await screen.findByRole("region", { name: "承認待ちの予約" }, { timeout: 4000 });
   fireEvent.click(screen.getByText("予定表へ"));
 
-  const buttons = await screen.findAllByRole("button", { name: "予約を追加" }, { timeout: 4000 });
-  for (const button of buttons) fireEvent.click(button);
+  const buttons = await screen.findAllByRole<HTMLButtonElement>("button", { name: "予約を追加" }, { timeout: 4000 });
+  const reason = "メニューの変更の保存が終わるまで、予定表から予約を作ったり動かしたりできません。結果が分からないときは、その予約の詳細で「確認する」を押してください。";
+  for (const button of buttons) {
+    expect(button.disabled).toBe(true);
+    expect(screen.getByRole("button", { name: "予約を追加", description: reason })).toBeTruthy();
+    fireEvent.click(button);
+  }
   expect(screen.queryByRole("dialog", { name: /予約作成/ })).toBeNull();
+});
+
+it("新しい予定表は、持ち越した鍵のあいだ次回予約の作成を開かず、鍵が解けて詳細を閉じてから開く", async () => {
+  const user = userEvent.setup();
+  menuChange = true;
+  renderSchedule();
+  fireEvent.click(await previewMenuChange());
+  await screen.findByRole("button", { name: "確認する" });
+  fireEvent.click(screen.getByText("予約管理へ"));
+  await screen.findByRole("region", { name: "承認待ちの予約" }, { timeout: 4000 });
+  fireEvent.click(screen.getByText("次回予約で予定表へ"));
+  await waitFor(() => expect(document.querySelector("[data-calendar-period-heading]")).toBeTruthy(), { timeout: 4000 });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+  expect(screen.queryByRole("dialog", { name: /予約作成/ })).toBeNull();
+
+  fireEvent.click(await screen.findByRole("button", { name: "詳細" }, { timeout: 4000 }));
+  fireEvent.click(await screen.findByRole("button", { name: "確認する" }));
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  await within(detail).findByText("保存されていません。この変更はこの後も保存されません。");
+  expect(screen.queryByRole("dialog", { name: /予約作成/ })).toBeNull();
+  await user.keyboard("{Escape}");
+  expect(await screen.findByRole("dialog", { name: /予約作成/ })).toBeTruthy();
 });
 
 it("予定表を離れたら、送っていないメニュー変更の確認は破棄する", async () => {

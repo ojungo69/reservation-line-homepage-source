@@ -480,13 +480,14 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
       rebookConsumed.current = false;
       return;
     }
-    if (rebookConsumed.current) return;
+    // One sheet at a time, and nothing written while a key is held: the rebook waits for a free calendar.
+    if (rebookConsumed.current || sheetOpen) return;
     rebookConsumed.current = true;
     // Nothing on this page opened the form: closing it goes to the grid.
     opener.current = document.body;
     setCreateDefaults({ ...NO_DEFAULTS, customer: rebook });
     navigate(".", { replace: true, state: null });
-  }, [location.state, navigate]);
+  }, [location.state, navigate, sheetOpen]);
 
   const createFromGrid = (column: CalendarColumn, minutes: number, from: HTMLElement, range?: Span) => {
     if (!settings || sheetOpen) return;
@@ -673,7 +674,9 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   const candidate = direct.candidate;
   const confirmation = calendarChange.confirmation;
   const feedbackShown = candidate === null && detailId === null && Boolean(dragError || calendarChange.notice ||
-    rescheduleUnavailableAt === meRevision() || (calendarChange.pending && !confirmation));
+    rescheduleUnavailableAt === meRevision() || (calendarChange.pending && !confirmation) || menuBusy);
+  // A key held with no detail open (carried in from another page too) says why the grid and its create buttons wait.
+  const menuHeldReasonId = feedbackShown && menuBusy ? "calendar-menu-held-reason" : undefined;
   // The notice over the grid is the toast INT-09-15 names: its 変更を戻す shows with a saved change's
   // notice, and goes with it. The detail keeps its own. The day's list may know a later version.
   const { undoable } = calendarChange;
@@ -754,6 +757,11 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
         style={{ top: layout.barPx }}
       >
         {feedbackShown && dragError && <output className="block text-sm">{dragError}</output>}
+        {feedbackShown && menuBusy && (
+          <output id={menuHeldReasonId} className="block text-sm">
+            メニューの変更の保存が終わるまで、予定表から予約を作ったり動かしたりできません。結果が分からないときは、その予約の詳細で「確認する」を押してください。
+          </output>
+        )}
         <CalendarRescheduleFeedback change={calendarChange} disabled={feedbackShown && rescheduleDisabled} live />
         {/* Outside the live region; the only part of the bar that takes presses. */}
         {feedbackShown && calendarChange.notice?.saved && undoable && (undoReason
@@ -790,7 +798,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
       </div>
 
       {/* The sidebar's parts for this page, before and after its page links (DESIGN.md §5). */}
-      {shell?.sidebarSlots.top && createPortal(<CreateReservationButton onCreate={openCreate} />, shell.sidebarSlots.top)}
+      {shell?.sidebarSlots.top && createPortal(<CreateReservationButton onCreate={openCreate} disabled={menuBusy} describedBy={menuHeldReasonId} />, shell.sidebarSlots.top)}
       {shell?.sidebarSlots.end && createPortal(
         <>
           <CalendarLayers layers={layers} onChange={setLayers} />
@@ -804,6 +812,8 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
         <button
           type="button"
           aria-label="予約を追加"
+          disabled={menuBusy}
+          aria-describedby={menuHeldReasonId}
           onClick={(event) => openCreate(event.currentTarget)}
           className={cn(
             "glass-thick absolute bottom-[calc(1rem+env(safe-area-inset-bottom))] right-4 z-40 grid size-14 place-items-center rounded-full",

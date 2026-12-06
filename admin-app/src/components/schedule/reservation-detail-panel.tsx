@@ -477,7 +477,8 @@ export function ReservationDetailPanel({
   // The menu save raises the booking's version, so a write meanwhile would conflict.
   const menuChangeBusy = menuChangeState?.busy ?? false;
   // One hook holds the key for the whole admin app, so only its own booking's writes wait for it.
-  const menuHeldHere = menuChangeBusy && menuChangeState?.reservationId === reservation?.id;
+  // By the booking shown, not the one read: the hold applies while its detail is still loading.
+  const menuHeldHere = menuChangeBusy && menuChangeState?.reservationId === reservationId;
   const calendarChangePending = (calendarChange?.busy ?? false) || menuHeldHere;
   const chartBlocked = (calendarChange?.busy ?? false) || (menuHeldHere && (menuChangeState?.pending ?? false));
   const rebookShown = !!onRebook && !!reservation && isRebookableStatus(reservation.status);

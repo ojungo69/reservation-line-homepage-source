@@ -6,11 +6,15 @@ import type { Layers } from "./body";
 import type { Density } from "./density";
 
 /** The sidebar's 予約を追加: a raised pill, as DESIGN.md §3 keeps shadows for the create button. */
-export function CreateReservationButton({ onCreate }: Readonly<{ onCreate: (from: HTMLElement) => void }>) {
+export function CreateReservationButton({ onCreate, disabled = false, describedBy }: Readonly<{
+  onCreate: (from: HTMLElement) => void; disabled?: boolean; describedBy?: string;
+}>) {
   return (
     <div className="px-3 pb-2">
       <button
         type="button"
+        disabled={disabled}
+        aria-describedby={describedBy}
         onClick={(event) => onCreate(event.currentTarget)}
         className={cn(
           "inline-flex min-h-14 items-center gap-3 rounded-full bg-cal-surface pl-4 pr-6 text-sm font-medium text-cal-text shadow-md ring-1 ring-cal-grid hover:bg-cal-detail",
