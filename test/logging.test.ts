@@ -1295,7 +1295,8 @@ const CONSOLE_METHODS = new Set(["log", "info", "warn", "error", "debug"]);
  * (an assignment binds where the name is declared, wherever it is written), and a name declared again inside does not
  * hide the outer one. So it can stop a log that is safe (a rename fixes that; a name a pattern takes out of a list or
  * object written in place reads the whole of it; every String(...) and template in a console argument, and every `+`
- * that joins an error-named value, is read as an error's text), and it misses a raw value that a function it calls
+ * that joins an error-named value (not a field that describes one, as `err.code`, nor the test of a conditional), is
+ * read as an error's text), and it misses a raw value that a function it calls
  * returns, one written into a field of an object or added to a list after the value is made, one destructured out of
  * an object literal, an error read with brackets (`err["message"]`), a caught error under a name that does not say
  * error, and a console reached by another name; the forms the tests below list are found.
@@ -1424,9 +1425,14 @@ function rawErrorLogs(fileName: string, source: string): number[] {
     value.kind === ts.SyntaxKind.NullKeyword;
   // A value errorText made (a list it makes too, mapped or written in place, or a literal) in every binding of its
   // name in scope is safe already, whatever the name says.
-  const madeSafe = (value: ts.Expression): boolean => calls(value, "errorText") || mapsThroughErrorText(value) ||
-    isLiteral(value) || (ts.isArrayLiteralExpression(value) && value.elements.every(madeSafe)) ||
-    (ts.isConditionalExpression(value) && madeSafe(value.whenTrue) && madeSafe(value.whenFalse));
+  const madeSafe = (value: ts.Expression): boolean => {
+    if (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isNonNullExpression(value) ||
+      ts.isSatisfiesExpression(value)) return madeSafe(value.expression);
+    return calls(value, "errorText") || mapsThroughErrorText(value) ||
+      isLiteral(value) || (ts.isArrayLiteralExpression(value) && value.elements.every(madeSafe)) ||
+      (ts.isConditionalExpression(value) && madeSafe(value.whenTrue) && madeSafe(value.whenFalse)) ||
+      (ts.isBinaryExpression(value) && isConcatenation(value) && madeSafe(value.left) && madeSafe(value.right));
+  };
   const madeByErrorText = (node: ts.Node): boolean => {
     // A name after a dot (`result.error`) is a field, not the variable of that name.
     if (!ts.isIdentifier(node) || isNamePosition(node)) return false;
@@ -1459,16 +1465,15 @@ function rawErrorLogs(fileName: string, source: string): number[] {
     }
     return false;
   };
-  // Whether an expression holds an error's text not made by errorText, through the variables it reads. `whole` marks a
-  // value a name is set to, which an error it passes along whole also makes raw; `errors` is off where only the text
-  // counts (a field that describes the value, `payload.code`, is not the error's text, but `text.slice()` still is).
   const isConcatenation = (node: ts.Node): boolean =>
     ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken;
   // `err.toString()` and `err.toJSON()` give an error's text as String(err) does.
   const readsErrorAsText = (node: ts.Node): boolean =>
     ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
-    ["toString", "toJSON"].includes(node.expression.name.text) && isErrorName(named(node.expression.expression)) &&
-    !madeByErrorText(node.expression.expression);
+    ["toString", "toJSON"].includes(node.expression.name.text) && passesError(node.expression.expression);
+  // Whether an expression holds an error's text not made by errorText, through the variables it reads. `whole` marks a
+  // value a name is set to, which an error it passes along whole also makes raw; `errors` is off where only the text
+  // counts (a field that describes the value, `payload.code`, is not the error's text, but `text.slice()` still is).
   const holdsRawText = (node: ts.Node, seen: Set<Binding>, whole = false, errors = true): boolean => {
     if (calls(node, "errorText") || mapsThroughErrorText(node)) return false;
     if (whole && errors && passesError(node)) return true;
@@ -1486,10 +1491,15 @@ function rawErrorLogs(fileName: string, source: string): number[] {
     return ts.forEachChild(node, (child) => holdsRawText(child, seen, false, errors) || undefined) ?? false;
   };
   // A name inside errorText(...) is made safe by it, so it does not count.
-  const containsErrorName = (node: ts.Node): boolean =>
-    !calls(node, "errorText") && !mapsThroughErrorText(node) &&
-    ((ts.isIdentifier(node) && isErrorName(node.text) && !madeByErrorText(node)) ||
-      (ts.forEachChild(node, (child) => containsErrorName(child) || undefined) ?? false));
+  const containsErrorName = (node: ts.Node): boolean => {
+    if (calls(node, "errorText") || mapsThroughErrorText(node)) return false;
+    // A field that only describes an error (`err.code`, `batch.messages.length`) is not its text.
+    if (ts.isPropertyAccessExpression(node) && DESCRIBING_FIELDS.has(node.name.text)) return false;
+    // The test of a conditional is not joined into the text, only the branches are.
+    if (ts.isConditionalExpression(node)) return containsErrorName(node.whenTrue) || containsErrorName(node.whenFalse);
+    return (ts.isIdentifier(node) && isErrorName(node.text) && !madeByErrorText(node)) ||
+      (ts.forEachChild(node, (child) => containsErrorName(child) || undefined) ?? false);
+  };
   const isNamePosition = (node: ts.Identifier): boolean =>
     (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) ||
     (ts.isPropertyAssignment(node.parent) && node.parent.name === node);
@@ -1601,10 +1611,18 @@ describe("console calls in src", () => {
       'console.error("failed", error.toString());',
       "function shows() { const shown = err.toString(); console.error(shown); }",
       "function viaProp(r) { const error = errorText(c); const body = String(r.error); console.error(body); }",
-      "console.error(err.toJSON());"
+      "console.error(err.toJSON());",
+      "console.error((err as Error).toString());",
+      "console.error(err!.toString());",
+      "console.error((err).toString());",
+      "console.error((err as Error).toJSON());",
+      "function shownCast() { const shown = (err as Error).toString(); console.error(shown); }",
+      'console.error("x" + (err ? err : "u"));',
+      'function sumRaw() { const message = "failed: " + err; console.warn("retry: " + message); }'
     ].join("\n");
     expect(rawErrorLogs("bad.ts", source)).toEqual([
-      1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18, 20, 22, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34
+      1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18, 20, 22, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37,
+      38, 39, 40, 41
     ]);
   });
 
@@ -1632,7 +1650,12 @@ describe("console calls in src", () => {
       'function plus() { const error = errorText(err); console.error("a" + error); }',
       "function viaToString() { const error = errorText(err); console.warn(error.toString()); }",
       'function cond() { const message = err ? errorText(err) : "unknown"; console.warn("failed: " + message); }',
-      "console.log(count.toString());"
+      "console.log(count.toString());",
+      'console.log("count " + batch.messages.length);',
+      'console.error("c " + err.code);',
+      'console.error("x" + (err ? errorText(err) : "u"));',
+      "function wrapped() { const error = (errorText(err)); console.warn(error.toString()); }",
+      'function sum() { const message = "failed: " + errorText(err); console.warn("retry: " + message); }'
     ].join("\n");
     expect(rawErrorLogs("good.ts", source)).toEqual([]);
   });
