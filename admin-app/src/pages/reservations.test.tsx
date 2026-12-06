@@ -8,6 +8,7 @@ const authState = vi.hoisted(() => ({
   storeId: null as string | null,
   selectedStoreId: undefined as string | null | undefined,
   selectStore: vi.fn(),
+  menuChange: undefined as boolean | undefined,
 }));
 
 const settingsState = vi.hoisted(() => ({
@@ -69,6 +70,7 @@ vi.mock("@tanstack/react-query", () => ({
 
 vi.mock("@/hooks/use-auth", () => ({
   useAuth: () => ({
+    menuChange: authState.menuChange,
     user: {
       id: "user-1",
       role: "owner",
@@ -136,8 +138,15 @@ vi.mock("@/components/schedule/pending-approvals-card", () => ({
 }));
 
 vi.mock("@/components/schedule/reservation-detail-panel", () => ({
-  ReservationDetailPanel: ({ reservationId }: { reservationId: string | null }) =>
-    reservationId ? <p>予約詳細: {reservationId}</p> : null,
+  ReservationDetailPanel: ({ reservationId, menuChange }: { reservationId: string | null; menuChange?: { disabled: boolean; change: unknown } }) =>
+    reservationId ? (
+      <>
+        <p>予約詳細: {reservationId}</p>
+        <output aria-label="メニュー変更の入口">
+          {menuChange ? `${menuChange.disabled ? "disabled" : "enabled"}:${menuChange.change ? "change" : "no-change"}` : "absent"}
+        </output>
+      </>
+    ) : null,
 }));
 
 vi.mock("@/components/schedule/reject-reason-dialog", () => ({
@@ -165,6 +174,7 @@ vi.mock("@/components/schedule/reject-reason-dialog", () => ({
 afterEach(() => {
   authState.storeId = null;
   authState.selectedStoreId = undefined;
+  authState.menuChange = undefined;
   authState.selectStore.mockClear();
   reservationState.isNarrow = false;
   reservationState.navigate.mockClear();
@@ -219,6 +229,21 @@ describe("ReservationsPage user flows", () => {
     fireEvent.click(screen.getByLabelText("佐藤 太郎の予約詳細を開く"));
 
     expect(screen.getByText("予約詳細: reservation-2")).toBeTruthy();
+  });
+
+  it("メニュー変更がオンなら、予約詳細へメニュー変更の入口（menuChange）を渡す（011 T031）", () => {
+    authState.menuChange = true;
+    render(<ReservationsPage />);
+    fireEvent.click(screen.getByLabelText("佐藤 太郎の予約詳細を開く"));
+    expect(screen.getByLabelText("メニュー変更の入口").textContent).toBe("enabled:change");
+  });
+
+  it.each([false, undefined])("メニュー変更が %s（/me に無い場合を含む）なら、予約詳細へ menuChange を渡さず今と同じ", (menuChange) => {
+    authState.menuChange = menuChange;
+    render(<ReservationsPage />);
+    fireEvent.click(screen.getByLabelText("佐藤 太郎の予約詳細を開く"));
+    expect(screen.getByText("予約詳細: reservation-2")).toBeTruthy();
+    expect(screen.getByLabelText("メニュー変更の入口").textContent).toBe("absent");
   });
 
   it("承認待ちは日付検索を停止して現在の店舗の全期間キューを開く", () => {

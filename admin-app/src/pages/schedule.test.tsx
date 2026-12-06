@@ -18,6 +18,8 @@ vi.mock("@/components/schedule/sync-attention", () => ({ ScheduleSyncAttention: 
 let privileged = true;
 // 2 店舗の設定は全店舗を見られるオーナーにだけ返る（店舗スタッフには自店舗だけ）。
 let signedInAsOwner = false;
+// /me の menuChange。undefined は「欠けている」。
+let menuChangeFlag: boolean | undefined;
 let isNarrow = false;
 let selectedStoreId: string | null = "store-1";
 let renderRealCreatePanel = false;
@@ -75,6 +77,7 @@ vi.mock("@/hooks/use-stores", () => ({
 vi.mock("@/hooks/use-auth", () => ({
   useAuth: () => ({
     isPrivileged: privileged,
+    menuChange: menuChangeFlag,
     user: signedInAsOwner
       ? { email: "owner@example.test", role: "owner", storeId: null }
       : { email: "staff@example.test", role: "staff", storeId: "store-1" },
@@ -165,13 +168,17 @@ vi.mock("@/components/schedule/pending-approvals-card", () => ({
 }));
 
 vi.mock("@/components/schedule/reservation-detail-panel", () => ({
-  ReservationDetailPanel: ({ reservationId, onOpenChart, look }: {
+  ReservationDetailPanel: ({ reservationId, onOpenChart, look, menuChange }: {
     reservationId: string | null;
+    menuChange?: { disabled: boolean; change: unknown };
     onOpenChart: (customerId: string, reservationId: string) => void;
     look?: string;
   }) => (
     <div data-look={look}>予約詳細: {reservationId ?? "閉じています"}<input aria-label="編集中の詳細メモ" />
       {reservationId && <button onClick={() => onOpenChart("customer-1", reservationId)}>カルテを開く</button>}
+      <output aria-label="メニュー変更の入口">
+        {menuChange ? `${menuChange.disabled ? "disabled" : "enabled"}:${menuChange.change ? "change" : "no-change"}` : "absent"}
+      </output>
     </div>
   ),
 }));
@@ -223,6 +230,7 @@ beforeEach(() => {
   routerState.navigate.mockReset();
   privileged = true;
   signedInAsOwner = false;
+  menuChangeFlag = undefined;
   isNarrow = false;
   selectedStoreId = "store-1";
   renderRealCreatePanel = false;
@@ -277,6 +285,26 @@ describe("SchedulePage", () => {
       scheduleContext: { ...savedScheduleContext, viewMode, mobileView: "agenda" },
     } });
     expect(routerState.navigate).toHaveBeenNthCalledWith(2, "/customers?customerId=customer-1&reservationId=pending-1", { state: { fromSchedule: true } });
+  });
+
+  it("メニュー変更がオンなら、開いた予約詳細へメニュー変更の入口（menuChange）を渡す（011 T031）", async () => {
+    const user = userEvent.setup();
+    menuChangeFlag = true;
+    pendingReservations = [{ id: "pending-1", startAt: savedScheduleContext.date, storeId: "store-1" }];
+    render(<main id="main-content"><SchedulePage /></main>);
+    await user.click(screen.getByRole("button", { name: "承認待ちを選択" }));
+    expect(screen.getByText("予約詳細: pending-1")).toBeTruthy();
+    expect(screen.getByLabelText("メニュー変更の入口").textContent).toBe("enabled:change");
+  });
+
+  it.each([false, undefined])("メニュー変更が %s（/me に無い場合を含む）なら、予約詳細へ menuChange を渡さず今と同じ", async (flag) => {
+    const user = userEvent.setup();
+    menuChangeFlag = flag;
+    pendingReservations = [{ id: "pending-1", startAt: savedScheduleContext.date, storeId: "store-1" }];
+    render(<main id="main-content"><SchedulePage /></main>);
+    await user.click(screen.getByRole("button", { name: "承認待ちを選択" }));
+    expect(screen.getByText("予約詳細: pending-1")).toBeTruthy();
+    expect(screen.getByLabelText("メニュー変更の入口").textContent).toBe("absent");
   });
 
   it("カルテから時間軸に戻ると読込完了後に日付・詳細・縦横スクロールを復元する", () => {

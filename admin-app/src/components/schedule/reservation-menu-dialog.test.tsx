@@ -1,0 +1,353 @@
+import { useState } from "react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// spec 011 T027・T029: the staff's dialog that changes the menus of a booking. The hook owns the
+// sending state and the key (contract §5); the dialog gets the phase and two calls, and reads the
+// menu list and the store's Google link from the settings, as the detail panel does.
+const settingsState = vi.hoisted(() => {
+  const service = (id: string, name: string, durationMinutes: number, storeId = "store-1", active = true) => ({
+    id, storeId, name, durationMinutes, active,
+  });
+  return {
+    googleCalendarId: "calendar-1" as string | null,
+    services: [
+      service("svc-cut", "カット", 60),
+      service("svc-color", "カラー", 90),
+      service("svc-perm", "パーマ", 120),
+      service("svc-long-a", "長時間A", 120),
+      service("svc-long-b", "長時間B", 120),
+      // Attached to the booking but switched off since, and one that is off and not attached.
+      service("svc-old", "旧メニュー", 30, "store-1", false),
+      service("svc-off", "停止中メニュー", 30, "store-1", false),
+      service("svc-other-store", "渋谷メニュー", 45, "store-2"),
+    ],
+  };
+});
+
+vi.mock("@/hooks/use-settings", () => {
+  const data = () => ({
+    ok: true,
+    settings: {
+      stores: [
+        { id: "store-1", name: "新宿店", googleCalendarId: settingsState.googleCalendarId },
+        { id: "store-2", name: "渋谷店", googleCalendarId: null },
+      ],
+      services: settingsState.services,
+    },
+  });
+  return {
+    useSettings: () => ({ data: data() }),
+    useSettingsSelect: (select: (value: ReturnType<typeof data>) => unknown) => ({ data: select(data()) }),
+  };
+});
+
+import { ReservationMenuDialog } from "./reservation-menu-dialog";
+
+type Snapshot = {
+  services: { serviceId: string; name: string; durationMinutes: number }[];
+  treatmentMinutes: number;
+  occupancyMinutes: number;
+  startAt: string;
+  endAt: string;
+};
+type Phase = "idle" | "previewing" | "confirming" | "committing";
+
+// 10:00 start. Before: カット 60 + 旧メニュー 30 = 90 treatment, 95 booked, ends 11:35.
+const before: Snapshot = {
+  services: [
+    { serviceId: "svc-cut", name: "カット", durationMinutes: 60 },
+    { serviceId: "svc-old", name: "旧メニュー", durationMinutes: 30 },
+  ],
+  treatmentMinutes: 90,
+  occupancyMinutes: 95,
+  startAt: "2026-12-20T01:00:00.000Z",
+  endAt: "2026-12-20T02:35:00.000Z",
+};
+// After: カット 60 + カラー 90 = 150 treatment, 155 booked, ends 12:35.
+const after: Snapshot = {
+  services: [
+    { serviceId: "svc-cut", name: "カット", durationMinutes: 60 },
+    { serviceId: "svc-color", name: "カラー", durationMinutes: 90 },
+  ],
+  treatmentMinutes: 150,
+  occupancyMinutes: 155,
+  startAt: "2026-12-20T01:00:00.000Z",
+  endAt: "2026-12-20T03:35:00.000Z",
+};
+
+const reservation = {
+  id: "res-1",
+  storeId: "store-1",
+  serviceId: "svc-cut",
+  serviceIds: ["svc-cut", "svc-old"],
+  version: 4,
+  startAt: "2026-12-20T10:00:00+09:00",
+  endAt: "2026-12-20T11:35:00+09:00",
+};
+
+const preview = vi.fn();
+const commit = vi.fn();
+const onClose = vi.fn();
+
+function controller(phase: Phase = "idle") {
+  return {
+    phase,
+    preview,
+    commit,
+    confirmation: phase === "confirming" || phase === "committing"
+      ? { before, after, lockPlan: "rewrite" as const }
+      : undefined,
+  };
+}
+
+function renderDialog(
+  phase: Phase = "idle",
+  target: Omit<typeof reservation, "serviceIds"> & { serviceIds?: string[] } = reservation,
+) {
+  return render(
+    <ReservationMenuDialog open reservation={target} change={controller(phase)} onClose={onClose} />,
+  );
+}
+
+// The detail's own button opens the dialog, as in the detail panel, so that closing has somewhere to return.
+function Harness({ phase = "idle" as Phase }: Readonly<{ phase?: Phase }>) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)}>メニューを変更</button>
+      <ReservationMenuDialog
+        open={open}
+        reservation={reservation}
+        change={controller(phase)}
+        onClose={() => {
+          onClose();
+          setOpen(false);
+        }}
+      />
+    </>
+  );
+}
+
+const checkbox = (name: string) => screen.getByRole("checkbox", { name: new RegExp(name) }) as HTMLInputElement;
+const checkedNames = () =>
+  screen.getAllByRole("checkbox").filter((box) => (box as HTMLInputElement).checked)
+    .map((box) => box.closest("label")?.textContent ?? "");
+const tableRow = (label: string) => {
+  const row = within(screen.getByRole("table")).getAllByRole("row").find((r) => r.textContent?.startsWith(label));
+  if (!row) throw new Error(`no row starting with ${label}`);
+  return row;
+};
+
+beforeEach(() => {
+  settingsState.googleCalendarId = "calendar-1";
+  preview.mockReset();
+  commit.mockReset();
+  onClose.mockReset();
+});
+afterEach(() => cleanup());
+
+describe("ReservationMenuDialog: the choice", () => {
+  it("is a modal with a spoken name", () => {
+    renderDialog();
+
+    expect(screen.getByRole("dialog", { name: "メニューを変更" })).toBeTruthy();
+  });
+
+  it("lists the booking's store's active menus and the attached one that is off, and no one else's", () => {
+    renderDialog();
+
+    for (const name of ["カット", "カラー", "パーマ", "旧メニュー"]) expect(checkbox(name)).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: /停止中メニュー/ })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: /渋谷メニュー/ })).toBeNull();
+  });
+
+  it("starts from the booking's own menus", () => {
+    renderDialog();
+
+    expect(checkedNames()).toEqual(["カット (60分)", "旧メニュー (30分)"]);
+  });
+
+  it("starts from the one representative menu when the booking has no list of menus", () => {
+    renderDialog("idle", { ...reservation, serviceIds: undefined });
+
+    expect(checkedNames()).toEqual(["カット (60分)"]);
+  });
+
+  it("says the attached menu that is off is not in use, and only that one", () => {
+    renderDialog();
+
+    const notice = "使われていないメニューです。外すと選び直せません";
+    expect(screen.getAllByText(notice)).toHaveLength(1);
+    expect(checkbox("旧メニュー").closest("label")?.textContent).toContain(notice);
+    expect(checkbox("カット").closest("label")?.textContent).not.toContain(notice);
+  });
+
+  it("totals the chosen treatment time and follows the choice", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    expect(screen.getByText("選択中 2件・施術 合計90分")).toBeTruthy();
+
+    await user.click(checkbox("旧メニュー"));
+    await user.click(checkbox("カラー"));
+
+    expect(screen.getByText("選択中 2件・施術 合計150分")).toBeTruthy();
+  });
+
+  it("explains the 12-menu and 235-minute limits in the words of the create screen, once it matters", () => {
+    const limits = "メニューは最大12件・施術時間の合計235分まで選択できます";
+    const { unmount } = renderDialog();
+    expect(screen.queryByText(limits)).toBeNull();
+    unmount();
+
+    // 120 + 120 would be 240: one more of 120 minutes cannot be added.
+    renderDialog("idle", { ...reservation, serviceIds: ["svc-long-a"] });
+    expect(screen.getByText(limits)).toBeTruthy();
+    expect(checkbox("長時間B").disabled).toBe(true);
+  });
+
+  it("says to choose fewer when the booking opens over the limit", () => {
+    renderDialog("idle", { ...reservation, serviceIds: ["svc-long-a", "svc-long-b"] });
+
+    expect(screen.getByRole("alert").textContent).toBe(
+      "メニューは最大12件・施術時間の合計235分以内になるように選択を減らしてください",
+    );
+  });
+
+  it("asks for the preview with the chosen menus, in order", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+
+    await user.click(checkbox("旧メニュー"));
+    await user.click(checkbox("カラー"));
+    await user.click(screen.getByRole("button", { name: "確認" }));
+
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(preview).toHaveBeenCalledWith(["svc-cut", "svc-color"]);
+    expect(commit).not.toHaveBeenCalled();
+  });
+});
+
+describe("ReservationMenuDialog: the confirmation", () => {
+  it("shows menus, treatment time, booked length and end, before and after", () => {
+    renderDialog("confirming");
+
+    const menus = tableRow("メニュー").textContent ?? "";
+    expect(menus).toContain("旧メニュー");
+    expect(menus).toContain("カラー");
+    expect(tableRow("施術時間").textContent).toMatch(/90分.*150分/);
+    expect(tableRow("予約の長さ").textContent).toMatch(/95分.*155分/);
+    expect(tableRow("終了").textContent).toMatch(/11:35.*12:35/);
+  });
+
+  it("says the customer is not told", () => {
+    renderDialog("confirming");
+
+    expect(screen.getByText("お客様へは通知されません")).toBeTruthy();
+  });
+
+  it("names Google only when the booking's store is linked to a Google calendar", () => {
+    const { unmount } = renderDialog("confirming");
+    expect(screen.getByText(/Google/)).toBeTruthy();
+    unmount();
+
+    settingsState.googleCalendarId = null;
+    renderDialog("confirming");
+    expect(screen.queryByText(/Google/)).toBeNull();
+  });
+
+  it("saves with 変更する, once", async () => {
+    const user = userEvent.setup();
+    renderDialog("confirming");
+
+    await user.click(screen.getByRole("button", { name: "変更する" }));
+
+    expect(commit).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not offer 変更する before a preview has come back", () => {
+    renderDialog("idle");
+
+    expect(screen.queryByRole("button", { name: "変更する" })).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+});
+
+describe("ReservationMenuDialog: focus and keyboard (T029)", () => {
+  it("returns focus to 「メニューを変更」 when it closes", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    const opener = screen.getByRole("button", { name: "メニューを変更" });
+
+    await user.click(opener);
+    await screen.findByRole("dialog", { name: "メニューを変更" });
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("closes on Escape", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+
+    await user.keyboard("{Escape}");
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not close on Escape while it is saving", async () => {
+    const user = userEvent.setup();
+    renderDialog("committing");
+
+    await user.keyboard("{Escape}");
+
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("tabs through the menus, then Cancel, then 確認", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    await user.click(screen.getByRole("button", { name: "メニューを変更" }));
+    const dialog = await screen.findByRole("dialog", { name: "メニューを変更" });
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+
+    const stops: string[] = [];
+    const label = (el: Element | null) =>
+      el instanceof HTMLInputElement && el.type === "checkbox" ? "menu" : (el?.textContent ?? "").trim();
+    stops.push(label(document.activeElement));
+    for (let i = 0; i < 12 && !stops.includes("確認"); i += 1) {
+      await user.tab();
+      stops.push(label(document.activeElement));
+    }
+
+    const cancel = stops.indexOf("キャンセル");
+    const confirm = stops.indexOf("確認");
+    expect(stops.lastIndexOf("menu")).toBeGreaterThan(-1);
+    expect(stops.lastIndexOf("menu")).toBeLessThan(cancel);
+    expect(cancel).toBeLessThan(confirm);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+  });
+
+  it("presses 確認 with Enter", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    screen.getByRole("button", { name: "確認" }).focus();
+
+    await user.keyboard("{Enter}");
+
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(preview).toHaveBeenCalledWith(["svc-cut", "svc-old"]);
+  });
+
+  it("presses 変更する with Enter", async () => {
+    const user = userEvent.setup();
+    renderDialog("confirming");
+    screen.getByRole("button", { name: "変更する" }).focus();
+
+    await user.keyboard("{Enter}");
+
+    expect(commit).toHaveBeenCalledTimes(1);
+  });
+});

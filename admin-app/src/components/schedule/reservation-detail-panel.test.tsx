@@ -63,6 +63,12 @@ vi.mock("./reservation-duration-dialog", () => ({
   ReservationDurationDialog: () => null,
 }));
 
+// The real dialog is spec 011 T028; this stub only shows that the panel opens it for the booking.
+vi.mock("./reservation-menu-dialog", () => ({
+  ReservationMenuDialog: ({ reservation }: { reservation: { id: string } | null }) =>
+    reservation ? <div role="dialog" aria-label="メニュー変更ダイアログ（試験用）" data-reservation={reservation.id} /> : null,
+}));
+
 import { ReservationDetailPanel } from "./reservation-detail-panel";
 
 beforeEach(() => {
@@ -973,5 +979,109 @@ describe("ReservationDetailPanel look", () => {
     expect(screen.getByRole("button", { name: "カルテを開く" }).className).not.toContain("bg-cal-primary");
     await user.click(screen.getByRole("button", { name: "編集" }));
     expect(screen.getByRole("textbox", { name: "施術メモ" }).className).not.toContain("rounded-[8px]");
+  });
+});
+
+// Spec 011 T030: the optional menuChange prop. Without it the detail is what it was.
+describe("ReservationDetailPanel のメニューの変更", () => {
+  const ENTRY = "メニューを変更";
+  const menuChange = (disabled: boolean, state: { busy?: boolean; unknown?: { checking: boolean } | null } = {}) => {
+    const change = { busy: false, pending: false, unknown: null, notice: undefined, check: vi.fn(), close: vi.fn(), ...state };
+    return { disabled, change: change as never, check: change.check };
+  };
+  const panel = (prop?: { disabled: boolean; change: never }) => (
+    <ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} menuChange={prop} />
+  );
+
+  it.each(["pending_approval", "confirmed", "completed", "no_show", "cancelled_by_customer", "rejected"])(
+    "prop が無ければ、%s でも「メニューを変更」を出さない", (status) => {
+      reservation = { ...reservation, status };
+      render(panel());
+      expect(screen.queryByRole("button", { name: ENTRY })).toBeNull();
+    });
+
+  it.each([
+    ["pending_approval", true],
+    ["confirmed", true],
+    ["completed", false],
+    ["no_show", false],
+    ["cancelled_by_customer", false],
+    ["rejected", false],
+  ])("disabled が false のとき、%s では出る: %s", (status, shown) => {
+    reservation = { ...reservation, status };
+    const { check: _check, ...prop } = menuChange(false);
+    render(panel(prop));
+    expect(screen.queryByRole("button", { name: ENTRY }) !== null).toBe(shown);
+  });
+
+  // The detail API returns a checked-in booking as confirmed with checked_in_at.
+  it("チェックイン済みの確定予約にも出る", () => {
+    reservation = { ...reservation, status: "confirmed", checkedInAt: "2026-07-24T09:55:00+09:00" } as ReservationDetail;
+    const { check: _check, ...prop } = menuChange(false);
+    render(panel(prop));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: ENTRY }).disabled).toBe(false);
+  });
+
+  it("押すと、その予約でダイアログが開く", async () => {
+    const user = userEvent.setup();
+    reservation = { ...reservation, status: "confirmed" };
+    const { check: _check, ...prop } = menuChange(false);
+    render(panel(prop));
+    expect(screen.queryByRole("dialog", { name: "メニュー変更ダイアログ（試験用）" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: ENTRY }));
+    expect(screen.getByRole("dialog", { name: "メニュー変更ダイアログ（試験用）" }).getAttribute("data-reservation")).toBe("reservation-1");
+  });
+
+  it("disabled が true で鍵が無ければ、入口を出さず、ほかの操作は今のまま", () => {
+    reservation = { ...reservation, status: "confirmed" };
+    const { check: _check, ...prop } = menuChange(true);
+    render(panel(prop));
+    expect(screen.queryByRole("button", { name: ENTRY })).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "完了" }).disabled).toBe(false);
+  });
+
+  it("disabled が true で結果不明の鍵を持つとき、入口は出さず「確認する」が効く", async () => {
+    const user = userEvent.setup();
+    reservation = { ...reservation, status: "confirmed" };
+    const { check, ...prop } = menuChange(true, { unknown: { checking: false } });
+    render(panel(prop));
+    expect(screen.queryByRole("button", { name: ENTRY })).toBeNull();
+    expect(screen.getByText("保存できたか確認できていません")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "確認する" }));
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  // The menu save raises the version: a status change or a time change in between would conflict.
+  it.each([
+    ["pending_approval", ["承認", "却下"]],
+    ["confirmed", ["完了", "来店なし", "キャンセル", "開始時刻を変更", "長さを変更"]],
+  ] as const)("disabled が true で送信中の鍵を持つとき、%s の操作は止まる（calendarReschedule が無くても）", (status, names) => {
+    reservation = { ...reservation, status, lineFriendStatus: "friend" };
+    const { check: _check, ...prop } = menuChange(true, { busy: true });
+    render(panel(prop));
+    expect(screen.queryByRole("button", { name: ENTRY })).toBeNull();
+    for (const name of names) {
+      expect(screen.getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(true);
+    }
+  });
+
+  it("disabled が false でも送信中なら、「メニューを変更」を含めて止まる", () => {
+    reservation = { ...reservation, status: "confirmed" };
+    const { check: _check, ...prop } = menuChange(false, { busy: true });
+    render(panel(prop));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: ENTRY }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "完了" }).disabled).toBe(true);
+  });
+
+  it("時刻の変更が送信中のあいだは、「メニューを変更」を押せない", () => {
+    reservation = { ...reservation, status: "confirmed" };
+    const { check: _check, ...prop } = menuChange(false);
+    const calendarReschedule = {
+      scope: "scope-1",
+      disabled: false,
+      change: { busy: true, pending: false, unknown: null, notice: undefined, check: vi.fn(), close: vi.fn() } as never,
+    };
+    render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} calendarReschedule={calendarReschedule} menuChange={prop} />);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: ENTRY }).disabled).toBe(true);
   });
 });

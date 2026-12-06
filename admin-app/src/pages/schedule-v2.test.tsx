@@ -15,7 +15,7 @@ import { DOCKED_QUERY } from "@/hooks/use-media-query";
 import { addDays, formatJstDate } from "@/lib/timeline";
 import type { ExternalBlock, Reservation } from "@/types/api";
 
-const auth = vi.hoisted(() => ({ privileged: true, email: "owner@example.invalid" }));
+const auth = vi.hoisted(() => ({ privileged: true, email: "owner@example.invalid", menuChange: undefined as boolean | undefined }));
 const storeState = vi.hoisted(() => ({
   selected: "s1" as string | null,
   stores: [] as Array<{ id: string; name: string }>,
@@ -28,6 +28,7 @@ const captured = vi.hoisted(() => ({
     reservationId: string | null;
     onClose: () => void;
     onOpenChart?: (customerId: string, reservationId: string) => void;
+    menuChange?: { disabled: boolean; change: unknown };
     layout?: string;
     look?: string;
     anchor?: { current: { getBoundingClientRect: () => DOMRect } | null };
@@ -40,6 +41,7 @@ vi.mock("@/hooks/use-auth", () => ({
     isPrivileged: auth.privileged,
     user: { role: auth.privileged ? "owner" : "staff", email: auth.email, storeId: null },
     calendarV2: true,
+    menuChange: auth.menuChange,
   }),
 }));
 vi.mock("@/hooks/use-stores", () => ({
@@ -314,6 +316,7 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
   auth.privileged = true;
   auth.email = "owner@example.invalid";
+  auth.menuChange = undefined;
   storeState.selected = "s1";
   storeState.stores = STORES.slice(0, 2);
   storeState.selectCalls = [];
@@ -677,6 +680,26 @@ describe("ScheduleV2Page の予約と外部予定", () => {
     await eventButton(/^山田 花子、/);
     expect(screen.queryByRole("button", { name: /^研修、/ })).toBeNull();
     expect(screen.getByText("研修、11月20日（金）、16:00から17:00、ブロック")).toBeTruthy();
+  });
+});
+
+describe("ScheduleV2Page のメニュー変更の入口（011 T031）", () => {
+  it("/me の menuChange が true なら、開いた詳細へ menuChange（disabled が false で change を持つ）を渡す", async () => {
+    auth.menuChange = true;
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await eventButton(/^山田 花子、/));
+    expect(captured.detail?.reservationId).toBe("res-a");
+    expect(captured.detail?.menuChange).toEqual({ disabled: false, change: expect.anything() });
+  });
+
+  it.each([false, undefined])("/me の menuChange が %s（欠けている場合を含む）なら、詳細へ menuChange を渡さず今と同じ", async (menuChange) => {
+    auth.menuChange = menuChange;
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await eventButton(/^山田 花子、/));
+    expect(captured.detail?.reservationId).toBe("res-a");
+    expect(captured.detail?.menuChange).toBeUndefined();
   });
 });
 

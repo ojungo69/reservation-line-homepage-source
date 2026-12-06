@@ -1,0 +1,288 @@
+import { act, renderHook, waitFor } from "@testing-library/react";
+import type { QueryClient } from "@tanstack/react-query";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError, ApiOutcomeUnknownError } from "@/lib/api-client";
+import { createTestQueryClient, createQueryWrapper } from "@/test-utils/query-client";
+import type { Reservation } from "@/types/api";
+import { canChangeReservationMenu, useReservationMenuChange } from "./use-reservation-menu-change";
+
+const api = vi.hoisted(() => ({
+  get: vi.fn(),
+  post: vi.fn(),
+  put: vi.fn(),
+  patch: vi.fn(),
+  delete: vi.fn(),
+}));
+
+vi.mock("@/lib/api-client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api-client")>()),
+  api,
+}));
+
+// Spec 011 contracts §3 and §5. The hook returns undefined (no menu change at all) or
+// { disabled, change }; change.state is one of idle | previewing | confirming | committing | unknown.
+const PREVIEW_PATH = "/api/admin/reservations/res-1/menu-change/preview";
+const COMMIT_PATH = "/api/admin/reservations/res-1/menu-change/commit";
+const CONTRACT = "reservation-menu-change-v1";
+const FINGERPRINT = "0123456789abcdef".repeat(4);
+// SHA-256 of the 64 characters above, taken with shasum (not by the code under test).
+const FINGERPRINT_SHA256 = "a8ae6e6ee929abea3afcfc5258c8ccd6f85273e0d4626d26c7279f3250f77c8e";
+const KEY_PATTERN = new RegExp(`^menu-v1:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:${FINGERPRINT_SHA256}$`);
+
+const reservation = { id: "res-1", version: 3, storeId: "store-1", status: "confirmed" } as Reservation;
+const SERVICE_IDS = ["service-cut", "service-color"];
+
+const snapshot = (minutes: number, endAt: string) => ({
+  services: [{ serviceId: "service-cut", name: "カット", durationMinutes: minutes - 5 }],
+  treatmentMinutes: minutes - 5,
+  occupancyMinutes: minutes,
+  startAt: "2027-01-10T01:00:00.000Z",
+  endAt,
+});
+const previewResponse = {
+  ok: true,
+  contractVersion: CONTRACT,
+  reservationId: "res-1",
+  version: 3,
+  status: "confirmed",
+  before: snapshot(65, "2027-01-10T02:05:00.000Z"),
+  after: snapshot(95, "2027-01-10T02:35:00.000Z"),
+  lockPlan: "rewrite",
+  notificationPlan: { kind: "none", reason: "menu_change_not_notified" },
+  calendarPlan: "enqueue_upsert",
+  previewFingerprint: FINGERPRINT,
+};
+const commitResponse = {
+  ok: true,
+  contractVersion: CONTRACT,
+  replayed: false,
+  operationId: "op-1",
+  change: { before: previewResponse.before, after: previewResponse.after, beforeVersion: 3, appliedVersion: 4 },
+  reservation: {
+    id: "res-1", version: 4, status: "confirmed", storeId: "store-1", resourceId: "resource-1",
+    startAt: "2027-01-10T01:00:00.000Z", endAt: "2027-01-10T02:35:00.000Z", durationMinutes: 95,
+  },
+  effects: {
+    notification: { kind: "none", reason: "menu_change_not_notified" },
+    calendar: { kind: "enqueue_upsert", jobId: "job-1" },
+    locks: { kind: "rewritten" },
+  },
+};
+
+const rejection = (status: number, reason?: string) => new ApiError(status, reason ? { ok: false, reason } : {});
+const sent = () => api.post.mock.calls as [string, Record<string, unknown>][];
+const menuCalls = (suffix: string) => sent().filter(([path]) => path.endsWith(suffix));
+
+function setup(enabled = true, client: QueryClient = createTestQueryClient()) {
+  const view = renderHook(
+    ({ on }) => useReservationMenuChange({ scope: "login-1", enabled: on }),
+    { wrapper: createQueryWrapper(client), initialProps: { on: enabled } },
+  );
+  const menu = () => view.result.current!;
+  return { ...view, client, menu, state: () => menu().change.state };
+}
+type Harness = ReturnType<typeof setup>;
+
+async function previewIt(harness: Harness) {
+  await act(async () => { await harness.menu().change.preview(reservation, SERVICE_IDS); });
+}
+async function confirmIt(harness: Harness) {
+  await act(async () => { harness.menu().change.confirm(); });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  api.post.mockImplementation(async (path: string) => {
+    if (path === PREVIEW_PATH) return previewResponse;
+    if (path === COMMIT_PATH) return commitResponse;
+    throw new Error(`unexpected POST ${path}`);
+  });
+});
+
+describe("canChangeReservationMenu", () => {
+  it.each([
+    ["pending_approval", true],
+    ["confirmed", true],
+    ["checked_in", false],
+    ["completed", false],
+    ["cancelled", false],
+    ["no_show", false],
+    ["", false],
+  ])("%s -> %s", (status, expected) => {
+    expect(canChangeReservationMenu(status)).toBe(expected);
+  });
+});
+
+describe("useReservationMenuChange: switch", () => {
+  it("returns nothing while the switch is off and no key is held", () => {
+    const { result } = setup(false);
+    expect(result.current).toBeUndefined();
+  });
+
+  it("returns an enabled entry while the switch is on", () => {
+    const harness = setup(true);
+    expect(harness.menu().disabled).toBe(false);
+    expect(harness.state().kind).toBe("idle");
+  });
+
+  it("keeps the state of a held key, disabled, after the switch goes off", async () => {
+    let finish!: (value: unknown) => void;
+    api.post.mockImplementation((path: string) =>
+      path === COMMIT_PATH ? new Promise((resolve) => { finish = resolve; }) : Promise.resolve(previewResponse));
+    const harness = setup(true);
+    await previewIt(harness);
+    await confirmIt(harness);
+    expect(harness.state().kind).toBe("committing");
+
+    harness.rerender({ on: false });
+    expect(harness.menu().disabled).toBe(true);
+    expect(harness.state().kind).toBe("committing");
+
+    await act(async () => { finish(commitResponse); });
+  });
+
+  it("takes the entry back only after /me is read again once feature_disabled stopped it", async () => {
+    api.post.mockRejectedValueOnce(rejection(404, "feature_disabled"));
+    const harness = setup(true);
+    await previewIt(harness);
+    expect(harness.result.current === undefined || harness.result.current.disabled).toBe(true);
+
+    act(() => { harness.client.setQueryData(["auth", "me"], { ok: true }); });
+    harness.rerender({ on: true });
+    expect(harness.menu().disabled).toBe(false);
+    expect(harness.state().kind).toBe("idle");
+  });
+});
+
+describe("useReservationMenuChange: preview, confirm, save", () => {
+  it("previews with exactly the three fields of the contract and shows the confirmation", async () => {
+    const harness = setup();
+    await previewIt(harness);
+
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(api.post).toHaveBeenCalledWith(PREVIEW_PATH, { contractVersion: CONTRACT, expectedVersion: 3, serviceIds: SERVICE_IDS });
+    const state = harness.state();
+    expect(state.kind).toBe("confirming");
+    expect(state).toMatchObject({ preview: { previewFingerprint: FINGERPRINT, lockPlan: "rewrite" } });
+  });
+
+  it("saves with the five fields of the contract, then reads reservations and customers again", async () => {
+    const harness = setup();
+    const invalidate = vi.spyOn(harness.client, "invalidateQueries");
+    await previewIt(harness);
+    await confirmIt(harness);
+
+    await waitFor(() => expect(harness.state().kind).toBe("idle"));
+    expect(menuCalls("/commit")).toHaveLength(1);
+    const [path, body] = menuCalls("/commit")[0];
+    expect(path).toBe(COMMIT_PATH);
+    expect(Object.keys(body).sort()).toEqual(["contractVersion", "expectedVersion", "idempotencyKey", "previewFingerprint", "serviceIds"]);
+    expect(body).toMatchObject({ contractVersion: CONTRACT, expectedVersion: 3, serviceIds: SERVICE_IDS, previewFingerprint: FINGERPRINT });
+    expect(body.idempotencyKey).toMatch(KEY_PATTERN);
+    expect(harness.state()).toMatchObject({ notice: { text: "メニューを変更しました" } });
+    expect(invalidate).toHaveBeenCalledWith(expect.objectContaining({ queryKey: ["reservations"] }));
+    expect(invalidate).toHaveBeenCalledWith(expect.objectContaining({ queryKey: ["customers"] }));
+  });
+
+  it("sends one save for two presses of 変更する", async () => {
+    const harness = setup();
+    await previewIt(harness);
+    await act(async () => {
+      harness.menu().change.confirm();
+      harness.menu().change.confirm();
+    });
+    await waitFor(() => expect(harness.state().kind).toBe("idle"));
+    expect(menuCalls("/commit")).toHaveLength(1);
+  });
+
+  it("makes a new key for each 変更する", async () => {
+    const harness = setup();
+    await previewIt(harness);
+    await confirmIt(harness);
+    await waitFor(() => expect(harness.state().kind).toBe("idle"));
+    await previewIt(harness);
+    await confirmIt(harness);
+    await waitFor(() => expect(menuCalls("/commit")).toHaveLength(2));
+
+    const [first, second] = menuCalls("/commit").map(([, body]) => body.idempotencyKey);
+    expect(first).toMatch(KEY_PATTERN);
+    expect(second).toMatch(KEY_PATTERN);
+    expect(second).not.toBe(first);
+  });
+
+  it("sends nothing when the confirmation is cancelled", async () => {
+    const harness = setup();
+    await previewIt(harness);
+    act(() => { harness.menu().change.cancel(); });
+    await confirmIt(harness);
+    expect(harness.state().kind).toBe("idle");
+    expect(menuCalls("/commit")).toHaveLength(0);
+  });
+
+  it("does not send again with a new version after version_conflict", async () => {
+    api.post.mockImplementation(async (path: string) => {
+      if (path === PREVIEW_PATH) return previewResponse;
+      throw rejection(409, "version_conflict");
+    });
+    const harness = setup();
+    await previewIt(harness);
+    await confirmIt(harness);
+    await waitFor(() => expect(harness.state()).toMatchObject({ kind: "idle", notice: { error: true } }));
+    expect(api.post).toHaveBeenCalledTimes(2);
+  });
+});
+
+// FR-010 and constitution VII: no failure sends the change to the old write routes.
+describe("useReservationMenuChange: a failure stops the entry", () => {
+  const noOtherRoute = () => {
+    expect(sent().every(([path]) => path === PREVIEW_PATH || path === COMMIT_PATH)).toBe(true);
+    for (const method of ["get", "put", "patch", "delete"] as const) expect(api[method]).not.toHaveBeenCalled();
+  };
+  const unavailable = [
+    ["feature_disabled", () => rejection(404, "feature_disabled")],
+    ["unsupported_contract", () => rejection(400, "unsupported_contract")],
+    ["404 without a reason", () => rejection(404)],
+    ["405 without a reason", () => rejection(405)],
+  ] as const;
+
+  it.each(unavailable)("preview %s: stopped, nothing else sent", async (_name, error) => {
+    api.post.mockRejectedValue(error());
+    const harness = setup();
+    await previewIt(harness);
+    await previewIt(harness).catch(() => undefined);
+
+    expect(harness.result.current === undefined || harness.result.current.disabled).toBe(true);
+    expect(harness.result.current?.change.state.kind ?? "idle").toBe("idle");
+    expect(menuCalls("/commit")).toHaveLength(0);
+    noOtherRoute();
+  });
+
+  it.each(unavailable)("commit %s: stopped, nothing resent or sent elsewhere", async (_name, error) => {
+    api.post.mockImplementation(async (path: string) => {
+      if (path === PREVIEW_PATH) return previewResponse;
+      throw error();
+    });
+    const harness = setup();
+    await previewIt(harness);
+    await confirmIt(harness);
+    await waitFor(() => expect(harness.menu().disabled).toBe(true));
+
+    expect(menuCalls("/commit")).toHaveLength(1);
+    expect(harness.state().kind).not.toBe("confirming");
+    noOtherRoute();
+  });
+
+  it("commit whose outcome is unknown keeps the state and sends nothing by itself", async () => {
+    api.post.mockImplementation(async (path: string) => {
+      if (path === PREVIEW_PATH) return previewResponse;
+      throw new ApiOutcomeUnknownError(new Error("network"));
+    });
+    const harness = setup();
+    await previewIt(harness);
+    await confirmIt(harness);
+    await waitFor(() => expect(harness.state().kind).not.toBe("committing"));
+    expect(harness.state().kind).not.toBe("confirming");
+    expect(menuCalls("/commit")).toHaveLength(1);
+    noOtherRoute();
+  });
+});

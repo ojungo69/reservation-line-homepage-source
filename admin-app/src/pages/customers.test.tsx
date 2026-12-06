@@ -21,7 +21,7 @@ vi.mock("react-router", () => ({
   useLocation: () => ({ state: customerState.fromSchedule ? { fromSchedule: true } : null }),
 }));
 
-const authState = vi.hoisted(() => ({ isPrivileged: true, storeId: null as string | null, calendarV2: false }));
+const authState = vi.hoisted(() => ({ isPrivileged: true, storeId: null as string | null, calendarV2: false, menuChange: undefined as boolean | undefined }));
 const searchState = vi.hoisted(() => ({ empty: false, error: false, noData: false, truncated: false, pending: false, refetch: vi.fn() }));
 const listState = vi.hoisted(() => ({ error: false, noData: false, fetching: false, paused: false, without: null as string | null, refetch: vi.fn() }));
 // The customer the mocked today column switches to.
@@ -31,7 +31,7 @@ const panelState = vi.hoisted(() => ({ switchTo: "customer-9" }));
 // 「staff には出ない」という assert が role と無関係に通ってしまう。
 const mergeState = vi.hoisted(() => ({ groups: [] as Array<{ groupId: string; customers: unknown[] }> }));
 vi.mock("@/hooks/use-auth", () => ({
-  useAuth: () => ({ isPrivileged: authState.isPrivileged, calendarV2: authState.calendarV2, user: { storeId: authState.storeId } }),
+  useAuth: () => ({ isPrivileged: authState.isPrivileged, calendarV2: authState.calendarV2, menuChange: authState.menuChange, user: { storeId: authState.storeId } }),
 }));
 
 vi.mock("@/hooks/use-stores", () => ({
@@ -112,9 +112,10 @@ vi.mock("@/hooks/use-customers", () => ({
 }));
 
 vi.mock("@/components/customers/customer-detail-panel", () => ({
-  CustomerDetailPanel: ({ customerId, look, originReservationId, returnToSchedule, onSwitchCustomer, focusToday, onClose }: {
+  CustomerDetailPanel: ({ customerId, look, originReservationId, returnToSchedule, onSwitchCustomer, focusToday, onClose, menuChange }: {
     customerId: string | null;
     look?: string;
+    menuChange?: { disabled: boolean; change: unknown };
     originReservationId?: string | null;
     returnToSchedule?: boolean;
     onSwitchCustomer?: (customerId: string, reservationId: string) => void;
@@ -123,7 +124,7 @@ vi.mock("@/components/customers/customer-detail-panel", () => ({
   }) =>
     customerId ? (
       <>
-        <p data-look={look} data-origin={originReservationId ?? ""} data-return={String(returnToSchedule)} data-focus-today={String(focusToday)}>顧客詳細: {customerId}</p>
+        <p data-look={look} data-origin={originReservationId ?? ""} data-return={String(returnToSchedule)} data-focus-today={String(focusToday)} data-menu-change={menuChange ? `${menuChange.disabled ? "disabled" : "enabled"}:${menuChange.change ? "change" : "no-change"}` : "absent"}>顧客詳細: {customerId}</p>
         <button type="button" onClick={() => onSwitchCustomer?.(panelState.switchTo, "res-9")}>今日の予約を押す</button>
         <button type="button" onClick={() => onClose()}>カルテを閉じる</button>
         <button type="button" onClick={() => onClose({ leavingPage: true })}>次回予約で予定表へ</button>
@@ -143,6 +144,7 @@ afterEach(() => {
   authState.isPrivileged = true;
   authState.storeId = null;
   authState.calendarV2 = false;
+  authState.menuChange = undefined;
   searchState.empty = false;
   searchState.error = false;
   searchState.noData = false;
@@ -515,6 +517,20 @@ describe("CustomersPage", () => {
     authState.calendarV2 = true;
     render(<CustomersPage />);
     expect(screen.getByText("顧客詳細: customer_42").getAttribute("data-look")).toBe("calendar-v2");
+  });
+
+  it("メニュー変更がオンなら、カルテへメニュー変更の入口（menuChange）を渡す（011 T031）", () => {
+    customerState.params = new URLSearchParams("customerId=customer_42");
+    authState.menuChange = true;
+    render(<CustomersPage />);
+    expect(screen.getByText("顧客詳細: customer_42").getAttribute("data-menu-change")).toBe("enabled:change");
+  });
+
+  it.each([false, undefined])("メニュー変更が %s（/me に無い場合を含む）なら、カルテへ menuChange を渡さず今と同じ", (menuChange) => {
+    customerState.params = new URLSearchParams("customerId=customer_42");
+    authState.menuChange = menuChange;
+    render(<CustomersPage />);
+    expect(screen.getByText("顧客詳細: customer_42").getAttribute("data-menu-change")).toBe("absent");
   });
 
   it("今日の予約から切り替えると、顧客と起点が変わり、予定表へ戻る道は外れる（予約詳細に戻るはその場で開く）", () => {

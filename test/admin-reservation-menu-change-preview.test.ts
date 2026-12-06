@@ -1,0 +1,365 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createApp } from "../src/app";
+import {
+  createAccessJwksFetchMock,
+  createAccessJwtFixture,
+  createAccessSigningKey,
+  insertAdminUser,
+  type AdminRole,
+} from "./helpers/admin-access";
+import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
+
+// Preview of a menu change (specs/011, contracts section 2). The reservation is
+// Monday 2026-06-01 10:00 JST (01:00Z), cut 60 min + 5 min cleanup = 65 min.
+
+const TEAM_DOMAIN = "https://team.example.cloudflareaccess.com";
+const ACCESS_AUD = "admin-menu-change-preview-aud";
+const CONTRACT_VERSION = "reservation-menu-change-v1";
+const RESERVATION_ID = "menu-preview-reservation";
+const CUSTOMER_ID = "menu-preview-customer";
+const LINE_IDENTITY_ID = "menu-preview-line-identity";
+const START_AT = "2026-06-01T01:00:00.000Z";
+const END_AT = "2026-06-01T02:05:00.000Z";
+const signingKey = createAccessSigningKey("menu-preview-key");
+
+// Fictional menus: [id, name, treatment minutes].
+const MENUS: [string, string, number][] = [
+  ["menu_cut_60", "Cut", 60],
+  ["menu_color_90", "Color", 90],
+  ["menu_massage_60", "Massage", 60],
+  ["menu_half_30_a", "Half A", 30],
+  ["menu_half_30_b", "Half B", 30],
+  ["menu_short_30", "Short", 30],
+  ["menu_long_90_a", "Long A", 90],
+  ["menu_long_90_b", "Long B", 90],
+  ["menu_long_55", "Long C", 55],
+  ["menu_a_100", "Large A", 100],
+  ["menu_b_135", "Large B", 135],
+];
+
+const expectFailure = async (response: Response, status: number, reason: string) => {
+  expect(response.status).toBe(status);
+  await expect(response.json()).resolves.toEqual({ ok: false, reason });
+};
+
+describe("admin reservation menu change preview", () => {
+  let db: SqliteD1Database;
+  let ownerToken: string;
+
+  const postPreview = (body: unknown, {
+    token = ownerToken, reservationId = RESERVATION_ID,
+  }: { token?: string | null; reservationId?: string } = {}) => createApp().request(
+    `/api/admin/reservations/${reservationId}/menu-change/preview`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(token ? { "Cf-Access-Jwt-Assertion": token } : {}) },
+      body: JSON.stringify(body),
+    },
+    { DB: db, ACCESS_TEAM_DOMAIN: TEAM_DOMAIN, ACCESS_AUD, ENVIRONMENT: "staging" },
+  );
+
+  const preview = (serviceIds: string[], options?: Parameters<typeof postPreview>[1], expectedVersion = 3) =>
+    postPreview({ contractVersion: CONTRACT_VERSION, expectedVersion, serviceIds }, options);
+
+  const previewOk = async (serviceIds: string[], expectedVersion = 3) => {
+    const response = await preview(serviceIds, undefined, expectedVersion);
+    expect(response.status).toBe(200);
+    return response.json() as Promise<Record<string, unknown> & { previewFingerprint: string }>;
+  };
+
+  const seedActor = (id: string, role: AdminRole = "owner", staffMemberId?: string) => {
+    const email = `${id}@example.com`;
+    const sub = `${id}-subject`;
+    insertAdminUser(db, { id, email, accessSubject: sub, role, staffMemberId });
+    return createAccessJwtFixture({
+      issuer: TEAM_DOMAIN, audience: ACCESS_AUD, keyId: "menu-preview-key", signingKey,
+      claims: { email, sub, exp: Date.parse("2026-06-02T00:00:00.000Z") / 1000 },
+    }).token;
+  };
+
+  const setMenuRows = (rows: [string, string, number][]) => {
+    db.sqlite.prepare("DELETE FROM reservation_services WHERE reservation_id = ?").run(RESERVATION_ID);
+    rows.forEach(([serviceId, name, minutes], order) => {
+      db.sqlite.prepare(`
+        INSERT INTO reservation_services (reservation_id, service_id, display_order, name_snapshot, duration_minutes)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(RESERVATION_ID, serviceId, order, name, minutes);
+    });
+  };
+
+  // One 5-minute lock per slot of [startAt, endAt), as a saved reservation holds.
+  const insertLocks = (ownerId: string, startAt: string, endAt: string, lockStatus = "confirmed", expiresAt: string | null = null) => {
+    for (let at = Date.parse(startAt); at < Date.parse(endAt); at += 5 * 60_000) {
+      const slotAt = new Date(at).toISOString();
+      db.sqlite.prepare(`
+        INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status, expires_at)
+        VALUES (?, 'kyoto', 'resource_kyoto_calendar', ?, 'reservation', ?, ?, ?)
+      `).run(`slot-${ownerId}-${slotAt}`, slotAt, ownerId, lockStatus, expiresAt);
+      db.sqlite.prepare(`
+        INSERT INTO customer_time_locks (id, customer_id, slot_at, owner_type, owner_id, lock_status, phone_hash)
+        VALUES (?, ?, ?, 'reservation', ?, ?, 'menu-preview-phone-hash')
+      `).run(`customer-lock-${ownerId}-${slotAt}`, CUSTOMER_ID, slotAt, ownerId, lockStatus);
+    }
+  };
+
+  const shape = (
+    services: { serviceId: string; name: string; durationMinutes: number }[],
+    treatmentMinutes: number,
+    occupancyMinutes: number,
+    endAt: string,
+  ) => ({ services, treatmentMinutes, occupancyMinutes, startAt: START_AT, endAt });
+
+  const CUT = { serviceId: "menu_cut_60", name: "Cut", durationMinutes: 60 };
+  const COLOR = { serviceId: "menu_color_90", name: "Color", durationMinutes: 90 };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-01T00:00:00.000Z"));
+    db = createMigratedSqliteD1();
+    ownerToken = seedActor("menu-preview-owner");
+    vi.stubGlobal("fetch", createAccessJwksFetchMock(TEAM_DOMAIN, signingKey.jwk));
+
+    for (const [id, name, minutes] of MENUS) {
+      db.sqlite.prepare(`
+        INSERT INTO services (id, store_id, name, duration_minutes, active)
+        VALUES (?, 'kyoto', ?, ?, 1)
+      `).run(id, name, minutes);
+    }
+    db.sqlite.prepare(`
+      INSERT INTO customers (id, display_name, phone_normalized, phone_hash, block_status)
+      VALUES (?, 'Menu Preview Customer', '0750000003', 'menu-preview-phone-hash', 'active')
+    `).run(CUSTOMER_ID);
+    db.sqlite.prepare(`
+      INSERT INTO line_identities (id, customer_id, channel_id, line_user_id)
+      VALUES (?, ?, 'menu-preview-channel', 'menu-preview-line-user')
+    `).run(LINE_IDENTITY_ID, CUSTOMER_ID);
+    db.sqlite.prepare(`
+      INSERT INTO reservations (
+        id, store_id, service_id, customer_id, resource_id, line_identity_id, source,
+        status, start_at, end_at, duration_minutes, created_by, updated_by, idempotency_key, version
+      ) VALUES (?, 'kyoto', 'menu_cut_60', ?, 'resource_kyoto_calendar', ?, 'admin',
+        'confirmed', ?, ?, 65, 'fixture', 'fixture', 'menu-preview-fixture', 3)
+    `).run(RESERVATION_ID, CUSTOMER_ID, LINE_IDENTITY_ID, START_AT, END_AT);
+    setMenuRows([["menu_cut_60", "Cut", 60]]);
+    insertLocks(RESERVATION_ID, START_AT, END_AT);
+  });
+
+  afterEach(() => {
+    db.sqlite.close();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("previews cut 60 -> color 90 as a 95-minute reservation ending 11:35 JST", async () => {
+    const response = await preview(["menu_color_90"]);
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      ok: true,
+      contractVersion: CONTRACT_VERSION,
+      reservationId: RESERVATION_ID,
+      version: 3,
+      status: "confirmed",
+      before: shape([CUT], 60, 65, END_AT),
+      after: shape([COLOR], 90, 95, "2026-06-01T02:35:00.000Z"),
+      lockPlan: "rewrite",
+      notificationPlan: { kind: "none", reason: "menu_change_not_notified" },
+      calendarPlan: "enqueue_upsert",
+      previewFingerprint: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+  });
+
+  it("counts the 5-minute cleanup once for the longest allowed total of 235 minutes", async () => {
+    // 90 + 90 + 55 = 235 treatment minutes -> 240 minutes held, ending 14:00 JST.
+    const body = await previewOk(["menu_long_90_a", "menu_long_90_b", "menu_long_55"]);
+
+    expect(body).toMatchObject({
+      lockPlan: "rewrite",
+      after: {
+        treatmentMinutes: 235,
+        occupancyMinutes: 240,
+        startAt: START_AT,
+        endAt: "2026-06-01T05:00:00.000Z",
+        services: [
+          { serviceId: "menu_long_90_a", name: "Long A", durationMinutes: 90 },
+          { serviceId: "menu_long_90_b", name: "Long B", durationMinutes: 90 },
+          { serviceId: "menu_long_55", name: "Long C", durationMinutes: 55 },
+        ],
+      },
+    });
+  });
+
+  it("plans unchanged locks when another menu keeps the same length", async () => {
+    const body = await previewOk(["menu_massage_60"]);
+
+    expect(body).toMatchObject({
+      lockPlan: "unchanged",
+      before: { occupancyMinutes: 65, endAt: END_AT },
+      after: {
+        services: [{ serviceId: "menu_massage_60", name: "Massage", durationMinutes: 60 }],
+        occupancyMinutes: 65,
+        treatmentMinutes: 60,
+        endAt: END_AT,
+      },
+    });
+    expect((await previewOk(["menu_half_30_a", "menu_half_30_b"]))).toMatchObject({
+      lockPlan: "unchanged",
+      after: { occupancyMinutes: 65, endAt: END_AT },
+    });
+  });
+
+  it("treats a reordering as a change and the same order as no_change", async () => {
+    setMenuRows([["menu_half_30_a", "Half A", 30], ["menu_half_30_b", "Half B", 30]]);
+    db.sqlite.prepare("UPDATE reservations SET service_id = 'menu_half_30_a' WHERE id = ?").run(RESERVATION_ID);
+
+    const reordered = await previewOk(["menu_half_30_b", "menu_half_30_a"]);
+    expect(reordered).toMatchObject({
+      lockPlan: "unchanged",
+      before: { services: [
+        { serviceId: "menu_half_30_a", name: "Half A", durationMinutes: 30 },
+        { serviceId: "menu_half_30_b", name: "Half B", durationMinutes: 30 },
+      ] },
+      after: { services: [
+        { serviceId: "menu_half_30_b", name: "Half B", durationMinutes: 30 },
+        { serviceId: "menu_half_30_a", name: "Half A", durationMinutes: 30 },
+      ] },
+    });
+    await expectFailure(await preview(["menu_half_30_a", "menu_half_30_b"]), 409, "no_change");
+  });
+
+  it("returns no_change for the current menu of a reservation without a saved menu list", async () => {
+    db.sqlite.prepare("DELETE FROM reservation_services WHERE reservation_id = ?").run(RESERVATION_ID);
+
+    await expectFailure(await preview(["menu_cut_60"]), 409, "no_change");
+  });
+
+  it("reads the previous menus of an old reservation from service_id alone, with the current name and length", async () => {
+    db.sqlite.prepare("DELETE FROM reservation_services WHERE reservation_id = ?").run(RESERVATION_ID);
+    db.sqlite.prepare("UPDATE services SET name = 'Cut (renamed)' WHERE id = 'menu_cut_60'").run();
+
+    const body = await previewOk(["menu_color_90"]);
+    expect(body).toMatchObject({
+      before: { services: [{ serviceId: "menu_cut_60", name: "Cut (renamed)", durationMinutes: 60 }], occupancyMinutes: 65 },
+    });
+  });
+
+  it("shows the saved snapshot of a menu, not today's name or length, and keeps a hand-set length", async () => {
+    setMenuRows([["menu_cut_60", "Cut (old name)", 55]]);
+    db.sqlite.prepare("UPDATE reservations SET duration_minutes = 100, end_at = '2026-06-01T02:40:00.000Z' WHERE id = ?")
+      .run(RESERVATION_ID);
+
+    const body = await previewOk(["menu_color_90"]);
+    expect(body).toMatchObject({
+      before: {
+        services: [{ serviceId: "menu_cut_60", name: "Cut (old name)", durationMinutes: 55 }],
+        treatmentMinutes: 95,
+        occupancyMinutes: 100,
+        endAt: "2026-06-01T02:40:00.000Z",
+      },
+      after: { occupancyMinutes: 95, endAt: "2026-06-01T02:35:00.000Z" },
+      lockPlan: "rewrite",
+    });
+  });
+
+  it("never shows a negative treatment length for a 5-minute legacy reservation", async () => {
+    db.sqlite.prepare("UPDATE reservations SET duration_minutes = 5, end_at = '2026-06-01T01:05:00.000Z' WHERE id = ?")
+      .run(RESERVATION_ID);
+
+    expect(await previewOk(["menu_color_90"])).toMatchObject({
+      before: { treatmentMinutes: 0, occupancyMinutes: 5, endAt: "2026-06-01T01:05:00.000Z" },
+    });
+  });
+
+  it("works for a pending_approval reservation", async () => {
+    db.sqlite.prepare("UPDATE reservations SET status = 'pending_approval', pending_expires_at = '2026-06-01T12:00:00.000Z' WHERE id = ?")
+      .run(RESERVATION_ID);
+    db.sqlite.prepare("UPDATE slot_locks SET lock_status = 'pending', expires_at = '2026-06-01T12:00:00.000Z'").run();
+
+    expect(await previewOk(["menu_color_90"])).toMatchObject({ status: "pending_approval", lockPlan: "rewrite" });
+  });
+
+  it("works for a pending_approval reservation whose deadline passed before the expiry job ran", async () => {
+    vi.setSystemTime(new Date("2026-06-01T00:30:00.000Z"));
+    db.sqlite.prepare("UPDATE reservations SET status = 'pending_approval', pending_expires_at = '2026-06-01T00:10:00.000Z' WHERE id = ?")
+      .run(RESERVATION_ID);
+    db.sqlite.prepare("UPDATE slot_locks SET lock_status = 'pending', expires_at = '2026-06-01T00:10:00.000Z'").run();
+
+    expect(await previewOk(["menu_color_90"])).toMatchObject({ status: "pending_approval", lockPlan: "rewrite" });
+  });
+
+  it("answers checked_in for a checked-in reservation", async () => {
+    db.sqlite.prepare("UPDATE reservations SET checked_in_at = '2026-06-01T00:55:00.000Z' WHERE id = ?").run(RESERVATION_ID);
+
+    expect(await previewOk(["menu_color_90"])).toMatchObject({ status: "checked_in", lockPlan: "rewrite" });
+  });
+
+  it("allows a checked-in reservation to be shortened after both its start and its new end have passed", async () => {
+    vi.setSystemTime(new Date("2026-06-01T03:00:00.000Z"));
+    db.sqlite.prepare("UPDATE reservations SET checked_in_at = '2026-06-01T00:55:00.000Z' WHERE id = ?").run(RESERVATION_ID);
+
+    expect(await previewOk(["menu_short_30"])).toMatchObject({
+      status: "checked_in",
+      lockPlan: "rewrite",
+      after: { treatmentMinutes: 30, occupancyMinutes: 35, startAt: START_AT, endAt: "2026-06-01T01:35:00.000Z" },
+    });
+  });
+
+  it("writes nothing, and keeps the customer out of the answer", async () => {
+    const tables = [
+      "reservations", "reservation_services", "slot_locks", "customer_time_locks", "slot_lock_history",
+      "audit_logs", "idempotency_keys", "notification_jobs", "calendar_sync_jobs", "reservation_menu_change_operations",
+    ];
+    const snapshot = () => tables.map((table) => db.sqlite.prepare(`SELECT * FROM ${table} ORDER BY 1, 2`).all());
+    const before = snapshot();
+
+    const response = await preview(["menu_color_90"]);
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(text).not.toContain("Menu Preview Customer");
+    expect(text).not.toContain("0750000003");
+    expect(text).not.toContain("menu-preview-phone-hash");
+    expect(text).not.toContain("menu-preview-line-user");
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("binds the fingerprint to the menu order, actor and version, not to the time or deadline", async () => {
+    const first = (await previewOk(["menu_color_90"])).previewFingerprint;
+
+    vi.setSystemTime(new Date("2026-06-01T00:05:00.000Z"));
+    expect((await previewOk(["menu_color_90"])).previewFingerprint).toBe(first);
+    expect((await previewOk(["menu_massage_60"])).previewFingerprint).not.toBe(first);
+
+    const token = seedActor("menu-preview-system-admin", "system_admin");
+    const otherActor = await preview(["menu_color_90"], { token });
+    expect(((await otherActor.json()) as { previewFingerprint: string }).previewFingerprint).not.toBe(first);
+
+    const pair = (await previewOk(["menu_half_30_a", "menu_half_30_b"])).previewFingerprint;
+    expect((await previewOk(["menu_half_30_b", "menu_half_30_a"])).previewFingerprint).not.toBe(pair);
+
+    db.sqlite.prepare("UPDATE reservations SET version = 4 WHERE id = ?").run(RESERVATION_ID);
+    expect((await previewOk(["menu_color_90"], 4)).previewFingerprint).not.toBe(first);
+  });
+
+  it("keeps the fingerprint when only the pending deadline moves", async () => {
+    db.sqlite.prepare("UPDATE reservations SET status = 'pending_approval', pending_expires_at = '2026-06-01T12:00:00.000Z' WHERE id = ?")
+      .run(RESERVATION_ID);
+    const first = (await previewOk(["menu_color_90"])).previewFingerprint;
+    db.sqlite.prepare("UPDATE reservations SET pending_expires_at = '2026-06-01T13:00:00.000Z' WHERE id = ?").run(RESERVATION_ID);
+
+    expect((await previewOk(["menu_color_90"])).previewFingerprint).toBe(first);
+  });
+
+  it("allows staff at their own store and rejects the same reservation after reassignment", async () => {
+    const token = seedActor("menu-preview-staff", "staff", "staff_owner_kyoto");
+    expect((await preview(["menu_color_90"], { token })).status).toBe(200);
+
+    db.sqlite.prepare("UPDATE admin_users SET staff_member_id = 'staff_owner_osaka' WHERE id = 'menu-preview-staff'").run();
+    await expectFailure(await preview(["menu_color_90"], { token }), 403, "forbidden");
+  });
+
+  it("refuses a missing reservation and a missing login", async () => {
+    await expectFailure(await preview(["menu_color_90"], { reservationId: "missing" }), 404, "not_found");
+    await expectFailure(await preview(["menu_color_90"], { token: null }), 403, "admin_auth_failed");
+  });
+});
