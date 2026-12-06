@@ -1021,14 +1021,14 @@ export function surfaceMaintenanceCronRejections(
       event: "transient_d1",
       cron: cronSpec,
       subtasks: transientD1.length,
-      reasons: transientD1.map((r) => errorText(readErrorMessage(r.reason)))
+      reasons: transientD1.map((r) => errorText(r.reason, { plainMessage: true }))
     });
   }
   if (genuine.length === 0) return;
   if (genuine.length > 1) {
     console.error("maintenance_cron_multiple_subtask_failures", {
       count: genuine.length,
-      reasons: genuine.map((r) => errorText(readErrorMessage(r.reason)))
+      reasons: genuine.map((r) => errorText(r.reason, { plainMessage: true }))
     });
     for (const rejection of genuine.slice(1)) {
       safeCaptureException(

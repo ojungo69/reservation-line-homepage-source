@@ -3,7 +3,6 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript-ast";
 import { errorText, logGoogleEvent, sanitize, sanitizeValue } from "../src/logging";
-import { readErrorMessage } from "../src/outbound-timeout";
 import {
   isSensitiveContextKey,
   normalizeForPii,
@@ -1248,7 +1247,7 @@ describe("errorText", () => {
 
   it("reads a plain object as the console calls did, and its message only when asked", () => {
     expect(errorText({ message: "retry 090-1234-5678" })).toBe("[object Object]");
-    expect(errorText(readErrorMessage({ message: "retry 090-1234-5678" }))).toBe("retry [REDACTED]");
+    expect(errorText({ message: "retry 090-1234-5678" }, { plainMessage: true })).toBe("retry [REDACTED]");
   });
 
   it("hides a message that is not a string after making it one", () => {
@@ -1270,6 +1269,7 @@ describe("errorText", () => {
     const error = new Error("boom");
     Object.defineProperty(error, "message", { get: () => { throw new Error("unreadable"); } });
     expect(errorText(error)).toBe("[unreadable error]");
+    expect(errorText({ message: Object.create(null) }, { plainMessage: true })).toBe("[unreadable error]");
   });
 });
 
@@ -1295,14 +1295,31 @@ function rawErrorLogs(fileName: string, source: string): number[] {
   const calls = (node: ts.Node, name: string): node is ts.CallExpression =>
     ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name;
   // What each name in the file is first set to, so a message kept in a variable is found where it is logged.
-  const declared = new Map<string, ts.Expression[]>();
+  // Each declaration is kept with the function (or file) it is in, so a name is read in its own scope.
+  const declared = new Map<string, { scope: ts.Node; value: ts.Expression }[]>();
+  const scopeOf = (node: ts.Node): ts.Node => {
+    let at = node.parent;
+    while (at && !ts.isFunctionLike(at) && !ts.isSourceFile(at)) at = at.parent;
+    return at ?? file;
+  };
   const collect = (node: ts.Node): void => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      declared.set(node.name.text, [...(declared.get(node.name.text) ?? []), node.initializer]);
+      const found = declared.get(node.name.text) ?? [];
+      declared.set(node.name.text, [...found, { scope: scopeOf(node), value: node.initializer }]);
     }
     ts.forEachChild(node, collect);
   };
   collect(file);
+  const valuesOf = (name: ts.Identifier): ts.Expression[] =>
+    (declared.get(name.text) ?? [])
+      .filter(({ scope }) => scope.pos <= name.pos && name.end <= scope.end)
+      .map(({ value }) => value);
+  // A value errorText made in every declaration of its name is hidden already, whatever the name says.
+  const madeByErrorText = (node: ts.Node): boolean => {
+    if (!ts.isIdentifier(node)) return false;
+    const values = valuesOf(node);
+    return values.length > 0 && values.every((value) => calls(value, "errorText"));
+  };
   // Whether an expression holds an error's text not made by errorText, through the variables it reads.
   const holdsRawText = (node: ts.Node, seen: Set<string>): boolean => {
     if (calls(node, "errorText")) return false;
@@ -1311,7 +1328,7 @@ function rawErrorLogs(fileName: string, source: string): number[] {
     if ((calls(node, "String") || ts.isTemplateExpression(node)) && containsErrorName(node)) return true;
     if (ts.isIdentifier(node) && !seen.has(node.text) && !isNamePosition(node)) {
       seen.add(node.text);
-      if ((declared.get(node.text) ?? []).some((value) => holdsRawText(value, seen))) return true;
+      if (valuesOf(node).some((value) => holdsRawText(value, seen))) return true;
     }
     return ts.forEachChild(node, (child) => holdsRawText(child, seen) || undefined) ?? false;
   };
@@ -1328,7 +1345,8 @@ function rawErrorLogs(fileName: string, source: string): number[] {
   };
   // A field passes when errorText makes it, when it is a list errorText makes, or when it is a literal.
   const passes = (value: ts.Expression): boolean => {
-    if (calls(value, "errorText") || ts.isStringLiteral(value) || ts.isNumericLiteral(value)) return true;
+    if (calls(value, "errorText") || madeByErrorText(value) || ts.isStringLiteral(value)) return true;
+    if (ts.isNumericLiteral(value)) return true;
     if (ts.isNoSubstitutionTemplateLiteral(value) || value.kind === ts.SyntaxKind.TrueKeyword) return true;
     if (value.kind === ts.SyntaxKind.FalseKeyword || value.kind === ts.SyntaxKind.NullKeyword) return true;
     if (!ts.isCallExpression(value) || !ts.isPropertyAccessExpression(value.expression)) return false;
@@ -1355,7 +1373,7 @@ function rawErrorLogs(fileName: string, source: string): number[] {
       for (const argument of (node as ts.CallExpression).arguments) {
         // A value logged on its own (an error, its reason) is its text, read by the console as it is.
         const name = named(argument);
-        if (!ts.isStringLiteral(argument) && isErrorName(name)) mark(argument);
+        if (!ts.isStringLiteral(argument) && isErrorName(name) && !madeByErrorText(argument)) mark(argument);
         check(argument);
       }
     }
@@ -1412,7 +1430,10 @@ describe("console calls in src", () => {
       'console.warn("x", { claimedAfterRollback: claimed, message_count: batch.messages.length });',
       'console.log(JSON.stringify(payload));',
       "const safe = errorText(err);",
-      'console.error("x", safe, { note: safe });'
+      'console.error("x", safe, { note: safe });',
+      "function first() { const text = err.message; return text; }",
+      'function second() { const text = errorText(err); console.error("x", text); }',
+      'function third() { const message = errorText(err); console.error(message, { error: message }); }'
     ].join("\n");
     expect(rawErrorLogs("good.ts", source)).toEqual([]);
   });
