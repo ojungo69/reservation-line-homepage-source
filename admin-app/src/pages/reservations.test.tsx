@@ -61,6 +61,7 @@ const reservations = [
   },
 ];
 let detailChange: ReservationMenuChange | undefined;
+let detailClose: (() => void) | undefined;
 
 vi.mock("react-router", () => ({
   useNavigate: () => reservationState.navigate,
@@ -149,8 +150,9 @@ vi.mock("@/components/schedule/pending-approvals-card", () => ({
 }));
 
 vi.mock("@/components/schedule/reservation-detail-panel", () => ({
-  ReservationDetailPanel: ({ reservationId, menuChange }: { reservationId: string | null; menuChange?: { disabled: boolean; change: ReservationMenuChange } }) => {
+  ReservationDetailPanel: ({ reservationId, menuChange, onClose }: { reservationId: string | null; menuChange?: { disabled: boolean; change: ReservationMenuChange }; onClose: () => void }) => {
     detailChange = menuChange?.change;
+    detailClose = onClose;
     return reservationId ? (
       <>
         <p>予約詳細: {reservationId}</p>
@@ -197,6 +199,7 @@ afterEach(() => {
   reservationState.rows = null;
   settingsState.data = undefined;
   detailChange = undefined;
+  detailClose = undefined;
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -400,6 +403,23 @@ describe("ReservationsPage メニュー変更の保留中", () => {
 
     fireEvent.click(confirm);
     expect(reservationState.mutate).not.toHaveBeenCalled();
+    // The confirmation closes instead of staying open with a button that does nothing; the row says why.
+    expect(screen.queryByRole("button", { name: `${actionName}する` })).toBeNull();
+  });
+
+  it("表の止めたボタンの上のクリックは、行の詳細を開かない", async () => {
+    authState.menuChange = true;
+    reservationState.rows = [reservations[0], { ...reservations[1], status: "pending_approval" }];
+    render(<ReservationsPage />);
+    fireEvent.click(screen.getByRole("row", { name: "山田 花子の予約詳細を開く" }));
+    await holdMenuKey();
+    act(() => detailClose?.());
+    expect(screen.queryByText(/^予約詳細:/)).toBeNull();
+
+    // A disabled button takes no pointer events (disabled:pointer-events-none), so the press lands on its wrapper.
+    const held = within(screen.getByRole("row", { name: "山田 花子の予約詳細を開く" }));
+    fireEvent.click(held.getByRole("button", { name: "承認" }).parentElement!);
+    expect(screen.queryByText(/^予約詳細:/)).toBeNull();
   });
 
   it("承認待ちの一覧にはキーを保持している間だけ予約IDを渡す", async () => {

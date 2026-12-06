@@ -644,7 +644,11 @@ export default function ReservationsPage() {
                   className="cursor-pointer hover:bg-muted/50"
                   tabIndex={0}
                   aria-label={`${r.customerDisplayName}の予約詳細を開く`}
-                  onClick={() => setSelectedReservationId(r.id)}
+                  onClick={(e) => {
+                    // A disabled 承認/却下 takes no pointer events, so its press lands on their wrapper: not a row press.
+                    if (e.target instanceof Element && e.target.closest("[data-row-actions]")) return;
+                    setSelectedReservationId(r.id);
+                  }}
                   onKeyDown={(e) => {
                     // 行内のボタン(顧客リンク・承認/却下)上での Enter/Space は
                     // そのボタンの操作。行の詳細オープンは行自身にフォーカスが
@@ -688,7 +692,7 @@ export default function ReservationsPage() {
                   </TableCell>
                   <TableCell>
                     {r.status === "pending_approval" && (
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5" data-row-actions="">
                         <Button
                           size="sm"
                           disabled={pendingReservationIds.has(r.id) || r.id === heldReservationId}
@@ -745,9 +749,11 @@ export default function ReservationsPage() {
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault();
-                if (!approveTarget || approveTarget.id === heldReservationId) return;
+                if (!approveTarget) return;
                 const target = approveTarget;
                 setApproveTarget(null);
+                // A booking whose menu save became held closes the confirmation unsent; its row says why.
+                if (target.id === heldReservationId) return;
                 rowAction.mutate({ reservationId: target.id, action: "approve" });
               }}
             >
@@ -768,9 +774,10 @@ export default function ReservationsPage() {
           if (!open) setRejectTarget(null);
         }}
         onConfirm={(reason) => {
-          if (!rejectTarget || rejectTarget.id === heldReservationId) return;
+          if (!rejectTarget) return;
           const target = rejectTarget;
           setRejectTarget(null);
+          if (target.id === heldReservationId) return;
           rowAction.mutate({ reservationId: target.id, action: "reject", reason: reason || undefined });
         }}
       />
