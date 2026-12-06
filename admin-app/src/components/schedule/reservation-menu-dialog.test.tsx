@@ -131,9 +131,11 @@ function Harness({ phase = "idle" as Phase }: Readonly<{ phase?: Phase }>) {
 }
 
 const checkbox = (name: string) => screen.getByRole("checkbox", { name: new RegExp(name) }) as HTMLInputElement;
+// The label of an attached menu that is off also holds its notice; the menu's name and minutes come first.
+const INACTIVE_NOTICE = "使われていないメニューです。外すと選び直せません";
 const checkedNames = () =>
   screen.getAllByRole("checkbox").filter((box) => (box as HTMLInputElement).checked)
-    .map((box) => box.closest("label")?.textContent ?? "");
+    .map((box) => (box.closest("label")?.textContent ?? "").replace(INACTIVE_NOTICE, ""));
 const tableRow = (label: string) => {
   const row = within(screen.getByRole("table")).getAllByRole("row").find((r) => r.textContent?.startsWith(label));
   if (!row) throw new Error(`no row starting with ${label}`);
@@ -315,7 +317,7 @@ describe("ReservationMenuDialog: focus and keyboard (T029)", () => {
 
     const stops: string[] = [];
     const label = (el: Element | null) =>
-      el instanceof HTMLInputElement && el.type === "checkbox" ? "menu" : (el?.textContent ?? "").trim();
+      el instanceof HTMLInputElement && el.type === "checkbox" ? "checkbox" : (el?.textContent ?? "").trim();
     stops.push(label(document.activeElement));
     for (let i = 0; i < 12 && !stops.includes("確認"); i += 1) {
       await user.tab();
@@ -324,8 +326,8 @@ describe("ReservationMenuDialog: focus and keyboard (T029)", () => {
 
     const cancel = stops.indexOf("キャンセル");
     const confirm = stops.indexOf("確認");
-    expect(stops.lastIndexOf("menu")).toBeGreaterThan(-1);
-    expect(stops.lastIndexOf("menu")).toBeLessThan(cancel);
+    expect(stops.lastIndexOf("checkbox")).toBeGreaterThan(-1);
+    expect(stops.lastIndexOf("checkbox")).toBeLessThan(cancel);
     expect(cancel).toBeLessThan(confirm);
     expect(dialog.contains(document.activeElement)).toBe(true);
   });

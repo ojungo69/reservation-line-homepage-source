@@ -43,6 +43,8 @@ import {
   useCustomerMerge,
 } from "@/hooks/use-customers";
 import { useAuth } from "@/hooks/use-auth";
+import { useReservationMenuChange } from "@/hooks/use-reservation-menu-change";
+import { loginScope } from "@/providers/auth-context";
 import { useStores } from "@/hooks/use-stores";
 import { formatDateDisplay } from "@/lib/timeline";
 import { isShortPhoneQuery, needsFullPhoneHint } from "@/lib/customer-search-hints";
@@ -81,7 +83,9 @@ const isOnlineNow = () => onlineManager.isOnline();
 export default function CustomersPage() {
   const location = useLocation();
   const [fromSchedule, setFromSchedule] = useState(() => location.state?.fromSchedule === true);
-  const { isPrivileged, user, calendarV2 } = useAuth();
+  const { isPrivileged, user, calendarV2, menuChange: menuChangeOn } = useAuth();
+  // One hook per screen: its key and unknown result outlive the detail (spec 011 D10).
+  const menuChange = useReservationMenuChange({ scope: loginScope(user), enabled: menuChangeOn === true });
   // 店舗に紐付いていない staff アカウントはサーバー側で全部 403 になる
   // (createAdminCustomer / staffMayActOnCustomer とも store_id 無しで fail-closed)。
   // 押せば必ず失敗するボタンは出さない。owner/system_admin は店舗を持たない。
@@ -365,6 +369,7 @@ export default function CustomersPage() {
         originReservationId={originReservationId}
         returnToSchedule={fromSchedule}
         look={calendarV2 ? "calendar-v2" : undefined}
+        menuChange={menuChange}
         // Today column: open that reservation's customer; 予約詳細に戻る then opens it in place (no history entry).
         onSwitchCustomer={(customerId, reservationId) => { setSelectedCustomerId(customerId); setOriginReservationId(reservationId); setFromSchedule(false); setTodaySwitchTo(customerId); }}
         focusToday={todaySwitchTo !== null && todaySwitchTo === selectedCustomerId}

@@ -43,6 +43,7 @@ import { Button } from "@/components/ui/button";
 import { PendingConfirmDialog } from "@/components/ui/pending-confirm-dialog";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useAuth } from "@/hooks/use-auth";
+import { useReservationMenuChange } from "@/hooks/use-reservation-menu-change";
 import { undoUnavailableReason, useCalendarReschedule } from "@/hooks/use-calendar-reschedule";
 import { ignoreHeldEnter } from "@/hooks/use-confirmed-submit";
 import { useExternalBlockCancel } from "@/hooks/use-external-blocks";
@@ -170,8 +171,10 @@ export default function ScheduleV2Page(props: Readonly<{ onCommitSessionChange?:
 }
 
 function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Readonly<{ onCommitSessionChange?: (open: boolean) => void; dropReturn?: boolean }>) {
-  const { isPrivileged, user, calendarV2 } = useAuth();
+  const { isPrivileged, user, calendarV2, menuChange: menuChangeOn } = useAuth();
   const calendarScope = loginScope(user);
+  // One hook per screen: its key and unknown result outlive the detail (spec 011 D10).
+  const menuChange = useReservationMenuChange({ scope: calendarScope, enabled: menuChangeOn === true });
   const queryClient = useQueryClient();
   // The next successful /me response takes precedence over a rejection observed here.
   const meRevision = () => queryClient.getQueryState(["auth", "me"])?.dataUpdateCount ?? 0;
@@ -793,6 +796,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
         key={calendarScope}
         reservationId={detailId}
         calendarReschedule={{ scope: calendarScope, disabled: rescheduleDisabled, change: calendarChange }}
+        menuChange={menuChange}
         layout={detailLayout}
         look="calendar-v2"
         anchor={detailAnchor}

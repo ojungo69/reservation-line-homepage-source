@@ -26,6 +26,8 @@ export type AuthContextValue = {
    * Like vapidPublicKey it describes the deployment; absent means off.
    */
   calendarV2?: boolean;
+  /** The server allows changing a reservation's menus (specs/011). Describes the deployment; absent means off. */
+  menuChange?: boolean;
 };
 
 export const AuthContext = createContext<AuthContextValue | null>(null);

@@ -37,6 +37,7 @@ const ACTION_LABELS: Record<string, string> = {
   admin_reservation_approved: "予約を承認",
   admin_reservation_correct_no_show: "予約を来店なしに訂正",
   admin_reservation_restore_completed: "予約を完了に戻す",
+  admin_reservation_menu_changed: "予約のメニューを変更",
   admin_google_conflict_resolution: "Google同期競合を解決",
   admin_sync_job_retry: "同期ジョブをリトライ",
   resolve_conflict: "競合を解決",

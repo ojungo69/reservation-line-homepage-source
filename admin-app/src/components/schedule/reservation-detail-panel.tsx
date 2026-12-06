@@ -23,9 +23,11 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useReservationDetail, useReservationAction, useUpdateTreatmentNotes, useReservationCancellationFee } from "@/hooks/use-reservations";
 import { canChangeReservationTime, undoUnavailableReason, type CalendarReschedule } from "@/hooks/use-calendar-reschedule";
+import { canChangeReservationMenu, type ReservationMenuChange } from "@/hooks/use-reservation-menu-change";
 import { ignoreHeldEnter } from "@/hooks/use-confirmed-submit";
 import { ReservationRescheduleDialog } from "./reservation-reschedule-dialog";
 import { ReservationDurationDialog } from "./reservation-duration-dialog";
+import { ReservationMenuDialog } from "./reservation-menu-dialog";
 import { statusLabel, statusColor, formatTime, formatDateDisplay, formatFullJstDate, isRebookableStatus } from "@/lib/timeline";
 import { lineFriendStatusLabel } from "@/lib/line-friend-label";
 import { useAuth } from "@/hooks/use-auth";
@@ -61,6 +63,8 @@ type ReservationDetailPanelProps = {
   // What the popover opens beside: the pressed booking or button.
   anchor?: DetailAnchor;
   calendarReschedule?: { scope: string; disabled: boolean; change: CalendarReschedule };
+  // The screen's menu change (spec 011): its state outlives this detail. Absent: no 「メニューを変更」.
+  menuChange?: { disabled: boolean; change: ReservationMenuChange };
   // Only the new calendar passes it: its colours, type and shapes (spec 008 T015a).
   look?: ReservationLook;
 };
@@ -113,6 +117,22 @@ export function CalendarRescheduleFeedback({
         </div>
       )}
     </>
+  );
+}
+
+function MenuChangeFeedback({ change }: Readonly<{ change: ReservationMenuChange }>) {
+  const { notice, unknown } = change;
+  if (!notice && !unknown) return null;
+  return (
+    <div className="space-y-2 text-sm">
+      {notice && <p className={notice.error ? undefined : "font-medium"}>{notice.text}</p>}
+      {unknown && <p>保存できたか確認できていません</p>}
+      {unknown && change.check && (
+        <Button size="sm" variant="outline" onClick={change.check} disabled={unknown.checking}>
+          {unknown.checking ? "確認中…" : "確認する"}
+        </Button>
+      )}
+    </div>
   );
 }
 
@@ -308,6 +328,7 @@ export function ReservationDetailPanel({
   layout = "side",
   anchor,
   calendarReschedule,
+  menuChange,
   look,
 }: Readonly<ReservationDetailPanelProps>) {
   const v2 = look === "calendar-v2";
@@ -322,6 +343,24 @@ export function ReservationDetailPanel({
   // The detail a form opened on: the new calendar checks the change against its version.
   const [rescheduleTarget, setRescheduleTarget] = useState<ReservationDetail | null>(null);
   const [durationTarget, setDurationTarget] = useState<ReservationDetail | null>(null);
+  const [menuTarget, setMenuTarget] = useState<ReservationDetail | null>(null);
+  const menuChangeState = menuChange?.change;
+  // Read by the reset effect below, which must not rerun when the screen's hook returns a new object.
+  const menuTargetRef = useRef(menuTarget);
+  menuTargetRef.current = menuTarget;
+  const menuChangeRef = useRef(menuChangeState);
+  menuChangeRef.current = menuChangeState;
+  // The dialog ends with what it started: a saved change, a refusal or a result not known is the detail's to show.
+  const menuWorking = useRef(false);
+  const menuPhase = menuChangeState?.phase;
+  useEffect(() => {
+    if (menuPhase === "previewing" || menuPhase === "confirming" || menuPhase === "committing") {
+      menuWorking.current = true;
+    } else if (menuWorking.current) {
+      menuWorking.current = false;
+      setMenuTarget(null);
+    }
+  }, [menuPhase]);
   // 変更を戻す pressed here and not over yet: like a form, it gives focus back when it ends.
   const [undoing, setUndoing] = useState(false);
   const formOpener = useRef<HTMLButtonElement | null>(null);
@@ -350,6 +389,9 @@ export function ReservationDetailPanel({
   useEffect(() => {
     setRescheduleTarget(null);
     setDurationTarget(null);
+    // A choice half made for the earlier booking must not show for this one.
+    if (menuTargetRef.current) menuChangeRef.current?.cancel();
+    setMenuTarget(null);
     setUndoing(false);
     setConfirm(null);
     setApprovalFailure("");
@@ -395,14 +437,16 @@ export function ReservationDetailPanel({
 
   const reservation = data?.ok ? data.reservation : null;
   const hardConsent = reservation?.duplicateConsent?.stage === "hard";
-  const calendarChangePending = calendarChange?.busy ?? false;
+  // The menu save raises the booking's version, so a write meanwhile would conflict.
+  const menuChangeBusy = menuChangeState?.busy ?? false;
+  const calendarChangePending = (calendarChange?.busy ?? false) || menuChangeBusy;
   // The leave reason names only the buttons on screen: 次回予約 shows for a finished booking, which a change rarely is.
   const rebookShown = !!onRebook && !!reservation && isRebookableStatus(reservation.status);
   const leaveReason = rebookShown ? "保存の確認が終わるまで、カルテと次回予約は開けません。" : "保存の確認が終わるまで、カルテは開けません。";
-  const calendarChangeUnavailable = calendarReschedule !== undefined && (
+  const calendarChangeUnavailable = menuChangeBusy || (calendarReschedule !== undefined && (
     calendarReschedule.disabled || calendarChangePending || isFetching || reservationQuery.isError ||
     !reservation || !Number.isSafeInteger(reservation.version) || reservation.version < 1
-  );
+  ));
   // The new calendar's last saved change, when it is this booking's. It goes by the version that change
   // applied, so the refetch after a save does not hold it back (INT-09-17).
   const undoable = calendarChange?.undoable?.reservation.id === reservation?.id ? calendarChange?.undoable : undefined;
@@ -547,7 +591,7 @@ export function ReservationDetailPanel({
         anchor={anchor}
         open={!!reservationId}
         onOpenChange={(open) => {
-          if (open || calendarChange?.pending) return;
+          if (open || calendarChange?.pending || menuChangeState?.pending) return;
           if (hasUnsavedNotes) {
             setDiscardDraftNext("close");
             return;
@@ -562,6 +606,7 @@ export function ReservationDetailPanel({
         {!reservation && calendarReschedule?.change.unknown && (
           <CalendarRescheduleFeedback change={calendarReschedule.change} disabled={calendarReschedule.disabled} />
         )}
+        {!reservation && menuChangeState?.unknown && <MenuChangeFeedback change={menuChangeState} />}
         {reservation && (
           <div data-look={look} className={cn("space-y-4 pt-4", v2 && V2_TEXT)}>
             {/* pr-8: 44px Close (右端 52px 占有) に折返した Badge が潜らないため。 */}
@@ -604,6 +649,7 @@ export function ReservationDetailPanel({
             {calendarReschedule && (
               <CalendarRescheduleFeedback change={calendarReschedule.change} disabled={calendarReschedule.disabled} />
             )}
+            {menuChangeState && <MenuChangeFeedback change={menuChangeState} />}
             {calendarReschedule && reservationQuery.isError && (
               <div className="space-y-2">
                 <p role="alert" className="text-sm">最新の予約情報を取得できませんでした。</p>
@@ -624,7 +670,7 @@ export function ReservationDetailPanel({
               }}>カルテを開く</Button>}
               {/* Only the new calendar passes calendarReschedule. Leaving while its change is
                   unsettled would drop the change's key and its result check (spec 008 T007). */}
-              {calendarReschedule && <FormHint id="detail-leave-reason" reason={calendarChangePending ? leaveReason : null} />}
+              {(calendarReschedule || menuChange) && <FormHint id="detail-leave-reason" reason={calendarChangePending ? leaveReason : null} />}
               {reservation.phoneNormalized && (
                 <Row label="電話" value={reservation.phoneNormalized} />
               )}
@@ -822,6 +868,16 @@ export function ReservationDetailPanel({
                   長さを変更
                 </Button>
               )}
+              {menuChange && !menuChange.disabled && canChangeReservationMenu(reservation.status) && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={isActioning || calendarChangeUnavailable}
+                  onClick={() => setMenuTarget(reservation)}
+                >
+                  メニューを変更
+                </Button>
+              )}
               {/* Here as well as over the grid, so a notice closed or gone does not take it away (INT-09-15). */}
               {undoable && (undoReason
                 // Not twice: just after the Undo was turned down, its notice above says the same.
@@ -863,6 +919,23 @@ export function ReservationDetailPanel({
               )}
             </div>
 
+            {/* Inside the detail: the sheet hides everything outside it from assistive tech while it is open. */}
+            {menuChangeState && menuTarget?.id === reservationId && (
+              <ReservationMenuDialog
+                open
+                reservation={menuTarget}
+                change={{
+                  phase: menuChangeState.phase,
+                  preview: (serviceIds) => { void menuChangeState.preview(menuTarget, serviceIds); },
+                  commit: menuChangeState.confirm,
+                  confirmation: menuChangeState.confirmation,
+                }}
+                onClose={() => {
+                  menuChangeState.cancel();
+                  setMenuTarget(null);
+                }}
+              />
+            )}
             <CancellationFeeAction
               unpaidAt={reservation.cancellationFeeUnpaidAt}
               status={reservation.status}

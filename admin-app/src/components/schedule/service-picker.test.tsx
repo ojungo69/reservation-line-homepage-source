@@ -8,7 +8,8 @@ import { ServicePicker, type ServiceChoice } from "./service-picker";
 const services: ServiceChoice[] = [
   { id: "svc-cut", name: "カット", durationMinutes: 60 },
   { id: "svc-color", name: "カラー", durationMinutes: 90 },
-  { id: "svc-long", name: "長時間コース", durationMinutes: 240 },
+  // 1 件だけなら 235 分に収まり、カット（60 分）と合わせると超える長さ。
+  { id: "svc-long", name: "長時間コース", durationMinutes: 200 },
 ];
 
 const baseProps = {
@@ -35,7 +36,7 @@ describe("ServicePicker 既定の DOM（作成の画面と同じ）", () => {
     expect(screen.getAllByRole("checkbox")).toHaveLength(3);
     expect(screen.getByRole("checkbox", { name: "カット (60分)" })).toBeTruthy();
     expect(screen.getByRole("checkbox", { name: "カラー (90分)" })).toBeTruthy();
-    expect(screen.getByRole("checkbox", { name: "長時間コース (240分)" })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "長時間コース (200分)" })).toBeTruthy();
   });
 
   it("何も選んでいなければ、説明の要素も aria-describedby も無い", () => {
@@ -59,14 +60,14 @@ describe("ServicePicker 既定の DOM（作成の画面と同じ）", () => {
     expect(describedBy(fieldset)).toContain("rcp-service-summary");
     expect(screen.getByRole("checkbox", { name: "カット (60分)" })).toHaveProperty("checked", true);
     expect(screen.getByRole("checkbox", { name: "カラー (90分)" })).toHaveProperty("checked", true);
-    expect(screen.getByRole("checkbox", { name: "長時間コース (240分)" })).toHaveProperty("checked", false);
+    expect(screen.getByRole("checkbox", { name: "長時間コース (200分)" })).toHaveProperty("checked", false);
   });
 
   it("上限に足りなくなる未選択のメニューは無効になり、rcp-service-limit-hint の文が出る", () => {
     render(<ServicePicker {...baseProps} selectedIds={["svc-cut"]} totalMinutes={60} />);
 
-    // 60 + 240 = 300 分は 235 分を超える。
-    expect(screen.getByRole("checkbox", { name: "長時間コース (240分)" })).toHaveProperty("disabled", true);
+    // 60 + 200 = 260 分は 235 分を超える。
+    expect(screen.getByRole("checkbox", { name: "長時間コース (200分)" })).toHaveProperty("disabled", true);
     expect(screen.getByRole("checkbox", { name: "カラー (90分)" })).toHaveProperty("disabled", false);
     const hint = document.getElementById("rcp-service-limit-hint");
     expect(hint?.textContent).toBe("メニューは最大12件・施術時間の合計235分まで選択できます");
@@ -79,7 +80,7 @@ describe("ServicePicker 既定の DOM（作成の画面と同じ）", () => {
       <ServicePicker
         {...baseProps}
         selectedIds={["svc-cut", "svc-long"]}
-        totalMinutes={300}
+        totalMinutes={260}
         overLimit
       />,
     );
@@ -162,7 +163,7 @@ describe("ServicePicker の idPrefix", () => {
         {...baseProps}
         idPrefix="menu-change"
         selectedIds={["svc-cut", "svc-long"]}
-        totalMinutes={300}
+        totalMinutes={260}
         overLimit
       />,
     );

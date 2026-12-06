@@ -64,7 +64,9 @@ vi.mock("react-router", () => ({
   useLocation: () => ({ state: reservationState.locationState }),
 }));
 
-vi.mock("@tanstack/react-query", () => ({
+// Keep the real exports (the menu change hook reads QueryClientContext) and stub only the mutation state.
+vi.mock("@tanstack/react-query", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-query")>()),
   useMutationState: () => [],
 }));
 

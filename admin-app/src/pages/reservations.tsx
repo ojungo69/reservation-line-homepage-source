@@ -51,6 +51,8 @@ import { ReservationListCard } from "@/components/schedule/reservation-list-card
 import { useSettings } from "@/hooks/use-settings";
 import { useStores } from "@/hooks/use-stores";
 import { useAuth } from "@/hooks/use-auth";
+import { useReservationMenuChange } from "@/hooks/use-reservation-menu-change";
+import { loginScope } from "@/providers/auth-context";
 import {
   useReservationSearch,
   type ReservationSearchFilter,
@@ -146,7 +148,9 @@ function ReservationResultCount({ data }: Readonly<{ data: ReservationSearchResp
 }
 
 export default function ReservationsPage() {
-  const { user } = useAuth();
+  const { user, menuChange: menuChangeOn } = useAuth();
+  // One hook per screen: its key and unknown result outlive the detail (spec 011 D10).
+  const menuChange = useReservationMenuChange({ scope: loginScope(user), enabled: menuChangeOn === true });
   const { data: settingsData } = useSettings();
   const settings = settingsData?.ok ? settingsData.settings : null;
 
@@ -761,6 +765,7 @@ export default function ReservationsPage() {
       />
 
       <ReservationDetailPanel
+        menuChange={menuChange}
         onOpenChart={(customerId, reservationId) => navigate(`/customers?customerId=${encodeURIComponent(customerId)}&reservationId=${encodeURIComponent(reservationId)}`)}
         reservationId={selectedReservationId}
         onClose={() => setSelectedReservationId(null)}

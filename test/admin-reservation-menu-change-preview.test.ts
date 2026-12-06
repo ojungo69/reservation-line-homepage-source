@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createApp } from "../src/app";
@@ -361,5 +363,31 @@ describe("admin reservation menu change preview", () => {
   it("refuses a missing reservation and a missing login", async () => {
     await expectFailure(await preview(["menu_color_90"], { reservationId: "missing" }), 404, "not_found");
     await expectFailure(await preview(["menu_color_90"], { token: null }), 403, "admin_auth_failed");
+  });
+  it("answers 429 rate_limited on preview, commit and check once the admin is over the mutation limit", async () => {
+    const key = createHash("sha256").update("admin_mutation:menu-preview-owner").digest("hex");
+    db.sqlite.prepare(`
+      WITH RECURSIVE attempts(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM attempts WHERE n < 300)
+      INSERT INTO rate_limit_events (id, action, rate_limit_key, occurred_at)
+      SELECT 'admin-attempt-' || n, 'admin_mutation', ?, '2026-05-31T23:59:00.000Z' FROM attempts
+    `).run(key);
+    const commitBody = {
+      contractVersion: CONTRACT_VERSION, expectedVersion: 3, serviceIds: ["menu_color_90"],
+      idempotencyKey: `menu-v1:00000000-0000-4000-8000-000000000001:${"a".repeat(64)}`,
+      previewFingerprint: "a".repeat(64),
+    };
+    const postCommit = (query: string) => createApp().request(
+      `/api/admin/reservations/${RESERVATION_ID}/menu-change/commit${query}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Cf-Access-Jwt-Assertion": ownerToken },
+        body: JSON.stringify(commitBody),
+      },
+      { DB: db, ACCESS_TEAM_DOMAIN: TEAM_DOMAIN, ACCESS_AUD, ENVIRONMENT: "staging" },
+    );
+
+    await expectFailure(await preview(["menu_color_90"]), 429, "rate_limited");
+    await expectFailure(await postCommit(""), 429, "rate_limited");
+    await expectFailure(await postCommit("?mode=check"), 429, "rate_limited");
   });
 });
