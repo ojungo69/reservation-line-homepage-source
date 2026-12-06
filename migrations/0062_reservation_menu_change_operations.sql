@@ -45,7 +45,8 @@ CREATE TABLE reservation_menu_change_operations (
   )
 );
 
--- The reminder dispatcher counts a reservation's succeeded menu changes by applied version (spec 011, research D7).
+-- The reminder sender and dispatcher count a reservation's succeeded menu changes by applied version (spec 011,
+-- research D7).
 CREATE INDEX idx_reservation_menu_change_operations_reservation
   ON reservation_menu_change_operations(reservation_id, status, applied_version);
 

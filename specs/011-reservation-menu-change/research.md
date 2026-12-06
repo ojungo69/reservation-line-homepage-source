@@ -5,14 +5,14 @@
 ## D1. 入口と契約: 時刻の変更とは別にする
 
 - **Decision**: `POST /api/admin/reservations/:id/menu-change/preview` と `.../menu-change/commit`（照合は `?mode=check`）を新しく作り、契約の識別子を `reservation-menu-change-v1` にする。中身の流れ（認可 → 冪等の解決と切り替え → 確かめ → 操作行の確保 → batch → 結果の保存）は `src/admin/reservation-reschedule.ts` の `commitAdminRescheduleReservation` と同じにする。
-- **Rationale**: 時刻の変更の契約 `calendar-interactions-v1` は、要求の形を厳しく決めている（intent は `move`・`resize`・`undo` のどれか 1 つ、鍵の数も固定）。そこへメニューを足すと、進行中の spec 008 の parser・スナップショット・「元に戻す」に手を入れることになる。別の入口なら、008 の試験と動きに触れずに済み、旧 API への切り替えも起こらない。
+- **Rationale**: 時刻の変更の契約 `calendar-interactions-v1` は、要求の形を厳しく決めている（intent は `move`・`resize`・`undo` のどれか 1 つ、鍵の数も固定）。そこへメニューを足すと、進行中の公開 source の spec 008（`specs/008-admin-calendar-ux`）の parser・スナップショット・「元に戻す」に手を入れることになる。別の入口なら、008 の試験と動きに触れずに済み、旧 API への切り替えも起こらない。
 - **Alternatives considered**:
   - 008 の intent に `{ kind: "menu" }` を足す: 共有の厳しい parser、スナップショットの形（時刻の窓）、Undo の読み取り（`readUndoSource` は種類を見ない）を全部直す必要があり、008 の回帰の危険が大きい。
   - 承認・取消と同じ旧い形（`idempotency_keys` の `admin_action`）で 1 つの入口にする: 移行が要らず小さいが、結果の照合（未適用の確定）が無く、憲法 VII に反する。
 
 ## D2. 操作の記録: 別の表 `reservation_menu_change_operations`
 
-- **Decision**: migration `0062` で新しい表を作る。列・CHECK・trigger は `migrations/0061_reservation_change_operations.sql` と同じ形にし、`kind`・`inverse_of_operation_id` は持たない。冪等キーに長さの CHECK（128 字まで）を足す（鍵の形は D3 で 109 字に決まるので、入口の確かめの上に重ねる守り）。
+- **Decision**: migration `0062` で新しい表を作る。列・CHECK・trigger は `migrations/0061_reservation_change_operations.sql` と同じ形にし、`kind`・`inverse_of_operation_id` は持たない。冪等キーに長さの CHECK（128 字まで、NUL を含まない）を足す（鍵の形は D3 で 109 字に決まるので、入口の確かめの上に重ねる守り。`length()` は NUL で止まる）。成功の結果の JSON の 3 列も NUL を含まないことを CHECK で縛る（`json_valid()` も NUL で読むのを止めるので、後ろが残ると読み戻せない）。
 - **Rationale**: `reservation_change_operations.kind` の CHECK は `move`・`resize`・`undo` だけで（`0061:12`）、SQLite は CHECK を変えられない。変えるには、本番で使っている表（trigger 2 つ）を作り直す必要がある。新しい表なら追加だけで、今の Worker はこの表を読まないので互換（憲法 V）。Undo（`readUndoSource`、`reservation-reschedule.ts:445`）はこの表を読まないので、メニューの変更を時刻の窓として戻す取り違えも起きない。
 - **Alternatives considered**: 表の作り直し（危険が大きい、trigger の作り直し）、`idempotency_keys` への同居（scope と status の CHECK が合わない、`0001:288–300`）。
 
@@ -44,27 +44,33 @@
 - **Rationale**: 時刻の変更の resize と同じ規則（契約 008 の第 3 章 5 分単位の検証）。予約の後に外部ブロック（Google の取り込みやスタッフの作成）が重なることはあるので、長さが同じ変更で外部ブロックを条件にすると、確認は通るのに保存の UPDATE が 0 行になり、誤った理由（`operation_not_applied`）で断ってしまう。チェックイン済みは対象に入れるので、予約の UPDATE は `transitions.ts` の `checked_in_at IS NULL` を含む文を使わず、新しいモジュールで書く。ロックの付け直しの部分だけを切り出して共有する（`transitions.ts:291–362`）。
 - **試験**: 外部ブロックに重なっている今の予約で、同じ長さのメニューへの変更が `succeeded` になる。長さを変えて外部ブロックに重なると、確認で `slot_unavailable`、保存も同じ。
 
-## D7. リマインダーを二度送らず、届かないままにもしない
+## D7. リマインダーは、メニューの変更が無かったときと同じに届ける
 
-- **Decision**: `src/notifications/reminder-dispatcher.ts` の選び出し（`FIND_ELIGIBLE_SQL`、今の `NOT EXISTS` は `:77–80`）に、次の `NOT EXISTS` を足す: その予約に、版 `r`（今の版より小さい）のリマインダーの仕事（`template_key = 'reservation_reminder'`、版は鍵の `:revision:<r>` から読む）があり、次のどれかに当たり、かつ `r` から今の版までの上がり方が、すべてメニューの変更の操作（`reservation_menu_change_operations` の `succeeded`、`applied_version` が `r` より大きく今の版以下、件数 = 今の版 − `r`）で説明できる。
-  - 届いた: `status = 'succeeded' AND last_error IS NULL`（`markJobSuccess` だけが `last_error` を空にする、`src/line/notifications.ts:1396` 付近）。
-  - 送らないと決めた: `status = 'succeeded'` で `last_error` が `suppressed_line_monthly_soft_cap`（月の上限、`:1960` 付近）か `suppressed_non_production_line_channel`（本番以外の共有の LINE チャネル、`:1942` 付近。staging で本番と同じ「作り直さない」を確かめるため）。
-  - あきらめた: `status IN ('dead', 'failed')`。メニューの変更で、あきらめた送信を生き返らせない。
-  - 送信中: `status = 'processing'`。この回は作らず、次の回（10 分後）に結果を見て決める。届けば「届いた」で作らず、古いとして閉じられれば作る（作り直しは今の動きより 1 回分遅れる。下の「残る窓」）。止まった送信は今の仕組み（`locked_until` の期限で取り直すか dead にする、`:729`・`:821` 付近）で終わる。
-- 次のものは「扱い済み」に数えない: 送らずに古くなった仕事（`status = 'succeeded'` で `last_error = 'superseded_by_reservation_state'`、`markJobSuperseded`、`:850–872`）、送る前の仕事（`queued`・`retryable`）、ほかの理由の `last_error`。これらは、新しい版で作り直す今の動きのまま（古い仕事は、版が合わないので送られずに閉じられる。判定は `src/line/notifications.ts:916–922`）。
-- **残る窓**: 送る前の仕事が古いとして閉じられた後、次の選び出し（10 分ごと）より前に開始を過ぎると、リマインダーは作り直されない（選び出しは開始前の予約だけを見る、`reminder-dispatcher.ts:75`）。開始時刻の変更などで版が上がったときの今の動きと同じで、メニューの変更で新しく生まれる窓ではない。リマインダーは開始のかなり前（店舗の設定の時間前）に作られて数分で送られるので、送る前の仕事が開始の直前まで残るのは、LINE の障害などで送れないときに限られる。一方、送信中の仕事を待つことで生まれる窓は、メニューの変更だけのもの: 送信中の数秒にメニューの変更が重なり、その仕事が古いとして閉じられ、次の選び出しより前に開始を過ぎると、リマインダーは届かない。送信中の仕事が開始の 10 分前より後に残るのは、店舗の設定が開始の 10 分前より近いときか、送れずに開始の直前まで残ったときだけ。二度送らないための代わりに、この窓を受け入れる（送信中でも作ると、届いた古い仕事と新しい仕事の 2 通が届く。鍵は版ごとなので、重ねて送るのを止められない）。
-- **残る重なり**: 送ったか分からないまま再送待ち（`retryable`）に戻った仕事（LINE が受け付けたのに応答を読めなかった、時間切れなど。`src/line/notifications.ts` の `line-invalid-json`、`:1328` 付近）は、届いたと分からないので「扱い済み」に数えず、メニューの変更の後に新しい版で作り直す。その送信が実は届いていれば、2 通届く。開始時刻の変更などで版が上がったときの今の動きと同じで、送れなかった仕事を「届いた」と見て届けないよりよいので、受け入れる。
-- **Rationale**: 今の選び出しは、版が上がると、送り終えていてもリマインダーをもう一度作る（`reminder-dispatcher.ts:77–80` は版ごとの鍵しか見ない。時刻の変更のため）。メニューの変更では開始時刻は変わらず、リマインダーの文面にメニューも無いので、もう一度送る理由が無い。一方、`status = 'succeeded'` だけを見ると、送らずに古くなった仕事も「送った」に見え、メニューの変更の前に作られた未送信のリマインダーが、送られないまま二度と作られなくなる（送信の consumer が選び出しより先に走ると起きる）。条件は「作らない」側にしか働かず、メニューの変更だけで版が上がった予約にしか効かないので、ほかの経路のリマインダーの振る舞いは変わらない。
-- **試験**（`test/reservation-reminder-dispatch.test.ts`）:
-  - (a) 版 `r` のリマインダーが届いた → メニューの変更 → 新しい仕事を作らない。続けて開始時刻を変えると、今どおり作る。
-  - (b) 版 `r` が queued（または retryable）→ メニューの変更 → 送信側が古いとして閉じる → 次の選び出しで `r+1` を 1 件作る。
-  - (c) 版 `r` が届いた → 時刻の変更で `r+1` が作られ未送信 → メニューの変更で `r+2` → `r+1` が古いとして閉じられる → `r+2` を作る。
-  - (d) 版 `r` が dead → メニューの変更 → 作らない。月の上限で送らなかった仕事も同じ。
-  - (e) 版 `r` が processing → メニューの変更 → この回は作らない。続けて `r` が古いとして閉じられる → 次の選び出しで `r+1` を 1 件作る。`r` が届けば作らない。
+- **Decision**: メニューの変更だけで上がった版では、リマインダーの仕事を作り直さず、前の版で作った仕事をそのまま有効にする。「メニューの変更だけ」の判定を 1 つの SQL の断片にまとめ、3 か所で使う: その予約のリマインダーの仕事の版 `r`（鍵の `:revision:<r>`。`r` は今の版より小さい）から今の版までのすべての版が、メニューの変更の成功で説明できる。式は `(SELECT COUNT(DISTINCT applied_version) FROM reservation_menu_change_operations WHERE reservation_id = <予約> AND status = 'succeeded' AND applied_version > r AND applied_version <= <今の版>) = <今の版> - r`（`DISTINCT` は、同じ版の成功の行が 2 つあっても、時刻の変更をメニューの変更に見せないため）。索引 `(reservation_id, status, applied_version)` を使う。
+  - 送信の判定（`src/line/notifications.ts` の `customerNotificationEligibilitySql`、`:916–922`、と同じ判定の JS、`:1051–1058`）: 今は鍵の版が今の版と同じときだけ送る。これに「`r` が今の版より小さく、メニューの変更だけで上がった」枝を足す。版が同じ枝と、版の無い古い鍵の枝は変えない。JS は、`r` が今の版より小さいときだけ数える問い合わせを 1 回する。
+  - 選び出し（`src/notifications/reminder-dispatcher.ts` の `FIND_ELIGIBLE_SQL`、今の `NOT EXISTS` は `:77–80`）: その予約に、版 `r` のリマインダーの仕事（`template_key = 'reservation_reminder'`）があり、メニューの変更だけで今の版になっていて、その仕事が古いとして閉じられていない（`status = 'succeeded'` かつ `last_error = 'superseded_by_reservation_state'` ではない）なら、新しい仕事を作らない。
+  - 前の版の仕事の状態ごとの動き（変更が無かったときと同じ）:
+    - 届いた・送らないと決めた（月の上限 `suppressed_line_monthly_soft_cap`、本番以外のチャネル `suppressed_non_production_line_channel`）・あきらめた（`dead`・`failed`）: そのまま。新しく作らない。
+    - 送る前（`queued`・`retryable`）・送信中（`processing`）: 古いとして閉じられず、その仕事のまま送られる。新しく作らない。送ったか分からないまま `retryable` に戻った仕事は、同じ `X-Line-Retry-Key`（仕事の ID、`notifications.ts:1281`）で送り直すので、LINE が先に受け付けていれば 409 を受けて「届いた」として閉じ、2 通にならない（`:1290` 付近）。
+    - 古いとして閉じられた（メニューの変更だけの版では起きない。ほかの理由で閉じられていたとき）: 今どおり、今の版で作り直す。
+  - 開始時刻の変更など、メニュー以外の理由で版が上がると判定は成り立たず、今どおり古い仕事は閉じられ、新しい版で作られる。
+- **Rationale**: リマインダーの文面は送るときに作り、中身は日時と店舗だけ（`notifications.ts` の `buildReservationBodyLines`）。メニューの変更では開始時刻も店舗も変わらないので、前の版の仕事を送っても文面は変わらない。前の案（前の版の仕事を古いとして閉じ、次の選び出しで作り直す）は、送信中の仕事を待つ 1 回分の遅れ、開始の直前に閉じられたときの取りこぼし、送ったか分からない仕事の 2 通という窓を生んだ。前の版の仕事を有効のまま送れば、どれも生まれない。判定は、メニューの変更の成功の行がある予約にしか効かないので、ほかの予約と経路のリマインダーの動きは変わらない（`test/notifications-reminder-version-supersede.test.ts` を変えずに緑）。
+- **試験**:
+  - 選び出し（`test/reservation-reminder-dispatch.test.ts`）:
+    - (a) 版 `r` のリマインダーが届いた → メニューの変更 → 新しい仕事を作らない。続けて開始時刻を変えると、今どおり作る。
+    - (b) 版 `r` が queued・retryable・processing → メニューの変更 → 新しい仕事を作らない。
+    - (c) 版 `r` が届いた → 時刻の変更で `r+1` が作られ未送信 → メニューの変更で `r+2` → 新しい仕事を作らない（`r+1` の仕事が送られる）。
+    - (d) 版 `r` が dead → メニューの変更 → 作らない。月の上限・本番以外のチャネルで送らなかった仕事も同じ。
+    - (e) 版 `r` が古いとして閉じられていた → メニューの変更 → 今の版で作る。
+    - (f) 版 `r` → 時刻の変更 → メニューの変更（同じ版の成功の行が 2 つある場合も）→ 判定は成り立たず、今どおり作る。
+  - 送信（`test/notifications-reminder-version-supersede.test.ts` は変えずに緑。メニューの変更の試験は同じ形で足す）:
+    - 版 `r` の queued の仕事 → メニューの変更 → 古いとして閉じずに送る（文面の日時は今の予約から）。
+    - 版 `r` の retryable の仕事（前の送信が LINE に届いていた）→ メニューの変更 → 送り直しが 409 を受けて「届いた」として閉じ、2 通目を送らない。
+    - 版 `r` → 時刻の変更 → メニューの変更 → 今どおり古いとして閉じる。
 - **Alternatives considered**:
+  - 前の版の仕事を古いとして閉じ、新しい版で作り直す（前の案）: 上の 3 つの窓が生まれ、SC-004 を例外なしに満たせない。
   - 保存の batch で、新しい版のリマインダーの仕事を「送り済み」の印として入れる: 送っていない通知が送り済みに見え、通知の記録と運用の集計を汚す。
   - リマインダーの鍵を版ではなく開始時刻にする: 既存の鍵との移行が要り、時刻の変更などほかの経路の振る舞いも変わる。
-  - `notification_logs` の成功の行で「届いた」を見る: 同じことが言えるが、表が 1 つ増え、送らないと決めたものを別に扱う必要が残る。仕事の行だけで決める。
 
 ## D8. Google カレンダー
 

@@ -23,13 +23,13 @@ nvm use 24 >/dev/null && (cd admin-app && npm test)
 6. チェックイン済みで開始を過ぎた予約: 変えられる。完了・キャンセルなどは `invalid_transition`。古い版で完了の予約に送ると、状態より先に版を見るので `version_conflict`。
 7. 確認の後に版が変わった: `version_conflict`。確認の後に新しく足すメニューが無効にされた: `service_not_available`（batch の中の確かめを含む）。無効になった今付いているメニューを残し、もう 1 件足す変更は通る。
 8. 応答を落とした後の照合（`?mode=check`）: 保存済みなら replay、未保存なら `operation_not_applied` を確定し、その後の同じ鍵の commit は何も書かない。同じ鍵の送り直しは 1 回分だけ。
-9. 切り替え（`test/admin-reservation-menu-change-switch.test.ts`、`test/admin-calendar-v2-switch.test.ts` が手本）: `ENVIRONMENT=production` で `/me` の `menuChange` は false、preview は `feature_disabled`、commit も書かずに `feature_disabled`、照合は行が無くても `started` の行があっても新しい行を書かない（`feature_disabled` / `idempotency_in_progress`）。`staging` と `local` では `menuChange` が true。`/me` の 2 つの返し方（`local` と通常）の両方を見る。
-10. リマインダー（`test/reservation-reminder-dispatch.test.ts`、research D7）:
+9. 切り替え（`test/admin-reservation-menu-change-switch.test.ts`、`test/admin-calendar-v2-switch.test.ts` が手本）: `ENVIRONMENT=production` で `/me` の `menuChange` は false、preview は `feature_disabled`、commit も書かずに `feature_disabled`、照合は新しい行を書かない（行が無ければ `feature_disabled`、`started` の行があれば `idempotency_in_progress` で、行は `started` のまま）。`staging` と `local` では `menuChange` が true。`/me` の 2 つの返し方（`local` と通常）の両方を見る。
+10. リマインダー（`test/reservation-reminder-dispatch.test.ts` と送信の試験、research D7）:
     - 届いたリマインダーがある確定の予約のメニューを変える: 新しい仕事を作らない。続けて開始時刻を変えると、今どおり作る。
-    - queued（または retryable）のリマインダーがある予約のメニューを変え、送信側がその仕事を古いとして閉じる: 次の選び出しで新しい版の仕事を 1 件作る。
-    - 届いたリマインダー → 時刻の変更で作られた未送信の仕事 → メニューの変更でその仕事が古くなる: 新しい版の仕事を作る。
+    - queued・retryable・processing のリマインダーがある予約のメニューを変える: 新しい仕事を作らず、その仕事が古いとして閉じられずに送られる（retryable で前の送信が届いていれば、送り直しは 409 で「届いた」になる）。
+    - 届いたリマインダー → 時刻の変更で作られた未送信の仕事 → メニューの変更: 新しい仕事を作らず、時刻の変更の後の仕事が送られる。
     - dead のリマインダー、月の上限で送らなかったリマインダー → メニューの変更: 作らない。
-    - processing のリマインダー → メニューの変更: この回は作らない。続けて古いとして閉じられる → 次の選び出しで新しい版の仕事を 1 件作る（届けば作らない）。
+    - 時刻の変更とメニューの変更が混ざって上がった版: 今どおり古い仕事を閉じ、新しい版で作る。
 11. 権限（research D15）: 店舗スタッフが他店舗の予約に送ると `forbidden`（予約の中身を返さない）。確保の後・batch の前に権限を取り消す、または予約の店舗が変わると、`forbidden` で予約・メニュー・ロック・仕事・監査が変わらない。成功の後に所属が変わったスタッフの同じ鍵の commit・照合も `forbidden`。
 12. batch の割り込み（research D16、`admin-reschedule-commit.test.ts:581–612` の `holdNextStatement` が手本）: 確保と batch の間に照合を挟む場面と、別の書き込みで版を上げる場面。どちらも `reservation_services`・予約・ロック・仕事・監査が変わらず、結果は `operation_not_applied`。
 13. 要求の形: preview の 4 項目目、commit の項目の過不足、形の違う冪等キー・照合値、129 字のメニュー ID、文字列でない要素は、DB に触れずに `invalid_request`。preview・commit・照合は、管理画面の書き込みの回数の制限（共通の入口）に入り、上限では 429 の `rate_limited`。

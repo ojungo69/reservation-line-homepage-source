@@ -8,11 +8,11 @@
 
 ## Summary
 
-予約の詳細に「メニューを変更」を足し、スタッフが承認待ち・確定・来店中の予約のメニューを選び直せるようにする。書き込みは spec 008 の時刻の変更（`reschedule/preview`・`reschedule/commit`）と同じ形にする: 確認（preview）は書かずに前後と重なりを返し、保存（commit）は版を条件にした 1 つの D1 batch で、予約・メニューの一覧・占める時間の枠・Google の仕事・監査・操作の記録をまとめて書く。結果が分からないときは同じ鍵で照合（`?mode=check`）する。
+予約の詳細に「メニューを変更」を足し、スタッフが承認待ち・確定・来店中の予約のメニューを選び直せるようにする。書き込みは公開 source の spec 008（`specs/008-admin-calendar-ux`）の時刻の変更（`reschedule/preview`・`reschedule/commit`）と同じ形にする: 確認（preview）は書かずに前後と重なりを返し、保存（commit）は版を条件にした 1 つの D1 batch で、予約・メニューの一覧・占める時間の枠・Google の仕事・監査・操作の記録をまとめて書く。結果が分からないときは同じ鍵で照合（`?mode=check`）する。
 
 時刻の変更の契約（`calendar-interactions-v1`）は広げず、別の入口と別の契約 `reservation-menu-change-v1` を作る。操作の記録も別の表 `reservation_menu_change_operations` にする（[research.md](research.md) の D1・D2）。表は先に別の PR で入れる（憲法 V）。
 
-お客様への通知は作らない。リマインダーが届いた・送らないと決まった・送るのをあきらめた予約では、メニューの変更だけで上がった版でリマインダーを作り直さない。まだ届いていないリマインダーは、変更が無いときと同じく 1 回だけ届く（D7）。
+お客様への通知は作らない。リマインダーは、メニューの変更が無かったときと同じに届く: メニューの変更だけで上がった版では、前の版で作った仕事をそのまま送り、作り直さない（D7）。
 
 本番では切り替え（`ENVIRONMENT` が `staging` か `local` のときだけオン）で閉じる。確認用環境で確かめて問題が無ければ、判断の条件を変える別の PR で本番を開く（憲法 I、D9。オーナーは 2026-12-06 に、問題が無ければ本番に出してよいと承認した）。
 
@@ -46,7 +46,7 @@
 | II. 計画してから作る | spec・Clarifications（2026-12-06）・この plan・tasks の順。食い違えば spec と plan を先に直す。 | 合格 |
 | III. 公開と非公開を分ける | 実装・試験・レビューは公開 source。非公開側は固定の SHA の採用（migration の関門の番号の更新を含む）、`docs/SPEC.md`（非公開）の追記、staging の確認、昇格。公開に店舗の値・個人情報を入れない。 | 合格 |
 | IV. データ・個人情報 | 本番データの一括の書き換えはしない（古い予約のメニューの控えは、変えたときだけ作る）。監査とログにお客様の名前・電話番号・LINE の ID を書かない。staging の試しの予約は架空のお客様と先の日付だけ。 | 合格 |
-| V. migration の互換 | `0062` は表・索引・trigger を足すだけで、今の Worker はこの表を読まない。Worker の変更より前の別の PR で入れる。番号は main の最新（`0061`）の次。非公開側の migration の関門（`THRESHOLD`）も同じ採用で上げる。 | 合格 |
+| V. migration の互換 | `0062` は表・索引・trigger を足すだけで、今の Worker はこの表を読まない。Worker の変更より前の別の PR で入れる。番号は main の最新（`0061`）の次。公開 #38（spec 014 の draft。オーナーの指示でマージしない）も `0062` を使うので、011 の PR-A を先に入れ、#38 を進めるときは `0063` 以降へ振り直す。非公開側の migration の関門（`THRESHOLD`）も同じ採用で上げる。 | 合格 |
 | VI. 試験と証拠 | 新しい振る舞いごとに、変更の前のコードで落ちる試験を付ける。既存の試験の期待値を弱めない。typecheck・単体・knip・build、`review-changes`（OCR・Codex・ponytail、マージ前は全部）。実機の確認はオーナーの結果を tasks.md に書く。 | 合格 |
 | VII. 認可と安全な書き込み | batch の最初に `adminWriteGuard`。版を条件にした UPDATE、後続のすべての文に `applied` の条件、冪等キー・要求の hash・結果の照合（ADR 0001 と同じ形）。操作行の書き込みにも今の権限と予約の店舗の条件。旧 API へ自動で切り替えない。`docs/admin-authz-matrix.md` の 2 行と、`/me`・店舗スタッフ・書き込みの確かめの欄を直す。`/speckit-checklist` でセキュリティのチェックリストを `/speckit-tasks` の前に作る。 | 合格 |
 | VIII. 画面の品質 | `DESIGN.md`、コントラストの試験、キーボード・読み上げ・閉じた後のフォーカスの戻り先、自然な日本語。共有の部品（`ReservationDetailPanel`、作成の画面のメニューの選び方）は任意の prop だけで、無いときは今と同じ（DOM が同じことを試験で確かめる）。本番の画面の変更は、オーナーが承認済み（2026-12-06）。 | 合格 |
@@ -57,7 +57,7 @@ Phase 1 の後の見直し: 設計（[data-model.md](data-model.md)、[contracts
 
 ### 1. DB（PR-A、先に入れる）
 
-`migrations/0062_reservation_menu_change_operations.sql` で `reservation_menu_change_operations` を作る。列・CHECK・trigger は `0061` の `reservation_change_operations` と同じ形にし、`kind`・`inverse_of_operation_id` は持たない。冪等キーの長さの CHECK（128 字まで、NUL を含まない）を足す。前後のスナップショットはメニューの一覧と時刻（[data-model.md](data-model.md)）。試験は `test/migration-reservation-change-operations.test.ts` を手本に、新しいファイルで CHECK・trigger・外部キーの連動を確かめる。
+`migrations/0062_reservation_menu_change_operations.sql` で `reservation_menu_change_operations` を作る。列・CHECK・trigger は `0061` の `reservation_change_operations` と同じ形にし、`kind`・`inverse_of_operation_id` は持たない。冪等キーの長さの CHECK（128 字まで、NUL を含まない）と、成功の結果の JSON の 3 列が NUL を含まない CHECK を足す。前後のスナップショットはメニューの一覧と時刻（[data-model.md](data-model.md)）。試験は `test/migration-reservation-change-operations.test.ts` を手本に、新しいファイルで CHECK・trigger・外部キーの連動を確かめる。
 
 非公開側への採用では、`.github/workflows/migrations-guard.yml` の `THRESHOLD` を `63` にして `0062` の説明を足し、`test/migrations-guard.test.ts` の受け入れる一覧に `0062_reservation_menu_change_operations.sql` を足し、拒む例を `0063_unreviewed.sql` にする（`0061` の採用と同じ）。
 
@@ -80,7 +80,7 @@ Phase 1 の後の見直し: 設計（[data-model.md](data-model.md)、[contracts
   8. Google の仕事（`reservation:<id>:google:upsert:revision:<新しい版>`）。
   9. 操作行を `succeeded` に（Google の仕事があり、`reservation_services` の行の数が新しい並びの数と同じことも条件）。
   10. 最後の確かめ: 自分の UPDATE が当たったのに、印・成功の行・メニューの行の数がそろわなければ、版を 0 にして batch ごと戻す（`restoreActor` と同じ形）。
-- **リマインダー**（FR-016、[research.md](research.md) の D7）: `src/notifications/reminder-dispatcher.ts` の選び出しに、次の `NOT EXISTS` を足す: その予約に、版 `r`（今の版より小さい）のリマインダーの仕事があり、`r` から今の版までの上がり方が、すべてメニューの変更の操作（`succeeded`、`applied_version` が `r` より大きく今の版以下）で説明でき、その仕事が次のどれか: 届いた（`status = 'succeeded'` で `last_error` が無い）、送らないと決めた（`last_error` が `suppressed_line_monthly_soft_cap` か `suppressed_non_production_line_channel`）、あきらめた（`dead`・`failed`）、送信中（`processing`。この回は作らず、次の回に結果で決める。古いとして閉じられたときの作り直しは 1 回分遅れ、その間に開始を過ぎると届かない。research.md D7 の「残る窓」）。送らずに古くなった仕事（`last_error = 'superseded_by_reservation_state'`）、送る前の仕事（`queued`・`retryable`）、ほかの理由の `last_error` は扱い済みに数えず、今どおり新しい版で作り直す。
+- **リマインダー**（FR-016、[research.md](research.md) の D7）: 「版 `r` から今の版までが、メニューの変更の成功だけで上がった」（`COUNT(DISTINCT applied_version) = 今の版 - r`）を 1 つの SQL の断片にして、3 か所で使う。送信の判定（`src/line/notifications.ts` の `customerNotificationEligibilitySql` と、同じ判定の JS）は、`r` が今の版より小さくてもこの判定が成り立てば送る（版が同じ枝と、版の無い古い鍵の枝は変えない）。選び出し（`src/notifications/reminder-dispatcher.ts`）は、この判定が成り立つ版 `r` の仕事があり、それが古いとして閉じられていなければ、新しい仕事を作らない。前の版の仕事は、届いていればそのまま、送る前・送信中・再送待ちならそのまま送られる（送り直しは同じ `X-Line-Retry-Key` なので 2 通にならない）。メニューの変更の無い予約の今の動き（`test/notifications-reminder-version-supersede.test.ts`）は変わらない。
 - **Sentry**: `src/sentry-path-templates.ts` に、2 つの入口の型（`/api/admin/reservations/:id/menu-change/preview` と `/commit`）を、時刻の変更の型の隣に足す（予約の ID を Sentry に出さないため。`test/sentry-traces-sampler-path-normalize.test.ts` の整合の試験が見張る）。
 - **ログ**: 新しい経路の console の記録は、予約の ID・操作の ID・理由の符号だけにする。失敗の記録のエラーは `errorText`（`src/logging.ts`、公開 #124 で入る共通の消し込み）を通し、生のエラーの文を出さない（#124 の構文木の見張り「log no raw error message」が新しいコードにも効く）。お客様の名前・電話番号・LINE の ID は出さない。
 - **監査の表示**: `admin-app/src/lib/audit-format.ts` に「予約のメニューを変更」を足す。
@@ -140,8 +140,10 @@ src/
 │   └── reservation-reschedule.ts                   # 共有する部品の export だけ
 ├── reservations/
 │   └── transitions.ts                              # ロックの付け直しを切り出す（振る舞いは同じ）
+├── line/
+│   └── notifications.ts                          # メニューの変更だけで上がった版でも、前の版のリマインダーを送る
 ├── notifications/
-│   └── reminder-dispatcher.ts                      # 扱い済みのリマインダーをメニューの変更で作り直さない
+│   └── reminder-dispatcher.ts                      # メニューの変更だけで上がった版でリマインダーを作り直さない
 ├── routes/
 │   └── admin-api.ts                                # 入口 2 つ、/me の menuChange（2 つの返し方）
 ├── runtime-config.ts                               # isReservationMenuChangeEnabled

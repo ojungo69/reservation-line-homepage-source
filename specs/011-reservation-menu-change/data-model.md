@@ -17,7 +17,7 @@
 | `effects_json` | `TEXT`。成功のときだけ JSON のオブジェクト（下の 4） |
 
 - CHECK: `succeeded` のときだけ前後の版・前後の JSON・`effects_json` がそろい、`started`・`not_applied` ではすべて NULL（`0061:24–43` と同じ）。JSON の 3 列は NUL を含まない（`json_valid()` も NUL で読むのを止めるので、NUL の後ろが残ると読み戻せない。`0061` には無い条件）。
-- 索引: `(reservation_id, status, applied_version)`。リマインダーの選び出し（research D7）が、予約・`status = 'succeeded'`・`applied_version` の範囲で数える。
+- 索引: `(reservation_id, status, applied_version)`。リマインダーの送信の判定と選び出し（research D7）が、予約・`status = 'succeeded'`・`applied_version` の範囲で数える。
 - trigger: `trg_reservation_menu_change_operations_finalized` は終端の行の更新を断る（`RAISE(ABORT, 'reservation_menu_change_operation_finalized')`）。`trg_reservation_menu_change_operations_identity_immutable` は ID・予約・操作者・鍵・hash・作成時刻の変更を断る（`RAISE(ABORT, 'reservation_menu_change_operation_identity_immutable')`）。名前は `0061` の `trg_reservation_change_operations_*` にそろえる。
 - 行が消えるのは、予約を削除したときの連動だけ（ADR 0001 の不変条件 4）。
 - 行への書き込み（`started` と `not_applied` の挿入、`not_applied` への更新）は、どれも今の権限と予約の店舗を条件にする（research D15）。
@@ -91,7 +91,7 @@ type MenuChangeEffects = {
 
 - `succeeded` は、予約の更新・付随の書き込み・成功の記録が同じ batch で確定したときだけ。
 - `not_applied` を書けるのは、照合（`?mode=check`）か、自分の commit の batch の結果を受け取り、予約の UPDATE が 0 行だったと分かったときだけ（ADR 0001 の不変条件 3）。切り替えがオフのときは、照合も新しい行を書かない（既存の行からの replay・`idempotency_conflict`・`idempotency_in_progress` のほかは `feature_disabled`）。
-- どの書き込みも、008 の `changeWriteAuthorization` と同じ条件（`adminWriteSnapshot(admin)` と、予約の店舗）を持つ。権限で書けなかった確保は、行を読み直して `forbidden` にする（research D15）。
+- どの書き込みも、公開 source の spec 008（`specs/008-admin-calendar-ux`）の `changeWriteAuthorization` と同じ条件（`adminWriteSnapshot(admin)` と、予約の店舗）を持つ。権限で書けなかった確保は、行を読み直して `forbidden` にする（research D15）。
 
 ## 7. 確かめの規則（確認と保存で同じ。上から順に）
 
