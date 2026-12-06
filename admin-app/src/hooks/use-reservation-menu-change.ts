@@ -31,7 +31,8 @@ type MenuChangeCommitBody = Readonly<{
 // The reservation as the detail read it: `version` is the one the preview and the save are checked against.
 export type MenuChangeTarget = Readonly<{ id: string; version?: number }>;
 // `ends`: choosing again would not get through, so the dialog closes and the detail shows the error.
-type Notice = Readonly<{ text: string; error?: boolean; ends?: boolean }>;
+// `reservationId`: the booking it is about, so the detail shows it only there.
+type Notice = Readonly<{ text: string; reservationId: string; error?: boolean; ends?: boolean }>;
 type Operation = Readonly<{ reservationId: string; body: MenuChangeCommitBody; sentAt: number }>;
 export type MenuChangeState =
   | { kind: "idle"; notice?: Notice }
@@ -77,6 +78,8 @@ export type ReservationMenuChange = Readonly<{
   confirmation?: Readonly<{ before: MenuChangeSnapshot; after: MenuChangeSnapshot }>;
   unknown: Readonly<{ checking: boolean }> | null;
   notice?: Notice;
+  // The booking the unknown outcome or the notice belongs to.
+  reservationId?: string;
   // Only while an outcome is not known: the detail shows 確認する with it.
   check?: () => void;
 }>;
@@ -149,16 +152,16 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
     stateRef.current = next;
     setHeld({ scope: scopeRef.current, state: next });
   };
-  const fail = (error: unknown) => {
+  const fail = (error: unknown, reservationId: string) => {
     if (stopsEntry(error)) setStoppedAt(meRevision());
     const reason = rejectionReason(error);
     // The dialog stays on the picker for most of these, so the staff choose again from what is current.
     if (reason && READS_RESERVATIONS.has(reason)) void queryClient?.invalidateQueries({ queryKey: ["reservations"] });
     if (reason === "service_not_available") void queryClient?.invalidateQueries({ queryKey: ["settings"] });
-    if (reason === "no_change") return move({ kind: "idle", notice: { text: "変更がありません" } });
+    if (reason === "no_change") return move({ kind: "idle", notice: { text: "変更がありません", reservationId } });
     const text = (reason && MENU_MESSAGES.get(reason)) || actionErrorMessage(error);
     // Without `error`, or with `ends`, the dialog closes and the detail shows the sentence.
-    move({ kind: "idle", notice: reason && ENDS_DIALOG.has(reason) ? { text, error: true, ends: true } : { text, error: true } });
+    move({ kind: "idle", notice: reason && ENDS_DIALOG.has(reason) ? { text, reservationId, error: true, ends: true } : { text, reservationId, error: true } });
   };
 
   const preview = async (reservation: MenuChangeTarget, serviceIds: string[]) => {
@@ -175,7 +178,7 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
       if (token.current !== mine) return;
       move({ kind: "confirming", preview: result, reservation: { id: reservation.id, version }, serviceIds, fingerprintHash });
     } catch (error) {
-      if (token.current === mine) fail(error);
+      if (token.current === mine) fail(error, reservation.id);
     }
   };
 
@@ -210,17 +213,19 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
       if (check && response.replayed !== true) throw new ApiOutcomeUnknownError(new Error("Check was not a replay"));
       void queryClient?.invalidateQueries({ queryKey: ["reservations"] });
       void queryClient?.invalidateQueries({ queryKey: ["customers"] });
-      if (scopeRef.current === scope) move({ kind: "idle", notice: { text: "メニューを変更しました" } });
+      if (scopeRef.current === scope && holds(operation)) {
+        move({ kind: "idle", notice: { text: "メニューを変更しました", reservationId: operation.reservationId } });
+      }
     } catch (error) {
       if (scopeRef.current !== scope || !holds(operation)) return;
       if (rejectionReason(error) === "operation_not_applied") {
-        fail(error);
+        fail(error, operation.reservationId);
       } else if (check || error instanceof ApiOutcomeUnknownError || (error instanceof ApiError && error.status >= 500)) {
         // A write that may have landed is never retried or dropped; 5xx cannot say "not applied".
         if (stopsEntry(error)) setStoppedAt(meRevision());
         move({ kind: "unknown", operation, checking: false });
       } else {
-        fail(error);
+        fail(error, operation.reservationId);
       }
     }
   };
@@ -232,7 +237,7 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
   const expire = (operation: Operation) => {
     if (scopeRef.current !== scope || !holds(operation)) return;
     void queryClient?.invalidateQueries({ queryKey: ["reservations"] });
-    move({ kind: "idle", notice: { text: "保存結果の確認期限が過ぎました。最新の予約情報をご確認ください。" } });
+    move({ kind: "idle", notice: { text: "保存結果の確認期限が過ぎました。最新の予約情報をご確認ください。", reservationId: operation.reservationId } });
   };
   const expireFromTimer = useEffectEvent(expire);
   const heldOperation = state.kind === "unknown" ? state.operation : undefined;
@@ -278,6 +283,7 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
     confirmation: state.kind === "confirming" || state.kind === "committing" ? state.preview : undefined,
     unknown: state.kind === "unknown" ? { checking: state.checking } : null,
     notice: state.kind === "idle" ? state.notice : undefined,
+    reservationId: state.kind === "unknown" ? state.operation.reservationId : state.kind === "idle" ? state.notice?.reservationId : undefined,
     check: state.kind === "unknown" ? check : undefined,
   };
   return { disabled, change };

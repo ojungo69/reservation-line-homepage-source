@@ -357,3 +357,28 @@ Task: "T027 admin-app/src/components/schedule/reservation-menu-dialog.test.tsx�
   - 2026-12-06: 試験は報告のとおり `reservation-detail-panel.test.tsx` に足した。断る失敗は残る・`no_change` は閉じる・成功は閉じる・止まる失敗は閉じて入口が消える、は変更の前から緑。T067 の分は T067 の後に緑。
 - [X] T073 [US3] 結果不明の 24 時間の試験を、`use-reservation-menu-change.test.tsx` に足す: `visibilitychange` を使わず、`setTimeout` だけで、ちょうど 24 時間（偽の時計で 24 時間）に鍵が捨てられ、その直前（23 時間 59 分 59 秒）は残る。今の 13 件は 24 時間の前後 1 秒を `visibilitychange` で見ていて、タイマーでの期限切れとちょうどの境目を見ていない per contracts §5（結果不明と照合）、ADR 0001 不変条件 5 (missing)
   - 2026-12-06: 試験は報告のとおり `use-reservation-menu-change.test.tsx` に足して緑（23:59:59.999 は残り、ちょうど 24 時間で期限切れ。`visibilitychange` は送らない）。変更の前から緑で、タイマーの境目を守る。
+
+## Phase 12: PR-B のレビューの指摘（2026-12-06）
+
+**Purpose**: PR-B のレビューの指摘（R1・A2・A3 は中、ほかは低）を、先に変更の前のコードで落ちる試験を書き、赤を確かめてから直した。
+
+- [X] T074 [US3] 同じ鍵の 2 つの送信が同時に走ったとき、遅れた側が `no_change` ではなく先に確定した送信の replay を返すようにする（中、R1）。`src/admin/reservation-menu-change.ts` の `commitNewMenuChange`
+  - 2026-12-06: `test/admin-reservation-menu-change-recovery.test.ts` の「two sends of one key at the same time」で、遅れた送信をメニューの読みで止め（`holdMenuRead`）、先の送信が確定してから放すと、200 `replayed: true` と先の送信の `operationId`・変更が返り、書き込みは増えない。変更の前は 409 `no_change` で赤。`no_change` も `version_conflict` と同じく `resolveOperation(commit, await readOperation(commit))` を通し、行が無いときは確かめ自身の答えに戻す。行が無いときの `no_change` が返る試験も足した。
+- [X] T075 [US3] replay の応答を 1 つのスナップショットから作り、版とメニューが食い違わないようにする（低、R4）。`src/admin/reservation-menu-change.ts` の `readMenuChangeSuccess`
+  - 2026-12-06: 同じ describe で、replay がメニューを読むところで止め、その間に版 5・メニュー SHORT へ書き換えると、版 5 と `serviceIds [SHORT]` がそろって返る。変更の前は版 4 とメニュー SHORT の混ざった応答で赤。認可の読み（`readCommitTarget`）は残し、予約行・保存したメニュー・旧いメニュー・Google の仕事の状態を 1 つの `db.batch` で読む（`menuStatements` を `readMenus` と共有）。読み直しで予約行が無ければ `not_found`。
+- [X] T076 [US2] 構文解析の上限を `MAX_SERVICE_SELECTIONS` に統一する（低、R5）。`src/admin/reservation-menu-change.ts`
+  - 2026-12-06: `serviceIds.length > 12` を、`../reservations/slot-times` の `MAX_SERVICE_SELECTIONS`（同じ 12）に置き換えた。振る舞いは変わらないので新しい試験は無く、既存の `test/admin-reservation-menu-change-request.test.ts` が緑のまま。
+- [X] T077 [US3] 結果不明の表示と注意の文を、それが属する予約の上にだけ出す（中、A2）。`admin-app/src/hooks/use-reservation-menu-change.ts`、`admin-app/src/components/schedule/reservation-detail-panel.tsx`
+  - 2026-12-06: `use-reservation-menu-change.test.tsx` の「says which reservation the unknown outcome and the notices belong to」「refused preview belongs to」と、`reservation-detail-panel.test.tsx` の「結果不明と注意の文は属する予約にだけ出る」（旧い「どの予約にも出る」試験を直した）。変更の前は `change.reservationId` が未定義で、別の予約（reservation-2）にも「保存できたか確認できていません」と「確認する」が出て赤。`notice` に `reservationId` を持たせ、フックが `change.reservationId` を出し、`MenuChangeFeedback` は一致するときだけ表示する（予約が無い場合の呼び出しは全部出す）。
+- [X] T078 [US2] 設定の読み直しで一覧から消えたメニューを、送らず、選択の数にも数えない（中、A3）。`admin-app/src/components/schedule/reservation-menu-dialog.tsx`
+  - 2026-12-06: `reservation-menu-dialog.test.tsx` の「does not send a menu that has left the list since it was chosen」。変更の前は消えたメニューが「選択中 3件」に数えられ、確認へ送られて赤。`MenuForm` は選んだ ID をそのまま持ち、設定の読み込み後は今の一覧で絞った `selectedIds` を使う（切り替えでも絞る）。エラーの文は変えていない。
+- [X] T079 [US2] 予約を読み直したとき、ダイアログの選択を新しい予約から作り直し、断りの文は残す（低、A6）。`admin-app/src/components/schedule/reservation-detail-panel.tsx`、`reservation-menu-dialog.tsx`
+  - 2026-12-06: `reservation-menu-dialog.test.tsx` の「rebuilds the choice from the booking read again」「keeps the refusal on screen when the booking is read again」。変更の前は、読み直した予約の `serviceIds` が [カット, パーマ] なのに選択が [カット, カラー] のままで赤（断りの文の試験は元から緑で、再マウントで消えないことを守る）。パネルは `menuTarget` の写しではなく今の予約を渡し、`MenuForm` を `id:version` の key にし、`openingNotice` を `ReservationMenuDialog` に上げた。確認は T066 のとおり `reservation.version` を使う。
+- [X] T080 [US2] メニューのダイアログを、画面より背が高くならず、はみ出すときはスクロールさせる（低、A7）。`admin-app/src/components/ui/pending-dialog.tsx`、`reservation-menu-dialog.tsx`
+  - 2026-12-06: `reservation-menu-dialog.test.tsx` の「is no taller than the screen and scrolls」。変更の前はダイアログの class に `max-h-[calc(100dvh-...)]` も `overflow-y-auto` も無く赤。`PendingDialog` に任意の `className` を足して `max-w-md` と `cn` でまとめ、メニューのダイアログが `max-h-[calc(100dvh-2rem)] overflow-y-auto` を渡す（色は足していない）。
+- [X] T081 [US2] 使われなくなって外されたメニューを、外したあとで選び直せないようにする（低、A8）。`admin-app/src/components/schedule/reservation-menu-dialog.tsx`、`admin-app/src/components/schedule/service-picker.tsx`
+  - 2026-12-06: `reservation-menu-dialog.test.tsx` の「does not let an unused menu that was taken off be chosen again」。変更の前は、外した無効なメニューのチェックボックスが有効で、また付けられて赤。`toggle` は無効なメニューを足さず、`ServicePicker` は付いていない無効なメニューのチェックボックスを無効にする（`service-picker.tsx` の 1 行）。
+- [X] T082 [US2] 保存のあとのフォーカスを「メニューを変更」のボタンへ戻す（低、A9）。`admin-app/src/components/schedule/reservation-detail-panel.tsx`、`reservation-menu-dialog.tsx`、`admin-app/src/components/ui/pending-dialog.tsx`
+  - 2026-12-06: `reservation-detail-panel.test.tsx` の、本物のフックで保存して取得が終わるとフォーカスがボタンへ戻る試験（`calendarReschedule`、保存の間 `fetching` が真）。変更の前は、保存と読み直しのあと `activeElement` が詳細のシートのダイアログで赤。ボタンは `openForm(event.currentTarget)` を呼び、`menuTarget` を `formOpen` に数え、遅らせたフォーカスの effect が `menuOpen` でも `returnFocus` を立てる。ダイアログ自身の opener ref・`useLayoutEffect`・`returnFocusRef` は外し、旧いダイアログ単体のフォーカス復帰の試験はパネルの試験へ移した。`PendingDialog.returnFocusRef` は自分の試験があるので残した。
+- [X] T083 [US3] 遅れて返った確かめが、新しい保存の「確定中」の状態を上書きしないようにする（低、A10）。`admin-app/src/hooks/use-reservation-menu-change.ts`
+  - 2026-12-06: `use-reservation-menu-change.test.tsx` の「a check answered after the key expired and a new save began leaves the new save committing」。変更の前は、鍵が切れて新しい保存が始まったあとに古い確かめが返ると、状態が `idle` になり、新しい `committing` が消えて赤。`send()` の成功経路は、範囲が合い `holds(operation)` のときだけ `idle` にする。`invalidateQueries` は常に行う（試験で確かめている）。

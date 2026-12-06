@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   DialogHeader,
   DialogFooter,
@@ -45,16 +45,19 @@ export function ReservationMenuDialog({
   change: MenuDialogChange;
   onClose: () => void;
 }>) {
-  // The detail's button opens this without a Radix trigger, so remember it for focus to come back to.
-  const opener = useRef<HTMLElement | null>(null);
-  useLayoutEffect(() => {
-    if (open && document.activeElement instanceof HTMLElement) opener.current = document.activeElement;
-  }, [open]);
+  // A notice left from an earlier visit is not this dialog's to show; kept here so a form made anew does not take it for its own.
+  const [openingNotice] = useState(change.notice);
   return (
     // Escape and outside clicks are held back only while the save is in flight, so the key is not lost.
-    <PendingDialog open={open} pending={change.phase === "committing"} onClose={onClose} returnFocusRef={opener}>
-      {/* A new booking starts from its own menus. */}
-      <MenuForm key={reservation.id} reservation={reservation} change={change} onClose={onClose} />
+    // Focus comes back through the detail, which waits for the booking to be read again.
+    <PendingDialog
+      open={open}
+      pending={change.phase === "committing"}
+      onClose={onClose}
+      className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+    >
+      {/* A new booking, or the same one read again, starts from its own menus. */}
+      <MenuForm key={`${reservation.id}:${reservation.version}`} reservation={reservation} change={change} openingNotice={openingNotice} onClose={onClose} />
     </PendingDialog>
   );
 }
@@ -62,30 +65,34 @@ export function ReservationMenuDialog({
 function MenuForm({
   reservation,
   change,
+  openingNotice,
   onClose,
-}: Readonly<{ reservation: MenuDialogTarget; change: MenuDialogChange; onClose: () => void }>) {
+}: Readonly<{ reservation: MenuDialogTarget; change: MenuDialogChange; openingNotice: MenuDialogChange["notice"]; onClose: () => void }>) {
   const { data } = useSettings();
   const settings = data?.settings;
-  const [selectedIds, setSelectedIds] = useState<string[]>(
+  const [chosenIds, setChosenIds] = useState<string[]>(
     () => reservation.serviceIds ?? [reservation.serviceId],
   );
   const attached = new Set(reservation.serviceIds ?? [reservation.serviceId]);
   const services: ServiceChoice[] = (settings?.services ?? [])
     .filter((s) => s.storeId === reservation.storeId && (s.active || attached.has(s.id)))
     .map((s) => ({ id: s.id, name: s.name, durationMinutes: s.durationMinutes, inactive: !s.active }));
+  // A menu switched off since it was chosen has left the list: it is neither shown nor sent. Until the settings are read, nothing is dropped.
+  const inList = (ids: string[]) => (settings ? ids.filter((id) => services.some((s) => s.id === id)) : ids);
+  const selectedIds = inList(chosenIds);
   const hasGoogle = Boolean(settings?.stores.find((s) => s.id === reservation.storeId)?.googleCalendarId);
 
   const overLimit = isOverSelectionLimit(selectedIds, services);
   const toggle = (id: string) =>
-    setSelectedIds((prev) => {
+    setChosenIds((raw) => {
+      const prev = inList(raw);
       if (prev.includes(id)) return prev.filter((v) => v !== id);
       const service = services.find((s) => s.id === id);
-      return service && canAddService(service, prev, services) ? [...prev, id] : prev;
+      // An attached menu that is off, once taken off, cannot be chosen again (its label says so).
+      return service && !service.inactive && canAddService(service, prev, services) ? [...prev, id] : prev;
     });
 
   const { phase, confirmation, notice } = change;
-  // A notice left from an earlier visit is not this dialog's to show.
-  const [openingNotice] = useState(notice);
   const fresh = notice !== undefined && notice !== openingNotice ? notice : undefined;
   const ended = fresh !== undefined && (!fresh.error || fresh.ends === true);
   useEffect(() => {

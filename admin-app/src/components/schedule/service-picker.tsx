@@ -48,7 +48,7 @@ export function ServicePicker({
         <div className="max-h-48 space-y-0.5 overflow-y-auto rounded-md border p-2">
           {services.map((service) => {
             const checked = selectedIds.includes(service.id);
-            const disabled = !checked && !canAddService(service, selectedIds, services);
+            const disabled = !checked && (service.inactive === true || !canAddService(service, selectedIds, services));
             return (
               <label
                 key={service.id}

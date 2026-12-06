@@ -14,6 +14,7 @@ import { ensureBusinessTime } from "../reservations/business-hours";
 import {
   generateSlotTimes,
   isBookingCatalogGuardError,
+  MAX_SERVICE_SELECTIONS,
   RESERVATION_INTERVAL_MINUTES,
   resolveTotalTreatmentDuration,
   SLOT_LOCK_INTERVAL_MINUTES
@@ -52,7 +53,7 @@ export function parseMenuChangePreviewRequest(
   if (
     typeof contractVersion !== "string" ||
     typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1 ||
-    !Array.isArray(serviceIds) || serviceIds.length < 1 || serviceIds.length > 12 ||
+    !Array.isArray(serviceIds) || serviceIds.length < 1 || serviceIds.length > MAX_SERVICE_SELECTIONS ||
     !serviceIds.every((id) => typeof id === "string" && id.length >= 1 && id.length <= 128) ||
     new Set(serviceIds).size !== serviceIds.length
   ) return INVALID;
@@ -103,7 +104,7 @@ type MenuChangeEffects = {
 };
 
 // Check-in keeps status confirmed and sets checked_in_at; the menu change answers it as checked_in.
-const answeredStatus = (reservation: ReservationRow) =>
+const answeredStatus = (reservation: Pick<ReservationRow, "status" | "checked_in_at">) =>
   reservation.status === "confirmed" && reservation.checked_in_at ? "checked_in" as const : reservation.status;
 
 type MenuChangeProposal = {
@@ -142,18 +143,24 @@ type CheckedMenuChange = Extract<MenuChangeCheck, { ok: true }>;
 
 // The saved menu list in display order. A reservation made before the list existed has only service_id,
 // shown with today's name and length (data-model §3).
-const readMenus = async (db: D1Database, reservationId: string): Promise<Menu[]> => {
-  const saved = await db.prepare(`
+const menuStatements = (db: D1Database, reservationId: string) => [
+  db.prepare(`
     SELECT service_id AS serviceId, name_snapshot AS name, duration_minutes AS durationMinutes
     FROM reservation_services WHERE reservation_id = ? ORDER BY display_order
-  `).bind(reservationId).all<Menu>();
-  if (saved.results.length > 0) return saved.results;
-  const legacy = await db.prepare(`
+  `).bind(reservationId),
+  db.prepare(`
     SELECT services.id AS serviceId, services.name, services.duration_minutes AS durationMinutes
     FROM reservations JOIN services ON services.id = reservations.service_id
     WHERE reservations.id = ?
-  `).bind(reservationId).first<Menu>();
-  return legacy ? [legacy] : [];
+  `).bind(reservationId),
+] as const;
+
+const readMenus = async (db: D1Database, reservationId: string): Promise<Menu[]> => {
+  const [saved, legacy] = menuStatements(db, reservationId);
+  const rows = await saved.all<Menu>();
+  if (rows.results.length > 0) return rows.results;
+  const row = await legacy.first<Menu>();
+  return row ? [row] : [];
 };
 
 // Preview and commit run the same checks in the same order: version, status, menus, length, change, then the hours
@@ -353,15 +360,24 @@ const setOperationNotApplied = (input: MenuChangeCommit, reservation: Reservatio
 const readMenuChangeSuccess = async (
   input: MenuChangeCommit, operation: Extract<MenuChangeOperation, { status: "succeeded" }>, replayed: boolean
 ): Promise<MenuChangeCommitResult> => {
-  const target = await readCommitTarget(input);
-  if (!target.ok) return target;
-  const { reservation } = target;
+  const authorized = await readCommitTarget(input);
+  if (!authorized.ok) return authorized;
   const effects = JSON.parse(operation.effects_json) as MenuChangeEffects;
-  const [menus, calendar] = await Promise.all([
-    readMenus(input.db, reservation.id),
-    input.db.prepare("SELECT status FROM calendar_sync_jobs WHERE id = ?")
-      .bind(effects.calendar.jobId).first<{ status: string }>(),
+  // One batch, so the reservation and its menus are one snapshot even if another save lands meanwhile.
+  const [row, saved, legacy, job] = await input.db.batch([
+    input.db.prepare(`
+      SELECT id, store_id, resource_id, status, start_at, end_at, duration_minutes, version, checked_in_at
+      FROM reservations WHERE id = ?
+    `).bind(input.reservationId),
+    ...menuStatements(input.db, input.reservationId),
+    input.db.prepare("SELECT status FROM calendar_sync_jobs WHERE id = ?").bind(effects.calendar.jobId),
   ]);
+  const reservation = row.results[0] as Pick<ReservationRow,
+    "id" | "store_id" | "resource_id" | "status" | "start_at" | "end_at" | "duration_minutes" | "version" | "checked_in_at"
+  > | undefined;
+  if (!reservation) return { ok: false, reason: "not_found" };
+  const menus = (saved.results.length > 0 ? saved.results : legacy.results) as Menu[];
+  const calendar = job.results[0] as { status: string } | undefined;
   // The Google job's state as it is now; the operation row keeps only its ID (data-model §4).
   if (calendar) effects.calendar.status = calendar.status;
   return {
@@ -641,8 +657,9 @@ async function commitNewMenuChange(commit: MenuChangeCommit, reservation: Reserv
   const { db, admin, request } = commit;
   const checked = await validateMenuChange(db, admin, reservation, request);
   if (!checked.ok) {
-    // Our own earlier send may be what moved the version on: a saved one is replayed (contracts §3 step 4).
-    if (checked.reason === "version_conflict") return await resolveOperation(commit, await readOperation(commit)) ?? checked;
+    // Our own earlier send may be what moved the version on, or made the menus equal the request: a saved one is
+    // replayed (contracts §3 step 4).
+    if (checked.reason === "version_conflict" || checked.reason === "no_change") return await resolveOperation(commit, await readOperation(commit)) ?? checked;
     return checked;
   }
   if (checked.proposal.previewFingerprint !== request.previewFingerprint) return { ok: false, reason: "preview_stale" };

@@ -1,5 +1,6 @@
 import type { ReactNode, RefObject } from "react";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { cn } from "@/lib/utils";
 
 type PendingDialogProps = {
   open: boolean;
@@ -7,6 +8,7 @@ type PendingDialogProps = {
   onClose: () => void;
   // Where focus goes on close, for a dialog opened without a Radix trigger (it restores nothing then).
   returnFocusRef?: RefObject<HTMLElement | null>;
+  className?: string;
   children: ReactNode;
 };
 
@@ -15,6 +17,7 @@ export function PendingDialog({
   pending,
   onClose,
   returnFocusRef,
+  className,
   children,
 }: Readonly<PendingDialogProps>) {
   return (
@@ -25,7 +28,7 @@ export function PendingDialog({
       }}
     >
       <DialogContent
-        className="max-w-md"
+        className={cn("max-w-md", className)}
         onCloseAutoFocus={(event) => {
           if (!returnFocusRef?.current) return;
           event.preventDefault();

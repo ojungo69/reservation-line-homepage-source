@@ -120,8 +120,11 @@ export function CalendarRescheduleFeedback({
   );
 }
 
-function MenuChangeFeedback({ change }: Readonly<{ change: ReservationMenuChange }>) {
-  const { notice, unknown } = change;
+// `reservationId`: the booking on show; what the hook holds belongs to the one it was made on. Without it (no booking read), all of it shows.
+function MenuChangeFeedback({ change, reservationId }: Readonly<{ change: ReservationMenuChange; reservationId?: string }>) {
+  const mine = reservationId === undefined || change.reservationId === reservationId;
+  const notice = mine ? change.notice : undefined;
+  const unknown = mine ? change.unknown : null;
   if (!notice && !unknown) return null;
   return (
     <div className="space-y-2 text-sm">
@@ -416,11 +419,12 @@ export function ReservationDetailPanel({
   // The refetch after a save disables that button for a moment, so this waits for the refetch;
   // when changes stay unavailable (a result unknown, the switch off) or the booking can no longer
   // change (its buttons are gone), the detail takes focus.
-  const formOpen = rescheduleTarget !== null || durationTarget !== null || undoing;
+  const menuOpen = menuTarget !== null;
+  const formOpen = rescheduleTarget !== null || durationTarget !== null || undoing || menuOpen;
   const onNewCalendar = calendarReschedule !== undefined;
   useEffect(() => {
     if (formOpen) {
-      returnFocus.current = onNewCalendar;
+      returnFocus.current = onNewCalendar || menuOpen;
       return;
     }
     if (!returnFocus.current || isFetching) return;
@@ -431,7 +435,7 @@ export function ReservationDetailPanel({
     // Someone who moved on inside the detail during a slow refetch keeps their place.
     if (focused && focused !== detail && detail?.contains(focused)) return;
     (opener?.isConnected && !opener.disabled ? opener : detail)?.focus();
-  }, [formOpen, isFetching, onNewCalendar]);
+  }, [formOpen, menuOpen, isFetching, onNewCalendar]);
   // A new form starts a new choice: the last result's notice goes, so an error that kept one
   // form open is never shown in another. Any error notice while a form is open is that form's.
   const openForm = (opener: HTMLButtonElement) => {
@@ -655,7 +659,7 @@ export function ReservationDetailPanel({
             {calendarReschedule && (
               <CalendarRescheduleFeedback change={calendarReschedule.change} disabled={calendarReschedule.disabled} />
             )}
-            {menuChangeState && <MenuChangeFeedback change={menuChangeState} />}
+            {menuChangeState && <MenuChangeFeedback change={menuChangeState} reservationId={reservation.id} />}
             {calendarReschedule && reservationQuery.isError && (
               <div className="space-y-2">
                 <p role="alert" className="text-sm">最新の予約情報を取得できませんでした。</p>
@@ -879,7 +883,10 @@ export function ReservationDetailPanel({
                   size="sm"
                   variant="outline"
                   disabled={isActioning || calendarChangeUnavailable}
-                  onClick={() => setMenuTarget(reservation)}
+                  onClick={(event) => {
+                    openForm(event.currentTarget);
+                    setMenuTarget(reservation);
+                  }}
                 >
                   メニューを変更
                 </Button>
@@ -929,11 +936,11 @@ export function ReservationDetailPanel({
             {menuChangeState && menuTarget?.id === reservationId && (
               <ReservationMenuDialog
                 open
-                reservation={menuTarget}
+                reservation={reservation}
                 change={{
                   phase: menuChangeState.phase,
-                  // The copy only matches the id; the version is today's, so a choice after version_conflict is checked against the re-read one.
-                  preview: (serviceIds) => { void menuChangeState.preview({ id: menuTarget.id, version: reservation.version }, serviceIds); },
+                  // The booking is today's, so a choice after version_conflict is checked against the re-read version.
+                  preview: (serviceIds) => { void menuChangeState.preview({ id: reservation.id, version: reservation.version }, serviceIds); },
                   commit: menuChangeState.confirm,
                   confirmation: menuChangeState.confirmation,
                   notice: menuChangeState.notice,
