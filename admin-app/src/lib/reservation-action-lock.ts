@@ -16,6 +16,13 @@
 const inFlightReservationIds = new Set<string>();
 
 let bulkApproveRunning = false;
+let heldMenuReservationId: string | undefined;
+
+export const getHeldMenuReservationId = (): string | undefined => heldMenuReservationId;
+
+export const setHeldMenuReservationId = (reservationId: string | undefined): void => {
+  heldMenuReservationId = reservationId;
+};
 
 /** 単件操作の開始拒否理由 (error-messages.ts の ApiErrorCode と同じ文字列)。 */
 export type ReservationActionRejection =

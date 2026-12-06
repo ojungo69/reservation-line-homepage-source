@@ -431,11 +431,19 @@ export function ReservationDetailPanel({
     returnFocus.current = false;
   }, [reservationId]);
 
+  const reservation = data?.ok ? data.reservation : null;
+  const menuUnavailable = !menuChange || menuChange.disabled || (reservation !== null && !canChangeReservationMenu(reservation.status));
+  const closeUnsentMenu = menuUnavailable && menuPhase !== "committing";
+  useEffect(() => {
+    if (!closeUnsentMenu || !menuTargetRef.current) return;
+    menuChangeRef.current?.cancel();
+    setMenuTarget(null);
+  }, [closeUnsentMenu]);
+  const menuOpen = menuTarget !== null && !closeUnsentMenu;
   // INT-12-03 on the new calendar: a closed form gives focus back to the button that opened it.
   // The refetch after a save disables that button for a moment, so this waits for the refetch;
   // when changes stay unavailable (a result unknown, the switch off) or the booking can no longer
   // change (its buttons are gone), the detail takes focus.
-  const menuOpen = menuTarget !== null;
   const formOpen = rescheduleTarget !== null || durationTarget !== null || undoing || menuOpen;
   const onNewCalendar = calendarReschedule !== undefined;
   useEffect(() => {
@@ -461,7 +469,6 @@ export function ReservationDetailPanel({
   };
   const formError = calendarChange?.notice?.error ? calendarChange.notice.text : undefined;
 
-  const reservation = data?.ok ? data.reservation : null;
   // A read that raises the version while a choice is being checked leaves its table about the old booking
   // (and a send that would be refused): the dialog goes back to the picker. Not while sending or unknown.
   const reservationVersion = reservation?.version;
@@ -481,9 +488,10 @@ export function ReservationDetailPanel({
   const menuHeldHere = menuChangeBusy && menuChangeState?.reservationId === reservationId;
   const calendarChangePending = (calendarChange?.busy ?? false) || menuHeldHere;
   const chartBlocked = (calendarChange?.busy ?? false) || (menuHeldHere && (menuChangeState?.pending ?? false));
+  const rebookBlocked = calendarChangePending || (onNewCalendar && menuChangeBusy);
   const rebookShown = !!onRebook && !!reservation && isRebookableStatus(reservation.status);
   // The leave reason names only the blocked buttons on screen: 次回予約 shows for a finished booking, which a change rarely is.
-  const leaveBlocked = [onOpenChart && chartBlocked && "カルテ", rebookShown && calendarChangePending && "次回予約"].filter(Boolean);
+  const leaveBlocked = [onOpenChart && chartBlocked && "カルテ", rebookShown && rebookBlocked && "次回予約"].filter(Boolean);
   const leaveReason = leaveBlocked.length > 0 ? `保存の確認が終わるまで、${leaveBlocked.join("と")}は開けません。` : null;
   // The booking as the detail read it, whole and settled: a change is checked against its version.
   const readUnsettled = isFetching || reservationQuery.isError ||
@@ -523,7 +531,7 @@ export function ReservationDetailPanel({
 
   // 「次回予約」の本体。破棄確認を挟むかどうかで呼び出し元が 2 つあるので切り出す。
   const rebookAndClose = () => {
-    if (!reservation || !onRebook) return;
+    if (!reservation || !onRebook || rebookBlocked) return;
     onRebook({
       customerId: reservation.customerId,
       customerName: reservation.customerDisplayName,
@@ -958,8 +966,8 @@ export function ReservationDetailPanel({
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={calendarChangePending}
-                  aria-describedby={calendarChangePending ? "detail-leave-reason" : undefined}
+                  disabled={rebookBlocked}
+                  aria-describedby={rebookBlocked ? "detail-leave-reason" : undefined}
                   onKeyDown={calendarReschedule && ignoreHeldEnter}
                   onClick={() => {
                     // 閉じる経路と同じ確認を挟む。ここを素通りさせると、書きかけの
@@ -977,7 +985,7 @@ export function ReservationDetailPanel({
             </div>
 
             {/* Inside the detail: the sheet hides everything outside it from assistive tech while it is open. */}
-            {menuChangeState && menuTarget?.id === reservationId && (
+            {menuChangeState && menuOpen && menuTarget?.id === reservationId && (
               <ReservationMenuDialog
                 open
                 reservation={reservation}

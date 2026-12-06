@@ -10,6 +10,7 @@ import { runBulkApprove, type BulkApproveResult } from "@/lib/bulk-approve";
 import { displayServiceName } from "@/lib/service-pricing";
 import {
   endBulkApprove,
+  getHeldMenuReservationId,
   isBulkApproveRunning,
   tryBeginBulkApprove,
 } from "@/lib/reservation-action-lock";
@@ -250,7 +251,8 @@ export function PendingApprovalsCard({
           // 直列送信の待機中にも期限や承認待ち一覧が変わりうる。既知の承認不可は
           // POSTせず失敗一覧に出し、以後の予約は引き続き処理する。
           const snapshot = snapshotOf.get(id);
-          const unavailable = snapshot ? currentApprovalReason(snapshot, latestHeldReservationId.current, latestData.current) : "";
+          const heldId = getHeldMenuReservationId() ?? latestHeldReservationId.current;
+          const unavailable = snapshot ? currentApprovalReason(snapshot, heldId, latestData.current) : "";
           if (unavailable) throw new ApprovalUnavailableError(unavailable);
           return api.post(`/api/admin/reservations/${id}/approve`, {
             idempotencyKey: crypto.randomUUID(),

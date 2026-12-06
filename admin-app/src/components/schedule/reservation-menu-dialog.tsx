@@ -69,7 +69,7 @@ function MenuForm({
   openingNotice,
   onClose,
 }: Readonly<{ reservation: MenuDialogTarget; change: MenuDialogChange; openingNotice: MenuDialogChange["notice"]; onClose: () => void }>) {
-  const { data, isError, refetch } = useSettings();
+  const { data, isError, isFetching, refetch } = useSettings();
   const settings = data?.settings;
   const [chosenIds, setChosenIds] = useState<string[]>(
     () => reservation.serviceIds ?? [reservation.serviceId],
@@ -78,6 +78,11 @@ function MenuForm({
   const services: ServiceChoice[] = (settings?.services ?? [])
     .filter((s) => s.storeId === reservation.storeId && (s.active || attached.has(s.id)))
     .map((s) => ({ id: s.id, name: s.name, durationMinutes: s.durationMinutes, inactive: !s.active }));
+  const missingAttached = Boolean(settings && [...attached].some((id) => !services.some((s) => s.id === id)));
+  useEffect(() => {
+    if (missingAttached) void refetch();
+  }, [missingAttached, refetch]);
+
   // A menu switched off since it was chosen has left the list: it is neither shown nor sent. Until the settings are read, nothing is dropped.
   const inList = (ids: string[]) => (settings ? ids.filter((id) => services.some((s) => s.id === id)) : ids);
   const selectedIds = inList(chosenIds);
@@ -123,6 +128,15 @@ function MenuForm({
           {hasGoogle && <p className="text-sm text-muted-foreground">Googleカレンダーへ反映されます</p>}
           <p className="text-sm text-muted-foreground">お客様へは通知されません</p>
         </div>
+      ) : missingAttached ? (
+        isFetching ? (
+          <p role="status" className="text-sm text-muted-foreground">メニューを読み込み中です。</p>
+        ) : (
+          <div className="space-y-2">
+            <p role="alert" className="text-sm text-destructive">予約に含まれるメニューを読み込めませんでした。</p>
+            <Button variant="outline" onClick={() => { void refetch(); }}>再読み込み</Button>
+          </div>
+        )
       ) : (
         <ServicePicker
           storeId={reservation.storeId}
@@ -146,7 +160,7 @@ function MenuForm({
         <Button
           onKeyDown={ignoreHeldEnter}
           onClick={confirming ? change.commit : () => change.preview(selectedIds)}
-          disabled={busy || !settings || (!confirming && (overLimit || selectedIds.length === 0))}
+          disabled={busy || !settings || (missingAttached && !confirming) || (!confirming && (overLimit || selectedIds.length === 0))}
         >
           {phase === "committing" ? "変更中..." : confirming ? "変更する" : "確認"}
         </Button>

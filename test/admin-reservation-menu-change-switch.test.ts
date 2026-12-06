@@ -107,22 +107,13 @@ describe("menu change switch on the admin API", () => {
       environment,
     );
 
-  // Every table the menu change could write, so "no writes" is checked as one value: the counts, the reservation's
-  // version and end, and its menus in order.
-  const counts = () => ({
-    ...db.sqlite.prepare(`
-      SELECT
-        (SELECT COUNT(*) FROM reservations) AS reservations,
-        (SELECT version FROM reservations WHERE id = ?) AS version,
-        (SELECT end_at FROM reservations WHERE id = ?) AS endAt,
-        (SELECT COUNT(*) FROM reservation_menu_change_operations) AS operations,
-        (SELECT COUNT(*) FROM calendar_sync_jobs) AS calendarJobs,
-        (SELECT COUNT(*) FROM audit_logs WHERE action = 'admin_reservation_menu_changed') AS audits,
-        (SELECT COUNT(*) FROM slot_locks) AS slotLocks,
-        (SELECT COUNT(*) FROM customer_time_locks) AS customerTimeLocks
-    `).get(RESERVATION_ID, RESERVATION_ID),
-    services: db.sqlite.prepare("SELECT * FROM reservation_services WHERE reservation_id = ? ORDER BY display_order").all(RESERVATION_ID),
-  });
+  // Capture full rows so a refused change cannot alter fields without changing counts.
+  const domainState = () => Object.fromEntries([
+    ["reservations", "rowid"], ["reservation_services", "reservation_id, display_order"], ["slot_locks", "rowid"],
+    ["customer_time_locks", "rowid"], ["slot_lock_history", "rowid"], ["audit_logs", "rowid"],
+    ["calendar_sync_jobs", "rowid"], ["notification_jobs", "rowid"], ["idempotency_keys", "rowid"],
+    ["reservation_menu_change_operations", "rowid"],
+  ].map(([table, order]) => [table, db.sqlite.prepare(`SELECT * FROM ${table} ORDER BY ${order}`).all()]));
 
   describe("GET /api/admin/me", () => {
     it.each([
@@ -145,15 +136,15 @@ describe("menu change switch on the admin API", () => {
 
   describe("in production", () => {
     it("preview answers feature_disabled after authorization and writes nothing", async () => {
-      const before = counts();
+      const before = domainState();
       await expectFailure(await postPreview("production"), 404, "feature_disabled");
-      expect(counts()).toEqual(before);
+      expect(domainState()).toEqual(before);
     });
 
     it("preview with an unknown ENVIRONMENT value is closed too", async () => {
-      const before = counts();
+      const before = domainState();
       await expectFailure(await postPreview("prod"), 404, "feature_disabled");
-      expect(counts()).toEqual(before);
+      expect(domainState()).toEqual(before);
     });
 
     it("preview without a login is refused before the switch is read", async () => {
@@ -163,22 +154,22 @@ describe("menu change switch on the admin API", () => {
     });
 
     it("commit with a new key answers feature_disabled and writes nothing", async () => {
-      const before = counts();
+      const before = domainState();
       await expectFailure(await postCommit("production"), 404, "feature_disabled");
-      expect(counts()).toEqual(before);
-      expect(before).toMatchObject({ operations: 0, audits: 0, version: 3 });
+      expect(domainState()).toEqual(before);
+      expect(before).toMatchObject({ reservation_menu_change_operations: [], audit_logs: [], reservations: [{ version: 3 }] });
     });
 
     it("commit with ?mode=check and no row answers feature_disabled and writes no row", async () => {
-      const before = counts();
+      const before = domainState();
       await expectFailure(await postCommit("production", commitBody, "?mode=check"), 404, "feature_disabled");
-      expect(counts()).toEqual(before);
+      expect(domainState()).toEqual(before);
     });
 
     it("commit with a malformed body is refused for its shape, not hidden behind the switch", async () => {
-      const before = counts();
+      const before = domainState();
       await expectFailure(await postCommit("production", { ...commitBody, endAt: "2099-06-01T03:00:00.000Z" }), 400, "invalid_request");
-      expect(counts()).toEqual(before);
+      expect(domainState()).toEqual(before);
     });
   });
 
@@ -224,7 +215,7 @@ describe("menu change switch on the admin API", () => {
 
     it.each(["", "?mode=check"])("a succeeded row is replayed (%s)", async (query) => {
       insertOperation("succeeded");
-      const before = counts();
+      const before = domainState();
       const response = await postCommit("production", commitBody, query);
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({
@@ -235,30 +226,30 @@ describe("menu change switch on the admin API", () => {
         reservation: { id: RESERVATION_ID, version: 4, serviceIds: SERVICE_IDS },
         effects: { notification: EFFECTS.notification, locks: EFFECTS.locks },
       });
-      expect(counts()).toEqual(before);
+      expect(domainState()).toEqual(before);
     });
 
     it.each(["", "?mode=check"])("a started row answers idempotency_in_progress and stays started (%s)", async (query) => {
       insertOperation("started");
-      const before = counts();
+      const before = domainState();
       await expectFailure(await postCommit("production", commitBody, query), 409, "idempotency_in_progress");
       expect(operationStatus()).toBe("started");
-      expect(counts()).toEqual(before);
+      expect(domainState()).toEqual(before);
     });
 
     it.each(["", "?mode=check"])("a not_applied row answers feature_disabled (%s)", async (query) => {
       insertOperation("not_applied");
-      const before = counts();
+      const before = domainState();
       await expectFailure(await postCommit("production", commitBody, query), 404, "feature_disabled");
       expect(operationStatus()).toBe("not_applied");
-      expect(counts()).toEqual(before);
+      expect(domainState()).toEqual(before);
     });
 
     it.each(["", "?mode=check"])("a row with another request hash answers idempotency_conflict (%s)", async (query) => {
       insertOperation("succeeded", OTHER_HASH);
-      const before = counts();
+      const before = domainState();
       await expectFailure(await postCommit("production", commitBody, query), 409, "idempotency_conflict");
-      expect(counts()).toEqual(before);
+      expect(domainState()).toEqual(before);
     });
   });
 

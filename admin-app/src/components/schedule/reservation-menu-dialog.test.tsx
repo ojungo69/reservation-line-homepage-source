@@ -29,6 +29,7 @@ const settingsState = vi.hoisted(() => {
   return {
     googleCalendarId: "calendar-1" as string | null,
     // The settings read: loaded, still loading, or failed with nothing to show.
+    refetch: vi.fn(),
     read: "loaded" as "loaded" | "loading" | "failed",
     services: [
       service("svc-cut", "カット", 60),
@@ -57,7 +58,7 @@ vi.mock("@/hooks/use-settings", () => {
   });
   return {
     useSettings: () => settingsState.read === "loaded"
-      ? { data: data(), isPending: false, isError: false }
+      ? { data: data(), isPending: false, isError: false, refetch: settingsState.refetch }
       : { data: undefined, isPending: settingsState.read === "loading", isError: settingsState.read === "failed" },
     useSettingsSelect: (select: (value: ReturnType<typeof data>) => unknown) => ({ data: select(data()) }),
   };
@@ -272,6 +273,23 @@ describe("ReservationMenuDialog: what the settings and the booking say now", () 
   afterEach(() => { settingsState.services = structuredClone(SERVICES); });
   const withService = (id: string, change: Partial<(typeof SERVICES)[number]>) =>
     settingsState.services.map((s) => (s.id === id ? { ...s, ...change } : s));
+
+  it("waits for settings to include every attached menu before previewing", async () => {
+    const user = userEvent.setup();
+    settingsState.services = SERVICES.filter((service) => service.id !== "svc-old");
+    const view = renderDialog();
+    const confirm = screen.getByRole("button", { name: "確認" });
+    expect(confirm).toHaveProperty("disabled", true);
+    await user.click(confirm);
+    expect(preview).not.toHaveBeenCalled();
+    expect(settingsState.refetch).toHaveBeenCalledOnce();
+
+    settingsState.services = structuredClone(SERVICES);
+    view.rerender(<ReservationMenuDialog open reservation={reservation} change={controller()} onClose={onClose} />);
+    expect(checkedNames()).toEqual(["カット (60分)", "旧メニュー (30分)"]);
+    await user.click(confirm);
+    expect(preview).toHaveBeenCalledExactlyOnceWith(["svc-cut", "svc-old"]);
+  });
 
   // A3: a menu chosen just now and switched off since is gone from the list, and must not be sent.
   it("does not send a menu that has left the list since it was chosen", async () => {
