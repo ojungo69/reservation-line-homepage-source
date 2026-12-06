@@ -1,7 +1,11 @@
 // Menu order shared by the booking page (public-options.ts) and the admin
 // settings response (admin/operations.ts). Both queries put `store_id ASC`
-// first and append this fragment, so the admin menu list cannot drift from the
-// order customers see. Columns are unqualified: use it on `services` only.
+// first and append this fragment, so both get the same order. The booking page
+// then groups it by category in first-seen order (public/app.js renderServices),
+// so what customers see differs from the admin list where one rank here holds
+// several categories (rank 90: no prefix and unknown prefixes) or one category
+// spans ranks (a known prefix written with spaces, 「脱毛 ｜」, ranks 90).
+// Columns are unqualified: use it on `services` only.
 export const SERVICE_ORDER_SQL = `
   CASE
     -- Checked before the name prefixes: the flag is what actually gates
