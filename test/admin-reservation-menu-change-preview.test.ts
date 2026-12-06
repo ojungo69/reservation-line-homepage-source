@@ -390,4 +390,234 @@ describe("admin reservation menu change preview", () => {
     await expectFailure(await postCommit(""), 429, "rate_limited");
     await expectFailure(await postCommit("?mode=check"), 429, "rate_limited");
   });
+
+  describe("refusals", () => {
+    // Right after the reservation: 11:05-12:00 JST.
+    const NEXT_START = END_AT;
+    const NEXT_END = "2026-06-01T03:00:00.000Z";
+
+    const insertOtherCustomer = (id: string, phoneHash: string) => {
+      db.sqlite.prepare(`
+        INSERT INTO customers (id, display_name, phone_normalized, phone_hash, block_status)
+        VALUES (?, 'Other Fictional Customer', ?, ?, 'active')
+      `).run(id, `0750000${id.length}9`, phoneHash);
+    };
+
+    const insertCustomerLocks = (ownerId: string, customerId: string, phoneHash: string, startAt: string, endAt: string) => {
+      for (let at = Date.parse(startAt); at < Date.parse(endAt); at += 5 * 60_000) {
+        const slotAt = new Date(at).toISOString();
+        db.sqlite.prepare(`
+          INSERT INTO customer_time_locks (id, customer_id, slot_at, owner_type, owner_id, lock_status, phone_hash)
+          VALUES (?, ?, ?, 'reservation', ?, 'confirmed', ?)
+        `).run(`customer-lock-${ownerId}-${slotAt}`, customerId, slotAt, ownerId, phoneHash);
+      }
+    };
+
+    const insertBlock = (startAt: string, endAt: string, status = "active") => {
+      db.sqlite.prepare(`
+        INSERT INTO external_blocks (id, store_id, resource_id, source, title_snapshot, start_at, end_at, status)
+        VALUES (?, 'kyoto', 'resource_kyoto_calendar', 'admin_block', 'Fictional block', ?, ?, ?)
+      `).run(`block-${startAt}-${status}`, startAt, endAt, status);
+    };
+
+    // A trigger refuses a closure over an active reservation. One added after the booking (a closure
+    // synced from Google, say) is simulated with the guard dropped for this test's database.
+    const insertClosure = (startAt: string, endAt: string) => {
+      db.sqlite.exec("DROP TRIGGER IF EXISTS trg_store_closures_reject_active_reservation_insert");
+      db.sqlite.prepare(`
+        INSERT INTO store_closures (id, store_id, starts_at, ends_at, source)
+        VALUES (?, 'kyoto', ?, ?, 'admin')
+      `).run(`closure-${startAt}`, startAt, endAt);
+    };
+
+    // Moves the reservation to [startAt, startAt + minutes) with its locks.
+    const moveReservation = (startAt: string, minutes: number) => {
+      const endAt = new Date(Date.parse(startAt) + minutes * 60_000).toISOString();
+      db.sqlite.prepare("DELETE FROM slot_locks WHERE owner_id = ?").run(RESERVATION_ID);
+      db.sqlite.prepare("DELETE FROM customer_time_locks WHERE owner_id = ?").run(RESERVATION_ID);
+      db.sqlite.prepare("UPDATE reservations SET start_at = ?, end_at = ?, duration_minutes = ? WHERE id = ?")
+        .run(startAt, endAt, minutes, RESERVATION_ID);
+      insertLocks(RESERVATION_ID, startAt, endAt);
+    };
+
+    it("refuses a longer menu that runs into another reservation, with the reason alone", async () => {
+      insertOtherCustomer("menu-preview-other-customer", "menu-preview-other-hash");
+      db.sqlite.prepare(`
+        INSERT INTO reservations (
+          id, store_id, service_id, customer_id, resource_id, source,
+          status, start_at, end_at, duration_minutes, created_by, updated_by, idempotency_key, version
+        ) VALUES ('menu-preview-next', 'kyoto', 'menu_cut_60', 'menu-preview-other-customer', 'resource_kyoto_calendar',
+          'admin', 'confirmed', ?, ?, 55, 'fixture', 'fixture', 'menu-preview-next-fixture', 1)
+      `).run(NEXT_START, NEXT_END);
+      db.sqlite.prepare(`
+        INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+        VALUES ('slot-menu-preview-next', 'kyoto', 'resource_kyoto_calendar', ?, 'reservation', 'menu-preview-next', 'confirmed')
+      `).run(NEXT_START);
+      insertCustomerLocks("menu-preview-next", "menu-preview-other-customer", "menu-preview-other-hash", NEXT_START, NEXT_END);
+
+      const response = await preview(["menu_color_90"]);
+      expect(response.status).toBe(409);
+      const text = await response.text();
+      expect(JSON.parse(text)).toEqual({ ok: false, reason: "slot_unavailable" });
+      expect(text).not.toContain("Other Fictional Customer");
+      expect(text).not.toContain("menu-preview-next");
+      expect(text).not.toContain("menu-preview-other");
+    });
+
+    it("lets a longer menu end exactly where the next reservation starts", async () => {
+      // 95 minutes from 10:00 JST ends 11:35 JST; the next lock starts at 11:35 JST.
+      insertLocks("menu-preview-next", "2026-06-01T02:35:00.000Z", NEXT_END);
+
+      expect(await previewOk(["menu_color_90"])).toMatchObject({ lockPlan: "rewrite" });
+    });
+
+    it("refuses a longer menu that overlaps another reservation of the same customer", async () => {
+      // No slot lock of the same resource: only the customer's own time is taken.
+      insertCustomerLocks("menu-preview-same-customer", CUSTOMER_ID, "menu-preview-phone-hash", NEXT_START, NEXT_END);
+
+      await expectFailure(await preview(["menu_color_90"]), 409, "customer_time_conflict");
+    });
+
+    it("refuses a longer menu that overlaps another customer record with the same phone hash", async () => {
+      insertOtherCustomer("menu-preview-same-phone", "menu-preview-phone-hash");
+      insertCustomerLocks("menu-preview-same-phone-reservation", "menu-preview-same-phone", "menu-preview-phone-hash", NEXT_START, NEXT_END);
+
+      await expectFailure(await preview(["menu_color_90"]), 409, "customer_time_conflict");
+    });
+
+    it("refuses a longer menu that runs into an active external block, and ignores a cancelled one", async () => {
+      insertBlock(NEXT_START, NEXT_END, "cancelled");
+      expect(await previewOk(["menu_color_90"])).toMatchObject({ lockPlan: "rewrite" });
+
+      insertBlock(NEXT_START, NEXT_END);
+      await expectFailure(await preview(["menu_color_90"]), 409, "slot_unavailable");
+    });
+
+    it("refuses a longer menu that ends after closing time, and accepts one that ends at closing time", async () => {
+      // Closing time is 20:00 JST. 18:30 JST + 95 minutes ends 20:05 JST.
+      moveReservation("2026-06-01T09:30:00.000Z", 65);
+      await expectFailure(await preview(["menu_color_90"]), 400, "outside_business_hours");
+
+      // 18:25 JST + 95 minutes ends at 20:00 JST.
+      moveReservation("2026-06-01T09:25:00.000Z", 65);
+      expect(await previewOk(["menu_color_90"])).toMatchObject({
+        after: { endAt: "2026-06-01T11:00:00.000Z" },
+      });
+    });
+
+    it("refuses a longer menu that runs into a store closure", async () => {
+      insertClosure(NEXT_START, NEXT_END);
+
+      await expectFailure(await preview(["menu_color_90"]), 400, "store_closed");
+    });
+
+    it("does not apply the men's menu hours to the new length", async () => {
+      // The store's men's window has no Monday (weekday 1); the check must still use the store's own hours.
+      db.sqlite.prepare(`
+        INSERT INTO services (id, store_id, name, duration_minutes, active, mens_menu)
+        VALUES ('menu_mens_90', 'kyoto', 'Mens Fictional', 90, 1, 1)
+      `).run();
+
+      expect(await previewOk(["menu_mens_90"])).toMatchObject({
+        lockPlan: "rewrite",
+        after: { occupancyMinutes: 95, endAt: "2026-06-01T02:35:00.000Z" },
+      });
+    });
+
+    it("passes a same-length change even when the reservation overlaps an external block or closure now", async () => {
+      insertBlock("2026-06-01T01:30:00.000Z", "2026-06-01T01:45:00.000Z");
+      insertClosure("2026-06-01T01:50:00.000Z", "2026-06-01T02:00:00.000Z");
+
+      expect(await previewOk(["menu_massage_60"])).toMatchObject({ lockPlan: "unchanged" });
+    });
+
+    it("passes a same-length change even after closing time or on a day the store is closed", async () => {
+      // 19:30 JST + 65 minutes ends 20:35 JST, past closing; the stored reservation is not re-judged.
+      moveReservation("2026-06-01T10:30:00.000Z", 65);
+      expect(await previewOk(["menu_massage_60"])).toMatchObject({ lockPlan: "unchanged" });
+
+      // Friday 2026-06-05 has no business hours at all.
+      moveReservation("2026-06-05T03:00:00.000Z", 65);
+      expect(await previewOk(["menu_massage_60"])).toMatchObject({ lockPlan: "unchanged" });
+    });
+
+    it("passes a shorter menu with no other reservation, and an external block or closure outside the new range", async () => {
+      // The new range is 10:00-10:35 JST; 10:40-11:00 JST stays inside the old range only.
+      insertBlock("2026-06-01T01:40:00.000Z", "2026-06-01T02:00:00.000Z");
+      insertClosure("2026-06-01T01:45:00.000Z", "2026-06-01T01:55:00.000Z");
+
+      expect(await previewOk(["menu_short_30"])).toMatchObject({
+        lockPlan: "rewrite",
+        after: { occupancyMinutes: 35, endAt: "2026-06-01T01:35:00.000Z" },
+      });
+    });
+
+    it("refuses a shorter menu only when an external block entered the new range after the booking", async () => {
+      insertBlock("2026-06-01T01:20:00.000Z", "2026-06-01T01:50:00.000Z");
+
+      await expectFailure(await preview(["menu_short_30"]), 409, "slot_unavailable");
+    });
+
+    it("refuses a shorter menu only when a closure entered the new range after the booking", async () => {
+      insertClosure("2026-06-01T01:10:00.000Z", "2026-06-01T01:20:00.000Z");
+
+      await expectFailure(await preview(["menu_short_30"]), 400, "store_closed");
+    });
+
+    it("answers version_conflict before the status, with the current version and status only", async () => {
+      db.sqlite.prepare("UPDATE reservations SET status = 'completed' WHERE id = ?").run(RESERVATION_ID);
+
+      const stale = await preview(["menu_color_90"], undefined, 2);
+      expect(stale.status).toBe(409);
+      await expect(stale.json()).resolves.toEqual({ ok: false, reason: "version_conflict", version: 3, status: "completed" });
+    });
+
+    it("answers version_conflict with checked_in for a checked-in reservation read at an old version", async () => {
+      db.sqlite.prepare("UPDATE reservations SET checked_in_at = '2026-06-01T00:55:00.000Z' WHERE id = ?").run(RESERVATION_ID);
+
+      const stale = await preview(["menu_color_90"], undefined, 2);
+      expect(stale.status).toBe(409);
+      await expect(stale.json()).resolves.toEqual({ ok: false, reason: "version_conflict", version: 3, status: "checked_in" });
+    });
+
+    it.each(["completed", "cancelled_by_admin", "cancelled_by_customer", "no_show", "rejected", "expired"])(
+      "answers invalid_transition for a %s reservation read at the current version",
+      async (status) => {
+        db.sqlite.prepare("UPDATE reservations SET status = ? WHERE id = ?").run(status, RESERVATION_ID);
+
+        await expectFailure(await preview(["menu_color_90"]), 409, "invalid_transition");
+      },
+    );
+
+    it("refuses a menu that is turned off, of another store or not a multiple of 5 minutes", async () => {
+      db.sqlite.prepare("UPDATE services SET active = 0 WHERE id = 'menu_color_90'").run();
+      await expectFailure(await preview(["menu_color_90"]), 400, "service_not_available");
+
+      db.sqlite.prepare(`
+        INSERT INTO services (id, store_id, name, duration_minutes, active)
+        VALUES ('menu_osaka_60', 'osaka', 'Osaka Fictional', 60, 1)
+      `).run();
+      await expectFailure(await preview(["menu_osaka_60"]), 400, "service_not_available");
+
+      db.sqlite.prepare("INSERT INTO services (id, store_id, name, duration_minutes, active) VALUES ('menu_odd_33', 'kyoto', 'Odd', 33, 1)").run();
+      await expectFailure(await preview(["menu_odd_33"]), 400, "service_not_available");
+      await expectFailure(await preview(["menu_massage_60", "menu_odd_33"]), 400, "service_not_available");
+    });
+
+    it("keeps a menu the reservation already has even if it was turned off since", async () => {
+      db.sqlite.prepare("UPDATE services SET active = 0 WHERE id = 'menu_cut_60'").run();
+
+      expect(await previewOk(["menu_cut_60", "menu_half_30_a"])).toMatchObject({
+        after: { services: [
+          { serviceId: "menu_cut_60", name: "Cut", durationMinutes: 60 },
+          { serviceId: "menu_half_30_a", name: "Half A", durationMinutes: 30 },
+        ] },
+      });
+    });
+
+    it("answers invalid_request for menus whose treatment adds up to 240 minutes", async () => {
+      // 90 + 90 + 60 = 240 treatment minutes, over the 235-minute limit.
+      await expectFailure(await preview(["menu_long_90_a", "menu_long_90_b", "menu_massage_60"]), 400, "invalid_request");
+    });
+  });
 });

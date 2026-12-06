@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, ApiOutcomeUnknownError } from "@/lib/api-client";
 import { createTestQueryClient, createQueryWrapper } from "@/test-utils/query-client";
 import type { Reservation } from "@/types/api";
@@ -75,8 +75,8 @@ const menuCalls = (suffix: string) => sent().filter(([path]) => path.endsWith(su
 
 function setup(enabled = true, client: QueryClient = createTestQueryClient()) {
   const view = renderHook(
-    ({ on }) => useReservationMenuChange({ scope: "login-1", enabled: on }),
-    { wrapper: createQueryWrapper(client), initialProps: { on: enabled } },
+    ({ on, scope }: { on: boolean; scope?: string }) => useReservationMenuChange({ scope: scope ?? "login-1", enabled: on }),
+    { wrapper: createQueryWrapper(client), initialProps: { on: enabled } as { on: boolean; scope?: string } },
   );
   const menu = () => view.result.current!;
   return { ...view, client, menu, state: () => menu().change.state };
@@ -284,5 +284,212 @@ describe("useReservationMenuChange: a failure stops the entry", () => {
     expect(harness.state().kind).not.toBe("confirming");
     expect(menuCalls("/commit")).toHaveLength(1);
     noOtherRoute();
+  });
+});
+
+// T043: an outcome not known keeps the key with the screen's hook (contracts §5, ADR 0001).
+describe("useReservationMenuChange: an outcome not known", () => {
+  const CHECK_PATH = `${COMMIT_PATH}?mode=check`;
+  const DAY = 86_400_000;
+  const checkCalls = () => menuCalls("?mode=check");
+  const unknownThenCheck = (answer: () => unknown) => {
+    api.post.mockImplementation(async (path: string) => {
+      if (path === PREVIEW_PATH) return previewResponse;
+      if (path === COMMIT_PATH) throw new ApiOutcomeUnknownError(new Error("network"));
+      if (path === CHECK_PATH) return answer();
+      throw new Error(`unexpected POST ${path}`);
+    });
+  };
+  const unknownKey = async (harness: Harness) => {
+    await previewIt(harness);
+    await confirmIt(harness);
+    await waitFor(() => expect(harness.state().kind).toBe("unknown"));
+  };
+  const checkIt = async (harness: Harness) => {
+    await act(async () => { harness.menu().change.check?.(); });
+  };
+  const sentKey = () => menuCalls("/commit")[0][1].idempotencyKey;
+  let clock: ReturnType<typeof vi.spyOn> | undefined;
+  afterEach(() => { clock?.mockRestore(); clock = undefined; });
+
+  it("holds the state, offers the check, and sends nothing by itself", async () => {
+    unknownThenCheck(() => commitResponse);
+    const harness = setup();
+    await unknownKey(harness);
+
+    expect(harness.menu().change.unknown).toEqual({ checking: false });
+    expect(harness.menu().change.busy).toBe(true);
+    expect(harness.menu().change.pending).toBe(false);
+    expect(typeof harness.menu().change.check).toBe("function");
+    expect(menuCalls("/commit")).toHaveLength(1);
+    expect(checkCalls()).toHaveLength(0);
+  });
+
+  // Green before T045: pins what US1 already holds, so T045 cannot lose it.
+  it("keeps the key when the dialog is closed or another reservation is opened", async () => {
+    unknownThenCheck(() => commitResponse);
+    const harness = setup();
+    await unknownKey(harness);
+    const before = harness.state();
+
+    act(() => { harness.menu().change.cancel(); });
+    await act(async () => { await harness.menu().change.preview({ id: "res-2", version: 1 }, ["service-cut"]); });
+
+    expect(harness.state()).toBe(before);
+    expect(harness.state()).toMatchObject({ kind: "unknown", operation: { reservationId: "res-1" } });
+    expect(sent().filter(([path]) => path.includes("res-2"))).toHaveLength(0);
+  });
+
+  it("checks with the same key and the same body, once, and marks it checking meanwhile", async () => {
+    let answer!: (value: unknown) => void;
+    api.post.mockImplementation((path: string) => {
+      if (path === PREVIEW_PATH) return Promise.resolve(previewResponse);
+      if (path === COMMIT_PATH) return Promise.reject(new ApiOutcomeUnknownError(new Error("network")));
+      return new Promise((resolve) => { answer = resolve; });
+    });
+    const harness = setup();
+    await unknownKey(harness);
+    const body = menuCalls("/commit")[0][1];
+
+    await checkIt(harness);
+    await checkIt(harness);
+    expect(checkCalls()).toHaveLength(1);
+    expect(checkCalls()[0]).toEqual([CHECK_PATH, body]);
+    expect(harness.menu().change.unknown).toEqual({ checking: true });
+    expect(menuCalls("/commit")).toHaveLength(1);
+
+    await act(async () => { answer({ ...commitResponse, replayed: true }); });
+  });
+
+  it("a saved result ends it: reads reservations and customers again and drops the key", async () => {
+    unknownThenCheck(() => ({ ...commitResponse, replayed: true }));
+    const harness = setup();
+    const invalidate = vi.spyOn(harness.client, "invalidateQueries");
+    await unknownKey(harness);
+    const firstKey = sentKey();
+
+    await checkIt(harness);
+    await waitFor(() => expect(harness.state().kind).toBe("idle"));
+    expect(harness.menu().change.unknown).toBeNull();
+    expect(harness.menu().change.busy).toBe(false);
+    expect(harness.state()).toMatchObject({ notice: { text: expect.any(String) } });
+    expect(invalidate).toHaveBeenCalledWith(expect.objectContaining({ queryKey: ["reservations"] }));
+    expect(invalidate).toHaveBeenCalledWith(expect.objectContaining({ queryKey: ["customers"] }));
+
+    api.post.mockImplementation(async (path: string) => (path === PREVIEW_PATH ? previewResponse : commitResponse));
+    await previewIt(harness);
+    await confirmIt(harness);
+    await waitFor(() => expect(menuCalls("/commit")).toHaveLength(2));
+    expect(menuCalls("/commit")[1][1].idempotencyKey).not.toBe(firstKey);
+  });
+
+  it("operation_not_applied ends it with an error notice and drops the key", async () => {
+    unknownThenCheck(() => { throw rejection(409, "operation_not_applied"); });
+    const harness = setup();
+    await unknownKey(harness);
+    const firstKey = sentKey();
+
+    await checkIt(harness);
+    await waitFor(() => expect(harness.state().kind).toBe("idle"));
+    expect(harness.menu().change.unknown).toBeNull();
+    expect(harness.state()).toMatchObject({ notice: { error: true } });
+    expect(checkCalls()).toHaveLength(1);
+
+    api.post.mockImplementation(async (path: string) => (path === PREVIEW_PATH ? previewResponse : commitResponse));
+    await previewIt(harness);
+    await confirmIt(harness);
+    await waitFor(() => expect(menuCalls("/commit")).toHaveLength(2));
+    expect(menuCalls("/commit")[1][1].idempotencyKey).not.toBe(firstKey);
+  });
+
+  it.each([
+    ["idempotency_in_progress", () => { throw rejection(409, "idempotency_in_progress"); }],
+    ["feature_disabled", () => { throw rejection(404, "feature_disabled"); }],
+    ["a 500", () => { throw rejection(500, "write_failed"); }],
+    ["a network failure", () => { throw new ApiOutcomeUnknownError(new Error("network")); }],
+    ["a check that is not a replay", () => ({ ...commitResponse, replayed: false })],
+  ])("%s keeps the outcome unknown, the key and the check, and checks again with the same key", async (_name, answer) => {
+    unknownThenCheck(answer);
+    const harness = setup();
+    await unknownKey(harness);
+    const body = menuCalls("/commit")[0][1];
+
+    await checkIt(harness);
+    await waitFor(() => expect(harness.menu().change.unknown).toEqual({ checking: false }));
+    expect(harness.state()).toMatchObject({ kind: "unknown", operation: { body } });
+    expect(harness.menu().change.busy).toBe(true);
+    expect(typeof harness.menu().change.check).toBe("function");
+
+    await checkIt(harness);
+    expect(checkCalls()).toHaveLength(2);
+    expect(checkCalls()[1]).toEqual([CHECK_PATH, body]);
+    expect(menuCalls("/commit")).toHaveLength(1);
+  });
+
+  it("is still held, and still checkable, after the switch goes off", async () => {
+    unknownThenCheck(() => ({ ...commitResponse, replayed: true }));
+    const harness = setup();
+    await unknownKey(harness);
+
+    harness.rerender({ on: false });
+    expect(harness.menu().disabled).toBe(true);
+    expect(harness.state().kind).toBe("unknown");
+    expect(typeof harness.menu().change.check).toBe("function");
+
+    await checkIt(harness);
+    expect(checkCalls()).toHaveLength(1);
+    await waitFor(() => expect(harness.state().kind).toBe("idle"));
+  });
+
+  it("throws the key away 24 hours after the send, when the screen is shown again, and sends nothing", async () => {
+    clock = vi.spyOn(performance, "now").mockReturnValue(5_000);
+    unknownThenCheck(() => commitResponse);
+    const harness = setup();
+    await unknownKey(harness);
+
+    clock.mockReturnValue(5_000 + DAY - 1_000);
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(harness.state().kind).toBe("unknown");
+
+    clock.mockReturnValue(5_000 + DAY + 1_000);
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(harness.state()).toMatchObject({ kind: "idle", notice: { text: expect.any(String) } });
+    expect(harness.menu().change.unknown).toBeNull();
+    expect(harness.menu().change.busy).toBe(false);
+    expect(menuCalls("/commit")).toHaveLength(1);
+    expect(checkCalls()).toHaveLength(0);
+
+    // The entry is usable again.
+    await previewIt(harness);
+    expect(harness.state().kind).toBe("confirming");
+  });
+
+  it("sends no check once the 24 hours are over", async () => {
+    clock = vi.spyOn(performance, "now").mockReturnValue(5_000);
+    unknownThenCheck(() => commitResponse);
+    const harness = setup();
+    await unknownKey(harness);
+
+    clock.mockReturnValue(5_000 + DAY + 1_000);
+    await checkIt(harness);
+    expect(checkCalls()).toHaveLength(0);
+    expect(harness.state().kind).toBe("idle");
+    expect(harness.menu().change.unknown).toBeNull();
+  });
+
+  it("throws the key away when the login scope changes, and does not bring it back", async () => {
+    unknownThenCheck(() => commitResponse);
+    const harness = setup();
+    await unknownKey(harness);
+
+    harness.rerender({ on: true, scope: "login-2" });
+    expect(harness.state().kind).toBe("idle");
+    expect(harness.menu().change.unknown).toBeNull();
+    expect(harness.menu().change.busy).toBe(false);
+
+    harness.rerender({ on: true, scope: "login-1" });
+    expect(harness.state().kind).toBe("idle");
+    expect(harness.menu().change.unknown).toBeNull();
+    expect(checkCalls()).toHaveLength(0);
   });
 });

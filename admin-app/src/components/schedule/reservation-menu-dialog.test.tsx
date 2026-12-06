@@ -2,6 +2,22 @@ import { useState } from "react";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/api-client";
+import { useReservationMenuChange } from "@/hooks/use-reservation-menu-change";
+import { createTestQueryClient, createQueryWrapper } from "@/test-utils/query-client";
+
+const api = vi.hoisted(() => ({
+  get: vi.fn(),
+  post: vi.fn(),
+  put: vi.fn(),
+  patch: vi.fn(),
+  delete: vi.fn(),
+}));
+
+vi.mock("@/lib/api-client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api-client")>()),
+  api,
+}));
 
 // spec 011 T027・T029: the staff's dialog that changes the menus of a booking. The hook owns the
 // sending state and the key (contract §5); the dialog gets the phase and two calls, and reads the
@@ -351,5 +367,189 @@ describe("ReservationMenuDialog: focus and keyboard (T029)", () => {
     await user.keyboard("{Enter}");
 
     expect(commit).toHaveBeenCalledTimes(1);
+  });
+});
+
+// spec 011 T037 (contracts §4, FR-008, FR-010, FR-021): the dialog with the real hook, as the detail panel
+// joins them, and the staff's words for each refusal. Nothing is sent again by itself and nothing goes to an
+// older write route. The hook's notice reaches the dialog as `notice`: an error stays in the dialog, so the
+// choice can be made again; one that is not an error (no change) ends the dialog.
+const PREVIEW_PATH = "/api/admin/reservations/res-1/menu-change/preview";
+const COMMIT_PATH = "/api/admin/reservations/res-1/menu-change/commit";
+const FINGERPRINT = "0123456789abcdef".repeat(4);
+const previewResponse = {
+  ok: true,
+  contractVersion: "reservation-menu-change-v1",
+  reservationId: "res-1",
+  version: 4,
+  before,
+  after,
+  lockPlan: "rewrite",
+  previewFingerprint: FINGERPRINT,
+};
+const refusal = (status: number, reason: string) => new ApiError(status, { ok: false, reason });
+
+function Live({ version = 4 }: Readonly<{ version?: number }>) {
+  const hook = useReservationMenuChange({ scope: "login-1", enabled: true });
+  const change = hook?.change;
+  const [open, setOpen] = useState(true);
+  const target = { ...reservation, version };
+  if (!change) return null;
+  return (
+    <>
+      {open && (
+        <ReservationMenuDialog
+          open
+          reservation={target}
+          change={{
+            phase: change.phase,
+            preview: (serviceIds) => { void change.preview(target, serviceIds); },
+            commit: change.confirm,
+            confirmation: change.confirmation,
+            notice: change.notice,
+          }}
+          onClose={() => {
+            onClose();
+            change.cancel();
+            setOpen(false);
+          }}
+        />
+      )}
+      {!open && change.notice && <p>{change.notice.text}</p>}
+    </>
+  );
+}
+
+function renderLive(version = 4) {
+  const client = createTestQueryClient();
+  const invalidate = vi.spyOn(client, "invalidateQueries");
+  const view = render(<Live version={version} />, { wrapper: createQueryWrapper(client) });
+  return { ...view, invalidate };
+}
+const sentPaths = () => api.post.mock.calls.map(([path]) => path as string);
+// 確認 → 変更する, the way the staff do it.
+async function toCommit(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: "確認" }));
+  await user.click(await screen.findByRole("button", { name: "変更する" }));
+}
+// Long enough for an automatic resend, if there were one, to have gone out.
+const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+function expectNothingElseWasWritten() {
+  expect(api.put).not.toHaveBeenCalled();
+  expect(api.patch).not.toHaveBeenCalled();
+  expect(api.delete).not.toHaveBeenCalled();
+}
+
+describe("ReservationMenuDialog: refusals (T037)", () => {
+  beforeEach(() => {
+    api.post.mockImplementation(async (path: string) => {
+      if (path === PREVIEW_PATH) return previewResponse;
+      throw new Error(`unexpected POST ${path}`);
+    });
+  });
+
+  it.each([
+    ["slot_unavailable", 409, "選択した時間帯は既に埋まっています"],
+    ["customer_time_conflict", 409, "同じ時間帯に既に予約があります"],
+    ["outside_business_hours", 400, "営業時間外の時間帯です"],
+    ["store_closed", 400, "休業日のため処理できません"],
+  ])("%s: says why, keeps the choice and leaves 変更する out", async (reason, status, text) => {
+    api.post.mockImplementation(async (path: string) => {
+      if (path === PREVIEW_PATH) return previewResponse;
+      throw refusal(status, reason);
+    });
+    const user = userEvent.setup();
+    renderLive();
+    await user.click(checkbox("旧メニュー"));
+    await user.click(checkbox("カラー"));
+
+    await toCommit(user);
+
+    expect((await screen.findByRole("alert")).textContent).toBe(text);
+    expect(screen.queryByRole("button", { name: "変更する" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "メニューを変更" })).toBeTruthy();
+    expect(checkedNames()).toEqual(["カット (60分)", "カラー (90分)"]);
+    expect((screen.getByRole("button", { name: "確認" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+    await settle();
+    expect(sentPaths()).toEqual([PREVIEW_PATH, COMMIT_PATH]);
+    expectNothingElseWasWritten();
+  });
+
+  it("version_conflict: reads the latest booking and sends nothing again by itself", async () => {
+    api.post.mockImplementation(async (path: string) => {
+      if (path === PREVIEW_PATH) return previewResponse;
+      throw refusal(409, "version_conflict");
+    });
+    const user = userEvent.setup();
+    const { invalidate } = renderLive();
+
+    await toCommit(user);
+
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "変更する" })).toBeNull();
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["reservations"] });
+    await settle();
+    expect(sentPaths()).toEqual([PREVIEW_PATH, COMMIT_PATH]);
+    expectNothingElseWasWritten();
+  });
+
+  it("service_not_available: says so and reads the menu list again", async () => {
+    api.post.mockImplementation(async (path: string) => {
+      if (path === PREVIEW_PATH) throw refusal(400, "service_not_available");
+      throw new Error(`unexpected POST ${path}`);
+    });
+    const user = userEvent.setup();
+    const { invalidate } = renderLive();
+
+    await user.click(screen.getByRole("button", { name: "確認" }));
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "選択されたメニューは現在ご利用いただけません。メニューを選び直してください",
+    );
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["settings"] });
+    expect(screen.getByRole("dialog", { name: "メニューを変更" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "変更する" })).toBeNull();
+    await settle();
+    expect(sentPaths()).toEqual([PREVIEW_PATH]);
+    expectNothingElseWasWritten();
+  });
+
+  it("no_change: says 変更がありません, closes and writes nothing", async () => {
+    api.post.mockImplementation(async (path: string) => {
+      if (path === PREVIEW_PATH) throw refusal(409, "no_change");
+      throw new Error(`unexpected POST ${path}`);
+    });
+    const user = userEvent.setup();
+    renderLive();
+
+    await user.click(screen.getByRole("button", { name: "確認" }));
+
+    expect(await screen.findByText("変更がありません")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await settle();
+    expect(sentPaths()).toEqual([PREVIEW_PATH]);
+    expectNothingElseWasWritten();
+  });
+
+  it("rate_limited: asks the staff to wait a little, and does not send again by itself", async () => {
+    api.post.mockImplementation(async (path: string) => {
+      if (path === PREVIEW_PATH) return previewResponse;
+      throw refusal(429, "rate_limited");
+    });
+    const user = userEvent.setup();
+    renderLive();
+
+    await toCommit(user);
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "操作が集中しています。少し時間をおいて再度お試しください",
+    );
+    expect(screen.queryByRole("button", { name: "変更する" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "メニューを変更" })).toBeTruthy();
+    await settle();
+    expect(sentPaths()).toEqual([PREVIEW_PATH, COMMIT_PATH]);
+    expectNothingElseWasWritten();
   });
 });

@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app";
+import * as lineApi from "../src/auth/line";
+import { processDueCalendarSyncJobs } from "../src/google/calendar-sync";
 import {
   createAccessJwksFetchMock,
   createAccessJwtFixture,
@@ -10,7 +12,8 @@ import {
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
 // Commit of the menu change (specs/011, T018): what a successful save writes, and
-// that nothing else changes. Refusals are T034, replay and recovery are T038.
+// that nothing else changes. Refusals are T034, replay and recovery are T038, what the rest of the
+// system shows afterwards is T047.
 
 const TEAM_DOMAIN = "https://team.example.cloudflareaccess.com";
 const ACCESS_AUD = "admin-menu-change-commit-aud";
@@ -33,6 +36,14 @@ const MAX_SERVICES = [
 ];
 
 const CUSTOMER_PII = ["Menu Commit Customer", "0750000003", "menu-commit-phone", "menu-commit-line"];
+
+const pause = () => {
+  let release!: () => void;
+  let enter!: () => void;
+  const entered = new Promise<void>((resolve) => { enter = resolve; });
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  return { entered, release, wait: async () => { enter(); await released; } };
+};
 
 const makeKey = (previewFingerprint: string) =>
   `menu-v1:${randomUUID()}:${createHash("sha256").update(previewFingerprint).digest("hex")}`;
@@ -363,5 +374,293 @@ describe("admin reservation menu change commit", () => {
         expect((statement as unknown as { values: unknown[] }).values.length).toBeLessThan(100);
       }
     }
+  });
+
+  const domainState = () => Object.fromEntries([
+    "reservations", "reservation_services", "slot_locks", "customer_time_locks", "slot_lock_history",
+    "audit_logs", "notification_jobs", "calendar_sync_jobs",
+  ].map((table) => [table, db.sqlite.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()]));
+
+  // Holds the save between the checks and the batch: the one place a change can still slip in (research D13).
+  const holdNextBatch = () => {
+    const batch = db.batch.bind(db);
+    const held = pause();
+    vi.spyOn(db, "batch").mockImplementationOnce(async (statements) => {
+      await held.wait();
+      return batch(statements);
+    });
+    return held;
+  };
+
+  const expectRefusal = async (response: Response, status: number, body: Record<string, unknown>) => {
+    expect(response.status).toBe(status);
+    await expect(response.json()).resolves.toMatchObject({ ok: false, ...body });
+  };
+
+  const setActive = (serviceId: string, active: 0 | 1) =>
+    db.sqlite.prepare("UPDATE services SET active = ? WHERE id = ?").run(active, serviceId);
+
+  // The change goes in while the commit waits for its batch; the commit then runs on the state it checked before.
+  const commitWhileHeld = async (serviceIds: string[], interfere: () => void) => {
+    const body = await confirm(serviceIds);
+    const held = holdNextBatch();
+    const pending = post("commit", body);
+    await held.entered;
+    try { interfere(); } finally { held.release(); }
+    return pending;
+  };
+
+  describe("refusals at commit (T034)", () => {
+    it("answers version_conflict with the current version when the reservation moved on after the preview", async () => {
+      seedReservation();
+      const body = await confirm([COLOR]);
+      db.sqlite.prepare("UPDATE reservations SET version = 4 WHERE id = ?").run(RESERVATION);
+      const before = domainState();
+
+      await expectRefusal(await post("commit", body), 409, { reason: "version_conflict", version: 4, status: "confirmed" });
+
+      expect(domainState()).toEqual(before);
+      expect(count("SELECT 1 FROM reservation_menu_change_operations")).toBe(0);
+    });
+
+    it("answers preview_stale when a chosen menu changed length after the preview", async () => {
+      seedReservation();
+      const body = await confirm([COLOR]);
+      db.sqlite.prepare("UPDATE services SET duration_minutes = 120 WHERE id = ?").run(COLOR);
+      const before = domainState();
+
+      await expectRefusal(await post("commit", body), 409, { reason: "preview_stale" });
+
+      expect(domainState()).toEqual(before);
+      expect(count("SELECT 1 FROM reservation_menu_change_operations")).toBe(0);
+    });
+
+    it("answers service_not_available before the fingerprint when a menu to be added was turned off after the preview", async () => {
+      seedReservation();
+      const body = await confirm([COLOR]);
+      setActive(COLOR, 0);
+      const before = domainState();
+
+      await expectRefusal(await post("commit", body), 400, { reason: "service_not_available" });
+
+      expect(domainState()).toEqual(before);
+      expect(count("SELECT 1 FROM reservation_menu_change_operations")).toBe(0);
+    });
+
+    it("answers preview_stale when a menu the reservation already has and keeps was turned off after the preview", async () => {
+      seedReservation();
+      const body = await confirm([CUT, SHORT]);
+      setActive(CUT, 0);
+      const before = domainState();
+
+      await expectRefusal(await post("commit", body), 409, { reason: "preview_stale" });
+
+      expect(domainState()).toEqual(before);
+      expect(count("SELECT 1 FROM reservation_menu_change_operations")).toBe(0);
+    });
+
+    it.each([
+      ["a menu to be added", [COLOR], COLOR],
+      ["a menu the reservation already has and keeps", [CUT, SHORT], CUT],
+    ] as const)("rolls the whole batch back with service_not_available when %s is turned off between the checks and the batch", async (_label, serviceIds, turnedOff) => {
+      seedReservation();
+      let before: ReturnType<typeof domainState> | undefined;
+
+      const response = await commitWhileHeld([...serviceIds], () => {
+        setActive(turnedOff, 0);
+        before = domainState();
+      });
+
+      await expectRefusal(response, 400, { reason: "service_not_available" });
+      expect(domainState()).toEqual(before);
+      expect(reservationRow()).toMatchObject({ service_id: CUT, duration_minutes: 65, version: 3 });
+    });
+
+    it("saves a change that keeps a menu already turned off and adds one more", async () => {
+      seedReservation();
+      setActive(CUT, 0);
+
+      const result = await commit([CUT, SHORT]);
+
+      expect(result).toMatchObject({ change: { after: { occupancyMinutes: 95 } } });
+      expect(reservationRow()).toMatchObject({ service_id: CUT, duration_minutes: 95, version: 4 });
+      expect(rows("SELECT service_id, display_order FROM reservation_services WHERE reservation_id = ? ORDER BY display_order", RESERVATION))
+        .toEqual([{ service_id: CUT, display_order: 0 }, { service_id: SHORT, display_order: 1 }]);
+    });
+
+    it.each([
+      ["slot_unavailable", "slot_locks", `INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+        VALUES ('taken-slot', 'kyoto', '${RESOURCE}', '2026-12-21T02:10:00.000Z', 'reservation', 'other-reservation', 'confirmed')`],
+      ["customer_time_conflict", "customer_time_locks", `INSERT INTO customer_time_locks (id, customer_id, slot_at, owner_type, owner_id, lock_status, phone_hash)
+        VALUES ('taken-customer-slot', '${CUSTOMER}', '2026-12-21T02:10:00.000Z', 'reservation', 'other-reservation', 'confirmed', 'menu-commit-phone')`],
+    ])("rolls the whole batch back with %s when another booking takes a new slot between the checks and the batch", async (reason, _table, insert) => {
+      seedReservation();
+      let before: ReturnType<typeof domainState> | undefined;
+
+      const response = await commitWhileHeld([COLOR], () => {
+        db.sqlite.exec(insert);
+        before = domainState();
+      });
+
+      await expectRefusal(response, 409, { reason });
+      expect(domainState()).toEqual(before);
+      expect(reservationRow()).toMatchObject({ service_id: CUT, duration_minutes: 65, version: 3 });
+    });
+
+    it("rolls the whole batch back with store_closed when a closure covers the new end between the checks and the batch", async () => {
+      seedReservation();
+      let before: ReturnType<typeof domainState> | undefined;
+
+      // After the old end (02:05Z), so the closure insert itself is allowed while the reservation exists.
+      const response = await commitWhileHeld([COLOR], () => {
+        db.sqlite.exec(`
+          INSERT INTO store_closures (id, store_id, starts_at, ends_at, source)
+          VALUES ('menu-commit-closure', 'kyoto', '2026-12-21T02:20:00.000Z', '2026-12-21T03:00:00.000Z', 'admin')
+        `);
+        before = domainState();
+      });
+
+      await expectRefusal(response, 400, { reason: "store_closed" });
+      expect(domainState()).toEqual(before);
+      expect(reservationRow()).toMatchObject({ service_id: CUT, duration_minutes: 65, version: 3 });
+    });
+
+    describe("an external block", () => {
+      const insertBlock = (startAt: string, endAt: string) => db.sqlite.prepare(`
+        INSERT INTO external_blocks (id, store_id, resource_id, source, status, start_at, end_at, title_snapshot)
+        VALUES ('menu-commit-block', 'kyoto', ?, 'admin_block', 'active', ?, ?, 'Private appointment')
+      `).run(RESOURCE, startAt, endAt);
+
+      it("does not stop a change that keeps the reservation length, even when the block overlaps the reservation", async () => {
+        seedReservation();
+        insertBlock("2026-12-21T01:30:00.000Z", "2026-12-21T01:50:00.000Z");
+
+        const result = await commit([TRIM]);
+
+        expect(result).toMatchObject({ effects: { locks: { kind: "unchanged" } } });
+        expect(reservationRow()).toMatchObject({ service_id: TRIM, duration_minutes: 65, version: 4 });
+      });
+
+      it("refuses a change that lengthens the reservation into the block, at the preview and at the commit", async () => {
+        seedReservation();
+        const confirmed = await confirm([COLOR]);
+        insertBlock("2026-12-21T02:10:00.000Z", "2026-12-21T02:20:00.000Z");
+        const before = domainState();
+
+        await expectRefusal(
+          await post("preview", { contractVersion: CONTRACT, expectedVersion: 3, serviceIds: [COLOR] }),
+          409, { reason: "slot_unavailable" },
+        );
+        await expectRefusal(await post("commit", confirmed), 409, { reason: "slot_unavailable" });
+
+        expect(domainState()).toEqual(before);
+        expect(count("SELECT 1 FROM reservation_menu_change_operations")).toBe(0);
+      });
+    });
+  });
+
+  describe("what the rest of the system shows after a change (T047)", () => {
+    const GOOGLE_ENV = { GOOGLE_SERVICE_ACCOUNT_EMAIL: "calendar-sync@example.iam.gserviceaccount.com", GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: "unused" };
+
+    // Runs the current sync on the queued job and returns the event it would write to Google.
+    const syncedEvent = async () => {
+      const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+        (init?.method ?? "GET") === "GET"
+          ? Response.json({ items: [] })
+          : Response.json({ id: "google_event_menu", etag: "etag", updated: "2026-12-06T00:00:00.000Z" })) as unknown as typeof fetch;
+      const outcome = await processDueCalendarSyncJobs({
+        db: db as unknown as D1Database, env: GOOGLE_ENV, fetcher,
+        accessTokenProvider: async () => "google_access_token", now: () => Date.parse("2026-12-06T00:10:00.000Z"),
+      });
+      expect(outcome).toEqual({ processed: 1, succeeded: 1, failed: 0 });
+      const write = vi.mocked(fetcher).mock.calls.find(([, init]) => (init?.method ?? "GET") !== "GET");
+      return await new Response(write?.[1]?.body).json() as { summary: string; end: { dateTime: string } };
+    };
+
+    const adminGet = (path: string) => createApp().request(
+      path,
+      { headers: { "Cf-Access-Jwt-Assertion": ownerToken } },
+      { DB: db, ACCESS_TEAM_DOMAIN: TEAM_DOMAIN, ACCESS_AUD, ENVIRONMENT: "staging" },
+    );
+
+    it("builds the Google title from the new menus in order and the end from the new end time", async () => {
+      seedReservation();
+
+      await commit([COLOR, SHORT]);
+
+      const event = await syncedEvent();
+      expect(event.summary).toMatch(/^新規予約 \| カラー \/ ショート \| /);
+      expect(event.summary).not.toContain("カット");
+      expect(event.end.dateTime).toBe("2026-12-21T03:05:00.000Z");
+    });
+
+    it("gives a reservation made before the menu list existed a list, and a real title, after a change", async () => {
+      seedReservation();
+      db.sqlite.prepare("DELETE FROM reservation_services WHERE reservation_id = ?").run(RESERVATION);
+
+      await commit([COLOR]);
+
+      expect(rows("SELECT service_id, display_order, name_snapshot, duration_minutes FROM reservation_services WHERE reservation_id = ?", RESERVATION))
+        .toEqual([{ service_id: COLOR, display_order: 0, name_snapshot: "カラー", duration_minutes: 90 }]);
+      expect((await syncedEvent()).summary).toMatch(/^新規予約 \| カラー \| /);
+    });
+
+    it("returns the new menus from the reservation detail API", async () => {
+      seedReservation();
+      await commit([COLOR, SHORT]);
+
+      const response = await adminGet(`/api/admin/reservations/${RESERVATION}`);
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        reservation: { id: RESERVATION, serviceIds: [COLOR, SHORT], serviceName: "カラー / ショート", endAt: "2026-12-21T03:05:00.000Z" },
+      });
+    });
+
+    it("returns the new menus in the customer's visit list (karte)", async () => {
+      seedReservation();
+      db.sqlite.prepare(`
+        INSERT INTO customer_visits (id, customer_id, reservation_id, store_id, visited_at, visit_source, status, recorded_by)
+        VALUES ('menu-commit-visit', ?, ?, 'kyoto', '2026-12-21', 'reservation_completed', 'valid', ?)
+      `).run(CUSTOMER, RESERVATION, OWNER);
+      await commit([COLOR, SHORT]);
+
+      const response = await adminGet(`/api/admin/customers/${CUSTOMER}/visits`);
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        ok: true,
+        visits: [{ id: "menu-commit-visit", serviceName: "カラー / ショート", serviceNameSource: "snapshot" }],
+      });
+    });
+
+    it("returns the new menus, length and end in the customer's own reservation list", async () => {
+      seedReservation();
+      await commit([COLOR, SHORT]);
+      vi.spyOn(lineApi, "verifyLineIdToken").mockResolvedValue({
+        ok: true, payload: { sub: "menu-commit-line-user", aud: "menu-commit-channel", exp: 9_999_999_999, iat: 1, nonce: "n" },
+      } as never);
+      vi.spyOn(lineApi, "verifyLineAccessTokenUser").mockResolvedValue({ ok: true } as never);
+      vi.spyOn(lineApi, "verifyLineFriendship").mockResolvedValue({ ok: true, friendFlag: true } as never);
+
+      const response = await createApp().request(
+        new Request("https://reservation.test/api/public/my-reservations", {
+          headers: {
+            "Sec-Fetch-Site": "same-origin", "CF-Connecting-IP": "203.0.113.10",
+            "X-LINE-IdToken": "id", "X-LINE-AccessToken": "access", "X-LINE-Nonce": "n",
+          },
+        }),
+        {},
+        { DB: db as unknown as D1Database, LINE_CHANNEL_ID: "menu-commit-channel" },
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        ok: true,
+        reservations: [{
+          id: RESERVATION, serviceName: "カラー / ショート", durationMinutes: 125, endAt: "2026-12-21T03:05:00.000Z",
+        }],
+      });
+    });
   });
 });
