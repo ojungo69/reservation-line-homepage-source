@@ -1213,8 +1213,12 @@ describe("URL parts read once decoded", () => {
     expect(urlOf(url)).toBe(url);
   });
 
-  it("takes out only the segment escaped deeper, though a number could run into it from the segment before", () => {
-    expect(urlOf("https://e.com/v2/2start%2525252541/details")).toBe("https://e.com/v2/[REDACTED]/details");
+  // Earlier releases show these paths whole: they read no deeper than this one.
+  it.each([
+    ["the segment before", "https://e.com/v2/2start%2525252541/details", "https://e.com/v2/[REDACTED]/details"],
+    ["both segments beside it", "https://e.com/v2/2start%2525252541/3end", "https://e.com/v2/[REDACTED]/3end"]
+  ])("takes out only the segment escaped deeper, though a number could run into it from %s", (_name, url, expected) => {
+    expect(urlOf(url)).toBe(expected);
   });
 
   it.each([
