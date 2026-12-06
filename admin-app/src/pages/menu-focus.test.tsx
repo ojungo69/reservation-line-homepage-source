@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Service } from "@/types/api";
@@ -333,7 +333,8 @@ describe("メニューの画面: 閉じる動きの間の表示と、読み上�
     await user.click(rowA());
     await user.click(screen.getByRole("button", { name: "無効化" }));
 
-    // 行は外れ、パネルは閉じる動きの途中 (animationend はまだ送らない)。
+    // 行は外れ、パネルは閉じる動きの途中 (animationend はまだ送らない)。この動きは試験の模擬で、今のビルドの Sheet は
+    // 閉じる動きの CSS を持たず即座に外れる。この試験が確かめるのは、動きがあっても中身を保つ ref の働きまで。
     expect(screen.queryByRole("row", { name: "テスト脱毛｜全身の詳細を開く" })).toBeNull();
     const closing = document.querySelector('[role="dialog"][data-state="closed"]');
     expect(closing).not.toBeNull();
@@ -342,6 +343,26 @@ describe("メニューの画面: 閉じる動きの間の表示と、読み上�
 
     await finishClosing();
     await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).toBeNull());
+  });
+
+  it("閉じる動きの間に残った「削除」を押しても、確認のダイアログは開かない", async () => {
+    updateService.mockImplementation((payload: { id: string; active: boolean }) => {
+      menuStore.set(current().map((service) => (service.id === payload.id ? { ...service, active: payload.active } : service)));
+    });
+    const user = userEvent.setup();
+    render(<MenuPage />);
+    await user.click(rowA());
+    await user.click(screen.getByRole("button", { name: "無効化" }));
+
+    const closing = document.querySelector('[role="dialog"][data-state="closed"]');
+    expect(closing).not.toBeNull();
+    // 閉じる動きの間も、パネルの中のボタンは残る。押されても、押す先のメニューが無いので何も起こさない。
+    fireEvent.click(screen.getByRole("button", { name: "削除", hidden: true }));
+
+    expect(screen.queryByRole("alertdialog", { hidden: true })).toBeNull();
+    await finishClosing();
+    await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).toBeNull());
+    expect(screen.queryByRole("alertdialog", { hidden: true })).toBeNull();
   });
 
   it("「無効のメニューも表示」の結果の案内は、店舗を切り替えたら消え、前の店舗の件数を残さない", async () => {

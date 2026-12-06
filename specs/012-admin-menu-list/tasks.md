@@ -220,6 +220,10 @@
   - 2026-12-06: 一覧から外れると `service` が null になり、閉じる動きの間、パネルがメニューの内容ではなく空の骨組みを出していた。`menu-focus.test.tsx` に「無効化で行が一覧から外れ、パネルが閉じる動きの間も、メニューの名前を出し続け、骨組みに替えない」を足した（既存の `getComputedStyle` の探りで閉じる動きを止め、animationend の前にパネルの中身を見る）。直す前は、閉じる動きの間のパネルの文字が「閉じる」だけで赤。`service-detail-panel.tsx` は、最後に受け取った `service` を ref に持ち、閉じる間はそれを描く（開くのは `service` がある間だけなので、骨組みの分岐と `Skeleton` の import は消した。開くときの動きは変えない）。直した後は緑。`pages` と `components/menu` の 23 ファイル・739 件、`design-tokens-parity` の試験が緑。
 - [X] T037 「無効のメニューも表示」の結果の案内（`role="status"`）が、店舗を切り替えた後も前の店舗の件数を持ち続けないようにする（`menu-focus.test.tsx` に試験を足し、`menu.tsx` を直す）
   - 2026-12-06: `menu-focus.test.tsx` に「「無効のメニューも表示」の結果の案内は、店舗を切り替えたら消え、前の店舗の件数を残さない」を足した（表示を切り替えて「1 件表示しました」を出し、店舗を切り替える）。直す前は案内が残って赤。`menu.tsx` は、選んだ店舗が変わったら案内を空にする（`useEffect` で `selectedStoreId` を見る）。直した後は緑。試験の店舗の模擬は、店舗の切り替えを再描画に反映する形（2 店舗、`useSyncExternalStore`）にした。既存の試験は変えずに緑。
+- [X] T038 レビューの指摘（閉じる動きの試験は模擬に頼り、実ビルドに閉じる動きが無い）の確認: 実ビルドに閉じる動きの CSS が無いことを確かめ、動きを足さず、試験の範囲を明記する（`menu-focus.test.tsx` のコメント）
+  - 2026-12-06: 指摘は正しい。`sheet.tsx` は `animate-out`・`slide-out-to-right` などの class を持つが、`admin-app` に `tailwindcss-animate`・`tw-animate-css` の依存も `@plugin`・`@utility` の定義も無く、`package.json` にも無い。Radix の Presence は `animationName` が none と読むので、閉じるときは即座に外れる。T036 の試験は `getComputedStyle` の模擬で閉じる動きを作っており、実ビルドの閉じる直前の画面を確かめたものではない。直すかの判断: 動きを足すと依存の追加か `index.css` の新しい keyframes になり、この PR の範囲（メニュー一覧の操作の見失い）を超えて見た目が変わるので、足さない。T036 の ref の保持は、動きが足されたときに効くので残す。試験の該当箇所に、模擬であることと確かめる範囲（動きがあっても中身を保つ ref の働き）をコメントで書いた。コードの変更は無い。
+- [X] T039 閉じる動きの間にパネルの中に残る「削除」を押しても、確認のダイアログが開かないようにする（`menu-focus.test.tsx` に試験を足し、`service-detail-panel.tsx` を直す）
+  - 2026-12-06: T036 で閉じる間も `shown` を描くようにしたため、`service` が null の間も「削除」のボタンが残り、押すと `setDeleteConfirm(true)` が走り、確認のダイアログが開いた（`handleDelete` は `service` が null だと何もしないので、確定しても何も起きず、フォーカスも失う）。`menu-focus.test.tsx` に「閉じる動きの間に残った「削除」を押しても、確認のダイアログは開かない」を足した（無効化で行を外し、閉じる動きの途中で「削除」を `fireEvent.click`）。直す前は alertdialog が出て赤。`service-detail-panel.tsx` は `onDelete={() => service && setDeleteConfirm(true)}` にした（編集・有効化の切り替えは、すでに `service` が null なら何もしない）。直した後は緑。`pages` と `components/menu` の 23 ファイル・740 件、`design-tokens-parity` の 33 件が緑。
 
 ---
 
@@ -262,7 +266,7 @@ Task: "T021 reservation-create-panel.test.tsx のサーバーの順の固定の�
 | SC-004 | T005、T008 |
 | SC-005 | T032 |
 | SC-006 | T020 |
-| FR-007・FR-016（PR #128 のレビュー） | T036（閉じる動きの間の表示）、T037（切り替えの案内を店舗の切り替えで消す） |
+| FR-007・FR-016（PR #128 のレビュー） | T036（閉じる動きの間の表示）、T037（切り替えの案内を店舗の切り替えで消す）、T038（閉じる動きの試験の範囲）、T039（閉じる間の「削除」を押せなくする） |
 
 ## Implementation Strategy
 

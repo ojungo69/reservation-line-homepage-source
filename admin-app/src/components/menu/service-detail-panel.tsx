@@ -593,7 +593,7 @@ export function ServiceDetailPanel({
                 pending={updateMutation.isPending}
                 onEdit={startEdit}
                 onToggleActive={handleToggleActive}
-                onDelete={() => setDeleteConfirm(true)}
+                onDelete={() => service && setDeleteConfirm(true)}
                 deleteRef={deleteButtonRef}
               />
             </div>
