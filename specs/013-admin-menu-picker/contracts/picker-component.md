@@ -9,14 +9,14 @@
 | `menuGroupOf(service)` | `{ name: string; mensMenu?: boolean }` | `mensMenu` が真なら `"メンズ"`、そうでなければ `categoryOfName(name) ?? "その他"` |
 | `nameWithoutCategory(name)` | `string` | `categoryOfName(name)` が null なら `name`。そうでなければ、最初の「｜」の後ろの前後の空白を除いた文字列。空なら `name` |
 | `groupMenus(items)` | `T extends { name: string; mensMenu?: boolean }` の配列 | `{ group: string; items: T[] }[]`。グループの順は最初の登場順、`items` の中は入力の順のまま。入力を変更しない。空の入力は空の配列 |
-| `groupMenusByStore(services, stores)` | `services`: `{ storeId: string }` を持つ配列、`stores`: `{ id: string; name: string }` の配列 | `{ storeId: string; storeName: string; items: T[] }[]`、または `null`。店舗の順は `stores` の順、`items` の中は入力の順のまま。メニューを持たない店舗は出さない。`stores` に無い `storeId` のメニューが 1 件でもあれば `null`（起きない場合の保険。`services.store_id` は `stores(id)` への NOT NULL の外部キー。呼び出し側は、`null` のとき今と同じ平らな一覧にして、メニューを失わない） |
+| `groupMenusByStore(services, stores)` | `services`: `{ storeId: string }` を持つ配列、`stores`: `{ id: string; name: string }` の配列 | `{ storeId: string; storeName: string; items: T[] }[]`、または `null`。店舗の順は `services` での各店舗の最初の登場順（`stores` の順ではない）、`storeName` は `stores` から引く、`items` の中は入力の順のまま。メニューを持たない店舗は出さない。`stores` に無い `storeId` のメニューが 1 件でもあれば `null`（起きない場合の保険。`services.store_id` は `stores(id)` への NOT NULL の外部キー。呼び出し側は、`null` のとき今と同じ平らな一覧にして、メニューを失わない） |
 
 - 副作用なし。DOM・API に触れない。
 - 規則は `categoryOfName` と同じ「最初の全角の `｜`」の規約（前後の空白を除く。先頭の `｜` は種類なし）。
 
 ## 2. `ServicePicker`（`service-picker.tsx`）
 
-引数は公開 #127 の部品のまま、項目の型に任意の項目を 1 つ足す。部品に新しい prop は足さない（`grouped` のような切り替えは無い。新しい表示は全環境で同じ）。
+引数は公開 #127 の部品のまま、項目の型に任意の項目を 1 つ足す。部品に新しい prop は足さない（`grouped` のような切り替えは無い。新しい表示は全環境で同じ）。このため、部品の既定の出力が、prop の無い呼び出しも含め全呼び出しで変わる（枠の撤去、固定の帯、グループ分け）。これは憲法 VIII の 1 つ目の MUST（共有部品は追加の任意の prop に留める）からの逸脱で、plan.md の Complexity Tracking に、理由と退けた代わりの案（任意の prop）を記録した。
 
 ```ts
 export type ServiceChoice = SelectableService & {
@@ -32,11 +32,11 @@ export type ServiceChoice = SelectableService & {
 
 | 状態 | DOM |
 |---|---|
-| `services` が空 | 今と同じ。`storeId` があれば「選択できるメニューがありません」、無ければ「店舗を選択してください」。見出し・帯は出さない |
-| グループが 1 つ | 一覧の枠（`space-y-0.5 rounded-md border p-2`。`max-h-48 overflow-y-auto` は無い）の中に、今と同じ平らな項目。項目の構造と名前は今と同じ全名「`{name} ({durationMinutes}分)`」。まとまり（`role="group"`）・見出し・画面に出ない名前の接頭辞は無い。枠・固定の帯・`scroll-mb-28` は、見出しの有無に依らず変わる（FR-008〜010） |
-| グループが 2 つ以上 | 一覧の枠の中に、グループごとに `<div role="group" aria-labelledby="{idPrefix}-group-{n}">`。その先頭に見出し `<p id="{idPrefix}-group-{n}" className="pt-2 pb-1 text-xs font-medium text-muted-foreground">{グループの名前}</p>`（heading の要素・役割にしない。色は意味のある token で、ライトは #6E6E73 と #FFFFFF で約 5.1:1、ダークは #A1A1A6 と #1C1C1E で約 6.6:1）、続いて項目。**グループの名前が「その他」のグループ**: 項目は、前置きを除かず、全名「`{name} ({durationMinutes}分)`」のまま、画面に出ない接頭辞も付けない（名前が「その他｜X」のメニューは、`categoryOfName` が「その他」を返すので、このグループに入り、全名で出る）。**それ以外のグループ**: 項目の見える名前は「`{nameWithoutCategory(name)} ({durationMinutes}分)`」。読み上げの名前は、前置きを除いた項目（`nameWithoutCategory(name) !== name`）と `mensMenu` の項目では、`<span className="sr-only">{グループの名前}｜</span>` を名前の先頭に置き、「脱毛｜A (60分)」「メンズ｜A (60分)」にする（同じ本体の名前を区別する）。`n` は 0 から、グループの順 |
+| `services` が空 | 今と同じ。`storeId` があれば「選択できるメニューがありません」、無ければ「店舗を選択してください」。見出しは出さない。帯は、下の「固定の帯」の条件のとおり（`unavailableNotice` が真なら、`role="status"` の案内が帯の中に出る。再予約で、店舗にメニューが無いとき、作成パネルがこの状態で `unavailableNotice` を渡す）。`fieldset` の `aria-describedby` の ID は、いつも画面にある要素に届く |
+| グループが 1 つ | 一覧の枠（`space-y-0.5 rounded-md border p-2`。`max-h-48 overflow-y-auto` は無い）の中に、今と同じ平らな項目。項目の構造と名前は今と同じ全名「`{name} ({durationMinutes}分)`」。種類ごとのまとまり（一覧の枠の中の `role="group"`。外の `<fieldset>` の暗黙の group の役割は数えない）・見出し・画面に出ない名前の接頭辞は無い。枠・固定の帯・`scroll-mb-32` は、見出しの有無に依らず変わる（FR-008〜010） |
+| グループが 2 つ以上 | 一覧の枠の中に、グループごとに `<div role="group" aria-labelledby="{idPrefix}-group-{n}">`。その先頭に見出し `<p id="{idPrefix}-group-{n}" className="pt-2 pb-1 text-xs font-medium text-muted-foreground">{グループの名前}</p>`（heading の要素・役割にしない。色は意味のある token で、ライトは #6E6E73 と #FFFFFF で約 5.1:1、ダークは #A1A1A6 と #1C1C1E で約 6.6:1）、続いて項目。**グループの名前が「その他」のグループ**: 項目は、前置きを除かず、全名「`{name} ({durationMinutes}分)`」のまま、画面に出ない接頭辞も付けない（名前が「その他｜X」のメニューは、`categoryOfName` が「その他」を返すので、このグループに入り、全名で出る）。**それ以外のグループ**: 項目の見える名前は「`{nameWithoutCategory(name)} ({durationMinutes}分)`」。読み上げの名前は、前置きを除いた項目（`nameWithoutCategory(name) !== name`）と `mensMenu` の項目では、`<span className="sr-only">{グループの名前}｜</span>` を名前の先頭に置き、「脱毛｜A (60分)」「メンズ｜A (60分)」にする（同じ本体の名前を区別する）。ただし、同じグループの中で `nameWithoutCategory(name)` が同じになる項目が 2 つ以上あるとき（印のある「A」と印の無い「メンズ｜A」、「脱毛｜A」と「脱毛 ｜A」）は、その項目はどれも全名「`{name} ({durationMinutes}分)`」で出し、接頭辞を付けない。`n` は 0 から、グループの順 |
 
-- 項目（`<label>` の中の `<input type="checkbox">`、注意の文）の構造・クラス・無効化の規則は、公開 #127 の部品のまま。`input` に `scroll-mb-28` を足す。
+- 項目（`<label>` の中の `<input type="checkbox">`、注意の文）の構造・クラス・無効化の規則は、公開 #127 の部品のまま。`input` に `scroll-mb-32` を足す（帯の最悪の高さ約 113px を超える 128px。research.md R3）。
 - 使われていないメニュー（`inactive`）は、`menuGroupOf` で決まるグループの中に、今と同じ注意の文（「使われていないメニューです。外すと選び直せません」）つきで出る。グループの順にも、`inactive` は影響しない。
 - 項目の並びは、`services` の並びを保つ。画面側で並べ替えない。
 - 選択を変えても、グループ分けと並びは変わらない。
@@ -58,7 +58,7 @@ export type ServiceChoice = SelectableService & {
 ## 4. 予約一覧の絞り込み（`pages/reservations.tsx`）
 
 1. 選択肢 = `settings.services.filter((s) => s.active || s.id === serviceId)`（公開 #128 の規則のまま）。
-2. `groupMenusByStore(選択肢, settings.stores)`。結果が 2 つ以上: `<SelectGroup key={storeId}><SelectLabel>{storeName}</SelectLabel>…<SelectItem>…</SelectItem></SelectGroup>`。結果が 1 つ以下、または `null`: 今と同じ平らな `<SelectItem>`。
+2. `groupMenusByStore(選択肢, settings.stores)`（店舗の順は選択肢での最初の登場順。店舗名は `settings.stores` から）。結果が 2 つ以上: `<SelectGroup key={storeId}><SelectLabel>{storeName}</SelectLabel>…<SelectItem>…</SelectItem></SelectGroup>`。結果が 1 つ以下、または `null`: 今と同じ平らな `<SelectItem>`。
 3. 項目の文言（`displayServiceName(name)` と、無効のとき ` (停止中)`）、`value`、「全メニュー」の先頭の項目は変えない。
 4. `SelectLabel` は、選べず、キーボードの移動・文字の入力による選択の対象にならない。
 
@@ -68,7 +68,7 @@ export type ServiceChoice = SelectableService & {
 
 ## 6. 試験で固定すること
 
-- 部品: [research.md](../research.md) R7 の場合の表、並びと入力を変更しないこと、`groupMenusByStore` の店舗の順・`stores` に無い店舗（`null`）・空の店舗。
-- 選択部品: 見出しの数、グループの順、中の順、名前の前置きの除去（「その他」のグループでは除かない）、1 グループのときの項目の構造・名前・まとまりの無いことが今と同じであること（枠の `max-h-48` が無いこと、帯、`scroll-mb-28` は別に固定）、同じ本体の名前を持つ項目（印のある「A」、「脱毛｜A」、「フェイシャル｜A」）と、「その他｜X」と「X」が、チェックボックスの名前で区別できること、`role="group"` と名前、使われていないメニューの位置、帯の中の `id`・`role`、帯が条件のときだけあること（`bg-popover`、`bg-background` でないこと）、`scroll-mb-28`、`onToggle` の ID。
+- 部品: [research.md](../research.md) R7 の場合の表、並びと入力を変更しないこと、`groupMenusByStore` の店舗の順（`services` での最初の登場順。`stores` の順と違う入力でも登場順になること）・`stores` に無い店舗（`null`）・空の店舗。
+- 選択部品: 見出しの数、見出しの `<p>` が `text-muted-foreground` と `text-xs` を持つこと（色の組は今ある token のもので、新しいコントラストの試験は足さない）、グループの順、中の順、名前の前置きの除去（「その他」のグループでは除かない）、1 グループのときの項目の構造・名前・まとまりの無いことが今と同じであること（枠の `max-h-48` が無いこと、帯、`scroll-mb-32` は別に固定）、同じ本体の名前を持つ項目（印のある「A」、「脱毛｜A」、「フェイシャル｜A」）と、「その他｜X」と「X」が、チェックボックスの名前で区別できること、同じグループの中で前置きを除いた名前が同じになる項目（印のある「A」と「メンズ｜A」、「脱毛｜A」と「脱毛 ｜A」）が、全名で、名前で区別できること、`role="group"` と名前、使われていないメニューの位置、帯の中の `id`・`role`、帯が条件のときだけあること（`bg-popover`、`bg-background` でないこと）、`scroll-mb-32`、`onToggle` の ID。
 - 呼び出し側: 作成パネルは、`Service` の印が部品に届くこと（印があり前置きが無いメニューが「メンズ」に入る）、確定で送る `serviceIds` が同じこと。ダイアログは、組み立てで `mensMenu` を渡すこと、確定で送る `serviceIds` が同じこと。
-- 絞り込み: 2 店舗のときラベルとグループ、1 店舗でラベルなし、`stores` に無い店舗のメニューがあれば平らな一覧で失わないこと、選んでいる無効のメニューが自分の店舗のグループに入ること、ラベルが選べないこと。
+- 絞り込み: 2 店舗のときラベルとグループ、1 店舗でラベルなし、`stores` に無い店舗のメニューがあれば平らな一覧で失わないこと、選んでいる無効のメニューが自分の店舗のグループに入ること、ラベルが選べないこと（本物の Radix の `Select` で、ArrowDown と先頭の文字の入力（typeahead）がラベルを飛ばすことも。tasks.md T004）。
