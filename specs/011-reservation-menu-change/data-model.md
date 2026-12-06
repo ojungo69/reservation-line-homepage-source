@@ -63,7 +63,7 @@ type MenuChangeEffects = {
 };
 ```
 
-`calendar.status` は、replay のときに仕事の今の状態を読んで足す（保存はしない）。
+`calendar.status` は、応答を作るときに仕事の今の状態を読んで足す（最初の保存の応答でも replay でも。保存はしない）。
 
 ## 5. 監査の `metadata_json`
 
@@ -91,6 +91,8 @@ type MenuChangeEffects = {
 
 - `succeeded` は、予約の更新・付随の書き込み・成功の記録が同じ batch で確定したときだけ。
 - `not_applied` を書けるのは、照合（`?mode=check`）か、自分の commit の batch の結果を受け取り、予約の UPDATE が 0 行だったと分かったときだけ（ADR 0001 の不変条件 3）。切り替えがオフのときは、照合も新しい行を書かない（既存の行からの replay・`idempotency_conflict`・`idempotency_in_progress` のほかは `feature_disabled`）。
+- 予約の UPDATE が 0 行になる原因は、版・状態・店舗・席・お客様・LINE のつながり・承認の期限・外部ブロックのどれでもよく、確保した本人が `not_applied` にして `operation_not_applied` を返す（原因は区別せず、版の不一致でも `version_conflict` にしない。research D16）。ただし、書く前の権限の読み直しで権限が無ければ（店舗スタッフの予約が他店舗へ動いた）書かず、`forbidden` を返して `started` のまま残る。
+- batch が例外で戻った拒否（権限の取り消し・メニューの確かめ・枠の UNIQUE・休業の trigger）は、全体が戻り、行は `started` のまま書き換えない（不変条件 3 は `not_applied` を上の 2 つに限る）。同じ鍵の送り直しは `idempotency_in_progress`、照合は `not_applied` を確定する。画面はこれらの失敗で鍵を捨てるので、行は予約を消すまで残るだけ（結果の列は NULL で、個人情報は無い）。
 - どの書き込みも、公開 source の spec 008（`specs/008-admin-calendar-ux`）の `changeWriteAuthorization` と同じ条件（`adminWriteSnapshot(admin)` と、予約の店舗）を持つ。権限で書けなかった確保は、行を読み直して `forbidden` にする（research D15）。
 
 ## 7. 確かめの規則（確認と保存で同じ。上から順に）

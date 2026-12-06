@@ -63,6 +63,7 @@
     - (d) 版 `r` が dead → メニューの変更 → 作らない。月の上限・本番以外のチャネルで送らなかった仕事も同じ。
     - (e) 版 `r` が古いとして閉じられていた → メニューの変更 → 今の版で作る。
     - (f) 版 `r` → 時刻の変更 → メニューの変更（同じ版の成功の行が 2 つある場合も）→ 判定は成り立たず、今どおり作る。
+  - 選び出しの `INSERT … SELECT` の `EXPLAIN QUERY PLAN`（2026-12-06 に足した試験）は、`notification_jobs` を表ごと読まないこと（`dedupe_key` の一意の索引の範囲）を固定する。同じ文の計画に `SCAN notification_logs` が出るのは、SQLite の外部キーの内部処理で、ほかの `notification_jobs` への `INSERT … SELECT`（予約の作成・時刻の変更など）も同じ。node の SQLite（3.54.1）での確認で、D1 では未確認。送る側の「新しい仕事が無い」確かめの `SCAN newer` は、この変更の前からある（`notification_jobs` に `reservation_id` の索引が無いため。直すには migration が要るので、この spec では扱わない）。
   - 送信（`test/notifications-reminder-version-supersede.test.ts` は変えずに緑。メニューの変更の試験は同じ形で足す）:
     - 版 `r` の queued の仕事 → メニューの変更 → 古いとして閉じずに送る（文面の日時は今の予約から）。
     - 版 `r` の retryable の仕事（前の送信が LINE に届いていた）→ メニューの変更 → 送り直しが 409 を受けて「届いた」として閉じ、2 通目を送らない。
@@ -110,7 +111,7 @@
 
 - **Decision**: 新しい確かめの文を書く。仕組みは `bookingCatalogGuard`（`slot-times.ts:122–139`）と同じで、`idempotency_keys` の scope の CHECK を破って batch ごと戻し、読み替えも `isBookingCatalogGuardError`（`:118`）→ `service_not_available` を使う。中身は違う: 選んだすべてのメニューの `(id, duration_minutes, store_id, active)` が保存の前に読んだ値（照合値に入れた値と同じ）と同じで、新しく足すものは `active = 1` を求める。今付いているメニューは、確認のときから無効なら無効のまま残せるが、確認の後に無効にされたら保存しない（FR-009）。確認の後に無効にされたときの応答は、見つかる所で決まる: 新しく足すメニューは、保存の前のメニューの確かめ（data-model.md §7 の順で照合値より前）で `service_not_available`。今付いているメニュー（確認のときは有効）は、そこでは通るが、照合値に有効・無効が入るので `preview_stale`。確かめと batch の間に無効にされたら、どちらも batch ごと戻って `service_not_available`。今付いているか新しく足すかは、保存の前に読んだ予約のメニューの一覧で分けて bind する（batch の中で `reservation_services` を読まない。入れ直しの後に読むと、すべてが今付いているに見える）。席（`store_resources.active`）は見ない（席は変えない）。この文も `applied` の条件を持ち、予約の UPDATE が 0 行なら何もしない。
 - **Rationale**: 確認の後にメニューが無効にされたり長さが変わったりすると、古い長さでロックを付けてしまう。保存の前の確かめでも見るが、確かめと batch の間の変更は batch の中でしか防げない。`bookingCatalogGuard` をそのまま使うと、残してよい無効のメニューや、席を無効にした予約で、毎回断ってしまう。
-- **試験**: 無効の今付いているメニューを残し、もう 1 件足す変更が通る。確認の後に新しく足すメニューを無効にすると `service_not_available`、今付いている有効なメニューを無効にすると `preview_stale`。確かめと batch の間に無効にすると、どちらも batch ごと戻って `service_not_available`。
+- **試験**: 無効の今付いているメニューを残し、もう 1 件足す変更が通る。確認の後に新しく足すメニューを無効にすると `service_not_available`、今付いている有効なメニューを無効にすると `preview_stale`。確かめと batch の間に無効にすると、どちらも batch ごと戻って `service_not_available`。4 つの列をすべて比べるので、今付いているメニューが確かめと batch の間に有効に戻された場合も `service_not_available` になる（保守的。何も書かない。2026-12-06 に、この読み方でよいと決めた）。
 
 ## D14. batch の大きさ
 
@@ -121,10 +122,12 @@
 
 - **Decision**: 操作行への書き込み（確保の `started` の挿入、照合の `not_applied` の挿入、`started` から `not_applied` への更新）は、どれも 008 の `changeWriteAuthorization`（`reservation-reschedule.ts:1030`）と同じ条件を持つ: `adminWriteSnapshot(admin)` の SQL と `EXISTS (SELECT 1 FROM reservations WHERE id = ? AND store_id = ?)`。形は `INSERT … SELECT … WHERE <認可> ON CONFLICT (actor_id, idempotency_key) DO NOTHING` と `UPDATE … WHERE … AND <認可>`。確保が 0 行なら行を読み直し、自分の行でなければ（権限で書けなかった）`forbidden` を返して何も書かない。部品は、表の名前を受け取る形にして 008 と共有するか、同じ条件で書き直す。
 - **Rationale**: ADR 0001 の不変条件 7（認可の無い操作者は永続の書き込みをしない）。入口で確かめた後、batch の前に店舗スタッフの所属が変わると、条件の無い書き込みは、もう扱えない予約に行を残す。
-- **試験**: 確保の後・batch の前に権限を取り消すと 403 `forbidden` で、予約・メニュー・ロック・仕事・監査が変わらない。予約の店舗を動かした後も同じ。成功の後に所属が変わったスタッフの同じ鍵の commit・照合は、replay の本文を返さず `forbidden`。
+- **試験**: 確保の後・batch の前に権限を取り消すと 403 `forbidden` で、予約・メニュー・ロック・仕事・監査が変わらない。予約の店舗を確保の前に動かした後も同じ（確保が 0 行で、行を読み直しても自分の行が無い。オーナーも `forbidden`、何も書かれていない）。成功の後に所属が変わったスタッフの同じ鍵の commit・照合は、replay の本文を返さず `forbidden`。
+- **確保の後に予約の店舗が動いたとき**（2026-12-06 に決めた。tasks T039 の読み方）: batch の先頭の確かめ（`adminWriteGuard`）は操作者の現在の権限だけを見るので、店舗の移動では落ちない。予約の UPDATE の店舗の条件が 0 行になり、書く前の読み直しで、オーナー（全店舗を扱える）は `operation_not_applied`（行は `not_applied`）、店舗スタッフ（もう扱えない店舗）は `forbidden`（行は `started` のまま。認可の無い書き込みをしない）。どちらも何も書かれない。`forbidden` になるのは、操作者の権限の取り消しと、店舗スタッフが扱えなくなったときだけ。
 
 ## D16. batch の後続の文の条件
 
 - **Decision**: 監査の印（自分の UPDATE が当たったときだけ `changes() = 1` で入る）より後のすべての文（ロックの解放の履歴・削除・挿入、`reservation_services` の削除と挿入、メニューの確かめ、Google の仕事、成功の記録）に `applied`（予約が `version = expectedVersion + 1` で `updated_by` がこの batch の印、かつ監査の印の行がある）を付ける。`transitions.ts` から切り出すロックの関数は、新しい経路から呼ぶときに条件を必須にする（型で縛る。条件なしで呼べるのは今の旧い `/reschedule` の経路だけ）。最後の確かめで、予約の UPDATE が当たったのに、印・成功の行・`reservation_services` の行の数（新しい並びの数と同じ）がそろわなければ、版を 0 にして batch ごと戻す（`restoreActor`、`reservation-reschedule.ts:1201–1207` と同じ形）。
 - **Rationale**: ADR 0001 の不変条件 1。D1 の batch は 0 行の UPDATE では失敗しないので、条件の無い削除や挿入は、競合に負けた batch でも確定する。そうなると、照合が「保存されていません」と答えたのに、予約のメニューの控えだけが変わったり消えたりする（お客様の予約一覧と Google の題名に出る）。`restoreActor` は自分の UPDATE が当たらないと何もしないので、最後の確かめには頼れない。
-- **試験**（`admin-reschedule-commit.test.ts:581–612` の `holdNextStatement` を手本にする）: 確保と batch の間に照合を挟む場面と、別の書き込みで版を上げる場面。どちらも `reservation_services`・予約・ロック・仕事・監査が変わらず、結果は `operation_not_applied`。
+- **試験**（`admin-reschedule-commit.test.ts:581–612` の `holdNextStatement` を手本にする）: 確保と batch の間に照合を挟む場面と、別の書き込みで版を上げる場面。どちらも `reservation_services`・予約・ロック・仕事・監査が変わらず、結果は `operation_not_applied`。確保と batch の間に外部ブロックが入る場面（長さが変わるとき）も同じ。
+- **0 行の後の応答**（2026-12-06 に決めた）: 予約の UPDATE が 0 行のときは、原因が版でも `operation_not_applied` を返す。008 は版が動いたときに新しい確認をして `version_conflict` を返すが、011 は確認を足さない（不変条件 3 の (ii) と同じ）。画面は読み直して選び直してもらう。batch が例外で戻った拒否（権限の取り消し・メニューの確かめ・UNIQUE・休業）は行を `started` のままにする（data-model §6）。
