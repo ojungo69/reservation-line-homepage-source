@@ -71,6 +71,11 @@ export default function MenuPage() {
     target?.focus();
   };
 
+  // 結果の案内は選んだ店舗の件数なので、店舗を切り替えたら消す (前の店舗の件数を読み上げに残さない)。
+  useEffect(() => {
+    setToggleStatus("");
+  }, [selectedStoreId]);
+
   const toggleShowInactive = (checked: boolean) => {
     setShowInactive(checked);
     setToggleStatus(

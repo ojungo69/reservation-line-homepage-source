@@ -23,6 +23,25 @@ const menuStore = vi.hoisted(() => {
   };
 });
 
+// 選んでいる店舗。店舗の切り替え (selectStore) が起こす再描画を、試験が時期を決めて起こす。
+const storeSelection = vi.hoisted(() => {
+  let current: string | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => current,
+    set(next: string | null) {
+      current = next;
+      listeners.forEach((listener) => listener());
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+});
+
 const updateService = vi.fn();
 const deleteService = vi.fn();
 
@@ -32,14 +51,20 @@ vi.mock("@/hooks/use-auth", () => ({
 vi.mock("@/hooks/use-settings", () => ({
   useSettings: () => ({ isError: false, refetch: vi.fn() }),
 }));
-vi.mock("@/hooks/use-stores", () => ({
-  useStores: () => ({
-    stores: [{ id: "store-1", name: "テスト中央店" }],
-    selectedStoreId: null,
-    selectStore: () => {},
-    isStoreFixed: false,
-  }),
-}));
+vi.mock("@/hooks/use-stores", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useStores: () => ({
+      stores: [
+        { id: "store-1", name: "テスト中央店" },
+        { id: "store-2", name: "テスト南店" },
+      ],
+      selectedStoreId: useSyncExternalStore(storeSelection.subscribe, storeSelection.get),
+      selectStore: storeSelection.set,
+      isStoreFixed: false,
+    }),
+  };
+});
 vi.mock("@/hooks/use-services", async () => {
   const { useSyncExternalStore } = await import("react");
   return {
@@ -133,6 +158,7 @@ const rowA = () => screen.getByRole("row", { name: "テスト脱毛｜全身の�
 
 beforeEach(() => {
   menuStore.set(initial());
+  storeSelection.set(null);
   updateService.mockReset();
   deleteService.mockReset();
   stubClosingAnimation();
@@ -294,5 +320,38 @@ describe("メニューの画面: 詳細パネルを閉じた後のフォーカ�
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.activeElement).toBe(rowA());
+  });
+});
+
+describe("メニューの画面: 閉じる動きの間の表示と、読み上げの案内", () => {
+  it("無効化で行が一覧から外れ、パネルが閉じる動きの間も、メニューの名前を出し続け、骨組みに替えない", async () => {
+    updateService.mockImplementation((payload: { id: string; active: boolean }) => {
+      menuStore.set(current().map((service) => (service.id === payload.id ? { ...service, active: payload.active } : service)));
+    });
+    const user = userEvent.setup();
+    render(<MenuPage />);
+    await user.click(rowA());
+    await user.click(screen.getByRole("button", { name: "無効化" }));
+
+    // 行は外れ、パネルは閉じる動きの途中 (animationend はまだ送らない)。
+    expect(screen.queryByRole("row", { name: "テスト脱毛｜全身の詳細を開く" })).toBeNull();
+    const closing = document.querySelector('[role="dialog"][data-state="closed"]');
+    expect(closing).not.toBeNull();
+    expect(closing?.textContent).toContain("テスト脱毛｜全身");
+    expect(closing?.querySelector(".animate-pulse")).toBeNull();
+
+    await finishClosing();
+    await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).toBeNull());
+  });
+
+  it("「無効のメニューも表示」の結果の案内は、店舗を切り替えたら消え、前の店舗の件数を残さない", async () => {
+    const user = userEvent.setup();
+    render(<MenuPage />);
+    await user.click(toggle());
+    expect(screen.getByRole("status").textContent).toBe("無効のメニューを 1 件表示しました");
+
+    act(() => storeSelection.set("store-2"));
+
+    expect(screen.getByRole("status").textContent).toBe("");
   });
 });

@@ -212,6 +212,17 @@
 
 ---
 
+## PR #128 のレビューの指摘（2026-12-06）
+
+**Purpose**: PR #128 のレビューの指摘のうち、確かめて直すものを、試験を先に書いて直す。
+
+- [X] T036 無効化・削除でメニューの行が一覧から外れ、詳細パネルが閉じる動きの間、パネルが骨組み（Skeleton）に替わらず、見せていたメニューを出し続ける（`menu-focus.test.tsx` に試験を足し、`service-detail-panel.tsx` を直す）
+  - 2026-12-06: 一覧から外れると `service` が null になり、閉じる動きの間、パネルがメニューの内容ではなく空の骨組みを出していた。`menu-focus.test.tsx` に「無効化で行が一覧から外れ、パネルが閉じる動きの間も、メニューの名前を出し続け、骨組みに替えない」を足した（既存の `getComputedStyle` の探りで閉じる動きを止め、animationend の前にパネルの中身を見る）。直す前は、閉じる動きの間のパネルの文字が「閉じる」だけで赤。`service-detail-panel.tsx` は、最後に受け取った `service` を ref に持ち、閉じる間はそれを描く（開くのは `service` がある間だけなので、骨組みの分岐と `Skeleton` の import は消した。開くときの動きは変えない）。直した後は緑。`pages` と `components/menu` の 23 ファイル・739 件、`design-tokens-parity` の試験が緑。
+- [X] T037 「無効のメニューも表示」の結果の案内（`role="status"`）が、店舗を切り替えた後も前の店舗の件数を持ち続けないようにする（`menu-focus.test.tsx` に試験を足し、`menu.tsx` を直す）
+  - 2026-12-06: `menu-focus.test.tsx` に「「無効のメニューも表示」の結果の案内は、店舗を切り替えたら消え、前の店舗の件数を残さない」を足した（表示を切り替えて「1 件表示しました」を出し、店舗を切り替える）。直す前は案内が残って赤。`menu.tsx` は、選んだ店舗が変わったら案内を空にする（`useEffect` で `selectedStoreId` を見る）。直した後は緑。試験の店舗の模擬は、店舗の切り替えを再描画に反映する形（2 店舗、`useSyncExternalStore`）にした。既存の試験は変えずに緑。
+
+---
+
 ## Dependencies & Execution Order
 
 - Phase 1 → Phase 2 → Phase 3 → Phase 4 → Phase 5 → Phase 6 → Phase 7。
@@ -251,6 +262,7 @@ Task: "T021 reservation-create-panel.test.tsx のサーバーの順の固定の�
 | SC-004 | T005、T008 |
 | SC-005 | T032 |
 | SC-006 | T020 |
+| FR-007・FR-016（PR #128 のレビュー） | T036（閉じる動きの間の表示）、T037（切り替えの案内を店舗の切り替えで消す） |
 
 ## Implementation Strategy
 

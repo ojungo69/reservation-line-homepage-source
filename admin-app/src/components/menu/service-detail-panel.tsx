@@ -6,7 +6,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { FormHint, invalidFieldProps } from "@/components/ui/form-hint";
 import { Separator } from "@/components/ui/separator";
-import { Skeleton } from "@/components/ui/skeleton";
 import {
   Select,
   SelectContent,
@@ -393,6 +392,12 @@ export function ServiceDetailPanel({
   const updateMutation = useServiceUpdate();
   const deleteMutation = useServiceDelete();
 
+  // 無効化・削除で行が外れると service は null になるが、Sheet の閉じる動きの間は、見せていたメニューを
+  // 出し続ける (空の骨組みに替えない)。開くのは service がある間だけなので、null の表示は閉じる間に限る。
+  const lastServiceRef = useRef(service);
+  if (service) lastServiceRef.current = service;
+  const shown = service ?? lastServiceRef.current;
+
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState("");
   const [category, setCategory] = useState<string>(NO_CATEGORY);
@@ -430,11 +435,11 @@ export function ServiceDetailPanel({
   };
 
   const pricing = buildPricingPayload({ priceAmountInput, comboPriceInput, comboPrefix });
-  const comboCategoryOptions = service ? prefixCandidates(services, service.storeId) : [];
+  const comboCategoryOptions = shown ? prefixCandidates(services, shown.storeId) : [];
   // メニュー自体のカテゴリ候補は combo 用と別に導出する (combo 側は40文字超を
   // サーバが拒否するため除外するが、カテゴリ自体に単体の長さ制限は無い)。
   // 編集中メニューの現在カテゴリが (改名などで) 候補に無い場合も選択肢に残す。
-  const storeCategoryOptions = service ? categoryCandidates(services, service.storeId) : [];
+  const storeCategoryOptions = shown ? categoryCandidates(services, shown.storeId) : [];
   const menuCategoryOptions =
     category !== NO_CATEGORY && category !== NEW_CATEGORY && !storeCategoryOptions.includes(category)
       ? [category, ...storeCategoryOptions]
@@ -448,8 +453,8 @@ export function ServiceDetailPanel({
   const showComboFields =
     typeof parseAmountInput(priceAmountInput) === "number" && comboSelectOptions.length > 0;
   const stalePrefix =
-    service && isStalePrefix(service.comboWithPrefix, services, service.storeId, service.id)
-      ? service.comboWithPrefix
+    shown && isStalePrefix(shown.comboWithPrefix, services, shown.storeId, shown.id)
+      ? shown.comboWithPrefix
       : null;
 
   // カテゴリも名前欄も初期分解値から触っていなければ、保存名は元の文字列を
@@ -530,7 +535,7 @@ export function ServiceDetailPanel({
   };
 
   const storeName =
-    stores.find((s) => s.id === service?.storeId)?.name ?? service?.storeId ?? "";
+    stores.find((s) => s.id === shown?.storeId)?.name ?? shown?.storeId ?? "";
 
   return (
     <>
@@ -541,15 +546,9 @@ export function ServiceDetailPanel({
           aria-describedby={undefined}
           onCloseAutoFocus={onCloseAutoFocus}
         >
-          {!service ? (
-            <div className="space-y-4 pt-6">
-              {Array.from({ length: 5 }).map((_, i) => (
-                <Skeleton key={i} className="h-6 w-full" />
-              ))}
-            </div>
-          ) : (
+          {shown && (
             <div className="space-y-6 pt-6">
-              <ServiceHeader service={service} />
+              <ServiceHeader service={shown} />
 
               <Separator />
 
@@ -584,11 +583,11 @@ export function ServiceDetailPanel({
                   onCancel={() => setEditing(false)}
                 />
               ) : (
-                <ServiceSummary service={service} stalePrefix={stalePrefix} storeName={storeName} />
+                <ServiceSummary service={shown} stalePrefix={stalePrefix} storeName={storeName} />
               )}
 
               <ServiceActions
-                service={service}
+                service={shown}
                 editing={editing}
                 privileged={canEdit}
                 pending={updateMutation.isPending}
@@ -606,7 +605,7 @@ export function ServiceDetailPanel({
         open={deleteConfirm}
         pending={deleteMutation.isPending}
         title="メニューを削除"
-        description={`「${service?.name ?? ""}」を削除しますか？削除すると、お客様の予約画面とメニュー一覧（無効を表示していないとき）に出なくなります。これまでの予約の記録は残ります。将来の予約がある場合は削除できません。`}
+        description={`「${shown?.name ?? ""}」を削除しますか？削除すると、お客様の予約画面とメニュー一覧（無効を表示していないとき）に出なくなります。これまでの予約の記録は残ります。将来の予約がある場合は削除できません。`}
         confirmLabel="削除する"
         returnFocusRef={deleteButtonRef}
         onOpenChange={setDeleteConfirm}
