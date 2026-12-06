@@ -329,6 +329,38 @@ describe("MenuPage 無効のメニューの表示 (spec 012 US1)", () => {
       "種類の無いメニューの詳細を開く",
     ]);
   });
+
+  // US1 の 8: どの役割でも同じ規則で隠れる・出る (見られる範囲は useServiceList が決める。ここは表示の規則だけ)。
+  it.each<[string, AuthState]>([
+    ["owner", { user: { role: "owner", storeId: null }, isPrivileged: true }],
+    ["system_admin", { user: { role: "system_admin", storeId: null }, isPrivileged: true }],
+    ["自店舗の staff", { user: { role: "staff", storeId: "store-1" }, isPrivileged: false }],
+    ["店舗未紐付けの staff", { user: { role: "staff", storeId: null }, isPrivileged: false }],
+  ])("%s でも、既定では有効だけが並び、「無効のメニューも表示」で無効が出る", async (_role, state) => {
+    auth = state;
+    services = mixedServices();
+    const user = userEvent.setup();
+    render(<MenuPage />);
+
+    expect(rowLabels()).toHaveLength(3);
+    await user.click(screen.getByRole("checkbox", { name: "無効のメニューも表示（2件）" }));
+    expect(rowLabels()).toHaveLength(5);
+  });
+
+  // FR-015: キーボードだけで操作できる。
+  it("Tab で「無効のメニューも表示」に届き、Space で切り替えられる", async () => {
+    services = mixedServices();
+    const user = userEvent.setup();
+    render(<MenuPage />);
+    const toggle = screen.getByRole("checkbox", { name: TOGGLE_NAME });
+
+    for (let i = 0; i < 10 && document.activeElement !== toggle; i += 1) await user.tab();
+    expect(document.activeElement).toBe(toggle);
+
+    await user.keyboard(" ");
+    expect(rowLabels()).toHaveLength(5);
+    expect((toggle as HTMLInputElement).checked).toBe(true);
+  });
 });
 
 // spec 012 US2: 選んでいた行が消えたら、パネルを閉じてフォーカスを「無効のメニューも表示」へ渡す。

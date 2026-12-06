@@ -77,7 +77,7 @@
   - 切り替えると、`role="status"` に「無効のメニューを N 件表示しました」「無効のメニューを隠しました」が出る（FR-016）。
   - メンズの印: 有効なメニューで、`mensMenu` の印は今どおり出る（FR-004）。
   - 全店舗（`selectedStoreId` が `null`）では、件数が全店舗の無効の数になり、店舗を選ぶとその店舗の数になる（US1 の 4・FR-002）。
-  - 隠す条件は有効かどうかだけ: ネイル・フットケアなどの種類の有効なメニューも、既定の一覧に出る（Edge Cases の「オーナーが残すメニュー」）。
+  - 隠す条件は有効かどうかだけ: ネイル・フットケアなどの種類の有効なメニューも、既定の一覧に出る（Edge Cases の「種類によらない」）。
   - 今のコードで赤になる理由: 今は `serviceList` を全部出し、checkbox が無い。既存の権限の試験（`MenuPage 権限マトリクス`）は、有効なメニューだけを使うので、前後とも緑。
   - 2026-12-06: `admin-app/src/pages/menu.test.tsx` に 9 件を足した（`useStores` と `useServiceList` のモックを、店舗の選びと店舗での絞り込みを再現する形にした。架空のメニュー名）。9 件中 7 件が今のコードで赤（13 件中 7 件が赤、6 件が緑＝既存 4 件と、下の 2 件）。赤の理由は、既定で無効の行も並ぶこと（`rowLabels` の列が 5 件）と、「無効のメニューも表示」の checkbox・空の状態の文・`role="status"` が無いこと（`Unable to find an accessible element with the role "checkbox"`）で、例外や読み込みの失敗ではない。今のコードで緑になる 2 件（メンズの印、ネイル・フットケアなどの有効なメニューが既定の一覧に出ること）は、守りの試験。T011 で、隠す条件を一時的に変えて赤になることを確かめる。
 
@@ -175,7 +175,11 @@
 
 - [ ] T024 CI と同じ確認を通す: `npm run test:unit`、`npm run test:worker`、`npm run typecheck`（型の定義が無ければ先に `npm run cf:types`）、`npm run knip`、`npm run admin:test`、`npm run admin:typecheck`、`npm run admin:build`、`git diff --check`。デザイン token の試験（`npm run test:unit -- test/design-tokens-parity.test.ts`）が通ることも、単独で確かめる（FR-015）。build の出力を commit しない。負荷による時間切れは、単独で流し直して記録する
 - [ ] T025 FR-014 の確認として、`git diff --name-only origin/main` に、`public/`・`src/line/`・`migrations/`・`docs/admin-authz-matrix.md`・`.public-source.json` が入っていないことを確かめる。変更が、`src/reservations/service-order.ts`・`src/reservations/public-options.ts`・`src/admin/operations.ts`・`admin-app/src/` の 3 つのソース（`pages/menu.tsx`・`pages/reservations.tsx`・`components/menu/service-detail-panel.tsx`）・試験・`specs/012-admin-menu-list/` だけであること。`QUALITY_FILES`・`TOOLCHAIN_QUALITY_FILES` に当たるファイルが入っていないことも確かめる（非公開側の採用が止まらないように。この一覧は非公開リポジトリの `scripts/public-source.mjs` にあり、公開 source には無い。非公開リポジトリの checkout でその一覧を読み、公開の差と突き合わせる。読めないときは「未確認」と書き、T030 の import の前にもう一度確かめる）
-- [ ] T026 `/speckit-converge` で、spec.md・plan.md・tasks.md と実装の差を確かめ、残りがあれば作業を足して終える（憲法の流れ 3）。FR-001〜FR-016、SC-001〜SC-006 の対応表（下）の抜けも見る
+- [X] T026 `/speckit-converge` で、spec.md・plan.md・tasks.md と実装の差を確かめ、残りがあれば作業を足して終える（憲法の流れ 3）。FR-001〜FR-016、SC-001〜SC-006 の対応表（下）の抜けも見る
+  - 2026-12-06: `/speckit-converge` を実行（`git diff origin/main..HEAD` と作業ツリーを、spec.md の FR-001〜FR-016・SC-001〜SC-006・US1〜US4 の受け入れの場面・Edge Cases、plan.md、research.md R1〜R10、contracts と突き合わせた）。実装の抜けは無い: 設定の応答を読む管理画面の場所は 3 つ（`menu.tsx`・`reservations.tsx`・`reservation-create-panel.tsx`）だけで、`use-services.ts`・`menu.tsx`・`reservations.tsx`・作成パネルに並べ替え（`sort`・`localeCompare`）は無い。`SERVICE_ORDER_SQL` は、予約画面の元の SQL の CASE 表と同じ（行ごとに確かめた）。`git diff --name-only origin/main` は、`src/` の 3 ファイル・`test/` の 1 ファイル・`admin-app/src/` の 3 つのソースと 4 つの試験・`specs/` だけで、`public/`・`src/line/`・`migrations/`・`.public-source.json` は無い（T025 の本番の確認はそのまま残す）。対応表は FR・SC とも抜けなし。
+  - 小さな抜け 2 つを、試験を先に書く形でここで埋めた（コードは変えない固定の試験）。(1) US1 の 8（役割ごとの同じ規則。T003 の LOW）: `menu.test.tsx` に、owner・system_admin・自店舗の staff・店舗未紐付けの staff の 4 件（既定で有効 3 件、選ぶと 5 件）。(2) FR-015（キーボードだけで操作）: Tab で checkbox に届き、Space で切り替わる 1 件。どちらも今のコードで緑。動かす条件を一時的に変えて赤になることを確かめて戻した（`git diff` に残っていない）: checkbox を `canManageMenus &&` の中に入れると「店舗未紐付けの staff」が赤、checkbox に `tabIndex={-1}` を足すと Tab の試験が赤。`menu.test.tsx` は 25 件から 30 件になり、すべて緑。
+  - 文書の直し 1 つ: spec.md の Edge Cases の項目名「オーナーが残すメニュー」を「種類によらない」に直した（オーナーが残すメニューの種類を匂わせる書き方は、本番の運用の内容を公開 source に書かない憲法 III の趣旨に合わないため。内容は同じ）。tasks.md の T009 の参照も同じ語にした。対応表に、T026 の試験の行を足した。
+  - 新しく足す作業は無い。残りは、すでにある T024・T025・T027〜T035（Phase 6 の確認、レビュー、PR、非公開側の採用、確認用環境、昇格）だけ。T024 は、この試験を足した後の状態で、CI と同じ確認を最初から流し直す（直前の確認の結果は、この 5 件を含まない）。
 - [ ] T027 新しいセッションで、`specs/012-admin-menu-list/tasks.md` の全体に `/speckit-verify-tasks` を流し、`[X]` の作業が実装と試験で裏付けられていることを確かめる（`.specify/extensions.yml` の任意の hook。実装の文脈を持たない新しいサブエージェントで）。指摘は 1 件ずつコードで確かめて直し、結果をこの作業の下に書いて PR に含める
 - [ ] T028 `review-changes` を `reviewers: ["ocr", "codex", "ponytail"]` で実行する（commit の前。`mode: "workspace"` か、commit の後なら `"range"`）。指摘は 1 件ずつコードで確かめ、妥当なものを直す。直した部分を、同じ 3 つで確かめ直す
 - [ ] T029 公開の PR を出してマージする: ブランチ `012-admin-menu-list` を push し、PR（`mattpocock-skills:pr` の形。本文に、API の形が変わらないこと、migration が無いこと、本番では画面の見え方と並びだけが変わることを書く）→ CI と GitHub の CodeRabbit（head の `CodeRabbit` のチェックの題名が `Finished` になること。無ければ `@coderabbitai full review`）→ `review-changes`（すべてのレビュー）→ 指摘の対応 → 直した部分の再確認 → `gh pr merge --squash --match-head-commit <SHA> --delete-branch`（公開 source の過去の PR と同じ方法）
@@ -231,8 +235,9 @@ Task: "T021 reservation-create-panel.test.tsx のサーバーの順の固定の�
 | FR-012 | T020、T021、T004（サーバーの順を引き継ぐ） |
 | FR-013 | T017、T018 |
 | FR-014 | T008（API の形・予約画面の応答の不変）、T025 |
-| FR-015 | T010、T011、T024、T032（狭い幅の確認） |
+| FR-015 | T010、T011、T024、T026（キーボードの試験）、T032（狭い幅の確認） |
 | FR-016 | T009（切り替えの知らせの文）、T010、T032（目視。読み上げは VoiceOver をオーナーの確認に残す） |
+| US1 の 8（役割ごとの同じ規則） | T026（役割ごとの試験） |
 | SC-001 | T009 |
 | SC-002 | T012、T014 |
 | SC-003 | T004 |
