@@ -1422,13 +1422,15 @@ function rawErrorLogs(fileName: string, source: string): number[] {
     ts.isStringLiteral(value) || ts.isNumericLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value) ||
     value.kind === ts.SyntaxKind.TrueKeyword || value.kind === ts.SyntaxKind.FalseKeyword ||
     value.kind === ts.SyntaxKind.NullKeyword;
-  // A value errorText made (a list it makes too, or a literal) in every binding of its name in scope is safe already,
-  // whatever the name says.
+  // A value errorText made (a list it makes too, mapped or written in place, or a literal) in every binding of its
+  // name in scope is safe already, whatever the name says.
+  const madeSafe = (value: ts.Expression): boolean => calls(value, "errorText") || mapsThroughErrorText(value) ||
+    isLiteral(value) || (ts.isArrayLiteralExpression(value) && value.elements.every(madeSafe));
   const madeByErrorText = (node: ts.Node): boolean => {
     if (!ts.isIdentifier(node)) return false;
     const bindings = bindingsOf(node);
     return bindings.length > 0 && bindings.every(({ values, raw, opaque }) => !raw && !opaque && values.length === 1 &&
-      (calls(values[0]!, "errorText") || mapsThroughErrorText(values[0]!) || isLiteral(values[0]!)));
+      madeSafe(values[0]!));
   };
   // Whether a value passes an error along whole: the error itself (by its name, or a part named for one), a branch of
   // it, or an element or field of a list or object it builds.
@@ -1445,7 +1447,7 @@ function rawErrorLogs(fileName: string, source: string): number[] {
       return passesError(node.left) || passesError(node.right);
     }
     if (ts.isArrayLiteralExpression(node)) {
-      return node.elements.some((element) => passesError(ts.isSpreadElement(element) ? element.expression : element));
+      return node.elements.some(passesError);
     }
     if (ts.isObjectLiteralExpression(node)) {
       return node.properties.some((property) =>
@@ -1596,7 +1598,8 @@ describe("console calls in src", () => {
       'function second() { const text = errorText(err); console.error("x", text); }',
       'function third() { const message = errorText(err); console.error(message, { error: message }); }',
       "function after() { try { run(); } catch (error) { handle(error); } const error = errorText(x); console.error(error); }",
-      "console.warn(...[errorText(err)]);"
+      "console.warn(...[errorText(err)]);",
+      "function spread() { const errors = [errorText(err)]; console.warn(...errors); }"
     ].join("\n");
     expect(rawErrorLogs("good.ts", source)).toEqual([]);
   });
