@@ -8,7 +8,7 @@
 |---|---|
 | `operation_id` | `TEXT NOT NULL PRIMARY KEY`。サーバーが作る UUID。監査の行の `id` と同じ値（操作の印） |
 | `reservation_id` | `TEXT NOT NULL REFERENCES reservations(id) ON DELETE CASCADE` |
-| `actor_id`, `idempotency_key` | `TEXT NOT NULL`。`UNIQUE (actor_id, idempotency_key)`。操作者は認証済みの管理者 ID。`idempotency_key` は `CHECK (length(idempotency_key) <= 128 AND instr(idempotency_key, char(0)) = 0)`（`length()` は文字列の NUL で止まるので、NUL を断って上限を保つ）（形は入口で §7 の正規表現に縛るので 109 字。CHECK は重ねる守り） |
+| `actor_id`, `idempotency_key` | `TEXT NOT NULL`。`UNIQUE (actor_id, idempotency_key)`。操作者は認証済みの管理者 ID。`idempotency_key` は `CHECK (typeof(idempotency_key) = 'text' AND length(idempotency_key) <= 128 AND instr(idempotency_key, char(0)) = 0)`（BLOB は TEXT の列でも型を保つので断る。`length()` は文字列の NUL で止まるので、NUL を断って上限を保つ）（形は入口で §7 の正規表現に縛るので 109 字。CHECK は重ねる守り） |
 | `request_hash` | `TEXT NOT NULL`。SHA-256 の 16 進 64 文字（`0061` と同じ CHECK） |
 | `status` | `TEXT NOT NULL`。`started`・`succeeded`・`not_applied`（成功と未適用は終端） |
 | `created_at`, `updated_at` | `TEXT NOT NULL`。UTC の記録用（判断には使わない） |
@@ -102,7 +102,7 @@ type MenuChangeEffects = {
 | 切り替え | `isReservationMenuChangeEnabled`（commit は、同じ鍵の既存の行の扱いの後） | `feature_disabled` |
 | 版 | 今の版 = `expectedVersion`（状態より先に見る。`validateRescheduleProposal` と同じ） | `version_conflict`（今の版と状態を返す。チェックイン済みは `checked_in`） |
 | 状態 | `pending_approval` か `confirmed`（チェックイン済みを含む） | `invalid_transition` |
-| メニュー | 同じ店舗。新しく足すものは有効。施術の長さは 5 分の倍数で正。今付いているものは無効でも可 | `service_not_available` |
+| メニュー | 同じ店舗。新しく足すものは有効。施術の長さは 5 分の倍数で正。今付いているものは無効でも可（確認のときから無効だったものに限る。確認の後に無効にされたら、batch の前は照合値が変わって `preview_stale`、batch の中は `service_not_available`） | `service_not_available` |
 | 施術時間 | 235 分まで（写真の追加の吸収の後、片付けの 5 分を足す前） | `invalid_request` |
 | 変更の有無 | 並び（ID の順）が今と同じ | `no_change` |
 | 営業時間・休業 | 予約の長さが変わるときだけ。同じ日の 1 つの営業時間に収まり、休業に重ならない | `outside_business_hours` / `store_closed` |

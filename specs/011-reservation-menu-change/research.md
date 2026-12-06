@@ -21,7 +21,7 @@
 - **Decision**:
   - 要求の形は、DB に触れる前に入口で確かめる（008 の `src/routes/admin-api.ts:490–501` と同じ）。preview の本文はちょうど 3 項目（`contractVersion`・`expectedVersion`・`serviceIds`）、commit は 5 項目（それに `idempotencyKey`・`previewFingerprint`）。`serviceIds` の各要素は 1〜128 字の文字列で、それ以外は `invalid_request`（`normalizeServiceIds` のように黙って捨てない）。
   - 冪等キー: `menu-v1:<UUID>:<previewFingerprint の SHA-256>`。形の正本は data-model.md §7 の正規表現（UUID の部分は 008 の `CALENDAR_IDEMPOTENCY_KEY`、`src/routes/admin-api.ts:490` と同じく大文字・小文字の 16 進、最後は小文字の 16 進 64 字）。画面が「変更する」ごとに 1 回作り、照合まで同じものを使う。照合値と合わない鍵は確保の前に `idempotency_conflict`。
-  - `previewFingerprint`: 形は `^[0-9a-f]{64}$`。契約の識別子・予約 ID・操作者・版・前後（メニューの ID と施術時間の並び、予約の長さ、開始・終了）・`lockPlan`・Google の予定・通知の予定から作る。時刻や期限は入れない。
+  - `previewFingerprint`: 形は `^[0-9a-f]{64}$`。契約の識別子・予約 ID・操作者・版・前後（メニューの ID・施術時間・有効かどうかの並び、予約の長さ、開始・終了）・`lockPlan`・Google の予定・通知の予定から作る。時刻や期限は入れない。
   - 要求の hash: 契約の識別子・予約 ID・`expectedVersion`・メニューの ID の並び（順番どおり）・`previewFingerprint` の SHA-256。`mode` は入れない。
 - **Rationale**: ADR 0001 の決定 (b) と同じ。鍵の頭を `calendar-v1:` と分けて、取り違えを読みやすくする（表も別なので重ならない）。形を入口で縛ると、照合（`?mode=check`）が新しい鍵ごとに残す行の大きさも決まる。
 
@@ -108,9 +108,9 @@
 
 ## D13. 確認と保存の間にメニューが変わったとき
 
-- **Decision**: 新しい確かめの文を書く。仕組みは `bookingCatalogGuard`（`slot-times.ts:122–139`）と同じで、`idempotency_keys` の scope の CHECK を破って batch ごと戻し、読み替えも `isBookingCatalogGuardError`（`:118`）→ `service_not_available` を使う。中身は違う: 選んだすべてのメニューの `(id, duration_minutes, store_id)` が確認のときと同じで、新しく足すものだけ `active = 1` を求める。今付いているか新しく足すかは、保存の前に読んだ予約のメニューの一覧で分けて bind する（batch の中で `reservation_services` を読まない。入れ直しの後に読むと、すべてが今付いているに見える）。席（`store_resources.active`）は見ない（席は変えない）。この文も `applied` の条件を持ち、予約の UPDATE が 0 行なら何もしない。
+- **Decision**: 新しい確かめの文を書く。仕組みは `bookingCatalogGuard`（`slot-times.ts:122–139`）と同じで、`idempotency_keys` の scope の CHECK を破って batch ごと戻し、読み替えも `isBookingCatalogGuardError`（`:118`）→ `service_not_available` を使う。中身は違う: 選んだすべてのメニューの `(id, duration_minutes, store_id, active)` が保存の前に読んだ値（照合値に入れた値と同じ）と同じで、新しく足すものは `active = 1` を求める。今付いているメニューは、確認のときから無効なら無効のまま残せるが、確認の後に無効にされたら保存しない（FR-009）。今付いているか新しく足すかは、保存の前に読んだ予約のメニューの一覧で分けて bind する（batch の中で `reservation_services` を読まない。入れ直しの後に読むと、すべてが今付いているに見える）。席（`store_resources.active`）は見ない（席は変えない）。この文も `applied` の条件を持ち、予約の UPDATE が 0 行なら何もしない。
 - **Rationale**: 確認の後にメニューが無効にされたり長さが変わったりすると、古い長さでロックを付けてしまう。保存の前の確かめでも見るが、確かめと batch の間の変更は batch の中でしか防げない。`bookingCatalogGuard` をそのまま使うと、残してよい無効のメニューや、席を無効にした予約で、毎回断ってしまう。
-- **試験**: 無効の今付いているメニューを残し、もう 1 件足す変更が通る。確認の後に新しく足すメニューを無効にすると、batch ごと戻って `service_not_available`。
+- **試験**: 無効の今付いているメニューを残し、もう 1 件足す変更が通る。確認の後に新しく足すメニュー、または今付いている有効なメニューを無効にすると、保存の前なら `preview_stale`、確かめと batch の間なら batch ごと戻って `service_not_available`。
 
 ## D14. batch の大きさ
 
