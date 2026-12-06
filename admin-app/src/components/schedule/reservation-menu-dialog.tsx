@@ -6,6 +6,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { PendingDialog } from "@/components/ui/pending-dialog";
+import { SettingsLoadError } from "@/components/settings/settings-tab-status";
 import { Button } from "@/components/ui/button";
 import { ServicePicker, type ServiceChoice } from "@/components/schedule/service-picker";
 import { ignoreHeldEnter } from "@/hooks/use-confirmed-submit";
@@ -68,7 +69,7 @@ function MenuForm({
   openingNotice,
   onClose,
 }: Readonly<{ reservation: MenuDialogTarget; change: MenuDialogChange; openingNotice: MenuDialogChange["notice"]; onClose: () => void }>) {
-  const { data } = useSettings();
+  const { data, isError, refetch } = useSettings();
   const settings = data?.settings;
   const [chosenIds, setChosenIds] = useState<string[]>(
     () => reservation.serviceIds ?? [reservation.serviceId],
@@ -111,7 +112,12 @@ function MenuForm({
         </DialogDescription>
       </DialogHeader>
 
-      {confirming ? (
+      {/* Without the settings the picker is empty and the choice would be the booking's own menus sent unseen. */}
+      {!settings ? (
+        isError
+          ? <SettingsLoadError onRetry={() => { void refetch(); }} />
+          : <p role="status" className="text-sm text-muted-foreground">メニューを読み込み中です。</p>
+      ) : confirming ? (
         <div className="space-y-3">
           <ConfirmationTable before={confirmation.before} after={confirmation.after} />
           {hasGoogle && <p className="text-sm text-muted-foreground">Googleカレンダーへ反映されます</p>}
@@ -140,7 +146,7 @@ function MenuForm({
         <Button
           onKeyDown={ignoreHeldEnter}
           onClick={confirming ? change.commit : () => change.preview(selectedIds)}
-          disabled={busy || (!confirming && (overLimit || selectedIds.length === 0))}
+          disabled={busy || !settings || (!confirming && (overLimit || selectedIds.length === 0))}
         >
           {phase === "committing" ? "変更中..." : confirming ? "変更する" : "確認"}
         </Button>

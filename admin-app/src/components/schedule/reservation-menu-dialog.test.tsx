@@ -28,6 +28,8 @@ const settingsState = vi.hoisted(() => {
   });
   return {
     googleCalendarId: "calendar-1" as string | null,
+    // The settings read: loaded, still loading, or failed with nothing to show.
+    read: "loaded" as "loaded" | "loading" | "failed",
     services: [
       service("svc-cut", "カット", 60),
       service("svc-color", "カラー", 90),
@@ -54,7 +56,9 @@ vi.mock("@/hooks/use-settings", () => {
     },
   });
   return {
-    useSettings: () => ({ data: data() }),
+    useSettings: () => settingsState.read === "loaded"
+      ? { data: data(), isPending: false, isError: false }
+      : { data: undefined, isPending: settingsState.read === "loading", isError: settingsState.read === "failed" },
     useSettingsSelect: (select: (value: ReturnType<typeof data>) => unknown) => ({ data: select(data()) }),
   };
 });
@@ -160,6 +164,7 @@ const tableRow = (label: string) => {
 
 beforeEach(() => {
   settingsState.googleCalendarId = "calendar-1";
+  settingsState.read = "loaded";
   preview.mockReset();
   commit.mockReset();
   onClose.mockReset();
@@ -200,6 +205,21 @@ describe("ReservationMenuDialog: the choice", () => {
     expect(screen.getAllByText(notice)).toHaveLength(1);
     expect(checkbox("旧メニュー").closest("label")?.textContent).toContain(notice);
     expect(checkbox("カット").closest("label")?.textContent).not.toContain(notice);
+  });
+
+  it.each([
+    ["loading", "メニューを読み込み中です。"],
+    ["failed", "設定を読み込めませんでした"],
+  ] as const)("does not let 確認 go out while the menus are %s", async (read, text) => {
+    const user = userEvent.setup();
+    settingsState.read = read;
+    renderDialog();
+
+    expect(screen.getByText(text)).toBeTruthy();
+    const confirmButton = screen.getByRole("button", { name: "確認" }) as HTMLButtonElement;
+    expect(confirmButton.disabled).toBe(true);
+    await user.click(confirmButton);
+    expect(preview).not.toHaveBeenCalled();
   });
 
   it("totals the chosen treatment time and follows the choice", async () => {
