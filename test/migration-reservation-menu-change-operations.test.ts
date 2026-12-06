@@ -85,10 +85,12 @@ describe("0062 reservation menu change operations", () => {
     expect(() => insertOperation({ hash: new Uint8Array(64).fill(0x61) })).toThrow(/CHECK constraint failed/);
   });
 
-  it("keeps an idempotency key to 128 characters, with no NUL to hide the rest from length()", () => {
+  it("keeps an idempotency key to 128 characters of text, with no NUL to hide the rest from length()", () => {
     insertOperation({ key: "k".repeat(128) });
     expect(() => insertOperation({ operationId: "op-2", key: "k".repeat(129) })).toThrow(/CHECK constraint failed/);
     expect(() => insertOperation({ operationId: "op-3", key: "k\0" + "k".repeat(200) }))
+      .toThrow(/CHECK constraint failed/);
+    expect(() => insertOperation({ operationId: "op-4", key: new Uint8Array(16).fill(0x6b) }))
       .toThrow(/CHECK constraint failed/);
   });
 
