@@ -273,8 +273,10 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
     [...new Set(states.filter(test).map((state) => state.column.storeName))];
   const { overlayRef, scrollerRef, columnsViewport, layout, columnsOverflow } = useCalendarLayout(columns.length, periodKey);
   const detailId = detailReservationId ?? calendarChange.unknown?.operation.id ?? null;
-  // The key is held while it is in use, and while the detail still shows the result of the save: the legacy grid would drop it.
-  const menuHeld = menuBusy || (detailId !== null && menuChange?.change.notice?.reservationId === detailId);
+  // The key is held while it is in use, while the detail still shows the result of the save, and while its menu dialog
+  // is on screen (pressing メニューを変更 again clears that result): the legacy grid would drop any of these.
+  const menuPhase = menuChange?.change.phase;
+  const menuHeld = menuBusy || (detailId !== null && (menuChange?.change.notice?.reservationId === detailId || menuPhase === "previewing" || menuPhase === "confirming"));
   useEffect(() => {
     if (!menuHeld) return;
     reportHeld("menuChange", true);

@@ -763,6 +763,21 @@ describe("ScheduleV2Page: メニュー変更の保存が済んでいない間（
     expect(commitSession).toHaveBeenLastCalledWith(false);
   });
 
+  it("メニューの確認画面が開いている間（保存の前）も、保持を AppRoutes に知らせ、詳細を閉じたら離す", async () => {
+    auth.menuChange = true;
+    mocks.api.post.mockImplementation(async () => (
+      { ok: true, contractVersion: CONTRACT, reservationId: "res-a", version: 3, before: snapshot, after: snapshot, lockPlan: "unchanged", previewFingerprint: "0123456789abcdef".repeat(4) }
+    ));
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await eventButton(/^山田 花子、/));
+    await act(async () => { await menu().preview({ id: "res-a", version: 3 }, ["svc"]); });
+    expect(menu().state.kind).toBe("confirming");
+    expect(commitSession).toHaveBeenLastCalledWith(true);
+    act(() => captured.detail?.onClose());
+    expect(commitSession).toHaveBeenLastCalledWith(false);
+  });
+
   it("結果不明のまま詳細を閉じたら、鍵を持っていても、フォーカスを開いた予約へ戻す", async () => {
     await holdMenuKey("unknown");
     const opener = await eventButton(/^山田 花子、/);
