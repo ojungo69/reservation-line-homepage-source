@@ -476,20 +476,25 @@ export function ReservationDetailPanel({
   const hardConsent = reservation?.duplicateConsent?.stage === "hard";
   // The menu save raises the booking's version, so a write meanwhile would conflict.
   const menuChangeBusy = menuChangeState?.busy ?? false;
-  const calendarChangePending = (calendarChange?.busy ?? false) || menuChangeBusy;
-  // The leave reason names only the buttons on screen: 次回予約 shows for a finished booking, which a change rarely is.
+  // One hook holds the key for the whole admin app, so only its own booking's writes wait for it.
+  // By the booking shown, not the one read: the hold applies while its detail is still loading.
+  const menuHeldHere = menuChangeBusy && menuChangeState?.reservationId === reservationId;
+  const calendarChangePending = (calendarChange?.busy ?? false) || menuHeldHere;
+  const chartBlocked = (calendarChange?.busy ?? false) || (menuHeldHere && (menuChangeState?.pending ?? false));
   const rebookShown = !!onRebook && !!reservation && isRebookableStatus(reservation.status);
-  const leaveReason = rebookShown ? "保存の確認が終わるまで、カルテと次回予約は開けません。" : "保存の確認が終わるまで、カルテは開けません。";
+  // The leave reason names only the blocked buttons on screen: 次回予約 shows for a finished booking, which a change rarely is.
+  const leaveBlocked = [onOpenChart && chartBlocked && "カルテ", rebookShown && calendarChangePending && "次回予約"].filter(Boolean);
+  const leaveReason = leaveBlocked.length > 0 ? `保存の確認が終わるまで、${leaveBlocked.join("と")}は開けません。` : null;
   // The booking as the detail read it, whole and settled: a change is checked against its version.
   const readUnsettled = isFetching || reservationQuery.isError ||
     !reservation || !Number.isSafeInteger(reservation.version) || reservation.version < 1;
-  const calendarChangeUnavailable = menuChangeBusy || (calendarReschedule !== undefined && (
+  const calendarChangeUnavailable = menuHeldHere || (calendarReschedule !== undefined && (
     calendarReschedule.disabled || calendarChangePending || readUnsettled
   ));
   // The menu change has its own switch (menuChange.disabled); the time change's stop flag is not part of it.
-  const menuChangeUnavailable = calendarChangePending || readUnsettled;
-  // The key held belongs to another booking: its save raises that booking's version, and nothing else is written meanwhile.
-  const menuBusyElsewhere = menuChangeBusy && menuChangeState?.reservationId !== reservation?.id;
+  // One menu change at a time: a key held for any booking keeps メニューを変更 shut.
+  const menuChangeUnavailable = calendarChangePending || menuChangeBusy || readUnsettled;
+  const menuBusyElsewhere = menuChangeBusy && !menuHeldHere;
   // The new calendar's last saved change, when it is this booking's. It goes by the version that change
   // applied, so the refetch after a save does not hold it back (INT-09-17).
   const undoable = calendarChange?.undoable?.reservation.id === reservation?.id ? calendarChange?.undoable : undefined;
@@ -635,7 +640,7 @@ export function ReservationDetailPanel({
         anchor={anchor}
         open={!!reservationId}
         onOpenChange={(open) => {
-          if (open || calendarChange?.pending || menuChangeState?.pending) return;
+          if (open || calendarChange?.pending || (menuHeldHere && menuChangeState?.pending)) return;
           if (hasUnsavedNotes) {
             setDiscardDraftNext("close");
             return;
@@ -709,14 +714,13 @@ export function ReservationDetailPanel({
 
             <Section title="顧客情報">
               {/* Back from the chart, the Enter held on its 予約詳細に戻る repeats here and on 次回予約 (INT-12-14). */}
-              {onOpenChart && <Button variant="outline" className={cn("w-full", v2 && V2_PRIMARY)} disabled={calendarChangePending}
-                aria-describedby={calendarChangePending ? "detail-leave-reason" : undefined}
+              {onOpenChart && <Button variant="outline" className={cn("w-full", v2 && V2_PRIMARY)} disabled={chartBlocked}
+                aria-describedby={chartBlocked ? "detail-leave-reason" : undefined}
                 onKeyDown={calendarReschedule && ignoreHeldEnter} onClick={() => {
                 if (hasUnsavedNotes) setDiscardDraftNext("chart"); else openChart();
               }}>カルテを開く</Button>}
-              {/* Only the new calendar passes calendarReschedule. Leaving while its change is
-                  unsettled would drop the change's key and its result check (spec 008 T007). */}
-              {(calendarReschedule || menuChange) && <FormHint id="detail-leave-reason" reason={calendarChangePending ? leaveReason : null} />}
+              {/* Leaving while the time change is unsettled would drop its key (spec 008 T007). */}
+              {(calendarReschedule || menuChange) && <FormHint id="detail-leave-reason" reason={leaveReason} />}
               {reservation.phoneNormalized && (
                 <Row label="電話" value={reservation.phoneNormalized} />
               )}

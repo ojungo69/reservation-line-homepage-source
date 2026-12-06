@@ -263,8 +263,8 @@ describe("menu change switch on the admin API", () => {
   });
 
   describe("in staging", () => {
-    it("is not closed by the switch (a malformed body is refused for its shape)", async () => {
-      await expectFailure(await postPreview("staging", { ...previewBody, endAt: "2099-06-01T03:00:00.000Z" }), 400, "invalid_request");
+    it("is not closed by the switch", async () => {
+      await expectFailure(await postPreview("staging"), 409, "no_change");
     });
   });
 });

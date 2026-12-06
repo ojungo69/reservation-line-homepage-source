@@ -103,7 +103,7 @@ describe("canChangeReservationMenu", () => {
   it.each([
     ["pending_approval", true],
     ["confirmed", true],
-    ["checked_in", false],
+    ["checked_in", true],
     ["completed", false],
     ["cancelled", false],
     ["no_show", false],

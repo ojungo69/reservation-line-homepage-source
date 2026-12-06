@@ -208,10 +208,10 @@ describe("admin reservation menu change commit", () => {
     expect(rows("SELECT service_id, display_order, name_snapshot, duration_minutes FROM reservation_services WHERE reservation_id = ?", RESERVATION))
       .toEqual([{ service_id: COLOR, display_order: 0, name_snapshot: "カラー", duration_minutes: 90 }]);
 
-    expect(rows("SELECT COUNT(*) AS count, MIN(slot_at) AS first, MAX(slot_at) AS last, MIN(lock_status) AS status FROM slot_locks WHERE owner_id = ?", RESERVATION))
-      .toEqual([{ count: 19, first: START, last: "2026-12-21T02:30:00.000Z", status: "confirmed" }]);
-    expect(rows("SELECT COUNT(*) AS count, MIN(slot_at) AS first, MAX(slot_at) AS last, MIN(phone_hash) AS hash FROM customer_time_locks WHERE owner_id = ?", RESERVATION))
-      .toEqual([{ count: 19, first: START, last: "2026-12-21T02:30:00.000Z", hash: "menu-commit-phone" }]);
+    expect(rows("SELECT COUNT(*) AS count, MIN(slot_at) AS first, MAX(slot_at) AS last, SUM(lock_status = 'confirmed') AS confirmedCount FROM slot_locks WHERE owner_id = ?", RESERVATION))
+      .toEqual([{ count: 19, first: START, last: "2026-12-21T02:30:00.000Z", confirmedCount: 19 }]);
+    expect(rows("SELECT COUNT(*) AS count, MIN(slot_at) AS first, MAX(slot_at) AS last, SUM(phone_hash IS 'menu-commit-phone') AS matchingHashCount FROM customer_time_locks WHERE owner_id = ?", RESERVATION))
+      .toEqual([{ count: 19, first: START, last: "2026-12-21T02:30:00.000Z", matchingHashCount: 19 }]);
     expect(count("SELECT 1 FROM slot_locks WHERE owner_id = ? AND id LIKE 'old-slot-%'", RESERVATION)).toBe(0);
     expect(rows("SELECT * FROM slot_locks WHERE owner_id <> ? ORDER BY id", RESERVATION)).toEqual(otherLocksBefore);
     expect(rows("SELECT action, COUNT(*) AS count FROM slot_lock_history WHERE reason = 'admin_menu_change' GROUP BY action ORDER BY action"))

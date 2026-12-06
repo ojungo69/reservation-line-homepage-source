@@ -138,6 +138,7 @@ describe("PendingApprovalsCard", () => {
 
       rerender(card("A"));
       expect(confirm).toHaveProperty("disabled", true);
+      expect(screen.getByRole("alertdialog", { description: new RegExp(reason) })).toBeTruthy();
       await user.click(confirm);
       expect(mocks.action.mutateAsync).not.toHaveBeenCalled();
     });

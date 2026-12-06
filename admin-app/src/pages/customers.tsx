@@ -43,8 +43,7 @@ import {
   useCustomerMerge,
 } from "@/hooks/use-customers";
 import { useAuth } from "@/hooks/use-auth";
-import { useReservationMenuChange } from "@/hooks/use-reservation-menu-change";
-import { loginScope } from "@/providers/auth-context";
+import { usePageReservationMenuChange } from "@/providers/reservation-menu-change-provider";
 import { useStores } from "@/hooks/use-stores";
 import { formatDateDisplay } from "@/lib/timeline";
 import { isShortPhoneQuery, needsFullPhoneHint } from "@/lib/customer-search-hints";
@@ -83,9 +82,8 @@ const isOnlineNow = () => onlineManager.isOnline();
 export default function CustomersPage() {
   const location = useLocation();
   const [fromSchedule, setFromSchedule] = useState(() => location.state?.fromSchedule === true);
-  const { isPrivileged, user, calendarV2, menuChange: menuChangeOn } = useAuth();
-  // One hook per screen: its key and unknown result outlive the detail (spec 011 D10).
-  const menuChange = useReservationMenuChange({ scope: loginScope(user), enabled: menuChangeOn === true });
+  const { isPrivileged, user, calendarV2 } = useAuth();
+  const menuChange = usePageReservationMenuChange();
   // 店舗に紐付いていない staff アカウントはサーバー側で全部 403 になる
   // (createAdminCustomer / staffMayActOnCustomer とも store_id 無しで fail-closed)。
   // 押せば必ず失敗するボタンは出さない。owner/system_admin は店舗を持たない。

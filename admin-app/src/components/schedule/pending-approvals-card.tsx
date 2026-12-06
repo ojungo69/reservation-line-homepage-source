@@ -182,6 +182,7 @@ export function PendingApprovalsCard({
     bulkState,
     (reservation) => currentApprovalReason(reservation, heldReservationId, data, now),
   );
+  const rejectHeld = rejectTarget !== null && rejectTarget.id === heldReservationId;
   const approveReason = approveTarget ? currentApprovalReason(approveTarget, heldReservationId, data, now) : "";
 
   const run = (target: PendingReservation, act: "approve" | "reject", reason?: string) => {
@@ -444,10 +445,10 @@ export function PendingApprovalsCard({
         open={rejectTarget !== null}
         description={
           rejectTarget
-            ? `${formatWhen(rejectTarget.startAt)} ${rejectTarget.customerDisplayName} 様の予約を却下します。顧客に通知されます。${readStatus}`
+            ? `${formatWhen(rejectTarget.startAt)} ${rejectTarget.customerDisplayName} 様の予約を却下します。顧客に通知されます。${readStatus}${rejectHeld ? ` ${MENU_CHANGE_APPROVAL_BLOCKED_REASON}` : ""}`
             : ""
         }
-        confirmDisabled={readUnavailable || (rejectTarget !== null && rejectTarget.id === heldReservationId)}
+        confirmDisabled={readUnavailable || rejectHeld}
         onOpenChange={(open) => {
           if (!open) setRejectTarget(null);
         }}

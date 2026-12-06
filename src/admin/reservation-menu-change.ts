@@ -76,7 +76,7 @@ export function parseMenuChangeCommitRequest(
   return { ok: true, request: { ...parsed.request, idempotencyKey, previewFingerprint } };
 }
 
-// `?mode=check` asks for a read-only check; any other value is rejected.
+// `?mode=check` settles the key and can write only the operation row.
 export function parseMenuChangeMode(
   mode: string | undefined
 ): { ok: true; check: boolean } | { ok: false; reason: "invalid_request" } {
