@@ -18,6 +18,7 @@ import {
   trimAndCap,
   type IdempotencyRow
 } from "./settings-common";
+import { errorText } from "../logging";
 
 // Tier C.3 4c — store_resources editor. Same shape as settings-services.ts
 // (role gate, idempotency_keys POST, audit_logs, has_future_reservations
@@ -201,7 +202,7 @@ async function handleResourceUpdateBatchError(
   }
   console.error("updateAdminResource batch failed", {
     resourceId,
-    error: error instanceof Error ? error.message : String(error)
+    error: errorText(error)
   });
   return { ok: false, error: "write_failed" };
 }
@@ -486,7 +487,7 @@ export const softDeleteAdminResource = async (input: {
     }
     console.error("softDeleteAdminResource batch failed", {
       resourceId: input.resourceId,
-      error: error instanceof Error ? error.message : String(error)
+      error: errorText(error)
     });
     return { ok: false, error: "write_failed" };
   }

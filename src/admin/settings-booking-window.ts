@@ -1,6 +1,7 @@
 import { adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
 import type { AdminUser } from "./access";
 import { isAdminPrivileged, MAX_ID_LENGTH, storeExists, trimAndCap } from "./settings-common";
+import { errorText } from "../logging";
 
 // Per-store PUBLIC booking window: how many days ahead a customer may book on the
 // reservation page. This endpoint only edits the configured value
@@ -138,7 +139,7 @@ export const updateAdminBookingWindowSettings = async (input: {
     }
     console.error("updateAdminBookingWindowSettings batch failed", {
       storeId: input.request.storeId,
-      error: error instanceof Error ? error.message : String(error)
+      error: errorText(error)
     });
     return { ok: false, error: "write_failed" };
   }

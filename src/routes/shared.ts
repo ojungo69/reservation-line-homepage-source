@@ -27,6 +27,7 @@ import { staffCanAccessCustomer } from "../admin/customers";
 import { escapeLikePattern, exceedsLikePatternBudget, jstDayRangeFromKey } from "../admin/shared";
 import type { WorkerBindings } from "../bindings";
 import type { AdminReservationListRange } from "../admin/operations";
+import { errorText } from "../logging";
 
 // Constants
 
@@ -138,7 +139,7 @@ export const triggerReservationWorkflow = (
     params: { reservationId, version }
   }).catch((error: unknown) => {
     if (isDuplicateWorkflowInstanceError(error)) return;
-    console.error("workflow_create_failed", { instanceId, error: String(error) });
+    console.error("workflow_create_failed", { instanceId, error: errorText(error, { read: "string" }) });
     scheduleQueueKicks(c, { google: true, line: true });
   });
 

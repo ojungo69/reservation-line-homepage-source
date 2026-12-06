@@ -1,6 +1,6 @@
 import { adminWriteGuard, adminWriteSnapshot, adminWriteWasRevoked } from "./write-authorization";
 import type { AdminUser } from "./access";
-import { readErrorMessage } from "../outbound-timeout";
+import { errorText } from "../logging";
 import {
   buildCreateContext,
   expiredSettingsIdempotencyStatement,
@@ -240,7 +240,7 @@ async function handleStaffUpdateBatchError(
   }
   console.error("updateAdminStaff batch failed", {
     staffId,
-    error: error instanceof Error ? error.message : String(error)
+    error: errorText(error)
   });
   return { ok: false, error: "write_failed" };
 }
@@ -283,7 +283,7 @@ const recordForbiddenRoleEscalationAudit = async (input: {
     console.warn("[settings-staff] forbidden_role_escalation audit write failed", {
       adminId: input.admin.id,
       path: input.path,
-      error: error instanceof Error ? error.message : String(error)
+      error: errorText(error)
     });
   }
 };
@@ -630,7 +630,7 @@ async function handleStaffDeleteBatchError(
   }
   console.error("softDeleteAdminStaff batch failed", {
     staffId: input.staffId,
-    error: readErrorMessage(error)
+    error: errorText(error, { read: "plain" })
   });
   return { ok: false, error: "write_failed" };
 }

@@ -1,4 +1,5 @@
 import { safeCaptureException } from "./sentry-helpers";
+import { errorText } from "./logging";
 
 /**
  * Phase 1 data-retention sweep — periodic cleanup of operational/transient
@@ -419,7 +420,7 @@ export async function runRetentionSweepPhase1(input: {
       .catch((releaseError: unknown) => {
         console.error("retention_sweep_marker_release_failed", {
           day_bucket: dayBucket,
-          error: releaseError instanceof Error ? releaseError.message : String(releaseError)
+          error: errorText(releaseError)
         });
         safeCaptureException(releaseError, {
           tags: { operation: "retention_sweep_marker_release" },

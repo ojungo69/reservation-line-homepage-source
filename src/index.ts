@@ -54,6 +54,7 @@ import { scrubSentryEvent, scrubSentryBreadcrumb, scrubSentryRequest } from "./s
 import { isPushServiceHost, isSensitiveContextKey, redactPushEndpoints } from "./pii-normalize";
 
 import type { WorkerBindings } from "./bindings";
+import { errorText } from "./logging";
 
 const app = createApp();
 const GOOGLE_SYNC_QUEUE_NAME = "reservation-google-sync";
@@ -1020,14 +1021,14 @@ export function surfaceMaintenanceCronRejections(
       event: "transient_d1",
       cron: cronSpec,
       subtasks: transientD1.length,
-      reasons: transientD1.map((r) => readErrorMessage(r.reason))
+      reasons: transientD1.map((r) => errorText(r.reason, { read: "plain" }))
     });
   }
   if (genuine.length === 0) return;
   if (genuine.length > 1) {
     console.error("maintenance_cron_multiple_subtask_failures", {
       count: genuine.length,
-      reasons: genuine.map((r) => readErrorMessage(r.reason))
+      reasons: genuine.map((r) => errorText(r.reason, { read: "plain" }))
     });
     for (const rejection of genuine.slice(1)) {
       safeCaptureException(
@@ -1096,7 +1097,7 @@ const scheduled: ExportedHandler<WorkerBindings>["scheduled"] = (controller, env
           } catch (error) {
             // B2: daily_ops_summary dispatcher-level failure
             console.error("daily_ops_summary_dispatch_failed", {
-              error: error instanceof Error ? error.message : String(error)
+              error: errorText(error)
             });
             safeCaptureException(error, {
               tags: { cron: cronSpec, dispatcher: "daily_ops_summary" }
@@ -1217,7 +1218,7 @@ const scheduled: ExportedHandler<WorkerBindings>["scheduled"] = (controller, env
             // this tick's entire queue drain. Stash it and re-throw after the
             // fan-out so the cron still goes red without costing the siblings.
             console.error("reservation_reminder_dispatch_failed", {
-              error: error instanceof Error ? error.message : String(error)
+              error: errorText(error)
             });
             safeCaptureException(error, {
               tags: { cron: cronSpec, dispatcher: "reservation_reminder" }

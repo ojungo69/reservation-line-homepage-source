@@ -1,5 +1,6 @@
 import type { WorkerBindings } from "../bindings";
 import { isNonEmptyString } from "./reservation-time-utils";
+import { errorText } from "../logging";
 
 export type AdminRole = "staff" | "owner" | "system_admin";
 
@@ -522,7 +523,7 @@ const recordPendingBindAudit = async (
   } catch (error) {
     console.warn("[access] pending_bind audit write failed", {
       adminId: admin.id,
-      error: error instanceof Error ? error.message : String(error)
+      error: errorText(error)
     });
   }
 };

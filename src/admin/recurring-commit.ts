@@ -12,6 +12,7 @@ import {
   MAX_IDEMPOTENCY_KEY_LENGTH,
   sha256Hex
 } from "./settings-common";
+import { errorText } from "../logging";
 
 // Tier D.4 — POST /api/admin/recurring/commit.
 //
@@ -357,7 +358,7 @@ const persistParentIdempotency = async (input: {
     if (await adminWriteWasRevoked(input.db, input.admin, error)) return "forbidden";
     console.error("recurring-commit parent idempotency insert failed", {
       idempotencyKey: input.idempotencyKey,
-      error: error instanceof Error ? error.message : String(error)
+      error: errorText(error)
     });
     return false;
   }
@@ -413,7 +414,7 @@ const markParentIdempotencyFailed = async (input: {
   } catch (error) {
     console.error("recurring-commit parent idempotency failure mark failed", {
       idempotencyKey: input.idempotencyKey,
-      error: error instanceof Error ? error.message : String(error)
+      error: errorText(error)
     });
   }
 };
@@ -676,7 +677,7 @@ export const commitAdminRecurring = async (input: {
   } catch (error) {
     console.error("recurring-commit batch failed", {
       idempotencyKey: input.request.idempotencyKey,
-      error: error instanceof Error ? error.message : String(error)
+      error: errorText(error)
     });
     // Best-effort: flip the parent row to 'failed' so a same-key + same-
     // payload retry can re-enter the resume path instead of being blocked

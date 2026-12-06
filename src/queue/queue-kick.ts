@@ -1,3 +1,5 @@
+import { errorText } from "../logging";
+
 export const sendQueueKick = async (
   queue: Queue<unknown> | undefined,
   payload: Record<string, string>
@@ -13,7 +15,7 @@ export const sendQueueKick = async (
     // on a self-healing path.
     console.warn("queue_kick_failed", {
       payload,
-      error: error instanceof Error ? error.message : String(error)
+      error: errorText(error)
     });
   }
 };
