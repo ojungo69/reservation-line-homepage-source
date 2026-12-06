@@ -493,3 +493,113 @@ describe("useReservationMenuChange: an outcome not known", () => {
     expect(checkCalls()).toHaveLength(0);
   });
 });
+
+// T067 (contracts §4 and §5): what a failed save does to the screen. The hook reads the reservations again when
+// the booking itself has moved, and says so in the words of the table. Nothing is sent again or to an older route.
+describe("useReservationMenuChange: a failure after the save (T067)", () => {
+  const failedSave = async (error: unknown) => {
+    api.post.mockImplementation(async (path: string) => {
+      if (path === PREVIEW_PATH) return previewResponse;
+      throw error;
+    });
+    const harness = setup();
+    const invalidate = vi.spyOn(harness.client, "invalidateQueries");
+    await previewIt(harness);
+    await confirmIt(harness);
+    await waitFor(() => expect(harness.state().kind).toBe("idle"));
+    return { harness, invalidate };
+  };
+  const readsReservations = (invalidate: { mock: { calls: unknown[][] } }) =>
+    invalidate.mock.calls.some(([filter]) => JSON.stringify((filter as { queryKey?: unknown } | undefined)?.queryKey) === '["reservations"]');
+  const nothingResentOrSentElsewhere = () => {
+    expect(menuCalls("/commit")).toHaveLength(1);
+    expect(menuCalls("?mode=check")).toHaveLength(0);
+    for (const method of ["get", "put", "patch", "delete"] as const) expect(api[method]).not.toHaveBeenCalled();
+  };
+
+  // Red before T067: the shared table has no sentence for it, so the notice says 操作に失敗しました.
+  it("operation_not_applied from the save has its own notice, not the generic one", async () => {
+    const { harness } = await failedSave(rejection(409, "operation_not_applied"));
+    expect(harness.state()).toMatchObject({
+      kind: "idle",
+      notice: { text: "保存されていません。この変更はこの後も保存されません。", error: true },
+    });
+  });
+
+  // Red before T067: only the check read the reservations again for this reason.
+  it("operation_not_applied from the save reads the reservations again, drops the key and sends nothing again", async () => {
+    const { harness, invalidate } = await failedSave(rejection(409, "operation_not_applied"));
+    expect(readsReservations(invalidate)).toBe(true);
+    expect(harness.menu().change.unknown).toBeNull();
+    expect(harness.menu().change.busy).toBe(false);
+    nothingResentOrSentElsewhere();
+
+    // The key is gone: the next save makes a new one.
+    const firstKey = menuCalls("/commit")[0][1].idempotencyKey;
+    api.post.mockImplementation(async (path: string) => (path === PREVIEW_PATH ? previewResponse : commitResponse));
+    await previewIt(harness);
+    await confirmIt(harness);
+    await waitFor(() => expect(menuCalls("/commit")).toHaveLength(2));
+    expect(menuCalls("/commit")[1][1].idempotencyKey).not.toBe(firstKey);
+  });
+
+  // Red before T067: nothing reads the reservations again for these two.
+  it.each([
+    ["invalid_transition", 409, "この操作は現在の状態では実行できません"],
+    ["not_found", 404, "対象が見つかりません"],
+  ])("%s from the save reads the reservations again and says it in the shared words", async (reason, status, text) => {
+    const { harness, invalidate } = await failedSave(rejection(status, reason));
+    expect(readsReservations(invalidate)).toBe(true);
+    expect(harness.state()).toMatchObject({ kind: "idle", notice: { text } });
+    expect(harness.menu().disabled).toBe(false);
+    nothingResentOrSentElsewhere();
+  });
+
+  // Green before T067: the table says forbidden needs no new read.
+  it("forbidden from the save says it in the shared words and reads nothing again", async () => {
+    const { harness, invalidate } = await failedSave(rejection(403, "forbidden"));
+    expect(harness.state()).toMatchObject({ kind: "idle", notice: { text: "権限がありません" } });
+    expect(readsReservations(invalidate)).toBe(false);
+    nothingResentOrSentElsewhere();
+  });
+});
+
+// T073 (contracts §5, ADR 0001 invariant 5): the key goes at exactly 24 hours by the timer alone. No
+// visibilitychange is sent here, so only the setTimeout the hook sets can end it.
+describe("useReservationMenuChange: the 24 hours by the timer alone (T073)", () => {
+  const DAY = 86_400_000;
+  afterEach(() => { vi.useRealTimers(); });
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+  // Green before T073: pins the timer the hook already sets.
+  it("keeps the key until 24 hours less 1 ms and drops it at exactly 24 hours", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    api.post.mockImplementation(async (path: string) => {
+      if (path === PREVIEW_PATH) return previewResponse;
+      throw new ApiOutcomeUnknownError(new Error("network"));
+    });
+    const harness = setup();
+    const invalidate = vi.spyOn(harness.client, "invalidateQueries");
+    await previewIt(harness);
+    await confirmIt(harness);
+    await advance(0);
+    expect(harness.state().kind).toBe("unknown");
+
+    await advance(DAY - 1_000); // 23:59:59
+    expect(harness.state().kind).toBe("unknown");
+    await advance(999); // 23:59:59.999
+    expect(harness.state().kind).toBe("unknown");
+    expect(harness.menu().change.busy).toBe(true);
+
+    await advance(1); // 24:00:00.000
+    expect(harness.state()).toMatchObject({
+      kind: "idle",
+      notice: { text: "保存結果の確認期限が過ぎました。最新の予約情報をご確認ください。" },
+    });
+    expect(harness.menu().change.unknown).toBeNull();
+    expect(harness.menu().change.busy).toBe(false);
+    expect(invalidate).toHaveBeenCalledWith(expect.objectContaining({ queryKey: ["reservations"] }));
+    expect(menuCalls("/commit")).toHaveLength(1);
+    expect(menuCalls("?mode=check")).toHaveLength(0);
+  });
+});

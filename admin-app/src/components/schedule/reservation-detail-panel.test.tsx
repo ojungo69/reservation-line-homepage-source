@@ -1,9 +1,10 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReservationDetail } from "@/types/api";
 import type { CalendarReschedule } from "@/hooks/use-calendar-reschedule";
-import { ApiError } from "@/lib/api-client";
+import { api, ApiError } from "@/lib/api-client";
+import { useReservationMenuChange } from "@/hooks/use-reservation-menu-change";
 import { statusColor } from "@/lib/timeline";
 import { createQueryWrapper, createTestQueryClient } from "@/test-utils/query-client";
 
@@ -64,10 +65,20 @@ vi.mock("./reservation-duration-dialog", () => ({
   ReservationDurationDialog: () => null,
 }));
 
-// The real dialog is spec 011 T028; this stub only shows that the panel opens it for the booking.
+// The real dialog is spec 011 T028; this stub shows that the panel opens it for the booking, and gives the
+// two buttons and the refusal the panel's own tests need (T066, T072): what the dialog is handed is the panel's.
 vi.mock("./reservation-menu-dialog", () => ({
-  ReservationMenuDialog: ({ reservation }: { reservation: { id: string } | null }) =>
-    reservation ? <div role="dialog" aria-label="メニュー変更ダイアログ（試験用）" data-reservation={reservation.id} /> : null,
+  ReservationMenuDialog: ({ reservation, change }: {
+    reservation: { id: string } | null;
+    change?: { preview?: (serviceIds: string[]) => void; commit?: () => void; confirmation?: unknown; notice?: { text: string; error?: boolean } };
+  }) =>
+    reservation ? (
+      <div role="dialog" aria-label="メニュー変更ダイアログ（試験用）" data-reservation={reservation.id}>
+        <button type="button" onClick={() => change?.preview?.(["service-1"])}>確認（試験用）</button>
+        {change?.confirmation !== undefined && <button type="button" onClick={() => change?.commit?.()}>変更する（試験用）</button>}
+        {change?.notice?.error && <p role="alert">{change.notice.text}</p>}
+      </div>
+    ) : null,
 }));
 
 import { ReservationDetailPanel } from "./reservation-detail-panel";
@@ -1214,5 +1225,176 @@ describe("ReservationDetailPanel のメニューの変更の排他", () => {
     it("何も保留がなければ押せる", () => {
       expect(entryWith(timeChange({ busy: false, pending: false, unknown: null })).disabled).toBe(false);
     });
+  });
+});
+
+// Spec 011 T066 and T072: the detail with the real hook and the stub dialog above. What the dialog is handed
+// (the booking it opened on, the hook's notice and phase) is the panel's to get right, so it is tested here.
+describe("ReservationDetailPanel のメニューの変更ダイアログ（実際のフックで）", () => {
+  const ENTRY = "メニューを変更";
+  const DIALOG = "メニュー変更ダイアログ（試験用）";
+  const CONTRACT = "reservation-menu-change-v1";
+  const PREVIEW_PATH = "/api/admin/reservations/reservation-1/menu-change/preview";
+  const COMMIT_PATH = "/api/admin/reservations/reservation-1/menu-change/commit";
+  const snapshot = {
+    services: [{ serviceId: "service-1", name: "基本メニュー", durationMinutes: 60 }],
+    treatmentMinutes: 60,
+    occupancyMinutes: 60,
+    startAt: "2026-07-24T01:00:00.000Z",
+    endAt: "2026-07-24T02:00:00.000Z",
+  };
+  const previewAt = (version: number) => ({
+    ok: true, contractVersion: CONTRACT, reservationId: "reservation-1", version,
+    before: snapshot, after: snapshot, lockPlan: "unchanged", previewFingerprint: "0123456789abcdef".repeat(4),
+  });
+  const saved = { ok: true, contractVersion: CONTRACT, replayed: false };
+  const refusal = (status: number, reason?: string) => new ApiError(status, reason ? { ok: false, reason } : {});
+  const dialog = () => screen.queryByRole("dialog", { name: DIALOG });
+  const sent = () => post.mock.calls as unknown as [string, { expectedVersion?: number }][];
+
+  let post: ReturnType<typeof vi.spyOn>;
+  // `preview` and `commit` answer for their step: a value is returned, a thrown error is the refusal.
+  const answer = (steps: { preview?: (body: { expectedVersion: number }) => unknown; commit?: () => unknown } = {}) => {
+    post.mockImplementation((async (path: string, body: { expectedVersion: number }) => {
+      if (path === PREVIEW_PATH) return steps.preview ? steps.preview(body) : previewAt(body.expectedVersion);
+      if (path === COMMIT_PATH) return steps.commit ? steps.commit() : saved;
+      throw new Error(`unexpected POST ${path}`);
+    }) as never);
+  };
+  const refuse = (error: ApiError) => () => { throw error; };
+
+  function LivePanel() {
+    const menu = useReservationMenuChange({ scope: "login-1", enabled: true });
+    return <ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} menuChange={menu} />;
+  }
+  const renderLive = () => render(<LivePanel />, { wrapper: createQueryWrapper(createTestQueryClient()) });
+
+  beforeEach(() => {
+    reservation = { ...reservation, status: "confirmed", version: 1 };
+    post = vi.spyOn(api, "post");
+    answer();
+  });
+  afterEach(() => post.mockRestore());
+
+  const open = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(screen.getByRole("button", { name: ENTRY }));
+    expect(dialog()).not.toBeNull();
+  };
+  const press = (user: ReturnType<typeof userEvent.setup>, name: string) => user.click(screen.getByRole("button", { name }));
+  const toCommit = async (user: ReturnType<typeof userEvent.setup>) => {
+    await open(user);
+    await press(user, "確認（試験用）");
+    await press(user, "変更する（試験用）");
+  };
+
+  // T066: red before the fix. The detail kept the booking as it was when the dialog opened (version 1) and
+  // sent that version again, so the staff met version_conflict again until they closed and opened the dialog.
+  it("版の不一致の後に選び直すと、読み直した予約の版で確認を送り、保存もその版になる", async () => {
+    const user = userEvent.setup();
+    let refused = false;
+    answer({
+      preview: (body) => {
+        if (!refused) { refused = true; throw refusal(409, "version_conflict"); }
+        return previewAt(body.expectedVersion);
+      },
+    });
+    const view = renderLive();
+    await open(user);
+    await press(user, "確認（試験用）");
+    expect((await within(dialog()!).findByRole("alert")).textContent).toBe("他の操作で予約が更新されました。最新の予約をご確認ください。");
+    expect(sent()[0]).toEqual([PREVIEW_PATH, { contractVersion: CONTRACT, expectedVersion: 1, serviceIds: ["service-1"] }]);
+
+    // The reservations are read again: the detail now has version 2, and the dialog is still open on the booking it opened on.
+    reservation = { ...reservation, version: 2 };
+    view.rerender(<LivePanel />);
+    await press(user, "確認（試験用）");
+
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    expect(sent()[1]).toEqual([PREVIEW_PATH, { contractVersion: CONTRACT, expectedVersion: 2, serviceIds: ["service-1"] }]);
+    await press(user, "変更する（試験用）");
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(3));
+    expect(sent()[2][0]).toBe(COMMIT_PATH);
+    expect(sent()[2][1].expectedVersion).toBe(2);
+  });
+
+  // T072, green before T067: a refusal keeps the dialog open on its words, so the staff can choose again.
+  it.each([
+    ["slot_unavailable", 409],
+    ["customer_time_conflict", 409],
+    ["outside_business_hours", 400],
+    ["store_closed", 400],
+    ["preview_stale", 409],
+    ["version_conflict", 409],
+    ["service_not_available", 400],
+    ["rate_limited", 429],
+  ])("%s の失敗では、ダイアログを開いたまま、理由をダイアログの中に出す", async (reason, status) => {
+    const user = userEvent.setup();
+    answer({ commit: refuse(refusal(status, reason)) });
+    renderLive();
+    await toCommit(user);
+
+    expect((await within(dialog()!).findByRole("alert")).textContent).toBeTruthy();
+    expect(dialog()).not.toBeNull();
+    expect(screen.getByRole("button", { name: ENTRY })).toBeTruthy();
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  // T072, green before T067: nothing to choose again, so the dialog ends and the words are the detail's.
+  it.each(["preview", "commit"] as const)("%s の no_change は、ダイアログを閉じて「変更がありません」を詳細に出す", async (stage) => {
+    const user = userEvent.setup();
+    answer(stage === "preview" ? { preview: refuse(refusal(409, "no_change")) } : { commit: refuse(refusal(409, "no_change")) });
+    renderLive();
+    await open(user);
+    await press(user, "確認（試験用）");
+    if (stage === "commit") await press(user, "変更する（試験用）");
+
+    await waitFor(() => expect(dialog()).toBeNull());
+    expect(screen.getByText("変更がありません")).toBeTruthy();
+    expect(screen.getByRole("button", { name: ENTRY })).toBeTruthy();
+  });
+
+  it("成功したら、ダイアログを閉じて「メニューを変更しました」を詳細に出す", async () => {
+    const user = userEvent.setup();
+    renderLive();
+    await toCommit(user);
+
+    await waitFor(() => expect(dialog()).toBeNull());
+    expect(screen.getByText("メニューを変更しました")).toBeTruthy();
+    expect(screen.getByRole("button", { name: ENTRY })).toBeTruthy();
+  });
+
+  // T072, green before T067: a stopped entry has nothing to choose, so the dialog closes and the entry goes.
+  it.each([
+    ["feature_disabled", () => refusal(404, "feature_disabled")],
+    ["404 の理由なし", () => refusal(404)],
+    ["405 の理由なし", () => refusal(405)],
+    ["unsupported_contract", () => refusal(400, "unsupported_contract")],
+  ])("止まる失敗（%s）では、ダイアログを閉じて入口が消える", async (_name, error) => {
+    const user = userEvent.setup();
+    answer({ preview: refuse(error()) });
+    renderLive();
+    await open(user);
+    await press(user, "確認（試験用）");
+
+    await waitFor(() => expect(dialog()).toBeNull());
+    expect(screen.queryByRole("button", { name: ENTRY })).toBeNull();
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  // T067 (red before it): choosing again would not get through, so these close the dialog too and the
+  // shared words show in the detail. The error flag keeps them in the dialog today.
+  it.each([
+    ["forbidden", 403, "権限がありません"],
+    ["invalid_transition", 409, "この操作は現在の状態では実行できません"],
+    ["not_found", 404, "対象が見つかりません"],
+  ])("%s の失敗では、ダイアログを閉じて、文を詳細に出す", async (reason, status, text) => {
+    const user = userEvent.setup();
+    answer({ commit: refuse(refusal(status, reason)) });
+    renderLive();
+    await toCommit(user);
+
+    await waitFor(() => expect(dialog()).toBeNull());
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(post).toHaveBeenCalledTimes(2);
   });
 });

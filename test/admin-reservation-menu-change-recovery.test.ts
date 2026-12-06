@@ -143,6 +143,37 @@ describe("admin reservation menu change recovery", () => {
   const holdOperationNotApplied = () => holdNextStatement((sql) =>
     sql.includes("UPDATE reservation_menu_change_operations") && sql.includes("'not_applied'"));
 
+  // The first lookup of this actor's row for the key comes back empty although the row exists: the commit it belongs to
+  // landed after the lookup (contracts §3 step 4). Only that read lies; the data stays as it is.
+  const missNextOperationLookup = () => {
+    const prepare = db.prepare.bind(db);
+    const state = { used: false };
+    db.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (state.used || !sql.includes("FROM reservation_menu_change_operations WHERE actor_id")) return statement;
+      state.used = true;
+      const bind = statement.bind.bind(statement);
+      statement.bind = (...values) => {
+        const bound = bind(...values);
+        bound.first = async <T>() => null as T | null;
+        return bound;
+      };
+      return statement;
+    };
+    return state;
+  };
+
+  const insertExternalBlock = (startAt: string, endAt: string) => db.sqlite.prepare(`
+    INSERT INTO external_blocks (id, store_id, resource_id, source, status, start_at, end_at, title_snapshot)
+    VALUES ('menu-recovery-block', 'kyoto', ?, 'admin_block', 'active', ?, ?, 'Private appointment')
+  `).run(RESOURCE, startAt, endAt);
+
+  // The store-reference trigger would refuse a move that leaves the menus and the seat behind.
+  const moveReservationToOsaka = () => {
+    db.sqlite.exec("DROP TRIGGER trg_reservations_store_reference_update");
+    db.sqlite.prepare("UPDATE reservations SET store_id = 'osaka' WHERE id = ?").run(RESERVATION);
+  };
+
   const moveStaff = (id: string) =>
     db.sqlite.prepare("UPDATE admin_users SET staff_member_id = 'staff_owner_osaka' WHERE id = ?").run(id);
 
@@ -437,6 +468,79 @@ describe("admin reservation menu change recovery", () => {
     });
   });
 
+  describe("an external block that arrives between the claim and the batch (T069)", () => {
+    it("answers operation_not_applied and writes nothing when the new length runs into the block", async () => {
+      const request = await confirm([COLOR]);
+      const held = holdNextBatch();
+      const commit = post("commit", request);
+      let afterBlock;
+      try {
+        await held.entered;
+        insertExternalBlock("2026-12-21T02:10:00.000Z", "2026-12-21T02:20:00.000Z"); // inside the new end, past the old
+        afterBlock = domainState();
+      } finally {
+        held.release();
+      }
+
+      await expectError(await commit, 409, "operation_not_applied");
+
+      expect(domainState()).toEqual(afterBlock);
+      expect(db.sqlite.prepare("SELECT service_id, duration_minutes, version FROM reservations WHERE id = ?").get(RESERVATION))
+        .toEqual({ service_id: CUT, duration_minutes: 65, version: 3 });
+      expect(operations()).toEqual([expect.objectContaining({ status: "not_applied", applied_version: null })]);
+      await expectError(await post("commit", request), 409, "operation_not_applied");
+      await expectError(await post("commit?mode=check", request), 409, "operation_not_applied");
+      expect(domainState()).toEqual(afterBlock);
+    });
+
+    it("saves a change that keeps the length in the same situation, whatever the block overlaps", async () => {
+      const request = await confirm([TRIM]);
+      const held = holdNextBatch();
+      const commit = post("commit", request);
+      try {
+        await held.entered;
+        insertExternalBlock("2026-12-21T01:30:00.000Z", "2026-12-21T01:50:00.000Z"); // over the kept range
+      } finally {
+        held.release();
+      }
+
+      const saved = await readSuccess(await commit);
+
+      expect(saved).toMatchObject({ replayed: false, reservation: { version: 4, serviceIds: [TRIM] } });
+      expect(operations()).toEqual([expect.objectContaining({ status: "succeeded", applied_version: 4 })]);
+    });
+  });
+
+  describe("the replay after a version check that failed before the claim (T071, contracts §3 step 4)", () => {
+    it("answers the saved change again, not version_conflict, when the key's row was missed at the first lookup", async () => {
+      const request = await confirm([COLOR]);
+      const saved = await readSuccess(await post("commit", request));
+      const before = domainState();
+      const savedOperations = operations();
+      const lookup = missNextOperationLookup();
+
+      const replay = await readSuccess(await post("commit", request));
+
+      expect(lookup.used).toBe(true);
+      expect(replay).toMatchObject({ replayed: true, operationId: saved.operationId, change: saved.change });
+      expect(domainState()).toEqual(before);
+      expect(operations()).toEqual(savedOperations);
+    });
+
+    it("still answers version_conflict when the first lookup missed and no row exists for the key", async () => {
+      const request = await confirm([COLOR]);
+      db.sqlite.prepare("UPDATE reservations SET version = 4 WHERE id = ?").run(RESERVATION);
+      const before = domainState();
+      const lookup = missNextOperationLookup();
+
+      await expectError(await post("commit", request), 409, "version_conflict");
+
+      expect(lookup.used).toBe(true);
+      expect(domainState()).toEqual(before);
+      expect(operations()).toEqual([]);
+    });
+  });
+
   describe("authorization lost after the request was checked (T039)", () => {
     it("answers forbidden and writes nothing when the staff member loses the store between the claim and the batch", async () => {
       const token = seedActor("menu-recovery-revoked-staff", "staff", "staff_owner_kyoto");
@@ -532,6 +636,91 @@ describe("admin reservation menu change recovery", () => {
       if (original) await expectError(await original, 403, "forbidden");
       expect(domainState()).toEqual(before);
       expect(operations()).toEqual(beforeOperations);
+    });
+  });
+
+  describe("the reservation's store moves after the request was checked (T070, research D15)", () => {
+    it("gives the owner operation_not_applied with the row not_applied when the move comes after the claim", async () => {
+      const request = await confirm([COLOR]);
+      const held = holdNextBatch();
+      const commit = post("commit", request);
+      let moved;
+      try {
+        await held.entered;
+        moveReservationToOsaka();
+        moved = domainState();
+      } finally {
+        held.release();
+      }
+
+      await expectError(await commit, 409, "operation_not_applied");
+
+      expect(operations()).toEqual([expect.objectContaining({ status: "not_applied", applied_version: null })]);
+      expect(domainState()).toEqual(moved);
+      expect(db.sqlite.prepare("SELECT version FROM reservations WHERE id = ?").get(RESERVATION)).toEqual({ version: 3 });
+    });
+
+    it("gives a store staff member forbidden with the row still started when the move comes after the claim", async () => {
+      const token = seedActor("menu-recovery-store-staff", "staff", "staff_owner_kyoto");
+      const request = await confirm([COLOR], 3, { token });
+      const held = holdNextBatch();
+      const commit = post("commit", request, { token });
+      let moved;
+      try {
+        await held.entered;
+        moveReservationToOsaka();
+        moved = domainState();
+      } finally {
+        held.release();
+      }
+
+      const response = await commit;
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({ ok: false, reason: "forbidden" });
+
+      expect(operations()).toEqual([expect.objectContaining({ status: "started", applied_version: null })]);
+      expect(domainState()).toEqual(moved);
+    });
+
+    it("gives a store staff member forbidden and no operation row when the move comes before the claim", async () => {
+      const token = seedActor("menu-recovery-early-staff", "staff", "staff_owner_kyoto");
+      const request = await confirm([COLOR], 3, { token });
+      const held = holdOperationInsert();
+      const commit = post("commit", request, { token });
+      let moved;
+      try {
+        await held.entered;
+        moveReservationToOsaka();
+        moved = domainState();
+      } finally {
+        held.release();
+      }
+
+      const response = await commit;
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({ ok: false, reason: "forbidden" });
+
+      expect(operations()).toEqual([]);
+      expect(domainState()).toEqual(moved);
+    });
+
+    it("answers write_failed and leaves no row when the move comes between the owner's check and its not_applied insert", async () => {
+      const request = await confirm([COLOR]);
+      const held = holdOperationInsert();
+      const check = post("commit?mode=check", request);
+      let moved;
+      try {
+        await held.entered;
+        moveReservationToOsaka();
+        moved = domainState();
+      } finally {
+        held.release();
+      }
+
+      await expectError(await check, 500, "write_failed");
+
+      expect(operations()).toEqual([]);
+      expect(domainState()).toEqual(moved);
     });
   });
 });

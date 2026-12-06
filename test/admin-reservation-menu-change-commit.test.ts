@@ -423,6 +423,21 @@ describe("admin reservation menu change commit", () => {
       expect(count("SELECT 1 FROM reservation_menu_change_operations")).toBe(0);
     });
 
+    it("answers no_change at the commit for the menus the reservation already has, and writes nothing", async () => {
+      seedReservation();
+      const previewFingerprint = "a".repeat(64);
+      const body = {
+        contractVersion: CONTRACT, expectedVersion: 3, serviceIds: [CUT], previewFingerprint,
+        idempotencyKey: makeKey(previewFingerprint),
+      };
+      const before = domainState();
+
+      await expectRefusal(await post("commit", body), 409, { reason: "no_change" });
+
+      expect(domainState()).toEqual(before);
+      expect(count("SELECT 1 FROM reservation_menu_change_operations")).toBe(0);
+    });
+
     it("answers preview_stale when a chosen menu changed length after the preview", async () => {
       seedReservation();
       const body = await confirm([COLOR]);

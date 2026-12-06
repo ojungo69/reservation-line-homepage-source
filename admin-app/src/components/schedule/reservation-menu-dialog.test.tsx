@@ -451,10 +451,12 @@ describe("ReservationMenuDialog: refusals (T037)", () => {
   });
 
   it.each([
-    ["slot_unavailable", 409, "選択した時間帯は既に埋まっています"],
-    ["customer_time_conflict", 409, "同じ時間帯に既に予約があります"],
-    ["outside_business_hours", 400, "営業時間外の時間帯です"],
-    ["store_closed", 400, "休業日のため処理できません"],
+    // The words of contracts §5 for a booking whose menu changes; the shared table's are for choosing a time.
+    ["slot_unavailable", 409, "次の予約や予定と重なるため変更できません。"],
+    ["customer_time_conflict", 409, "お客様のほかの予約と重なるため変更できません。"],
+    ["outside_business_hours", 400, "営業時間を過ぎるため変更できません。"],
+    ["store_closed", 400, "休業日にかかるため変更できません。"],
+    ["preview_stale", 409, "メニューの内容が確認のあとで変わりました。もう一度確認してください。"],
   ])("%s: says why, keeps the choice and leaves 変更する out", async (reason, status, text) => {
     api.post.mockImplementation(async (path: string) => {
       if (path === PREVIEW_PATH) return previewResponse;
