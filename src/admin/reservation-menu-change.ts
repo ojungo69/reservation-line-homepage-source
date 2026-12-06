@@ -662,7 +662,10 @@ async function commitNewMenuChange(commit: MenuChangeCommit, reservation: Reserv
     if (checked.reason === "version_conflict" || checked.reason === "no_change") return await resolveOperation(commit, await readOperation(commit)) ?? checked;
     return checked;
   }
-  if (checked.proposal.previewFingerprint !== request.previewFingerprint) return { ok: false, reason: "preview_stale" };
+  if (checked.proposal.previewFingerprint !== request.previewFingerprint) {
+    // The first send of this key may have saved and the menus moved on since: the saved result stands (FR-010).
+    return await resolveOperation(commit, await readOperation(commit)) ?? { ok: false, reason: "preview_stale" };
+  }
   if (request.expectedVersion === Number.MAX_SAFE_INTEGER) return { ok: false, reason: "write_failed" };
 
   const operationId = crypto.randomUUID();

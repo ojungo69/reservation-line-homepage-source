@@ -578,6 +578,31 @@ describe("admin reservation menu change recovery", () => {
       expect(operations()).toEqual(savedOperations);
     });
 
+    it("answers the saved change, not preview_stale, when the first send saved and a later save changed the menus after the second's reads", async () => {
+      const request = await confirm([COLOR]);
+      const held = holdMenuRead();
+      const second = post("commit", request);
+      let first!: Awaited<ReturnType<typeof readSuccess>>;
+      let before!: ReturnType<typeof domainState>;
+      let savedOperations!: ReturnType<typeof operations>;
+      try {
+        await held.entered;
+        first = await readSuccess(await post("commit", request));
+        // Another save (a different key) moves the menus on, so the second send reads menus the fingerprint does not match.
+        await readSuccess(await post("commit", await confirm([SHORT], 4)));
+        before = domainState();
+        savedOperations = operations();
+      } finally {
+        held.release();
+      }
+
+      expect(await readSuccess(await second)).toMatchObject({
+        replayed: true, operationId: first.operationId, change: first.change,
+      });
+      expect(domainState()).toEqual(before);
+      expect(operations()).toEqual(savedOperations);
+    });
+
     it("answers one snapshot of the reservation and its menus when another write lands while the saved change is read again", async () => {
       const request = await confirm([COLOR]);
       const saved = await readSuccess(await post("commit", request));
