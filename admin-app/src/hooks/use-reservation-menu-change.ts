@@ -80,7 +80,7 @@ export type ReservationMenuChange = Readonly<{
   confirmation?: Readonly<{ before: MenuChangeSnapshot; after: MenuChangeSnapshot }>;
   unknown: Readonly<{ checking: boolean }> | null;
   notice?: Notice;
-  // The booking the unknown outcome or the notice belongs to.
+  // The booking the save in flight, the unknown outcome or the notice belongs to.
   reservationId?: string;
   // Only while an outcome is not known: the detail shows 確認する with it.
   check?: () => void;
@@ -288,7 +288,7 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
   const holdsKey = state.kind === "committing" || state.kind === "unknown";
   if (disabled && !holdsKey && state.kind === "idle" && !state.notice) return undefined;
   let reservationId: string | undefined;
-  if (state.kind === "unknown") reservationId = state.operation.reservationId;
+  if (state.kind === "unknown" || state.kind === "committing") reservationId = state.operation.reservationId;
   else if (state.kind === "idle") reservationId = state.notice?.reservationId;
   const change: ReservationMenuChange = {
     state, preview, confirm, cancel, dismiss,

@@ -222,6 +222,20 @@ describe("useReservationMenuChange: preview, confirm, save", () => {
     expect(invalidate).toHaveBeenCalledWith(expect.objectContaining({ queryKey: ["customers"] }));
   });
 
+  it("names the booking while its save is in flight, for the detail of another booking", async () => {
+    let finish!: (value: unknown) => void;
+    api.post.mockImplementation((path: string) =>
+      path === COMMIT_PATH ? new Promise((resolve) => { finish = resolve; }) : Promise.resolve(previewResponse));
+    const harness = setup();
+    await previewIt(harness);
+    await confirmIt(harness);
+    expect(harness.state().kind).toBe("committing");
+
+    expect(harness.menu().change.reservationId).toBe("res-1");
+
+    await act(async () => { finish(commitResponse); });
+  });
+
   it("sends one save for two presses of 変更する", async () => {
     const harness = setup();
     await previewIt(harness);

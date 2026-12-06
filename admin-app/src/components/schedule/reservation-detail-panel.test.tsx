@@ -16,14 +16,26 @@ let reservation: ReservationDetail;
 let privileged = true;
 let feePending = false;
 let fetching = false;
+// The detail read failing while the booking is still shown, or the booking not shown at all (still loading, or failed).
+let queryFailed = false;
+let detailRead: "ready" | "pending" | "failed" = "ready";
 
 vi.mock("@/hooks/use-reservations", () => ({
-  useReservationDetail: () => ({
-    data: { ok: true, reservation },
-    isPending: false,
-    isFetching: fetching,
-    refetch: refetchReservation,
-  }),
+  useReservationDetail: () => detailRead === "ready"
+    ? {
+      data: { ok: true, reservation },
+      isPending: false,
+      isFetching: fetching,
+      isError: queryFailed,
+      refetch: refetchReservation,
+    }
+    : {
+      data: undefined,
+      isPending: detailRead === "pending",
+      isFetching: false,
+      isError: detailRead === "failed",
+      refetch: refetchReservation,
+    },
   useReservationAction: () => ({ mutate: runAction, isPending: false }),
   useUpdateTreatmentNotes: () => ({ mutate: saveNotes, isPending: false }),
   useReservationCancellationFee: () => ({
@@ -92,6 +104,8 @@ beforeEach(() => {
   privileged = true;
   feePending = false;
   fetching = false;
+  queryFailed = false;
+  detailRead = "ready";
   givenResources([resourceRow("resource-1"), resourceRow("resource-2")]);
   reservation = {
     id: "reservation-1",
@@ -999,7 +1013,7 @@ describe("ReservationDetailPanel look", () => {
 describe("ReservationDetailPanel のメニューの変更", () => {
   const ENTRY = "メニューを変更";
   const menuChange = (disabled: boolean, state: { busy?: boolean; unknown?: { checking: boolean } | null; reservationId?: string } = {}) => {
-    const change = { busy: false, pending: false, unknown: null, notice: undefined, check: vi.fn(), close: vi.fn(), ...state };
+    const change = { busy: false, pending: false, unknown: null, notice: undefined, check: vi.fn(), close: vi.fn(), dismiss: vi.fn(), ...state };
     return { disabled, change: change as never, check: change.check };
   };
   const panel = (prop?: { disabled: boolean; change: never }) => (
@@ -1460,6 +1474,33 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
     expect(post).toHaveBeenCalledTimes(2);
   });
 
+  // PR-B review: a refusal that keeps the dialog open is the dialog's; the detail must not say it a second time as an alert.
+  it("拒否の文は、ダイアログが開いている間は詳細に重ねて出さない", async () => {
+    const user = userEvent.setup();
+    answer({ preview: refuse(refusal(409, "slot_unavailable")) });
+    renderLive();
+    await open(user);
+    await press(user, "確認（試験用）");
+
+    const text = "次の予約や予定と重なるため変更できません。";
+    await within(dialog()!).findByText(text);
+    expect(screen.getAllByText(text)).toHaveLength(1);
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  });
+
+  // PR-B review: the last result's notice belongs to that change; a new dialog starts without it.
+  it("前の結果の文は、ダイアログを開くと詳細から消える", async () => {
+    const user = userEvent.setup();
+    renderLive();
+    await toCommit(user);
+    await waitFor(() => expect(dialog()).toBeNull());
+    expect(screen.getByText("メニューを変更しました")).toBeTruthy();
+
+    await open(user);
+
+    expect(screen.queryByText("メニューを変更しました")).toBeNull();
+  });
+
   // A9: the save closes the dialog while the booking is read again, and 「メニューを変更」 is off until that ends.
   it("保存で閉じた後、読み直しが終わったら、フォーカスが「メニューを変更」に戻る", async () => {
     const user = userEvent.setup();
@@ -1486,5 +1527,110 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
     fetching = false;
     view.rerender(<CalendarPanel />);
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: ENTRY })));
+  });
+});
+
+// PR-B review: the entry has its own flag. The menu API's switch, the menu hook's key and a booking that is
+// being read again or could not be read gate it on every screen; the time change's stop flag does not.
+describe("ReservationDetailPanel の「メニューを変更」の入口の止め方", () => {
+  const ENTRY = "メニューを変更";
+  const change = (extra: Record<string, unknown> = {}) => ({
+    busy: false, pending: false, unknown: null, phase: "idle", notice: undefined,
+    cancel: vi.fn(), dismiss: vi.fn(), check: vi.fn(), preview: vi.fn(), confirm: vi.fn(), ...extra,
+  });
+  const menu = (extra: Record<string, unknown> = {}) => ({ disabled: false, change: change(extra) as never });
+  const timeChange = (disabled: boolean) => ({
+    scope: "scope-1",
+    disabled,
+    change: { busy: false, pending: false, unknown: null, notice: undefined, check: vi.fn(), close: vi.fn(), dismiss: vi.fn(), undoable: undefined } as never,
+  });
+  const entry = () => screen.getByRole<HTMLButtonElement>("button", { name: ENTRY });
+  const open = (calendarReschedule?: ReturnType<typeof timeChange>, prop = menu()) =>
+    render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} menuChange={prop} calendarReschedule={calendarReschedule} />);
+
+  beforeEach(() => {
+    reservation = { ...reservation, status: "confirmed", version: 1 };
+  });
+
+  it.each([
+    ["読み直し中", () => { fetching = true; }],
+    ["読み直しの失敗", () => { queryFailed = true; }],
+    ["版が 0", () => { reservation = { ...reservation, version: 0 }; }],
+    ["版が整数でない", () => { reservation = { ...reservation, version: 1.5 }; }],
+  ])("%s のあいだは、calendarReschedule が無い画面でも押せない", (_name, given) => {
+    given();
+    open();
+    expect(entry().disabled).toBe(true);
+  });
+
+  it("calendarReschedule が無くても、何も保留がなければ押せる", () => {
+    open();
+    expect(entry().disabled).toBe(false);
+  });
+
+  it("時刻の変更の入口が止まっていても、メニューの入口は押せる（時刻のボタンは止まったまま）", () => {
+    open(timeChange(true));
+    expect(entry().disabled).toBe(false);
+    for (const name of ["開始時刻を変更", "長さを変更"]) {
+      expect(screen.getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(true);
+    }
+  });
+
+  it("メニュー側の止め（disabled）なら、入口は出ない", () => {
+    open(timeChange(false), { ...menu(), disabled: true });
+    expect(screen.queryByRole("button", { name: ENTRY })).toBeNull();
+  });
+
+  it("Enter を押し続けても、calendarReschedule が無い画面で繰り返しを受け付けない (INT-12-14)", () => {
+    open();
+    expect(fireEvent.keyDown(entry(), { key: "Enter", repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(entry(), { key: "Enter" })).toBe(true);
+  });
+
+  it("押してダイアログを開くとき、前の結果の文を消す（dismiss）", async () => {
+    const user = userEvent.setup();
+    const prop = menu();
+    open(undefined, prop);
+    await user.click(entry());
+    expect((prop.change as { dismiss: ReturnType<typeof vi.fn> }).dismiss).toHaveBeenCalledTimes(1);
+  });
+
+  describe("予約の詳細を出せないあいだ", () => {
+    const UNKNOWN = "保存できたか確認できていません";
+    it.each(["pending", "failed"] as const)("%s: 別の予約の「結果不明」と「確認する」は出さない", (read) => {
+      detailRead = read;
+      open(undefined, menu({ busy: true, unknown: { checking: false }, reservationId: "reservation-other" }));
+      expect(screen.queryByText(UNKNOWN)).toBeNull();
+      expect(screen.queryByRole("button", { name: "確認する" })).toBeNull();
+    });
+
+    it.each(["pending", "failed"] as const)("%s: 開いている予約自身の「結果不明」は出す", (read) => {
+      detailRead = read;
+      open(undefined, menu({ busy: true, unknown: { checking: false }, reservationId: "reservation-1" }));
+      expect(screen.getByText(UNKNOWN)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "確認する" })).toBeTruthy();
+    });
+  });
+
+  describe("別の予約の保存が送信中か結果不明のとき", () => {
+    const HINT = "他の予約の保存の確認が終わるまで、変更はできません。";
+    it.each([
+      ["送信中", { busy: true, pending: true, phase: "committing" }],
+      ["結果不明", { busy: true, unknown: { checking: false } }],
+    ])("%s: 変更の入口が止まっている理由を詳細に出す", (_name, state) => {
+      open(undefined, menu({ ...state, reservationId: "reservation-other" }));
+      expect(entry().disabled).toBe(true);
+      expect(screen.getByText(HINT)).toBeTruthy();
+    });
+
+    it("この予約自身の保存なら、理由の文は出さない", () => {
+      open(undefined, menu({ busy: true, unknown: { checking: false }, reservationId: "reservation-1" }));
+      expect(screen.queryByText(HINT)).toBeNull();
+    });
+
+    it("何も保留がなければ、理由の文は出さない", () => {
+      open();
+      expect(screen.queryByText(HINT)).toBeNull();
+    });
   });
 });

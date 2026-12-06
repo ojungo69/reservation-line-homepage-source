@@ -121,9 +121,10 @@ export function CalendarRescheduleFeedback({
 }
 
 // `reservationId`: the booking on show; what the hook holds belongs to the one it was made on. Without it (no booking read), all of it shows.
-function MenuChangeFeedback({ change, reservationId }: Readonly<{ change: ReservationMenuChange; reservationId?: string }>) {
+// `hideNotice`: the dialog is open and shows the notice itself, so it is not said twice.
+function MenuChangeFeedback({ change, reservationId, hideNotice }: Readonly<{ change: ReservationMenuChange; reservationId?: string; hideNotice?: boolean }>) {
   const mine = reservationId === undefined || change.reservationId === reservationId;
-  const notice = mine ? change.notice : undefined;
+  const notice = mine && !hideNotice ? change.notice : undefined;
   const unknown = mine ? change.unknown : null;
   if (!notice && !unknown) return null;
   return (
@@ -464,10 +465,16 @@ export function ReservationDetailPanel({
   // The leave reason names only the buttons on screen: 次回予約 shows for a finished booking, which a change rarely is.
   const rebookShown = !!onRebook && !!reservation && isRebookableStatus(reservation.status);
   const leaveReason = rebookShown ? "保存の確認が終わるまで、カルテと次回予約は開けません。" : "保存の確認が終わるまで、カルテは開けません。";
+  // The booking as the detail read it, whole and settled: a change is checked against its version.
+  const readUnsettled = isFetching || reservationQuery.isError ||
+    !reservation || !Number.isSafeInteger(reservation.version) || reservation.version < 1;
   const calendarChangeUnavailable = menuChangeBusy || (calendarReschedule !== undefined && (
-    calendarReschedule.disabled || calendarChangePending || isFetching || reservationQuery.isError ||
-    !reservation || !Number.isSafeInteger(reservation.version) || reservation.version < 1
+    calendarReschedule.disabled || calendarChangePending || readUnsettled
   ));
+  // The menu change has its own switch (menuChange.disabled); the time change's stop flag is not part of it.
+  const menuChangeUnavailable = calendarChangePending || readUnsettled;
+  // The key held belongs to another booking: its save raises that booking's version, and nothing else is written meanwhile.
+  const menuBusyElsewhere = menuChangeBusy && menuChangeState?.reservationId !== reservation?.id;
   // The new calendar's last saved change, when it is this booking's. It goes by the version that change
   // applied, so the refetch after a save does not hold it back (INT-09-17).
   const undoable = calendarChange?.undoable?.reservation.id === reservation?.id ? calendarChange?.undoable : undefined;
@@ -627,7 +634,7 @@ export function ReservationDetailPanel({
         {!reservation && calendarReschedule?.change.unknown && (
           <CalendarRescheduleFeedback change={calendarReschedule.change} disabled={calendarReschedule.disabled} />
         )}
-        {!reservation && menuChangeState?.unknown && <MenuChangeFeedback change={menuChangeState} />}
+        {!reservation && menuChangeState?.unknown && <MenuChangeFeedback change={menuChangeState} reservationId={reservationId ?? ""} />}
         {reservation && (
           <div data-look={look} className={cn("space-y-4 pt-4", v2 && V2_TEXT)}>
             {/* pr-8: 44px Close (右端 52px 占有) に折返した Badge が潜らないため。 */}
@@ -670,7 +677,7 @@ export function ReservationDetailPanel({
             {calendarReschedule && (
               <CalendarRescheduleFeedback change={calendarReschedule.change} disabled={calendarReschedule.disabled} />
             )}
-            {menuChangeState && <MenuChangeFeedback change={menuChangeState} reservationId={reservation.id} />}
+            {menuChangeState && <MenuChangeFeedback change={menuChangeState} reservationId={reservation.id} hideNotice={menuOpen} />}
             {calendarReschedule && reservationQuery.isError && (
               <div className="space-y-2">
                 <p role="alert" className="text-sm">最新の予約情報を取得できませんでした。</p>
@@ -893,16 +900,18 @@ export function ReservationDetailPanel({
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={isActioning || calendarChangeUnavailable}
-                  onKeyDown={calendarReschedule && ignoreHeldEnter}
+                  disabled={isActioning || menuChangeUnavailable}
+                  onKeyDown={ignoreHeldEnter}
                   onClick={(event) => {
                     openForm(event.currentTarget);
+                    menuChangeState?.dismiss();
                     setMenuTarget(reservation);
                   }}
                 >
                   メニューを変更
                 </Button>
               )}
+              {menuBusyElsewhere && <div className="basis-full"><FormHint id="detail-menu-busy-reason" reason="他の予約の保存の確認が終わるまで、変更はできません。" /></div>}
               {/* Here as well as over the grid, so a notice closed or gone does not take it away (INT-09-15). */}
               {undoable && (undoReason
                 // Not twice: just after the Undo was turned down, its notice above says the same.
