@@ -33,8 +33,8 @@ export type ServiceChoice = SelectableService & {
 | 状態 | DOM |
 |---|---|
 | `services` が空 | 今と同じ。`storeId` があれば「選択できるメニューがありません」、無ければ「店舗を選択してください」。見出し・帯は出さない |
-| グループが 1 つ | 一覧の枠（`space-y-0.5 rounded-md border p-2`。`max-h-48 overflow-y-auto` は無い）の中に、今と同じ平らな項目。項目の名前は全名「`{name} ({durationMinutes}分)`」。まとまりの印・見出しは無い |
-| グループが 2 つ以上 | 一覧の枠の中に、グループごとに `<div role="group" aria-labelledby="{idPrefix}-group-{n}">`。その先頭に見出し `<p id="{idPrefix}-group-{n}">{グループの名前}</p>`（heading の要素・役割にしない）、続いて項目。項目の名前は「`{nameWithoutCategory(name)} ({durationMinutes}分)`」。`n` は 0 から、グループの順 |
+| グループが 1 つ | 一覧の枠（`space-y-0.5 rounded-md border p-2`。`max-h-48 overflow-y-auto` は無い）の中に、今と同じ平らな項目。項目の構造と名前は今と同じ全名「`{name} ({durationMinutes}分)`」。まとまりの印・見出し・画面に出ない名前の接頭辞は無い。枠・固定の帯・`scroll-mb-28` は、見出しの有無に依らず変わる（FR-008〜010） |
+| グループが 2 つ以上 | 一覧の枠の中に、グループごとに `<div role="group" aria-labelledby="{idPrefix}-group-{n}">`。その先頭に見出し `<p id="{idPrefix}-group-{n}">{グループの名前}</p>`（heading の要素・役割にしない）、続いて項目。項目の見える名前は「`{nameWithoutCategory(name)} ({durationMinutes}分)`」。読み上げの名前は、前置きを除いた項目（`nameWithoutCategory(name) !== name`）と `mensMenu` の項目では、`<span className="sr-only">{グループの名前}｜</span>` を名前の先頭に置き、「脱毛｜A (60分)」「メンズ｜A (60分)」にする（同じ本体の名前を区別する）。「その他」のグループの項目は接頭辞なし。`n` は 0 から、グループの順 |
 
 - 項目（`<label>` の中の `<input type="checkbox">`、注意の文）の構造・クラス・無効化の規則は、#127 の部品のまま。`input` に `scroll-mb-28` を足す。
 - 使われていないメニュー（`inactive`）は、`menuGroupOf` で決まるグループの中に、今と同じ注意の文（「使われていないメニューです。外すと選び直せません」）つきで出る。グループの順にも、`inactive` は影響しない。
@@ -43,7 +43,7 @@ export type ServiceChoice = SelectableService & {
 
 ### 固定の帯
 
-`selectedIds.length > 0`、`limitHintVisible`、`overLimit`、`unavailableNotice` のどれかが真のときだけ、`<div className="sticky bottom-0 z-10 space-y-1 border-t bg-background py-1">` を一覧の枠の後ろ（`fieldset` の中）に置く。中の 4 つの `<p>`（要約・上限の案内・超過の警告・利用不可の案内）の `id`（`{idPrefix}-summary` など）・`role`（`alert`・`status`）・文言・表示の条件・`fieldset` の `aria-describedby` は #127 の部品のまま。
+`selectedIds.length > 0`、`limitHintVisible`、`overLimit`、`unavailableNotice` のどれかが真のときだけ、`<div className="sticky bottom-0 z-10 space-y-1 border-t bg-popover py-1">` を一覧の枠の後ろ（`fieldset` の中）に置く。中の 4 つの `<p>`（要約・上限の案内・超過の警告・利用不可の案内）の `id`（`{idPrefix}-summary` など）・`role`（`alert`・`status`）・文言・表示の条件・`fieldset` の `aria-describedby` は #127 の部品のまま。
 
 ### 変えないもの
 
@@ -51,7 +51,7 @@ export type ServiceChoice = SelectableService & {
 
 ## 3. 呼び出し側
 
-- `reservation-create-panel.tsx`: `storeServices` の各項目に `mensMenu: service.mensMenu` を渡す。それ以外は変えない。
+- `reservation-create-panel.tsx`: **変えない**。`storeServices` は `settings?.services`（`Service`。`mensMenu: boolean` を必ず持つ）を絞り込んだ配列で、そのまま `services` に渡るので、`ServiceChoice` の任意の `mensMenu` を読めば、印は部品に届く。
 - `reservation-menu-dialog.tsx`: `ServiceChoice` の組み立てに `mensMenu: s.mensMenu` を足す。それ以外は変えない。
 - どちらも、確定で送る内容（`serviceIds`）は変わらない。
 
@@ -69,6 +69,6 @@ export type ServiceChoice = SelectableService & {
 ## 6. 試験で固定すること
 
 - 部品: [research.md](../research.md) R7 の場合の表、並びと入力を変更しないこと、`groupMenusByStore` の店舗の順・不明な店舗・空の店舗。
-- 選択部品: 見出しの数、グループの順、中の順、名前の前置きの除去、1 グループのときの今と同じ DOM（`max-h-48` が無いこと以外）、`role="group"` と名前、使われていないメニューの位置、帯の中の `id`・`role`、帯が条件のときだけあること、`scroll-mb-28`、`onToggle` の ID。
-- 呼び出し側: `mensMenu` を渡すこと（印があり前置きが無いメニューが「メンズ」に入る）、確定で送る `serviceIds` が同じこと。
+- 選択部品: 見出しの数、グループの順、中の順、名前の前置きの除去、1 グループのときの項目の構造・名前・まとまりの無いことが今と同じであること（枠の `max-h-48` が無いこと、帯、`scroll-mb-28` は別に固定）、同じ本体の名前を持つ項目（印のある「A」、「脱毛｜A」、「フェイシャル｜A」）が、チェックボックスの名前で区別できること、`role="group"` と名前、使われていないメニューの位置、帯の中の `id`・`role`、帯が条件のときだけあること（`bg-popover`、`bg-background` でないこと）、`scroll-mb-28`、`onToggle` の ID。
+- 呼び出し側: 作成パネルは、`Service` の印が部品に届くこと（本体を変えずに、印があり前置きが無いメニューが「メンズ」に入る）、ダイアログは、組み立てで `mensMenu` を渡すこと。どちらも、確定で送る `serviceIds` が同じこと。
 - 絞り込み: 2 店舗でラベルとグループ、1 店舗でラベルなし、選んでいる無効のメニューが自分の店舗のグループに入ること、ラベルが選べないこと。

@@ -20,6 +20,7 @@
 - 管理画面: `admin-app/src/`。試験は同じフォルダの `*.test.ts(x)`。
 - ルート: `test/`（`test/design-tokens-parity.test.ts`）。
 - node と npm は、同じコマンドの中で先に `nvm use 24` を実行する。管理画面の 1 ファイルの試験: `cd admin-app && npx vitest run <ファイル>`。
+- レビューは作業者のレビューの決まりのとおり（憲法 VI の MUST。commit や PR の前は `review-changes` を ocr・codex・ponytail で、マージの前はすべてのレビューで）。Phase 2 の Checkpoint の commit も同じ。
 
 ---
 
@@ -47,7 +48,7 @@
   - `nameWithoutCategory`: 種類あり → 後ろの前後の空白を除いた名前、種類なし → 全名、後ろが空（「脱毛｜」「脱毛｜  」）→ 全名、先頭が「｜」→ 全名、残りの「｜」は残る。
   - `groupMenus`: 最初の登場順（印のある項目が途中にあっても、その位置で「メンズ」が現れる）、グループの中は入力の順、入力を変更しない、空は空、全部が 1 グループなら長さ 1。
   - `groupMenusByStore`: 店舗は `stores` の順（入力のメニューの順に依らない）、店舗の中は入力の順、メニューの無い店舗は出ない、`stores` に無い店舗は最後の「不明な店舗」、空は空。
-- [ ] T004 [P] `admin-app/src/components/ui/select.test.tsx`（新しいファイル。無ければ作る）に、`SelectLabel` の試験を足し、赤を確かめる。期待する赤: `SelectLabel` が export されていない。`Select` を開いて、`SelectGroup` の中の `SelectLabel` の文字が出ること、`role="group"` の名前になること、`role="option"` に数えられないこと（選べない）、`SelectItem` の見た目のクラスが変わらないこと。
+- [ ] T004 [P] `admin-app/src/components/ui/select.test.tsx`（新しいファイル。無ければ作る）に、`SelectLabel` の試験を足し、赤を確かめる。期待する赤: `SelectLabel` が export されていない。`Select` を開いて、`SelectGroup` の中の `SelectLabel` の文字が出ること、`role="group"` の名前になること、`role="option"` に数えられないこと（選べない）、`SelectItem` の見た目のクラスが変わらないこと。jsdom に無い `hasPointerCapture`・`releasePointerCapture`・`scrollIntoView` の代わりは、この試験のファイルの中で定義する（`external-block-create-dialog.test.tsx` と同じ）。共通の `admin-app/vitest.setup.ts` に足さない（`QUALITY_FILES` に入っており、公開 PR のマージで非公開の Sonar と Deploy が止まる。非公開の `AGENTS.md`、`scripts/public-source.mjs`）。ラベルが選べないことの保証は、本物の Radix を使うこの試験が受け持つ（T020 の素の `<select>` の mock は保証しない）。
 
 ### Implementation
 
@@ -55,7 +56,7 @@
 - [ ] T006 [P] `admin-app/src/components/ui/select.tsx` に `SelectLabel` を足して export する（契約の 5。追加の export だけ）。
 - [ ] T007 T003・T004 が緑、既存の `service-pricing.test.ts` と `npm run admin:test` の影響する範囲が緑のままであることを確かめる。
 
-**Checkpoint**: 部品が緑。ここで 1 回 commit する。
+**Checkpoint**: 部品が緑。`review-changes`（`"mode": "workspace"`、`"reviewers": ["ocr", "codex", "ponytail"]`）を通し、指摘を 1 件ずつコードで確かめて直してから、ここで 1 回 commit する。
 
 ---
 
@@ -71,16 +72,17 @@
   - 3 種類（脱毛・フェイシャル・その他）の項目: 見出しが 3 つ（`{idPrefix}-group-0`〜`2`）、順は最初の登場順、各グループの中は入力の順、各項目は前置きを除いた名前と「(N分)」。各グループは `role="group"` で、名前が見出しの文字。
   - 印のある項目（名前に前置きなし）: 「メンズ」のグループに入る。前置きが別の種類の項目でも、印があれば「メンズ」。
   - 見出しの要素・役割は heading ではない（`getAllByRole("heading")` が 0 件）。
-  - 1 グループだけ（前置きのない項目だけ、または全部が同じ種類）: 見出しも `role="group"` も出ず、項目の名前は全名（「脱毛｜… (60分)」）。今の DOM と同じ形（今の振る舞いの固定。`max-h-48` の有無だけ、T017 で見る）。
+  - 1 グループだけ（前置きのない項目だけ、または全部が同じ種類）: 見出しも `role="group"` も出ず、項目の名前は全名（「脱毛｜… (60分)」）で、画面に出ない接頭辞も無い。項目の構造・名前・まとまりの無いことを固定する（今の振る舞いの固定。枠・帯・`scroll-mb` の変更は T017 で見る）。
   - 前置きを除くと空の名前（「脱毛｜」）: 全名のまま。
-  - チェックボックスの名前（`getByRole("checkbox", { name })`）は「名前 (N分)」で、押すと `onToggle` に項目の ID が渡る。選択を変えても、グループの順と中の順は変わらない。
+  - チェックボックスの名前（`getByRole("checkbox", { name })`）は、メンズ以外の前置きを除いた項目で「脱毛｜A (60分)」（今の全名と同じ）、印のある項目で「メンズ｜A (60分)」、「その他」のグループの項目で「名前 (N分)」。押すと `onToggle` に項目の ID が渡る。選択を変えても、グループの順と中の順は変わらない。
+  - 同じ本体の名前: 印のある「A」、「脱毛｜A」、「フェイシャル｜A」を同じ一覧に置く。3 つのチェックボックスが、名前でそれぞれ 1 つに決まる（`getByRole` が重複で失敗しない）。見える文字は、見出しの下で「A (60分)」の 3 つ。見出しを出さない（1 グループ）ときは、名前は今と同じ全名。
   - 既存の試験（要約・上限の案内・超過の警告・利用不可の案内・`idPrefix`・使われていないメニュー）は、期待値を変えずに緑のまま。
-- [ ] T009 [P] [US1] `admin-app/src/components/schedule/reservation-create-panel.test.tsx` に試験を足し、赤を確かめる。期待する赤: 印のあるメニューが「メンズ」の見出しに入らない（`mensMenu` が部品に渡らない）。印のあるメニュー（名前に前置きなし）を含む 2 種類以上の設定で、パネルを開く。「メンズ」と他の種類の見出しが出る。印のあるメニューを選んで確定すると、`createReservation` に渡る `serviceIds` が、今と同じ列（選んだ順）。店舗を切り替えると、新しい店舗のグループが出て、選択は今どおり捨てられる。
+- [ ] T009 [P] [US1] `admin-app/src/components/schedule/reservation-create-panel.test.tsx` に試験を足し、赤を確かめる。期待する赤: 基点では見出しが無い（作成パネルの本体は変えないので、T010 の後で緑になる。印が `Service` から部品に届くことと、パネル全体の振る舞いを固定する試験）。印のあるメニュー（名前に前置きなし）を含む 2 種類以上の設定で、パネルを開く。「メンズ」と他の種類の見出しが出る。印のあるメニューを選んで確定すると、`createReservation` に渡る `serviceIds` が、今と同じ列（選んだ順）。店舗を切り替えると、新しい店舗のグループが出て、選択は今どおり捨てられる。
 
 ### Implementation for User Story 1
 
 - [ ] T010 [US1] `admin-app/src/components/schedule/service-picker.tsx` に、`ServiceChoice` の任意の `mensMenu` と、グループの描画を足す（契約の 2「出力の DOM」）。`groupMenus` の結果が 2 つ以上のときだけ、`<div role="group" aria-labelledby>` と見出しの `<p id>`、項目の名前は `nameWithoutCategory`。1 つのときは今と同じ平らな DOM。見出しは heading にしない。使われていないメニューの注意の文と、無効化の規則は、変えない。
-- [ ] T011 [US1] `admin-app/src/components/schedule/reservation-create-panel.tsx` の `storeServices` の各項目に `mensMenu: service.mensMenu` を渡す（1 行。それ以外は変えない）。
+- [ ] T011 [US1] `admin-app/src/components/schedule/reservation-create-panel.tsx` は変えないことを確かめる。`storeServices` は `settings?.services.filter(...)` の `Service`（`mensMenu: boolean` を必ず持つ。`admin-app/src/types/api.ts`）で、`services={storeServices}` のまま部品に渡るので、`ServiceChoice` に任意の `mensMenu` を足した T010 だけで、印は部品に届く。T009 が T010 の後で緑になることが、その確認。差分にこのファイルが無いこと。
 - [ ] T012 [US1] T008・T009 が緑、`reservation-create-panel.test.tsx`・`service-picker.test.tsx`・`schedule*.test.tsx` の既存の試験が緑のままであることを確かめる。
 
 **Checkpoint**: 作成パネルの種類ごとの選択が緑。
@@ -117,17 +119,17 @@
 
 - [ ] T017 [US3] `admin-app/src/components/schedule/service-picker.test.tsx` に試験を足し、赤を確かめる（T008 と同じ回に、T010 の前に書く。実装は T018）。期待する赤: 枠に `max-h-48` と `overflow-y-auto` が残っている、帯が無い。
   - 一覧の枠のクラスに `max-h-48`・`overflow-y-auto` が無い。
-  - 何も選んでいない・案内も無いとき、帯が無い。1 件選ぶと、帯（`sticky`・`bottom-0`・`bg-background` のクラスを持つ要素）が、`fieldset` の中の一覧の枠の後ろにあり、その中に `{idPrefix}-summary` がある。
+  - 何も選んでいない・案内も無いとき、帯が無い。1 件選ぶと、帯（`sticky`・`bottom-0`・`bg-popover` のクラスを持つ要素。`bg-background` は持たない）が、`fieldset` の中の一覧の枠の後ろにあり、その中に `{idPrefix}-summary` がある。
   - 上限の案内（`{idPrefix}-limit-hint`）、超過の警告（`{idPrefix}-over-limit`、`role="alert"`）、利用不可の案内（`{idPrefix}-unavailable`、`role="status"`）が、条件が真のとき、帯の中にある。`fieldset` の `aria-describedby` は今と同じ ID の並び。
   - 各チェックボックスが `scroll-mb-28` のクラスを持つ。
   - 要約の文言（「選択中 N件・施術 合計M分」）は変わらない。
 
 ### Implementation for User Story 3
 
-- [ ] T018 [US3] `admin-app/src/components/schedule/service-picker.tsx` の一覧の枠から `max-h-48 overflow-y-auto` を外し、要約・上限の案内・超過の警告・利用不可の案内を、`<div className="sticky bottom-0 z-10 space-y-1 border-t bg-background py-1">` の帯に入れる（契約の 2「固定の帯」。条件が全部偽のときは帯を置かない）。チェックボックスに `scroll-mb-28` を足す。各 `<p>` の `id`・`role`・文言・条件は変えない。生の色を使わない（`test/design-tokens-parity.test.ts`）。
+- [ ] T018 [US3] `admin-app/src/components/schedule/service-picker.tsx` の一覧の枠から `max-h-48 overflow-y-auto` を外し、要約・上限の案内・超過の警告・利用不可の案内を、`<div className="sticky bottom-0 z-10 space-y-1 border-t bg-popover py-1">` の帯に入れる（契約の 2「固定の帯」。条件が全部偽のときは帯を置かない）。チェックボックスに `scroll-mb-28` を足す。各 `<p>` の `id`・`role`・文言・条件は変えない。生の色を使わない（`test/design-tokens-parity.test.ts`）。
 - [ ] T019 [US3] T017 が緑、`service-picker.test.tsx`・`reservation-create-panel.test.tsx`・`reservation-menu-dialog.test.tsx` の既存の試験が緑のままであることを確かめる。
 
-**Checkpoint**: 構造が緑。配置の測定は T030（確認用環境、採用の後）。測定で退避の条件に当たったら、spec・plan を先に直して、この Phase に戻る。
+**Checkpoint**: 構造が緑。配置の測定は T030、WebKit の確認とオーナーの承認は T031（確認用環境、採用の後）。退避の条件に当たったら、spec・plan を先に直して、この Phase に戻る。
 
 ---
 
@@ -145,6 +147,7 @@
   - 今選んでいる無効のメニュー: その店舗のグループの中に「 (停止中)」つきで出る。選択肢の範囲（有効、または選択中の無効）は変わらない。
   - 設定に無い店舗のメニューがある: 最後に「不明な店舗」のグループで出て、失われない。
   - 店舗のラベルの文字が、ほかの選択肢と同じ `displayServiceName` を通らない（店舗名はそのまま）。
+  - 試験の素の `<select>` の mock（`vi.mock("@/components/ui/select", …)`。`Select`・`SelectTrigger`・`SelectValue`・`SelectContent`・`SelectItem` だけを定義）に、`SelectGroup` と `SelectLabel` を足す（例: `SelectGroup` を `label` つきの `<optgroup>` にし、`SelectLabel` をその `label` に使う）。足さないと、T021 の後、2 店舗の描画が `SelectGroup`・`SelectLabel` を読んで、vitest の「No "SelectLabel" export is defined on the mock」で落ちる（T020 の赤とは別の失敗）。mock の `<optgroup>` の `label` は `option` に数えられないが、これは mock の作りを確かめるだけで、製品の保証ではない。ラベルが選べないことの保証は、本物の Radix を使う T004 に任せる。
 
 ### Implementation for User Story 4
 
@@ -158,7 +161,7 @@
 ## Phase 7: Polish & 公開の PR（公開）
 
 - [ ] T023 CI と同じ確認を通す: `npm run admin:typecheck`、`npm run admin:test`、`npm run admin:build`、`npm run test:unit`（`test/design-tokens-parity.test.ts` を含む。管理画面の source の生の色・chromatic の utility・色に見える裸の文字列の走査が、許可リストを変えずに通ること）、`npm run typecheck`（型の定義が無ければ先に `npm run cf:types`）、`npm run knip`、`git diff --check`。build の出力を commit しない。時間の試験が負荷で落ちたら、単独で流し直して、結果をここに書く。
-- [ ] T024 [P] 範囲を確かめる（FR-013）: `git diff --name-only origin/main` に `src/`・`migrations/`・`public/`・`test/`（色の試験の許可リストを含む）が入っていないこと。入っていたら、理由を書く（理由がなければ戻す）。
+- [ ] T024 [P] 範囲を確かめる（FR-013）: `git diff --name-only origin/main` に `src/`・`migrations/`・`public/`・`test/`（色の試験の許可リストを含む）が入っていないこと。入っていたら、理由を書く（理由がなければ戻す）。あわせて、`QUALITY_FILES` と `TOOLCHAIN_QUALITY_FILES`（非公開の `scripts/public-source.mjs`。`admin-app/vitest.setup.ts`、`vitest.config.ts`、`knip.jsonc`、`tsconfig` 類、`.gitignore`、CI と Sonar の workflow、`.npmrc` など）が差分に無いこと（あれば、公開 PR のマージで非公開の Sonar と Deploy が止まる。非公開の `AGENTS.md`）。
 - [ ] T025 `review-changes` を、`"mode": "range", "from": "origin/main", "to": "HEAD"`、`"reviewers": ["ocr", "codex", "ponytail"]` で実行する。指摘は 1 件ずつコードで確かめて直す（`code-review.md`）。
 - [ ] T026 PR を開く（本文は `mattpocock-skills:pr`。spec 013 と、#127・#128 への依存、非公開側の作業が残ることを書く）。CodeRabbit が head をレビューしているかを確かめ、していなければ手で始める。マージの前に、`review-changes` をすべてのレビューで実行し、CI とボットのレビューを待って、指摘を 1 件ずつ確かめる。マージの方法は、過去の PR と同じものを `--match-head-commit` つきで指定する。
 - [ ] T027 マージの前に、`/speckit-converge` で、計画に書いたのにまだ作っていない作業を確かめ、新しい実装の文脈を持たないセッションで `/speckit-verify-tasks`（対象は `specs/013-admin-menu-picker`）を実行する。指摘は 1 件ずつコードで確かめて直し、report をこの PR に含める。
@@ -167,14 +170,20 @@
 
 ## Phase 8: 非公開側の作業（公開 PR のマージの後。非公開リポジトリで行う）
 
-**Purpose**: 採用 → 確認用環境での読むだけの確認 → 本番への昇格（憲法 I の作業の 1 単位）。この Phase のタスクは、公開 source の PR の範囲の外。それまで `[ ]` のまま、日付つきの注記に残りを書く。
+**Purpose**: 採用 → 確認用環境での読むだけの確認 → オーナーの承認（本番の画面が変わる共有部品の変更。憲法 VIII）→ 本番への昇格（憲法 I の作業の 1 単位）。この Phase のタスクは、公開 source の PR の範囲の外。それまで `[ ]` のまま、日付つきの注記に残りを書く。
 
-- [ ] T028 非公開側への採用（`docs/PUBLIC_SOURCE_OPERATIONS.md` の Import one fixed revision。公開 main の固定の SHA を採用する PR）。手元では `node scripts/public-source.mjs verify <公開 source の checkout>` を流し、`quality` は流さない（トークンを渡さない。API の上限で止まったと PR に書く）。品質の設定のファイルに触れていないことを確かめる。マージの後、`deploy.yml` の分類（管理画面のため `gated`）を確かめる。
-- [ ] T029 確認用環境（Cloudflare Access の後ろ）で、`quickstart.md` の 3 を、Claude in Chrome で、オーナーのログインのまま、読むだけで歩く（予約は作らない。Access のログイン画面が出たら、資格情報を入れずに止めて報告する）。作成パネル（今の予定表と新しい予定表）、メニュー変更のダイアログ（spec 011 の切り替えがオンの確認用環境だけ。変更を確定しない）、予約一覧の絞り込み（owner または system_admin）、コンソールのエラー。結果を日付つきでここに書く。
-- [ ] T030 `quickstart.md` の 4 の配置の測定を、確認用環境で行い、結果を日付つきでここに書く。research.md R3 の退避の条件 a〜c に当たったら、昇格せずに止め、公開側で spec・plan を先に直す新しい PR へ戻る。
-- [ ] T031 本番への昇格を、`docs/ENVIRONMENT.md` の「Deploy scope and production promotion」のコマンドブロックをそのままコピペして行い、返った run ID を最後まで見届ける（レシピを手で書き直さない）。本番の管理画面は、実際のお客様の情報が出るので開かず、画面も撮らない。昇格できない（Claude in Chrome を使えない、T029・T030 を歩けていない）ときは、止めて、残りの手順（昇格のコマンドを含む）を報告する。
-- [ ] T032 [P] オーナーの実機の確認（iPhone 幅 343px 付近の作成パネル、iPad・Mac の作成パネルとダイアログ、VoiceOver でグループの名前が読まれること。`quickstart.md` の 5）。結果を日付つきでここに書く。確認していなければ「未確認」と書き、`[ ]` のまま。
+- [ ] T028 非公開側への採用（`docs/PUBLIC_SOURCE_OPERATIONS.md` の Import one fixed revision。公開 main の固定の SHA を採用する PR。非公開の作業なので、`specs/012-admin-menu-list` の T030・T031 と同じ手順で行う）。
+  - 前提: 公開の #127・#128 が先に採用・昇格されていること。013 の固定の SHA に、未採用の #127・#128 のサーバーの変更（#127 のサーバー側など）が含まれるなら、その採用と昇格の範囲（T029・T032 の確かめ）も 013 の作業に入る。含まれるかを、固定の SHA の差分で確かめて、PR に書く。
+  - 新しい公開ファイル `admin-app/src/components/ui/select.test.tsx` は、`admin-app/src/` の共有ファイルなので、`.public-source.json` の `lock.files` に足す（足さないと `Unowned runtime, test, helper, dependency or instance source` で止まる。`scripts/public-source.mjs`）。importer は新しいファイルを stage しないので、`git add` する（手元の `verify` は未追跡のままでも通り、CI だけが落ちる。`docs/PUBLIC_SOURCE_OPERATIONS.md`）。lock の手作業の編集は、手順書の再生成の手順で行う。
+  - 手元で、`node scripts/public-source.mjs verify <公開 source の checkout>` と、CI と同じ一式（非公開の `.github/workflows/ci.yml` のとおり。`npm ci --ignore-scripts`（ルートと `--prefix admin-app`）、`npm run cf:types`、`typecheck`、`knip`、`test:unit`、`test:worker`、`test:uptime-monitor`、`test:ops`、`audit:root`・`audit:admin` の 2 つの監査、`admin:build`、`coverage:admin`）を流す（憲法 VI の MUST）。`quality` は、トークンを渡さずに流し、API の上限で止まったら、止まったと PR に書く（非公開の `AGENTS.md`）。証拠は、Sonar の workflow の「Verify pinned public source and quality」にする。品質の設定のファイルに触れていないことを確かめる。
+  - 取り込んだコードへのボットの指摘（Sourcery、cubic、Greptile など）は、この repo では直接直さない。誤りは理由をスレッドに返信して解決にする。壊れる・危ない（バグ、セキュリティ、データ）妥当なものは、公開側で直して取り込み直すまで、マージせず、スレッドも解決しない。軽いものは、公開側の次の PR で直すことを返信して解決にし、作業の記録に残す。
+  - CI とボットのレビューを待ち、`review-changes` をすべてのレビューで通してから、マージする（憲法 VI の MUST）。マージの後、`deploy.yml` の分類（管理画面のため `gated`）と、staging に出たことを、配備の run で確かめる。
+- [ ] T029 確認用環境（Cloudflare Access の後ろ）で、`quickstart.md` の 3 を、Claude in Chrome で、オーナーのログインのまま、読むだけで歩く（予約は作らない。Access のログイン画面が出たら、資格情報を入れずに止めて報告する）。T031 でオーナーに見せる画面写し（作成パネル、予約一覧の絞り込み。確認用環境の架空のデータ）も、ここで撮る。作成パネル（今の予定表と新しい予定表）、メニュー変更のダイアログ（spec 011 の切り替えがオンの確認用環境だけ。変更を確定しない）、予約一覧の絞り込み（owner または system_admin）、コンソールのエラー。結果を日付つきでここに書く。
+- [ ] T030 `quickstart.md` の 4 の配置の測定を、確認用環境（Chrome）で行い、結果を日付つきでここに書く。research.md R3 の退避の条件 a〜d に当たったら、昇格せずに止める。非公開の main には昇格できない `gated` の変更が残り、次の昇格に乗るか、24 時間後に `promotion-overdue` の issue が開くので、放置せず、次のどちらかをすぐに行う: 公開側で spec・plan を先に直す新しい PR（本文の直し）を出して採用する、またはこの機能の採用を戻す（revert の採用 PR を出して、マージする）。条件 e は Chrome では測れないので、T031 で決める。ダーク表示と透明度を下げる設定の帯の見え方（`bg-popover`）もここで確かめて、書く。
+- [ ] T031 オーナーの承認と実機の確認（1 回の機会にまとめる）。昇格（T032）の前に行う。確認用環境の作成パネルと予約一覧の絞り込みの画面写し（T029・T030 で撮ったもの。本番の画面は撮らない）をオーナーに見せ、(1) 本番の作成パネルと予約一覧の見た目が変わること（グループ・見出し・内側の枠の撤去・固定の帯）を本番に出してよいか、(2) iPhone（幅 343px 付近）の作成パネル、iPad・Mac（Safari）の作成パネルとダイアログで、固定の帯、フォーカスが帯に隠れないこと、ダイアログの慣性スクロールとちらつき、VoiceOver がグループの名前と「メンズ｜…」を読むこと（`quickstart.md` の 5。research.md R3 の条件 e）を、1 回で聞く。答えを日付つきでここと spec.md の Clarifications（「本番の画面が変わる…」）に書く。承認が無ければ昇格せず、呼び出し側の任意の prop で本番だけ今の表示を保つ案へ（plan.md の Complexity Tracking。公開側の新しい PR）。実機の確認ができていなければ、「未確認」と書き、WebKit で確かめないまま昇格する危険（条件 e）を受け入れる旨を、オーナーの答えとして記録してから、昇格する。
+- [ ] T032 本番への昇格を、`docs/ENVIRONMENT.md` の「Deploy scope and production promotion」のコマンドブロックをそのままコピペして行い、返った run ID を最後まで見届ける（レシピを手で書き直さない）。T031 のオーナーの承認が記録されていることが前提。本番の管理画面は、実際のお客様の情報が出るので開かず、画面も撮らない。昇格できない（Claude in Chrome を使えない、T029・T030 を歩けていない、T031 の承認が無い）ときは、止めて、残りの手順（昇格のコマンドを含む）を報告する。
 - [ ] T033 [P] 非公開の `CLAUDE.md` の Active feature の段落を、必要なら書き換える（公開側の spec 013 の進み具合の正本は、公開側の `specs/013-admin-menu-picker/tasks.md`）。
+- [ ] T034 T029〜T032 の結果（日付、どの手順、何を見たか、オーナーの答え、昇格の run ID）を、公開 source に文書だけの PR で書く（`specs/` は非公開側に採用されないので、非公開側では書けない。`specs/012-admin-menu-list` の T035 と同じ。文書だけの変更なので、非公開側の採用は要らない）。`[ ]` のまま残す確認（実機、VoiceOver）は、日付つきで「未確認」か結果を書く。マージは、公開側の CI と GitHub の CodeRabbit のチェックを待つ。T032 の後に行う。
 
 ---
 
@@ -189,7 +198,7 @@
 - Phase 5 の中: T018 → T019。
 - Phase 6 の中: T020（赤）→ T021 → T022。
 - Phase 7 の中: T023・T024 → T025 → T026 → T027（マージの前）。
-- Phase 8: 公開の PR のマージの後。T028 → T029 → T030 → T031。T032・T033 は並べてよい。
+- Phase 8: 公開の PR のマージの後。T028 → T029 → T030 → T031（オーナーの承認と実機の確認）→ T032（昇格）→ T034（結果の記録）。T033 は並べてよい。T031 が無ければ T032 は行わない。
 
 ## Parallel Example: Foundational
 
@@ -203,4 +212,4 @@ Task: "T004 select.test.tsx に SelectLabel の試験"
 1. T001 で基点を確かめる。#127・#128 が入っていなければ待つ（この文書だけを先に PR にしてよい）。
 2. Phase 2（部品）→ 試験（T008・T009・T013・T014・T017）を先に書いて赤を確かめる → Phase 3（US1。ここで止めても、作成パネルの種類ごとの選択は成り立つ。帯と枠は今の `max-h-48` のまま）→ Phase 4（US2）→ Phase 5（US3。枠の変更と帯は、US1・US2 と一緒に入れる。US1 だけを入れると、種類ごとの見出しが 192px の枠の中で窮屈になるため、1 つの PR で出す）→ Phase 6（US4）。
 3. Phase 7 で CI と同じ確認とレビューを通して、PR を出す。
-4. Phase 8 は、公開のマージの後に、非公開側で行う。測定（T030）で退避の条件に当たったら、昇格せずに、公開側へ戻る。
+4. Phase 8 は、公開のマージの後に、非公開側で行う。測定（T030）かオーナーの実機の確認（T031）で退避の条件に当たったら、昇格せずに、公開側へ戻る（直す PR か、採用を戻す PR）。
