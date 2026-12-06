@@ -1208,6 +1208,15 @@ describe("URL parts read once decoded", () => {
     expect(urlOf(url)).not.toContain("MK1");
   });
 
+  // A segment that sets a sensitive key is read anyway: another reading of it can hide a value with no raw end.
+  it.each([
+    ["a relative URL", "MK1/5%26%25252565mail%3D", "[REDACTED]"],
+    ["an absolute URL", "https://x.test/MK1/5%26%25252565mail%3D", "https://[REDACTED]"],
+    ["an absolute URL, after a slash", "https://x.test/MK1/%2F%25252565mail=&%25=", "https://x.test/[REDACTED]"]
+  ])("hears every reading of a segment that sets a sensitive key four layers deep in %s", (_name, url, expected) => {
+    expect(urlOf(url)).toBe(expected);
+  });
+
   it("keeps a URL part escaped four times that holds nothing", () => {
     const url = "https://e.com/p/MK1%25252541/r?a=MK2%25252541&b=2#MK3%25252541";
     expect(urlOf(url)).toBe(url);
