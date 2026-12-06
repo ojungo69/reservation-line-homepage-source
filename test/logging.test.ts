@@ -1294,10 +1294,11 @@ const CONSOLE_METHODS = new Set(["log", "info", "warn", "error", "debug"]);
  * every binding of a name counts, in any order, in the function that declares the name and in the functions inside it
  * (an assignment binds where the name is declared, wherever it is written), and a name declared again inside does not
  * hide the outer one. So it can stop a log that is safe (a rename fixes that; a name a pattern takes out of a list or
- * object written in place reads the whole of it; every String(...) and template in a console argument is read as an
- * error's text), and it misses a raw value that a function it calls returns, one written into a field of an object or
- * added to a list after the value is made, one destructured out of an object literal, an error read with brackets
- * (`err["message"]`), a caught error under a name that does not say error, and a console reached by another name; the
+ * object written in place reads the whole of it; every String(...) and template in a console argument, and every `+`
+ * that joins an error-named value, is read as an error's text), and it misses a raw value that a function it calls
+ * returns, one written into a field of an object or added to a list after the value is made, one destructured out of
+ * an object literal, an error read with brackets (`err["message"]`), a caught error under a name that does not say
+ * error, and a console reached by another name; the
  * forms the tests below list are found.
  */
 function rawErrorLogs(fileName: string, source: string): number[] {
@@ -1460,12 +1461,15 @@ function rawErrorLogs(fileName: string, source: string): number[] {
   // Whether an expression holds an error's text not made by errorText, through the variables it reads. `whole` marks a
   // value a name is set to, which an error it passes along whole also makes raw; `errors` is off where only the text
   // counts (a field that describes the value, `payload.code`, is not the error's text, but `text.slice()` still is).
+  const isConcatenation = (node: ts.Node): boolean =>
+    ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken;
   const holdsRawText = (node: ts.Node, seen: Set<Binding>, whole = false, errors = true): boolean => {
     if (calls(node, "errorText") || mapsThroughErrorText(node)) return false;
     if (whole && errors && passesError(node)) return true;
     if (ts.isPropertyAccessExpression(node) && ["message", "stack"].includes(node.name.text)) return true;
     if (calls(node, "readErrorMessage")) return true;
-    if ((calls(node, "String") || ts.isTemplateExpression(node)) && containsErrorName(node)) return true;
+    if ((calls(node, "String") || ts.isTemplateExpression(node) || isConcatenation(node)) &&
+      containsErrorName(node)) return true;
     if (ts.isIdentifier(node) && !isNamePosition(node)) {
       for (const binding of bindingsOf(node)) {
         if (seen.has(binding)) continue;
@@ -1475,9 +1479,11 @@ function rawErrorLogs(fileName: string, source: string): number[] {
     }
     return ts.forEachChild(node, (child) => holdsRawText(child, seen, false, errors) || undefined) ?? false;
   };
+  // A name inside errorText(...) is made safe by it, so it does not count.
   const containsErrorName = (node: ts.Node): boolean =>
-    (ts.isIdentifier(node) && isErrorName(node.text)) ||
-    (ts.forEachChild(node, (child) => containsErrorName(child) || undefined) ?? false);
+    !calls(node, "errorText") && !mapsThroughErrorText(node) &&
+    ((ts.isIdentifier(node) && isErrorName(node.text)) ||
+      (ts.forEachChild(node, (child) => containsErrorName(child) || undefined) ?? false));
   const isNamePosition = (node: ts.Identifier): boolean =>
     (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) ||
     (ts.isPropertyAssignment(node.parent) && node.parent.name === node);
@@ -1508,7 +1514,10 @@ function rawErrorLogs(fileName: string, source: string): number[] {
       holdsRawText(node, new Set(), false, !readsAField(node))) mark(node);
     if (ts.isPropertyAccessExpression(node) && ["message", "stack"].includes(node.name.text)) mark(node);
     else if (calls(node, "String") || calls(node, "readErrorMessage") || ts.isTemplateExpression(node)) mark(node);
-    else if (ts.isShorthandPropertyAssignment(node) && isErrorName(node.name.text)) mark(node);
+    else if (isConcatenation(node) && containsErrorName(node)) mark(node);
+    else if (ts.isShorthandPropertyAssignment(node) && isErrorName(node.name.text) && !madeByErrorText(node.name)) {
+      mark(node);
+    }
     else if (ts.isSpreadAssignment(node) && isErrorName(named(node.expression))) mark(node);
     else if (ts.isPropertyAssignment(node) && isErrorName(named(node.name)) && !passes(node.initializer)) {
       mark(node);
@@ -1578,9 +1587,12 @@ describe("console calls in src", () => {
       '  console.error("x", note); }',
       "console.warn(...[err]);",
       'console.error("x", ...errors);',
-      "function mixed() { const errors = [errorText(a), err]; console.warn(...errors); }"
+      "function mixed() { const errors = [errorText(a), err]; console.warn(...errors); }",
+      'console.error("failed: " + err);',
+      'function joined() { const m = "f: " + err; console.error(m); }',
+      'console.error("x", err.message + "!");'
     ].join("\n");
-    expect(rawErrorLogs("bad.ts", source)).toEqual([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18, 20, 22, 24, 25, 26, 27]);
+    expect(rawErrorLogs("bad.ts", source)).toEqual([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18, 20, 22, 24, 25, 26, 27, 28, 29, 30]);
   });
 
   it("let errorText, nested calls in it, lists it makes and literals through", () => {
@@ -1600,7 +1612,10 @@ describe("console calls in src", () => {
       'function third() { const message = errorText(err); console.error(message, { error: message }); }',
       "function after() { try { run(); } catch (error) { handle(error); } const error = errorText(x); console.error(error); }",
       "console.warn(...[errorText(err)]);",
-      "function spread() { const errors = [errorText(err)]; console.warn(...errors); }"
+      "function spread() { const errors = [errorText(err)]; console.warn(...errors); }",
+      'console.error("x" + errorText(err));',
+      'console.log("count " + count);',
+      'function shorthand() { const error = errorText(err); console.error("x", { error }); }'
     ].join("\n");
     expect(rawErrorLogs("good.ts", source)).toEqual([]);
   });
