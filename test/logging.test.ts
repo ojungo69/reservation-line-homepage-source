@@ -1309,7 +1309,8 @@ function rawErrorLogs(fileName: string, source: string): number[] {
   // scope it holds in, so a name is read in its own scope. A binding is raw when a pattern takes an error's text or the
   // error itself out of a value by name (a message, a stack, a part named for an error); otherwise it holds what its
   // values hold. It is opaque when it can hold a value the file does not show (a parameter, a caught error, a named part
-  // of another value, a loop's key, a name not yet set), so it is never taken as safe.
+  // of another value, a loop's key), so it is never taken as safe. `let x;` binds nothing: it holds no value until an
+  // assignment, which is bound where it is written.
   type Binding = { scope: ts.Node; values: ts.Expression[]; raw: boolean; opaque: boolean };
   const declared = new Map<string, Binding[]>();
   const scopeOf = (node: ts.Node): ts.Node => {
@@ -1380,7 +1381,9 @@ function rawErrorLogs(fileName: string, source: string): number[] {
       const loop = node.parent.parent;
       if (ts.isForOfStatement(loop)) bindPattern(node.name, scopeOf(node), loop.expression, [""], []);
       else if (ts.isForInStatement(loop)) bindPattern(node.name, scopeOf(node), undefined, [], [], true);
-      else bindPattern(node.name, scopeOf(node), node.initializer, [], []);
+      else if (node.initializer || !ts.isIdentifier(node.name)) {
+        bindPattern(node.name, scopeOf(node), node.initializer, [], []);
+      }
     } else if ((ts.isForOfStatement(node) || ts.isForInStatement(node)) &&
       !ts.isVariableDeclarationList(node.initializer)) {
       const of = ts.isForOfStatement(node);
@@ -1459,14 +1462,16 @@ function rawErrorLogs(fileName: string, source: string): number[] {
     if (ts.isPropertyAccessExpression(node)) return node.name.text;
     return undefined;
   };
-  // A field passes when errorText makes it, when it is a list errorText makes, or when it is a literal.
-  const passes = (value: ts.Expression): boolean => {
-    if (calls(value, "errorText") || madeByErrorText(value) || isLiteral(value)) return true;
-    if (!ts.isCallExpression(value) || !ts.isPropertyAccessExpression(value.expression)) return false;
-    const [each] = value.arguments;
-    return value.expression.name.text === "map" && each !== undefined && ts.isArrowFunction(each) &&
+  // A list errorText makes element by element, `failed.map((r) => errorText(r))`: what it maps is not logged.
+  const mapsThroughErrorText = (node: ts.Node): boolean => {
+    if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return false;
+    const [each] = node.arguments;
+    return node.expression.name.text === "map" && each !== undefined && ts.isArrowFunction(each) &&
       calls(each.body, "errorText");
   };
+  // A field passes when errorText makes it, when it is a list errorText makes, or when it is a literal.
+  const passes = (value: ts.Expression): boolean =>
+    calls(value, "errorText") || mapsThroughErrorText(value) || madeByErrorText(value) || isLiteral(value);
   // A field that only describes an error (its code, status or name), not one that can hold it or its text.
   const DESCRIBING_FIELDS = new Set(["code", "status", "statusCode", "id", "name", "type", "kind", "length", "size",
     "count"]);
@@ -1474,7 +1479,7 @@ function rawErrorLogs(fileName: string, source: string): number[] {
     ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node &&
     DESCRIBING_FIELDS.has(node.parent.name.text);
   const check = (node: ts.Node): void => {
-    if (calls(node, "errorText")) return;
+    if (calls(node, "errorText") || mapsThroughErrorText(node)) return;
     if (ts.isIdentifier(node) && !isNamePosition(node) &&
       holdsRawText(node, new Set(), false, !readsAField(node))) mark(node);
     if (ts.isPropertyAccessExpression(node) && ["message", "stack"].includes(node.name.text)) mark(node);
@@ -1605,19 +1610,24 @@ describe("console calls in src", () => {
       "function w() { let reason = errorText(a); for (reason of failures) {} console.warn(reason); }",
       "for (const item of results.map((r) => r.error.message)) console.warn(item);"
     ].join("\n");
-    expect(rawErrorLogs("bad.ts", source)).toEqual([2, 4, 6, 8, 10, 12, 14, 17, 19, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31]);
+    expect(rawErrorLogs("bad.ts", source)).toEqual([
+      2, 4, 6, 8, 10, 12, 14, 17, 19, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    ]);
   });
 
   it("let a value errorText made through a compound assignment, and parts that are not an error's text", () => {
     const source = [
-      'function g() { let error = errorText(y); error ??= errorText(x); console.error("x", error); }',
+      'function g() { let error; error ??= errorText(x); console.error("x", error); }',
       'function h() { let error = ""; error ||= errorText(x); console.error("x", error); }',
       "function i() { try { run(); } catch (err) { const payload = errorText(err); console.error(payload); } }",
       'function l() { const { code, status } = err; console.error("x", { code, status }); }',
       'function o() { const [first] = errorText(err).split(":"); console.error("x", first); }',
       'function r() { const id = err.id; console.error("x", { id, ok: isRetryable(err) }); }',
       'function s() { try { run(); } catch (err) { const payload = err; console.log("x", { code: payload.code }); } }',
-      'function u() { const error = "insufficient-role"; console.warn("x", error); }'
+      'function u() { const error = "insufficient-role"; console.warn("x", error); }',
+      'function m() { const failed = [err]; console.warn("x", { reasons: failed.map((r) => errorText(r)) }); }',
+      'function y() { try { run(); } catch (err) { const payload = err; console.warn("x", payload.status); } }',
+      'function z() { for (const text of failures.map((f) => errorText(f))) console.warn("x", text); }'
     ].join("\n");
     expect(rawErrorLogs("good.ts", source)).toEqual([]);
   });
