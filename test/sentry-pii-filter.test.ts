@@ -1217,11 +1217,20 @@ describe("URL parts read once decoded", () => {
     expect(urlOf(url)).toBe(expected);
   });
 
+  // Earlier releases show these URLs whole.
   it.each([
-    ["a path key found at the fifth layer, and what follows it", "https://e.com/p/access_token%252525253D/MK1/end"],
-    ["the value of a query key escaped too deep", "https://e.com/p?%25%2525252F%2525252561ccess_token=MK1"]
-  ])("takes out %s", (_name, url) => {
-    expect(urlOf(url)).not.toContain("MK1");
+    [
+      "a path key found at the fifth layer, and what follows it",
+      "https://e.com/a/p/access_token%252525253D/MK1/end",
+      "https://e.com/a/p/[REDACTED]"
+    ],
+    [
+      "the value of a query key escaped too deep",
+      "https://e.com/p?b=2&%25%2525252F%2525252561ccess_token=MK1&c=3",
+      "https://e.com/p?b=2&[REDACTED]=[REDACTED]&c=3"
+    ]
+  ])("takes out %s", (_name, url, expected) => {
+    expect(urlOf(url)).toBe(expected);
   });
 
   it("keeps a URL part escaped four times that holds nothing", () => {
