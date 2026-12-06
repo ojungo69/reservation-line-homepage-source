@@ -4,7 +4,8 @@
 // then groups it by category in first-seen order (public/app.js renderServices),
 // so what customers see differs from the admin list where one rank here holds
 // several categories (rank 90: no prefix and unknown prefixes) or one category
-// spans ranks (a known prefix written with spaces, 「脱毛 ｜」, ranks 90).
+// spans ranks (a name this CASE does not place with its category, such as
+// 「脱毛 ｜」 with spaces or 「メンズ｜」 without mens_menu, ranks 90).
 // Columns are unqualified: use it on `services` only.
 export const SERVICE_ORDER_SQL = `
   CASE
