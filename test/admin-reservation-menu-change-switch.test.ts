@@ -107,17 +107,22 @@ describe("menu change switch on the admin API", () => {
       environment,
     );
 
-  // Every table the menu change could write, so "no writes" is checked as one value.
-  const counts = () => db.sqlite.prepare(`
-    SELECT
-      (SELECT COUNT(*) FROM reservations) AS reservations,
-      (SELECT version FROM reservations WHERE id = ?) AS version,
-      (SELECT COUNT(*) FROM reservation_menu_change_operations) AS operations,
-      (SELECT COUNT(*) FROM calendar_sync_jobs) AS calendarJobs,
-      (SELECT COUNT(*) FROM audit_logs WHERE action = 'admin_reservation_menu_changed') AS audits,
-      (SELECT COUNT(*) FROM slot_locks) AS slotLocks,
-      (SELECT COUNT(*) FROM customer_time_locks) AS customerTimeLocks
-  `).get(RESERVATION_ID);
+  // Every table the menu change could write, so "no writes" is checked as one value: the counts, the reservation's
+  // version and end, and its menus in order.
+  const counts = () => ({
+    ...db.sqlite.prepare(`
+      SELECT
+        (SELECT COUNT(*) FROM reservations) AS reservations,
+        (SELECT version FROM reservations WHERE id = ?) AS version,
+        (SELECT end_at FROM reservations WHERE id = ?) AS endAt,
+        (SELECT COUNT(*) FROM reservation_menu_change_operations) AS operations,
+        (SELECT COUNT(*) FROM calendar_sync_jobs) AS calendarJobs,
+        (SELECT COUNT(*) FROM audit_logs WHERE action = 'admin_reservation_menu_changed') AS audits,
+        (SELECT COUNT(*) FROM slot_locks) AS slotLocks,
+        (SELECT COUNT(*) FROM customer_time_locks) AS customerTimeLocks
+    `).get(RESERVATION_ID, RESERVATION_ID),
+    services: db.sqlite.prepare("SELECT * FROM reservation_services WHERE reservation_id = ? ORDER BY display_order").all(RESERVATION_ID),
+  });
 
   describe("GET /api/admin/me", () => {
     it.each([

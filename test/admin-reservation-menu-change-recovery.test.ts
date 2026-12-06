@@ -558,12 +558,18 @@ describe("admin reservation menu change recovery", () => {
       const request = await confirm([COLOR]);
       const held = holdMenuRead();
       const second = post("commit", request);
-      await held.entered;
-      const first = await readSuccess(await post("commit", request));
-      expect(first.replayed).toBe(false);
-      const before = domainState();
-      const savedOperations = operations();
-      held.release();
+      let first!: Awaited<ReturnType<typeof readSuccess>>;
+      let before!: ReturnType<typeof domainState>;
+      let savedOperations!: ReturnType<typeof operations>;
+      try {
+        await held.entered;
+        first = await readSuccess(await post("commit", request));
+        expect(first.replayed).toBe(false);
+        before = domainState();
+        savedOperations = operations();
+      } finally {
+        held.release();
+      }
 
       expect(await readSuccess(await second)).toMatchObject({
         replayed: true, operationId: first.operationId, change: first.change,
@@ -577,12 +583,15 @@ describe("admin reservation menu change recovery", () => {
       const saved = await readSuccess(await post("commit", request));
       const held = holdMenuRead();
       const replay = post("commit", request);
-      await held.entered;
-      db.sqlite.exec(`
-        UPDATE reservation_services SET service_id = '${SHORT}' WHERE reservation_id = '${RESERVATION}';
-        UPDATE reservations SET version = 5 WHERE id = '${RESERVATION}';
-      `);
-      held.release();
+      try {
+        await held.entered;
+        db.sqlite.exec(`
+          UPDATE reservation_services SET service_id = '${SHORT}' WHERE reservation_id = '${RESERVATION}';
+          UPDATE reservations SET version = 5 WHERE id = '${RESERVATION}';
+        `);
+      } finally {
+        held.release();
+      }
 
       expect(await readSuccess(await replay)).toMatchObject({
         replayed: true, operationId: saved.operationId, reservation: { version: 5, serviceIds: [SHORT] },
