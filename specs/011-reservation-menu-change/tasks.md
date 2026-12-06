@@ -1,0 +1,272 @@
+# Tasks: 既存の予約のメニューを、後から管理画面で変更する
+
+**Input**: Design documents from `/specs/011-reservation-menu-change/`
+
+**Prerequisites**: plan.md、spec.md、research.md、data-model.md、contracts/reservation-menu-change.md、quickstart.md、checklists/security.md
+
+**Tests**: 試験を先に書く（plan.md の Constitution Check VI）。新しい振る舞いの試験は、実装の前に正しい理由で赤くなるのを見る。今の振る舞いを固定する試験（作成の画面のメニューの選び方、詳細の DOM、時刻の変更、リマインダーのほかの経路）は、変更の前後とも緑のまま通す。期待値は固定の値で書き、試験の中でコードと同じ計算をし直さない。お客様と予約は架空のものだけ。今のコードで緑になるはずの固定の試験は、守っている条件を一時的に外して赤になることを確かめてから戻す（公開 source の `specs/010-same-phone-notice` の T025・T026 と同じ。この文書の「008」は公開 source の `specs/008-admin-calendar-ux`）。
+
+**Organization**: 公開の 3 つの PR と、それぞれの非公開側への採用・昇格（plan.md の「出し方の順序」）。
+
+- PR-A（Phase 2）: migration `0062` だけ。PR-B の作業は、#124 と PR-A が公開 main に入った後に始めてよい（#124 が入らないときは T010 の代わりの手順で、PR-A のマージは必ず待つ）。PR-B の公開 main へのマージ（T053）は、PR-A の採用と昇格（T009）の後（憲法 V、plan.md の出し方）。
+- PR-B（Phase 3〜8）: サーバーと管理画面。本番では切り替えでオフ。採用・昇格・staging の確かめまで。
+- PR-C（Phase 9）: 本番を開く。staging で問題が無ければ、オーナーの確認を待たずに進める（2026-12-06 のオーナーの承認）。
+
+## Format: `[ID] [P?] [Story] Description`
+
+- **[P]**: 別のファイルを触り、終わっていない作業に依存しないので、同時に進められる
+- **[Story]**: 対応するユーザーストーリー（US1〜US5）
+- 「（非公開）」の付いた作業は、非公開リポジトリで行う。付いていない作業は公開 source（このリポジトリ）で行う。
+
+## Path Conventions
+
+- Worker: `src/`。試験は `test/`。
+- 管理画面: `admin-app/src/`。試験は同じフォルダの `*.test.ts(x)`。
+- node と npm は、同じコマンドの中で先に `nvm use 24` を実行する。
+- 非公開側の採用の手順の正本は、非公開の `docs/PUBLIC_SOURCE_OPERATIONS.md`。昇格は非公開の `docs/ENVIRONMENT.md` の「Deploy scope and production promotion」のコマンドの塊をそのまま使う。
+- レビューは作業者のレビューの決まりのとおり（commit や PR の前は `review-changes` を ocr・codex・ponytail で、マージの前はすべてのレビューで）。
+
+---
+
+## Phase 1: Setup
+
+- [X] T001 公開 source の `origin/main` から作業ツリーを作り、今のコードのまま `npm run test:unit`・`npm run test:worker`・`npm run typecheck`・`npm run knip`（`package.json`）と `npm run admin:test`・`npm run admin:typecheck`（`admin-app/package.json`）を一度通し、もともと落ちる試験が無いことを記録する（以後の赤が、この変更で書いた試験か、この変更が壊したものだけになるように）
+  - 2026-12-06: 公開 source の clone（`7f63b7f`。違いは未追跡の spec の文書だけ）で、`test:unit`（196 ファイル 5158 件）・`test:worker`（35 件）・`knip`・`admin:test`（119 ファイル 2000 件）・`admin:typecheck` が緑。`typecheck` は、生成物 `src/worker-configuration.d.ts`（git の対象外）が無いと `D1Database` などが見つからずに落ちたので、`npm run cf:types` で作ってから流し直して緑。もともと落ちる試験は無い。
+- [X] T002 spec の文書（`specs/011-reservation-menu-change/` の spec.md・plan.md・research.md・data-model.md・contracts/・quickstart.md・checklists/・tasks.md）を、ブランチ `011-reservation-menu-change` の最初の commit にする（PR-A に含める）
+  - 2026-12-06: `0a9c2a6`（ブランチ `011-reservation-menu-change`、基点 `7f63b7f`）。
+
+---
+
+## Phase 2: Foundational — PR-A（migration `0062`。すべてのストーリーの前提）
+
+**Purpose**: 操作の記録の表を、Worker の変更より前の別の PR で入れる（憲法 V、research.md D2）。今の Worker はこの表を読まない。
+
+**⚠️ CRITICAL**: PR-B の公開 main へのマージ（T053）は、この段の昇格（T009）が終わってから。PR-B の作業（Phase 3 から）は、#124 と PR-A が公開 main に入った後（T010。#124 が入らないときは T010 の代わりの手順）に始めてよい。公開 #38（spec 014 の draft、マージしない）も `0062` を使うので、011 の PR-A を先に入れ、#38 を進めるときは `0063` 以降へ振り直す（憲法 V）。
+
+- [X] T003 [P] `test/migration-reservation-menu-change-operations.test.ts` を新しく書き、赤（表が無い）を確かめる。手本は `test/migration-reservation-change-operations.test.ts`。確かめること: data-model.md §1 の `reservation_menu_change_operations` の列と制約（`succeeded` のときだけ `before_version`・`applied_version`（`= before_version + 1`）・`before_snapshot_json`・`after_snapshot_json`・`effects_json` がそろい、`started`・`not_applied` ではすべて NULL、`request_hash` は 16 進 64 文字、`idempotency_key` は 128 字までで NUL を含まない、成功の結果の JSON の 3 列も NUL を含まない、`UNIQUE (actor_id, idempotency_key)`）、2 つの trigger（終端の行は変えられない、ID・予約・操作者・鍵・hash・作成時刻は変えられない）、予約を消したときの連動の削除、索引 `(reservation_id, status, applied_version)`
+  - 2026-12-06: 15 件を書き、migration の前に 15 件とも赤（表が無い）を確かめた。
+- [X] T004 `migrations/0062_reservation_menu_change_operations.sql` を書き、T003 を緑にする。data-model.md §1 の `reservation_menu_change_operations.operation_id`・`.reservation_id`・`.actor_id`・`.idempotency_key`・`.request_hash`・`.status`・`.created_at`・`.updated_at`・`.before_version`・`.applied_version`・`.before_snapshot_json`・`.after_snapshot_json`・`.effects_json` の定義どおり。`0061` と同じ形で、`kind`・`inverse_of_operation_id` は持たない。data-model.md §1 の制約も書く: `idempotency_key` の長さの CHECK（128 字まで、NUL を含まない）、`UNIQUE (actor_id, idempotency_key)`、`reservation_id` の `ON DELETE CASCADE`、索引 `idx_reservation_menu_change_operations_reservation`（`reservation_id, status, applied_version`）、trigger `trg_reservation_menu_change_operations_finalized`（終端の行は変えない）と `trg_reservation_menu_change_operations_identity_immutable`（ID・予約・操作者・鍵・hash・作成時刻は変えない）（CHK023・CHK033・CHK035）
+  - 2026-12-06: migration を足した後、`test/migration-reservation-menu-change-operations.test.ts` の 15 件と、`test/migration-reservation-change-operations.test.ts` の 12 件が緑（27 件）。公開 source のほかの所に migration の番号の一覧は無い（`git grep 0061`）。
+- [X] T005 `/speckit-verify-tasks` を、実装の文脈を持たない新しいサブエージェントで、`specs/011-reservation-menu-change/tasks.md` の T002〜T004 に流す。指摘は 1 件ずつコードで確かめて直し、結果をこの作業の下に書いて PR-A に含める（憲法の流れ 4）
+  - 2026-12-06（verify-tasks、新しいサブエージェント）: T002・T003・T004 とも VERIFIED、中身の無い印は無い。T002 は `0a9c2a6` に spec の 9 文書。T003 の 15 件は data-model.md §1 の列・CHECK・UNIQUE・連動の削除・索引・2 つの trigger を覆う。T004 の migration は §1 と、0061 から `kind`・`inverse_of_operation_id` を除いた形に一致（hash の CHECK と状態の CHECK は 0061 と同じ）。T003 の「migration の前に赤」は、試験と migration が同じ commit（`43af549`）に入ったので git では確かめられず、作業の記録が根拠。
+  - 2026-12-06 追記: その後の commit で、T003 に鍵の NUL の場面（`cbfe3b4`）と、成功の結果の JSON の 3 列の NUL の場面（赤 `2ef6bc2` → 緑 `21f0d6e`）を足し、T004 の migration にも同じ CHECK を足した（data-model.md §1 と一致）。列と索引の試験は 0061 と同じ厳密な一致。
+  - 2026-12-06（verify-tasks の 2 回目、新しいサブエージェント、`faf2ce8`）: T002・T004 は VERIFIED。T003 は試験の中身が data-model.md §1 のすべての制約を覆う（2 ファイル 27 件が緑）が、最初の赤は試験と migration が同じ commit（`43af549`）なので git の順では示せず、作業の記録が根拠（結果の JSON の NUL は試験 `2ef6bc2` → 実装 `21f0d6e` の順。鍵の NUL は `cbfe3b4` の 1 commit）。指摘に従い、`request_hash` が文字列でない値（BLOB）を断る試験を足した（`typeof` の条件を外すと落ちることを確かめた）。
+- [ ] T006 PR-A（`specs/011-reservation-menu-change/`、`migrations/0062_reservation_menu_change_operations.sql`、`test/migration-reservation-menu-change-operations.test.ts`）を出してマージする: `npm run test:unit`・`npm run test:worker`・`npm run typecheck`（`src/worker-configuration.d.ts` が無ければ先に `npm run cf:types`）・`npm run knip`・`npm run admin:build`・`git diff --check`（憲法 VI の型検査・試験・build・knip）→ `review-changes`（ocr・codex・ponytail）→ 公開の PR → CI と GitHub の CodeRabbit（`Finished` を確かめる）→ `review-changes`（すべてのレビュー）→ 指摘の対応 → `gh pr merge --squash --match-head-commit <SHA> --delete-branch`
+- [ ] T007 （非公開）PR-A のマージの後の公開 main を採用する（`docs/PUBLIC_SOURCE_OPERATIONS.md`）。同じ PR で、migration の関門を上げる: `.github/workflows/migrations-guard.yml` の `THRESHOLD` を `63` にして `0062` の説明の行を足し、`test/migrations-guard.test.ts` の受け入れる一覧に `0062_reservation_menu_change_operations.sql` を足し、拒む例を `0063_unreviewed.sql` にする（手本は `0061` の採用）。push の前に `node scripts/public-source.mjs verify <公開 source の checkout>`（CHK034）。同じ PR で、非公開の `docs/SPEC.md:170` の「成功済み予約の所要時間・ロックは後のメニュー変更で書き換えない」を、メニューの定義の変更（施術時間の変更・無効化）の話だと分かる文に直す（今の動きのまま。spec 011 と食い違わないように先に直す、憲法 II）
+- [ ] T008 （非公開）採用の PR（`.public-source.json`、`.github/workflows/migrations-guard.yml`、`test/migrations-guard.test.ts`）の CI（Sonar の「Verify pinned public source and quality」を含む）とレビューを通し、マージする
+- [ ] T009 （非公開）`docs/ENVIRONMENT.md` の昇格の塊をそのまま使って昇格し、返った run ID を最後まで見届ける。staging と本番の配備の run の記録で、`0062` が当たったことと、Worker が前のままであることを確かめる（本番の DB と管理画面は開かない）
+
+**Checkpoint**: 表が staging と本番にあり、今の Worker はそのまま動いている（PR-B の作業は T006 の後に始めてよく、PR-B のマージは T009 の後）。
+
+---
+
+## Phase 3: Foundational — PR-B の共通の部品（US1〜US5 の前提）
+
+**Purpose**: 切り替え・`/me`・要求の形・共有の部品・Sentry の経路の型。
+
+- [ ] T010 公開 #124（`errorText`）と PR-A がマージされた後の公開 main から、PR-B の作業ツリーとブランチを作る。`src/logging.ts` に `errorText` があることを確かめる（plan.md §2「ログ」の前提）。#124 がマージできないときは、PR-B のログを今の `sanitizeValue`（`src/logging.ts`）を通した文にし、#124 の後に `errorText` へそろえる作業を足す
+- [ ] T011 [P] `test/admin-reservation-menu-change-switch.test.ts` を新しく書き、赤を確かめる。手本は `test/admin-calendar-v2-switch.test.ts`。確かめること: `isReservationMenuChangeEnabled` は `production`・未設定・知らない値で false、`staging`・`local` で true。`GET /api/admin/me` の 2 つの返し方（`local` と通常）の両方が `menuChange` を返す。`ENVIRONMENT=production` で preview は認可の後に `feature_disabled`、commit（行の無い新しい鍵）は `feature_disabled` で、予約・操作行・仕事・監査の行の数が変わらない（FR-018、SC-006、CHK014・CHK016・CHK017）。入口の部分は T021 と T042 で緑になる
+- [ ] T012 `src/runtime-config.ts` に `isReservationMenuChangeEnabled(env)` を足し、`src/routes/admin-api.ts` の `/me` の 2 つの返し方の両方に `menuChange` を足す。T011 の `/me` と判断の部分を緑にする（research.md D9）
+- [ ] T013 [P] `test/admin-reservation-menu-change-request.test.ts` を新しく書き、赤を確かめる。data-model.md §7「要求の形」の `contractVersion`・`expectedVersion`・`serviceIds`・`idempotencyKey`・`previewFingerprint`・`mode` の規則を、DB を読まずに（DB の呼び出しが 0 回であることを確かめる）判定すること: preview の 4 項目目、commit の項目の過不足、`serviceIds` の 0 件・13 件・重複・空の文字列・129 字・文字列でない要素（黙って捨てずに `invalid_request`）、形の違う冪等キーと照合値、`check` 以外の `mode`、違う契約の識別子（`unsupported_contract`）（CHK018・CHK019）
+- [ ] T014 要求の形を読む関数を `src/admin/reservation-menu-change.ts` に作り（008 の `src/routes/admin-api.ts:490–501` と同じ書き方）、data-model.md §7「要求の形」の `contractVersion`・`expectedVersion`・`serviceIds`・`idempotencyKey`・`previewFingerprint`・`mode` の規則（型は contracts §2–3 の `MenuChangePreviewRequest`・`MenuChangeCommitRequest`）どおりに判定して、T013 を緑にする
+- [ ] T015 [P] 共有の部品を、振る舞いを変えずに取り出す。`src/admin/reservation-reschedule.ts` から `fetchAuthorizedRescheduleReservation`（`:138`）・`findPreviewConflict`（`:489`）・`ACTIVE_EXTERNAL_BLOCK_OVERLAP_SQL`（`:485`）・`calendarJobKey`（`:411`）・`changeWriteAuthorization`（`:1030`。操作行の表の名前を受け取る形にする）を export する。`src/reservations/transitions.ts:291–362` のロックの付け直しを、予約の UPDATE を含まない関数に切り出し、`buildAdminRescheduleStatements`（`:254`）もそれを呼ぶ。新しい経路の型では `applied` の条件を必須にする（条件なしで呼べるのは旧い `/reschedule` の経路だけ）。証拠: `test/admin-reschedule-preview.test.ts`・`test/admin-reschedule-commit.test.ts`・`test/admin-reschedule-reservation.test.ts` が前後とも緑、条件を省いた呼び出しが型の誤りになること（`// @ts-expect-error` の試験）（research.md D16、CHK006）
+- [ ] T016 [P] `test/sentry-traces-sampler-path-normalize.test.ts` に、`/api/admin/reservations/<UUID>/menu-change/preview` と `/commit` が `:id` の型になる場合を足して赤を確かめ、`src/sentry-path-templates.ts` の時刻の変更の型（`:60–62`）の隣に 2 つを足して緑にする（CHK028）
+
+**Checkpoint**: 切り替えと `/me` が動き、要求の形の判定と共有の部品がそろう。
+
+---
+
+## Phase 4: User Story 1 - 予約のメニューを選び直して、確かめてから変える (Priority: P1) 🎯 MVP
+
+**Goal**: 確定・承認待ち・来店中の予約のメニューを選び直し、確認の表を見てから保存できる。
+
+**Independent Test**: 確定の予約（10:00 開始、カット 60 分）をカラー 90 分に選び直すと、確認の表に前後のメニュー・施術時間・予約の長さ（65→95 分）・終了（11:05→11:35）が出て、保存の後は予約の詳細・予定表・一覧に新しいメニューと終了時刻が出る。お客様へは何も届かない。
+
+### Tests for User Story 1 ⚠️
+
+- [ ] T017 [P] [US1] `test/admin-reservation-menu-change-preview.test.ts` を新しく書き、赤を確かめる。手本は `test/admin-reschedule-preview.test.ts`。確かめること: data-model.md §3 の `MenuChangeSnapshot.occupancyMinutes`・`.treatmentMinutes`・`.endAt` が、60→90 分で 95 分・90 分・11:35、施術の合計 235 分で 240 分（片付けの 5 分を二重に足さない、research.md D4）。同じ長さのメニューへの変更は `lockPlan: "unchanged"`。並びだけの変更は変更として扱い、同じ並びは `no_change`。承認待ち・確定・チェックイン済み（応答の `status` は `checked_in`）で使える。承認の期限が過ぎたが期限切れの処理の前の承認待ちも使える。チェックイン済みで開始を過ぎ、新しい終了がもう過ぎている短い変更も使える（US1 の 4）。控えの無い古い予約の前のメニューは `service_id` の 1 件。preview はどの表にも書かない。同じ入力の照合値は同じで、時刻を変えても変わらない。店舗スタッフは自店舗だけで、他店舗は `forbidden`、無い予約は `not_found`（CHK008・CHK009・CHK021）
+- [ ] T018 [P] [US1] `test/admin-reservation-menu-change-commit.test.ts` を新しく書き、赤を確かめる。手本は `test/admin-reschedule-commit.test.ts`。確かめること: data-model.md §2 の `reservations.service_id`・`.duration_minutes`・`.end_at`・`.google_sync_state`・`.version`（+1）・`.updated_by`（最後は操作者）、`reservation_services` の入れ直し（`display_order`・`name_snapshot`・`duration_minutes`）、予約の長さが変わるときだけのロックの付け直し（承認待ちは `pending` と期限を保つ。期限が過ぎた承認待ちでも、予約の UPDATE は読んだ期限の値を条件にして通る）、Google の仕事 1 件（鍵 `reservation:<id>:google:upsert:revision:<新しい版>`）、監査 1 件（data-model.md §5 の `metadata_json` の項目だけで、お客様の名前・電話番号・LINE の ID を含まない）、操作行 `succeeded` と data-model.md §1 の `reservation_menu_change_operations.before_snapshot_json`・`.after_snapshot_json`・`.effects_json`（お客様の個人情報を含まない）、通知の仕事 0 件、応答の形（contracts §3「成功の応答」）。48 枠・12 件の最大の変更で、batch の文が 167 以下、各文の bind が 100 未満（research.md D14）（CHK001・CHK026・CHK027）
+
+### Implementation for User Story 1
+
+- [ ] T019 [US1] `src/admin/reservation-menu-change.ts` に preview を作る: data-model.md §3 の `MenuChangeSnapshot.services`・`.treatmentMinutes`・`.occupancyMinutes`・`.startAt`・`.endAt` の定義どおりに、前のスナップショット（控え、無ければ `service_id`）と後のスナップショット（`resolveTotalTreatmentDuration` の `durationMinutes` をそのまま `occupancyMinutes` にする）を作る。確かめの順（認可 → 版 → 状態 → メニュー → 予約の長さ → 変更の有無）、照合値（research.md D3）。重なり・営業時間・休業の確かめは US2（T035）で足す
+- [ ] T020 [US1] commit を作る（`src/admin/reservation-menu-change.ts`）: 操作行の確保（research.md D15 の認可の条件を付けた `INSERT … SELECT … WHERE … ON CONFLICT DO NOTHING`）、plan.md §2「保存の batch」の 1〜10（最初に `adminWriteGuard`、予約の UPDATE の条件、監査の印、監査の印より後のすべての文に `applied`、予約の長さが変わるときだけロック、メニューの一覧の入れ直し、Google の仕事、成功の記録、最後の確かめ。手順 7 のメニューの確かめと、予約の UPDATE の外部ブロックの条件は、US2 の T035・T036 で足す）、成功の応答、確定の後の Google の仕事の起動。書く値は data-model.md §2 の `reservations.service_id`・`.duration_minutes`・`.end_at`・`.google_sync_state`・`.version`・`.updated_by`・`.updated_at`、`reservation_services.display_order`・`.name_snapshot`・`.duration_minutes`、`slot_locks`・`customer_time_locks`（予約の長さが変わるときだけ。承認待ちは `pending` と `pending_expires_at` を保つ）・`slot_lock_history`（理由 `admin_menu_change`）、`calendar_sync_jobs`（`upsert`、鍵 `reservation:<id>:google:upsert:revision:<新しい版>`）、`audit_logs.id`（= 操作の ID）・`.actor_type`（`staff`）・`.action`（`admin_reservation_menu_changed`）・`.target_type`（`reservation`）、§4 の `MenuChangeEffects.notification`・`.calendar`（`jobId`）・`.locks`（`kind` は `unchanged` か `rewritten`）、§5 の監査の `metadata_json`（`previousServices`・`nextServices`・`previousDurationMinutes`・`nextDurationMinutes`・`previousEndAt`・`nextEndAt`）の定義どおり。data-model.md §2 の「変えないもの」（開始時刻・状態・承認の期限・席・お客様・LINE のつながり・チェックインの時刻・キャンセル料・来店の記録・通知の仕事）には書かない。ログは予約の ID・操作の ID・理由の符号だけにし、エラーは `errorText` を通す（plan.md §2「ログ」、CHK029）
+- [ ] T021 [US1] `src/routes/admin-api.ts` の `/reservations/:id/reschedule/commit`（`:3402`）の隣に `POST /reservations/:id/menu-change/preview` と `/commit` を足す（T014 の要求の形、切り替え、認可）。同じ作業で `docs/admin-authz-matrix.md` に preview と commit の 2 行（008 の 2 行と同じ書き方: `adminWriteGuard`、予約の行の条件付きの書き込み、通常の保存・照合・replay の認可の確かめ直し）を足し、`test/admin-authz-matrix-sync.test.ts`（実際の経路と表の行を突き合わせる）を緑のまま保つ。T017・T018 と T011 の preview の部分を緑にする。失敗の符号と HTTP の状態の対応は contracts §4 の表どおり（時刻の変更の入口 `src/routes/admin-api.ts:3363` 付近と同じ書き方）。回数の制限は共通の入口（`src/routes/admin-api.ts:648–657`）に載るので新しい仕組みは作らず、`test/admin-reservation-menu-change-preview.test.ts` に、上限で preview・commit・照合が 429 の `rate_limited` を返す試験を足す（FR-021、CHK037・CHK038）
+- [ ] T022 [P] [US1] `admin-app/src/providers/auth-provider.test.tsx` に、`/me` の `menuChange` が true・false・欠けている・真偽でない場合の試験を足して赤を確かめ、`admin-app/src/providers/auth-context.ts`（`menuChange?: boolean`）と `auth-provider.tsx`（`data.menuChange === true`）で緑にする（CHK017）
+- [ ] T023 [P] [US1] `admin-app/src/components/schedule/service-picker.test.tsx` を新しく書き、赤（部品が無い）を確かめる: 既定の prop で、今の作成の画面のメニューの選び方と同じ DOM（`rcp-service` の ID、凡例、説明の結び付き）になる。`idPrefix` を変えると ID が変わる。今付いている無効のメニューに印と「使われていないメニューです。外すと選び直せません」が出る
+- [ ] T024 [US1] `reservation-create-panel.tsx:216–280` の `ServiceSelectionFieldset` を `admin-app/src/components/schedule/service-picker.tsx` に切り出して export し（`ServiceChoice` の型も）、作成の画面はそれを使う。T023 を緑にし、`reservation-create-panel.test.tsx` を変えずに緑のまま通す（research.md D10）
+- [ ] T025 [P] [US1] `admin-app/src/hooks/use-reservation-menu-change.test.tsx` を新しく書き、赤を確かめる: `canChangeReservationMenu` は `pending_approval` と `confirmed` だけ true。切り替えがオフで鍵も無いなら何も返さない。オフか止まっている間に鍵を持つなら、`disabled: true` と状態を返す。確認 → 確定 → 保存の流れ、冪等キーは「変更する」ごとに 1 回作る、成功で `['reservations']` と `['customers']` を読み直す、`feature_disabled` を受けたら `/me` を取り直すまで新しい変更の入口を出さない（`schedule-v2.tsx:177–183` と同じ形）。どの失敗（`feature_disabled`・404・405・`unsupported_contract` を含む）の後も、メニューの変更の入口のほかへ送らず（送信が 0 回）、止まった状態になる（FR-010、憲法 VII、CHK025）
+- [ ] T026 [US1] `admin-app/src/hooks/use-reservation-menu-change.ts` を作り、T025 を緑にする。`canChangeReservationMenu` は `use-calendar-reschedule.ts:154` の `canChangeReservationTime` と同じ形で、チェックイン済みは詳細では `confirmed` で届くことをコメントに書く。結果不明（`ApiOutcomeUnknownError`）の扱いは US3（T045）で足す
+- [ ] T027 [P] [US1] `admin-app/src/components/schedule/reservation-menu-dialog.test.tsx` を新しく書き、赤を確かめる: 一覧は予約の店舗の有効なメニューと、今付いているメニュー（無効でも、注意の文付き）、最初の選択は `serviceIds ?? [serviceId]`、合計の表示、確認の表（メニュー・施術時間・予約の長さ・終了の前後）、Google の行は店舗が Google につながっているとき（`settings.stores[].googleCalendarId`、`reservation-detail-panel.tsx:81` と同じ判断）だけ、「お客様へは通知されません」、モーダルで読み上げの名前がある、閉じたら「メニューを変更」へフォーカスが戻る、件数（12 件）と施術時間（235 分）の限度の説明が作成の画面と同じ文で出る（US2 の 5）
+- [ ] T028 [US1] `admin-app/src/components/schedule/reservation-menu-dialog.tsx` を作り、T027 を緑にする（`DESIGN.md`、文言は今の「開始時刻を変更」「長さを変更」の言い回しにそろえる）
+- [ ] T029 [US1] 画面の品質（憲法 VIII、FR-019）: 新しいダイアログと「メニューを変更」は、今の部品（作成の画面と同じダイアログ・ボタン・メニューの選び方）と色のトークンだけを使い、新しい色の組を作らない。作るときは `test/admin-calendar-tokens.test.ts` と同じ形で、文字 4.5:1・輪郭とアイコン 3:1 を試験で固定する。`admin-app/src/components/schedule/reservation-menu-dialog.test.tsx` に、キーボード（Tab の順、Esc で閉じる、確認と変更のボタンを Enter で押せる）の試験を足す。動きを減らす・透明度を下げる・コントラストを上げる・ダーク表示は、今の部品の書き方（`motion-reduce:` などのクラスと共有のトークン）に従い、staging の確かめで Chrome の表示の模擬を切り替えて確かめ、記録する
+- [ ] T030 [US1] `admin-app/src/components/schedule/reservation-detail-panel.test.tsx` に、`menuChange` の prop が無いときの DOM が今と同じこと（既存の試験はそのまま緑）、あり `disabled` が false のときは承認待ち・確定（チェックイン済みを含む）だけに「メニューを変更」が出て、ダイアログが開くこと、`disabled` が true で鍵を持つときは状態・「確認する」・排他は効くが「メニューを変更」は出ないことの試験を足して赤を確かめ、`reservation-detail-panel.tsx` に任意の prop `menuChange` を足して緑にする
+- [ ] T031 [US1] 4 つの画面の試験（`admin-app/src/pages/schedule.test.tsx`・`schedule-v2.test.tsx`・`reservations.test.tsx`・`customers.test.tsx`）に、`/me` の `menuChange` が true なら予約の詳細に「メニューを変更」が出て、欠けていれば今と同じことの試験を足して赤を確かめ、`pages/schedule.tsx`・`pages/schedule-v2.tsx`・`pages/reservations.tsx`・`pages/customers.tsx` と `components/customers/customer-detail-panel.tsx` で、画面ごとに 1 つのフックを作って `menuChange={{ disabled, change }}` を渡して緑にする。フックが何も返さないとき（オフで鍵も無い）は prop を渡さない（research.md D10）
+- [ ] T032 [P] [US1] `admin-app/src/lib/audit-format.ts` に `admin_reservation_menu_changed` の表示「予約のメニューを変更」を足す（同じフォルダの試験に 1 件足し、赤 → 緑）
+
+**Checkpoint**: staging 相当の設定で、重なりの無い予約のメニューを変えられる。
+
+---
+
+## Phase 5: User Story 2 - 重なる・入らない変更は、保存されずに理由が分かる (Priority: P1)
+
+**Goal**: 重なり・営業時間・休業・使えないメニュー・版や状態の変化を、何も書かずに理由付きで断る。
+
+**Independent Test**: 10:00〜11:05 の予約の直後 11:05 から別の予約があるとき、カラー 90 分に選び直すと、確認で「次の予約と重なるため変更できません」と出て、「変更する」は押せず、予約は変わらない。
+
+### Tests for User Story 2 ⚠️
+
+- [ ] T033 [P] [US2] `test/admin-reservation-menu-change-preview.test.ts` に、断る場面の試験を足して赤を確かめる: 予約の長さが変わるときの、ほかの予約（`slot_unavailable`）・同じお客様の別の予約（電話番号の hash を含む、`customer_time_conflict`）・外部ブロック（`slot_unavailable`）・閉店を過ぎる（`outside_business_hours`）・休業（`store_closed`）。予約の長さが同じなら、外部ブロックに重なっている今の予約でも通る。予約を短くする変更は、新しい範囲に後から入った外部ブロック・休業があるときだけ断り、無ければ通る（US2 の 6）。メンズの受付時間は当てはめない。古い版で完了の予約は、状態より先に `version_conflict`（`checked_in` の状態を返す場合を含む）。完了・キャンセルなどは `invalid_transition`。新しく足す無効のメニュー・他店舗のメニュー・5 分の倍数でないメニューは `service_not_available`、今付いている無効のメニューは残せる。施術の合計 235 分は通り（予約の長さ 240 分）、240 分（5 分刻みのメニューの組）は `invalid_request`。競合の応答（`version_conflict`・`slot_unavailable` など）は、今の版と状態のほかに、ほかの予約やお客様の情報を含まない（research.md D5・D6、CHK013）
+- [ ] T034 [P] [US2] `test/admin-reservation-menu-change-commit.test.ts` に、保存のときに断る場面の試験を足して赤を確かめる: 確認の後に版が変わった（`version_conflict`）、確認の後にメニューの長さが変わった（`preview_stale`）、確認の後に新しく足すメニューが無効にされた（保存の前のメニューの確かめで `service_not_available`）、確認の後に今付いている有効なメニューが無効にされた（照合値が変わって `preview_stale`）、確かめと batch の間（`holdNextStatement`）に新しく足すメニュー、または今付いている有効なメニューが無効にされた（batch ごと戻って `service_not_available`）、今付いている無効のメニューを残してもう 1 件足す変更は通る、確かめと batch の間に重なる予約が入った（`slot_unavailable` / `customer_time_conflict`）、休業が入った（`store_closed`）、予約の長さが同じ変更は外部ブロックが重なっていても `succeeded`、長さを変えて外部ブロックに重なると `slot_unavailable`。断った場面ではどの表も変わらない（research.md D13、CHK002・CHK007）
+
+### Implementation for User Story 2
+
+- [ ] T035 [US2] `src/admin/reservation-menu-change.ts` に、予約の長さが変わるときだけの確かめ（`ensureBusinessTime`、`findPreviewConflict`）を足す。予約の UPDATE の外部ブロックの条件と bind も、予約の長さが変わるときだけにする（research.md D6）。T033 を緑にする
+- [ ] T036 [US2] batch のメニューの確かめの文を新しく書く（`slot-times.ts:122–139` の `bookingCatalogGuard` と同じ仕組み、`isBookingCatalogGuardError` で `service_not_available` に読み替え。今付いているか新しく足すかは保存の前の読み取りで分けて bind、選んだすべてのメニューの `(id, duration_minutes, store_id, active)` を保存の前の読み取りと比べ、新しく足すものは `active = 1`、席は見ない、`applied` を条件にする）。UNIQUE の衝突と休業の trigger の読み替えを足す（research.md D13）。T034 を緑にする
+- [ ] T037 [P] [US2] `admin-app/src/components/schedule/reservation-menu-dialog.test.tsx` に、理由ごとの文と動き（重なり・営業時間・休業は理由を出して「変更する」を押せない、`version_conflict` は最新の予約を読んで選び直し、`service_not_available` は選ぶ画面を読み直す、`no_change` は「変更がありません」と出して書かずに閉じる（FR-008。文言も試験で確かめる）、`rate_limited` は少し待ってもらう、自動で送り直さず旧い書き込みの経路へも送らない）の試験を足して赤を確かめ、`reservation-menu-dialog.tsx` と `use-reservation-menu-change.ts` で緑にする（contracts §4、FR-021、CHK025・CHK037）
+
+**Checkpoint**: 断る場面で、何も書かれず、画面に理由が出る。
+
+---
+
+## Phase 6: User Story 3 - 通信が切れても、二重に変わらず、結果が分かる (Priority: P1)
+
+**Goal**: 同じ鍵の送り直しは 1 回分だけ、結果が分からないときは照合で確定し、権限や競合で負けた batch は何も書かない。
+
+**Independent Test**: 保存の応答を落とすと、画面は「結果を確認しています」から、保存された・保存されなかったのどちらかを出す。もう一度押しても、予約の版は 1 つしか上がらない。
+
+### Tests for User Story 3 ⚠️
+
+- [ ] T038 [P] [US3] `test/admin-reservation-menu-change-recovery.test.ts` を新しく書き、赤を確かめる。確かめること: 同じ鍵の送り直しは replay（版 +1 は 1 回、Google の仕事 1 件、監査 1 件）、同じ鍵で違う本文・別の予約・照合値と合わない鍵は `idempotency_conflict`、`started` の行は `idempotency_in_progress`、照合（`?mode=check`）は行が無ければ `not_applied` を確定して `operation_not_applied`（その後の同じ鍵の commit は何も書かない）、`started` なら未適用にし、`succeeded` なら replay。割り込み（`holdNextStatement`、手本は `admin-reschedule-commit.test.ts:581–612`）: 確保と batch の間に照合を挟む、別の書き込みで版を上げる。どちらも `reservation_services`・予約・ロック・仕事・監査が変わらず `operation_not_applied`。最後の確かめ: 試験だけの trigger でメニューの行を 1 件消すと batch ごと戻り、版が変わらない。batch の結果が分からないときは、操作行に書かず 500 の `write_failed`（research.md D16、CHK003・CHK004・CHK005・CHK020・CHK022・CHK024）
+- [ ] T039 [US3] `test/admin-reservation-menu-change-recovery.test.ts` に権限の試験を足して赤を確かめる: 確保の後・batch の前に権限を取り消すと `forbidden` で何も書かれない、予約の店舗を動かした後も同じ、確保が権限で 0 行のときは読み直して `forbidden`、成功の後に所属が変わったスタッフの同じ鍵の commit と照合は replay の本文を返さず `forbidden`、照合の `not_applied` の挿入と更新も権限の条件を持つ（research.md D15、CHK010・CHK011・CHK012）
+- [ ] T040 [P] [US3] `test/admin-reservation-menu-change-switch.test.ts` に、切り替えがオフのときの既存の行の扱いを足して赤を確かめる: `succeeded` の行は replay、`started` の行は `idempotency_in_progress`（照合 `?mode=check` でも同じで、行は `started` のまま）、`not_applied` の行は `feature_disabled`、照合は行が無くても新しい行を書かずに `feature_disabled`（contracts §1、data-model.md §6、CHK014）
+
+### Implementation for User Story 3
+
+- [ ] T041 [US3] `src/admin/reservation-menu-change.ts` に、同じ鍵の行の解決（contracts §3 の 3）、照合（`not_applied` の挿入と条件付きの更新、どちらも認可の条件付き）、確保が 0 行のときの読み直し、版の不一致のときの読み直しと replay、batch の結果が 0 行のときの `not_applied`、結果不明のときの `write_failed`、`adminWriteWasRevoked` による `forbidden`、replay と照合の前の権限の確かめを足す。replay の応答の `effects.calendar.status` は、Google の仕事の今の状態を読んで足す（data-model.md §4 の `MenuChangeEffects.calendar.status`。保存しない）。T038〜T040 を緑にする
+- [ ] T042 [US3] `src/routes/admin-api.ts` の commit の入口に `?mode=check` を通し（ほかの `mode` は拒否）、T011 の commit の部分を緑にする
+- [ ] T043 [P] [US3] `admin-app/src/hooks/use-reservation-menu-change.test.tsx` に試験を足して赤を確かめる: 結果不明（`ApiOutcomeUnknownError`）の後、ダイアログを閉じても、詳細を閉じても、別の予約を開いても鍵が残り、その予約で「確認する」が同じ鍵・同じ本文で `?mode=check` を送る。鍵を捨てるのは照合の結果・成功・送った時刻から 24 時間（偽の時計と `visibilitychange`）だけ。自動で送り直さない。ログインの範囲が変わったら捨てる。結果不明の間に切り替えがオフになっても、`feature_disabled` や `idempotency_in_progress` を受けても、結果不明・鍵・「確認する」・排他は残る（ADR 0001 の照合期間。鍵は送った時刻から 24 時間で捨てる）
+- [ ] T044 [P] [US3] `admin-app/src/components/schedule/reservation-detail-panel.test.tsx` に排他の試験を足して赤を確かめる: メニューの送信中・結果不明の間、承認・却下などの操作・開始時刻と長さの変更・変更を戻す・カルテを押せない（`calendarReschedule` の無い画面でも）。閉じる（Esc と外のクリック）は送信中だけ止まり、結果不明の間は閉じられる。時刻の変更の送信中・結果不明・読み直し中の間、「メニューを変更」を押せない。予約が変わったときの初期化（`:365`）は、画面のフックが持つ結果不明と鍵を消さない
+- [ ] T045 [US3] `use-reservation-menu-change.ts` に結果不明・照合・24 時間・ログインの範囲を足し、`reservation-detail-panel.tsx` の `calendarChangePending`（`:398`）にメニューの送信中・結果不明をまとめて `:402`・`:452`・`:620`・`:789`・`:833`・`:848` の守りに効かせ、閉じる守り（`:550`）にはメニューの送信中だけを足す（結果不明の間は閉じてよい）。T043・T044 を緑にする（research.md D10）
+
+**Checkpoint**: 応答を落としても、二重に書かれず、画面が結果を確定できる。
+
+---
+
+## Phase 7: User Story 4 - Google カレンダー・記録・お客様の画面が、新しいメニューにそろう (Priority: P2)
+
+**Goal**: Google の予定・監査・お客様の予約一覧がそろい、リマインダーは二度届かず、届かなくもならない。
+
+**Independent Test**: メニューを変えた後、Google への反映を待つと、予定の題名が新しいメニュー名、終了時刻が新しい時刻になる。監査に前後のメニューが残る。お客様へ通知の仕事は作られない。
+
+### Tests for User Story 4 ⚠️
+
+- [ ] T046 [P] [US4] リマインダーの試験を足して赤を確かめる（research.md D7 の試験）。選び出し（`test/reservation-reminder-dispatch.test.ts`）: (a) 届いた → メニューの変更で作らない、続けて開始時刻を変えると作る。(b) queued・retryable・processing → メニューの変更で作らない。(c) 届いた → 時刻の変更で作られた未送信 → メニューの変更で作らない。(d) dead・月の上限・本番以外のチャネルで送らなかった → 作らない。(e) 古いとして閉じられていた → 作る。(f) 時刻の変更とメニューの変更が混ざった版（同じ版の成功の行が 2 つでも）→ 今どおり作る。送信（新しく `test/notifications-reminder-menu-change.test.ts` を、`test/notifications-reminder-version-supersede.test.ts` と同じ形で書く）: 版 `r` の queued の仕事はメニューの変更の後も古いとして閉じずに送る。retryable の仕事の送り直しが 409 なら「届いた」として閉じ、2 通目を送らない。時刻の変更を含む版の上がり方では今どおり閉じる。判定の SQL の断片と JS の確かめが、同じ入力（版が同じ、メニューの変更だけ、混ざった版、同じ版の成功の行が 2 つ、行が無い）で同じ答えを出す。選び出しで、予約を選んでから登録するまでにメニューの変更が挟まっても、今の版の仕事が 1 つだけ作られる（その回で取りこぼさない。重ねて走っても 1 つ）。メニューの変更の無い予約の今の動き（`test/notifications-reminder-version-supersede.test.ts` は変えない）は変わらない（FR-016、SC-004、CHK036）
+- [ ] T047 [P] [US4] `test/admin-reservation-menu-change-commit.test.ts` に、メニューを変えた後の Google の予定の題名（`reservation_services.name_snapshot` から）と終了（`end_at` から）を、今の同期の関数で作ると新しいメニューになること、管理画面の予約の詳細の API と、お客様のカルテ（来店の一覧）の API が新しいメニューを返すこと、お客様の予約一覧の API が新しいメニューを返すこと、控えの無い古い予約が変えた後に控えを持つことを足す（今の仕組みで緑になるはずの固定の試験。新しいメニューの行を一時的に入れないと赤になることを確かめて戻す）（FR-012・FR-013、SC-005）
+
+### Implementation for User Story 4
+
+- [ ] T048 [US4] research.md D7 の「メニューの変更だけで上がった」判定を 1 つの SQL の断片にし（`COUNT(DISTINCT applied_version) = 今の版 - r`、`reservation_menu_change_operations` の索引 `(reservation_id, status, applied_version)` を使う）、3 か所で使う: `src/line/notifications.ts` の `customerNotificationEligibilitySql`（`:916–922`）と、同じ判定の JS（`:1051–1058`。`r` が今の版より小さいときだけ数える）に枝を足し、`src/notifications/reminder-dispatcher.ts` の `FIND_ELIGIBLE_SQL`（`:63–83`）に `NOT EXISTS` を足す。版が同じ枝と、版の無い古い鍵の枝は変えない。前の版の仕事は `dedupe_key` の範囲で探し（表ごと読まないことを `EXPLAIN QUERY PLAN` で確かめる）、メニューの変更の無い予約は先に数えて飛ばし、登録は鍵の版を同じ文の中で読んだ今の版にし、条件も確かめ直す 1 つの `INSERT … SELECT … WHERE` にする（research.md D7）。T046 を緑にし、`test/notifications-reminder-version-supersede.test.ts` を変えずに緑のまま通す。それぞれの上のコメント（`reminder-dispatcher.ts:42–60` ほか）にも足す
+
+**Checkpoint**: Google・監査・お客様の画面がそろい、リマインダーは 1 回だけ届く。
+
+---
+
+## Phase 8: User Story 5 - 確認用環境で確かめる（PR-B の仕上げ、採用、staging） (Priority: P2)
+
+**Goal**: 本番ではオフのまま PR-B を出し、staging で 4 つの画面から確かめる。
+
+**Independent Test**: staging では 4 つの画面の予約の詳細に「メニューを変更」が出て使える。本番では出ず、書き込みも断る（T011・T040 の試験と配備した SHA）。
+
+- [ ] T049 [US5] `docs/admin-authz-matrix.md` の残りを直す（preview と commit の 2 行は T021 で足した）: `/me` の行（`menuChange` と条件: staging・local）、店舗スタッフの役割の操作の一覧、書き込みの中で操作者を確かめ直す操作の一覧を直す。`test/admin-authz-matrix-sync.test.ts` を緑にし、同期の試験が見ない欄は手で照らす（CHK031・CHK032）
+- [ ] T050 [US5] CI と同じ確認を通す: `npm run test:unit`・`npm run test:worker`・`npm run typecheck`・`npm run knip`・`npm run admin:test`・`npm run admin:typecheck`・`npm run admin:build`・`git diff --check`。quickstart.md §1 の場面 1〜16 が、どの試験で確かめられているかを記録する。#124 の構文木の見張り（log no raw error message）が新しいコードで緑（CHK029）
+- [ ] T051 [US5] `/speckit-converge` で、`specs/011-reservation-menu-change/` の spec.md・plan.md・tasks.md と PR-B の実装の差を確かめ、残りを作業として足して終える（憲法の流れ 3）
+- [ ] T052 [US5] `/speckit-verify-tasks` を、実装の文脈を持たない新しいサブエージェントで、`specs/011-reservation-menu-change/tasks.md` の PR-B の `[X]` の作業（T010 から、この作業の前まで）に流す。指摘は 1 件ずつコードで確かめて直し、結果をこの作業の下に書いて PR-B に含める（憲法の流れ 4）
+- [ ] T053 [US5] T009（PR-A の昇格）が済んでいることを確かめてから、PR-B（`src/admin/reservation-menu-change.ts`・`src/routes/admin-api.ts`・`src/notifications/reminder-dispatcher.ts`・`src/line/notifications.ts`・`admin-app/src/` ほか、T010〜T050 の変更）を出してマージする: `review-changes`（ocr・codex・ponytail）→ 指摘の対応 → 公開の PR → CI と GitHub の CodeRabbit（認可とデータの書き込みを含む重要な PR なので、上限でも待つ）→ `review-changes`（すべてのレビュー）→ 指摘の対応 → `gh pr merge --squash --match-head-commit <SHA> --delete-branch`
+- [ ] T054 [US5] （非公開）PR-B のマージの後の公開 main を採用する。同じ PR で、非公開の `docs/SPEC.md` の管理画面の予約の操作に、メニューの変更の決まり（対象の状態・予約の長さ・通知なし・Google・監査・本番の切り替え）を足し、`CLAUDE.md` の Active feature の段落を公開 spec 011 に書き換える。`node scripts/public-source.mjs verify <公開 source の checkout>` → PR → CI（Sonar の検証を含む）→ 取り込んだコードへのボットの指摘の扱い（`AGENTS.md`）→ マージ
+- [ ] T055 [US5] staging で確かめる（quickstart.md §2）: 先に、staging の店舗の Google カレンダーが本番のどのカレンダーとも違うことを、値を出さずに読み取りだけで確かめる（同じなら予約を作らずに止める）。オーナーのアカウントの Chrome で staging の管理画面を開き（Cloudflare Access のログイン画面が出たら止めて報告）、架空のお客様・先の日付の予約で、4 つの画面（予定表の今の画面と新しい画面・予約一覧・顧客の画面）の「メニューを変更」、長くする・短くする・同じ長さ、次の予約と重なる変更が断られること、Google の予定の題名と終了時刻（同期が動いていれば 10 分以内）、コンソールのエラーが無いこと、4 操作・1 分以内で変えられること（SC-001、手で測る）、キーボードだけで使えること、ダーク表示・コントラストを上げる・透明度を下げる・動きを減らすの各設定での見え方（FR-019）を確かめ、画面の写しを残す（個人情報の写らない架空の予約だけ）。結果をこの作業の下に書く。問題があれば、直す PR を新しく作り（試験・レビュー・CI）、採用し直してから、この確かめをやり直す。問題が無ければ次の昇格へ進む（CHK030、`AGENTS.md` の管理画面を変える昇格）
+- [ ] T056 [US5] （非公開）staging の確かめ（前の作業）で問題が無かった後に、`docs/ENVIRONMENT.md` の昇格の塊で昇格し、run を見届ける（本番では切り替えでオフ）。配備した SHA が、T050 の試験を通した SHA と同じことを確かめる（CHK016）
+
+**Checkpoint**: PR-B が本番に出て（オフ）、staging で 4 つの画面から使えることを確かめた。
+
+---
+
+## Phase 9: User Story 5 - 本番を開く（PR-C） (Priority: P2)
+
+**Goal**: staging で問題が無ければ、判断の条件を変える別の PR で本番を開く（FR-018、オーナー承認済み 2026-12-06）。
+
+- [ ] T057 [US5] `test/admin-reservation-menu-change-switch.test.ts` の本番の期待を true に変え（`/me` の `menuChange`、preview と commit が使える）、赤を確かめる
+- [ ] T058 [US5] `src/runtime-config.ts` の `isReservationMenuChangeEnabled` の条件に `production` を足して T057 を緑にし、`docs/admin-authz-matrix.md` の `/me` の行の条件を直す（CHK015・CHK032）
+- [ ] T059 [US5] `/speckit-verify-tasks` を、実装の文脈を持たない新しいサブエージェントで `specs/011-reservation-menu-change/tasks.md` の T057・T058 に流し、結果をこの作業の下に書いて PR-C に含める（憲法の流れ 4）
+- [ ] T060 [US5] PR-C（`src/runtime-config.ts`、`test/admin-reservation-menu-change-switch.test.ts`、`docs/admin-authz-matrix.md`）を出してマージする: T050 と同じ確認 → `review-changes`（ocr・codex・ponytail）→ 公開の PR → CI と GitHub の CodeRabbit → `review-changes`（すべてのレビュー）→ `gh pr merge --squash --match-head-commit <SHA> --delete-branch`
+- [ ] T061 [US5] （非公開）PR-C を採用し（T054 と同じ手順。`docs/SPEC.md` の本番の切り替えの記述も直す）、昇格して run を見届ける。配備した SHA を確かめる。本番の管理画面は開かず、本番の予約は変えない
+- [ ] T062 [US5] オーナーへ報告する（T055 の結果と画面の写し、`specs/011-reservation-menu-change/quickstart.md` §4）: staging の画面の写し、本番で使えるようになったこと、使い方（予約の詳細の「メニューを変更」）、お客様へは通知されないこと。オーナーが本番の画面で確かめたら、結果をこの作業の下に書く。iPhone・iPad・Mac の実機での確認は、オーナーの結果をこの作業の下に書き、確かめていない環境は「未確認」と書く（憲法 VI）
+
+**Checkpoint**: 本番の 4 つの画面でメニューを変えられる。
+
+---
+
+## Phase 10: Polish & Cross-Cutting Concerns
+
+- [ ] T063 PR-C の後に、spec 全体の最後の確かめとして `/speckit-converge` で、`specs/011-reservation-menu-change/` の spec.md・plan.md・tasks.md と実装の差を確かめ、残りがあれば作業を足して終える
+- [ ] T064 新しいセッションで、`specs/011-reservation-menu-change/tasks.md` の全体に `/speckit-verify-tasks` を流し、`[X]` の作業が実装と試験で裏付けられていることを確かめる（`.specify/extensions.yml` の任意の hook）
+- [ ] T065 （非公開）自動メモリ（spec 011 の進み具合）と作業の記録を更新し、spec が終わったら `CLAUDE.md` の Active feature を次の spec に合わせる
+
+---
+
+## Dependencies & Execution Order
+
+- Phase 1 → Phase 2（PR-A のマージ T006 まで。採用と昇格の T007〜T009 は Phase 3〜7 と並べて進め、T053 の前に終える）→ Phase 3 → Phase 4（US1）→ Phase 5（US2）→ Phase 6（US3）→ Phase 7（US4）→ Phase 8（PR-B の仕上げと staging）→ Phase 9（PR-C）→ Phase 10。
+- Phase 3 は公開 #124 のマージを待つ（T010）。PR-B のログが `errorText` を使うため。#124 が入らないときは、T010 の代わりの手順で進める。
+- 各ストーリーの中: 試験（赤）→ 実装 → 緑。同じファイルを触る作業は並べない。
+- US2・US3 のサーバーの作業は US1 の `src/admin/reservation-menu-change.ts` の上に積む。US4 のリマインダー（T046・T048）は US1 の後ならいつでもよい。
+- T011 の入口の部分は T021（preview）と T042（commit）で緑になる。
+- 非公開の作業（T007〜T009、T054、T056、T061、T065）は、それぞれの公開の PR のマージの後（staging の確かめの T055 は、T054 の採用で staging へ出た後）。PR-B の本番への昇格（T056）は、staging の確かめ（T055）で問題が無かった後。
+- 各 PR の前に、その PR の作業の分の `/speckit-verify-tasks`（T005・T052・T059）を流す。PR-B の前には `/speckit-converge`（T051）も行う。
+
+## Parallel Example: User Story 1
+
+```bash
+Task: "T017 test/admin-reservation-menu-change-preview.test.ts（赤）"
+Task: "T018 test/admin-reservation-menu-change-commit.test.ts（赤）"
+Task: "T022 admin-app/src/providers/auth-provider.test.tsx（赤 → 緑）"
+Task: "T023 admin-app/src/components/schedule/service-picker.test.tsx（赤）"
+Task: "T025 admin-app/src/hooks/use-reservation-menu-change.test.tsx（赤）"
+Task: "T027 admin-app/src/components/schedule/reservation-menu-dialog.test.tsx（赤）"
+```
+
+## Security checklist と試験の対応
+
+| 項目 | 作業 |
+|---|---|
+| CHK001・CHK026・CHK027 | T018 |
+| CHK002・CHK007 | T034、T036 |
+| CHK003・CHK004・CHK005・CHK020・CHK022・CHK024 | T038 |
+| CHK006 | T015 |
+| CHK008・CHK009・CHK021 | T017 |
+| CHK010・CHK011・CHK012 | T039 |
+| CHK013 | T033 |
+| CHK014 | T011、T040 |
+| CHK015 | T012、T058 |
+| CHK016 | T011、T056 |
+| CHK017 | T011、T022 |
+| CHK018・CHK019 | T013 |
+| CHK023・CHK033・CHK035 | T003、T004 |
+| CHK025 | T025、T037 |
+| CHK028 | T016 |
+| CHK029 | T020、T050 |
+| CHK030 | T055 |
+| CHK031・CHK032 | T021、T049、T058 |
+| CHK034 | T007 |
+| CHK036 | T046 |
+| CHK037・CHK038 | T021（今の共通の入口に載せる。新しい仕組みは作らない） |
+| CHK039 | T006・T053・T060 のレビュー |
+
+## Implementation Strategy
+
+1. Phase 1・2: PR-A を出してマージし、採用・昇格する（表だけ。今の Worker はそのまま）。PR-B の作業は PR-A のマージの後に始めてよく、PR-B のマージは昇格の後。
+2. Phase 3・4（US1）: 共通の部品と、重なりの無い変更の流れを緑にして commit する（MVP。まだ PR は出さない）。
+3. Phase 5（US2）・Phase 6（US3）: 断る場面と、結果不明・権限・競合を足して commit する。US1〜US3 がそろうまで PR-B を出さない（P1 のどれかが欠けたまま本番の画面に近づけない）。
+4. Phase 7（US4）: リマインダーと固定の試験を足す。
+5. Phase 8: converge と verify-tasks の後に PR-B を出し、採用（staging へ出る）・staging の確かめ・本番への昇格（本番はオフ）。
+6. Phase 9: 問題が無ければ PR-C で本番を開き、オーナーへ報告する。
