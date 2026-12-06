@@ -1,0 +1,185 @@
+import { createHash } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createApp } from "../src/app";
+import { isReservationMenuChangeEnabled } from "../src/runtime-config";
+import {
+  createAccessJwksFetchMock,
+  createAccessJwtFixture,
+  createAccessSigningKey,
+  insertAdminUser,
+} from "./helpers/admin-access";
+import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
+
+// The menu change (specs/011) is decided by ENVIRONMENT alone, with no variable
+// to forget in production: only staging and local turn it on. Production must
+// answer feature_disabled and write nothing (FR-018, SC-006).
+
+const TEAM_DOMAIN = "https://team.example.cloudflareaccess.com";
+const ACCESS_AUD = "admin-menu-change-switch-aud";
+const OWNER_EMAIL = "owner@example.com";
+const OWNER_SUBJECT = "access_sub_owner_menu_change";
+const CONTRACT_VERSION = "reservation-menu-change-v1";
+const RESERVATION_ID = "menu-switch-reservation";
+const CUSTOMER_ID = "menu-switch-customer";
+const SERVICE_IDS = ["service_kyoto_default_60"];
+const FINGERPRINT = "a".repeat(64);
+const idempotencyKey = (uuid: string) =>
+  `menu-v1:${uuid}:${createHash("sha256").update(FINGERPRINT).digest("hex")}`;
+const NEW_KEY = idempotencyKey("11111111-2222-4333-8444-555555555555");
+const signingKey = createAccessSigningKey("menu-switch-key");
+
+const expectFailure = async (response: Response, status: number, reason: string) => {
+  expect(response.status).toBe(status);
+  await expect(response.json()).resolves.toEqual({ ok: false, reason });
+};
+
+describe("isReservationMenuChangeEnabled", () => {
+  it.each([
+    ["staging", true],
+    ["local", true],
+    ["production", false],
+    [undefined, false],
+    ["Staging", false],
+    ["prod", false],
+    ["", false],
+  ])("ENVIRONMENT=%s answers %s", (environment, expected) => {
+    expect(isReservationMenuChangeEnabled({ ENVIRONMENT: environment as never })).toBe(expected);
+  });
+});
+
+describe("menu change switch on the admin API", () => {
+  let db: SqliteD1Database;
+  let ownerToken: string;
+
+  beforeEach(() => {
+    db = createMigratedSqliteD1();
+    insertAdminUser(db, { id: "admin_owner_menu_change", email: OWNER_EMAIL, accessSubject: OWNER_SUBJECT });
+    ownerToken = createAccessJwtFixture({
+      issuer: TEAM_DOMAIN,
+      audience: ACCESS_AUD,
+      keyId: "menu-switch-key",
+      signingKey,
+      claims: { email: OWNER_EMAIL, sub: OWNER_SUBJECT },
+    }).token;
+    vi.stubGlobal("fetch", createAccessJwksFetchMock(TEAM_DOMAIN, signingKey.jwk));
+
+    db.sqlite.prepare(`
+      INSERT INTO customers (id, display_name, phone_normalized, phone_hash, block_status)
+      VALUES (?, 'Menu Switch Customer', '0750000002', 'menu-switch-phone-hash', 'active')
+    `).run(CUSTOMER_ID);
+    db.sqlite.prepare(`
+      INSERT INTO reservations (
+        id, store_id, service_id, customer_id, resource_id, source,
+        status, start_at, end_at, duration_minutes, created_by, updated_by, idempotency_key, version
+      ) VALUES (?, 'kyoto', 'service_kyoto_default_60', ?, 'resource_kyoto_calendar', 'admin',
+        'confirmed', '2099-06-01T01:00:00.000Z', '2099-06-01T02:00:00.000Z', 60, 'fixture', 'fixture', 'menu-switch-fixture', 3)
+    `).run(RESERVATION_ID, CUSTOMER_ID);
+  });
+
+  afterEach(() => {
+    db.sqlite.close();
+    vi.unstubAllGlobals();
+  });
+
+  const request = (path: string, init: RequestInit, environment: string | undefined, token: string | null = ownerToken) =>
+    createApp().request(
+      path,
+      { ...init, headers: { "Content-Type": "application/json", ...(token ? { "Cf-Access-Jwt-Assertion": token } : {}) } },
+      { ACCESS_TEAM_DOMAIN: TEAM_DOMAIN, ACCESS_AUD, DB: db, ENVIRONMENT: environment },
+    );
+
+  const previewBody = { contractVersion: CONTRACT_VERSION, expectedVersion: 3, serviceIds: SERVICE_IDS };
+  const commitBody = { ...previewBody, idempotencyKey: NEW_KEY, previewFingerprint: FINGERPRINT };
+
+  const postPreview = (environment: string | undefined, body: unknown = previewBody, token: string | null = ownerToken) =>
+    request(
+      `/api/admin/reservations/${RESERVATION_ID}/menu-change/preview`,
+      { method: "POST", body: JSON.stringify(body) },
+      environment,
+      token,
+    );
+
+  const postCommit = (environment: string | undefined, body: unknown = commitBody, query = "") =>
+    request(
+      `/api/admin/reservations/${RESERVATION_ID}/menu-change/commit${query}`,
+      { method: "POST", body: JSON.stringify(body) },
+      environment,
+    );
+
+  // Every table the menu change could write, so "no writes" is checked as one value.
+  const counts = () => db.sqlite.prepare(`
+    SELECT
+      (SELECT COUNT(*) FROM reservations) AS reservations,
+      (SELECT version FROM reservations WHERE id = ?) AS version,
+      (SELECT COUNT(*) FROM reservation_menu_change_operations) AS operations,
+      (SELECT COUNT(*) FROM calendar_sync_jobs) AS calendarJobs,
+      (SELECT COUNT(*) FROM audit_logs WHERE action = 'admin_reservation_menu_changed') AS audits,
+      (SELECT COUNT(*) FROM slot_locks) AS slotLocks,
+      (SELECT COUNT(*) FROM customer_time_locks) AS customerTimeLocks
+  `).get(RESERVATION_ID);
+
+  describe("GET /api/admin/me", () => {
+    it.each([
+      ["staging", true],
+      ["production", false],
+      [undefined, false],
+      ["prod", false],
+    ])("ENVIRONMENT=%s answers menuChange %s", async (environment, expected) => {
+      const response = await request("/api/admin/me", { method: "GET" }, environment);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ ok: true, menuChange: expected });
+    });
+
+    it("answers menuChange true in local development", async () => {
+      const response = await request("/api/admin/me", { method: "GET" }, "local", null);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ ok: true, menuChange: true });
+    });
+  });
+
+  describe("in production", () => {
+    it("preview answers feature_disabled after authorization and writes nothing", async () => {
+      const before = counts();
+      await expectFailure(await postPreview("production"), 404, "feature_disabled");
+      expect(counts()).toEqual(before);
+    });
+
+    it("preview with an unknown ENVIRONMENT value is closed too", async () => {
+      const before = counts();
+      await expectFailure(await postPreview("prod"), 404, "feature_disabled");
+      expect(counts()).toEqual(before);
+    });
+
+    it("preview without a login is refused before the switch is read", async () => {
+      const response = await postPreview("production", previewBody, null);
+      expect([401, 403]).toContain(response.status);
+      expect(await response.json()).not.toMatchObject({ reason: "feature_disabled" });
+    });
+
+    it("commit with a new key answers feature_disabled and writes nothing", async () => {
+      const before = counts();
+      await expectFailure(await postCommit("production"), 404, "feature_disabled");
+      expect(counts()).toEqual(before);
+      expect(before).toMatchObject({ operations: 0, audits: 0, version: 3 });
+    });
+
+    it("commit with ?mode=check and no row answers feature_disabled and writes no row", async () => {
+      const before = counts();
+      await expectFailure(await postCommit("production", commitBody, "?mode=check"), 404, "feature_disabled");
+      expect(counts()).toEqual(before);
+    });
+
+    it("commit with a malformed body is refused for its shape, not hidden behind the switch", async () => {
+      const before = counts();
+      await expectFailure(await postCommit("production", { ...commitBody, endAt: "2099-06-01T03:00:00.000Z" }), 400, "invalid_request");
+      expect(counts()).toEqual(before);
+    });
+  });
+
+  describe("in staging", () => {
+    it("is not closed by the switch (a malformed body is refused for its shape)", async () => {
+      await expectFailure(await postPreview("staging", { ...previewBody, endAt: "2099-06-01T03:00:00.000Z" }), 400, "invalid_request");
+    });
+  });
+});
