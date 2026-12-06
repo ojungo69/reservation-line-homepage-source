@@ -141,6 +141,44 @@ describe("useReservationMenuChange: switch", () => {
     await act(async () => { finish(commitResponse); });
   });
 
+  it("drops a confirmation that is on screen when the switch goes off, and sends nothing", async () => {
+    const harness = setup(true);
+    await previewIt(harness);
+    expect(harness.state().kind).toBe("confirming");
+
+    harness.rerender({ on: false });
+
+    // Idle with no notice: the hook returns nothing at all.
+    expect(harness.result.current).toBeUndefined();
+    expect(menuCalls("/commit")).toHaveLength(0);
+  });
+
+  it("does not send a save for a confirmation shown before the switch went off", async () => {
+    const harness = setup(true);
+    await previewIt(harness);
+    const shown = harness.menu().change;
+
+    harness.rerender({ on: false });
+    await act(async () => { shown.confirm(); });
+
+    expect(menuCalls("/commit")).toHaveLength(0);
+  });
+
+  it("drops a preview that answers after the switch went off", async () => {
+    let answer!: (value: unknown) => void;
+    api.post.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const harness = setup(true);
+    let pending!: Promise<void>;
+    act(() => { pending = harness.menu().change.preview(reservation, SERVICE_IDS); });
+    expect(harness.state().kind).toBe("previewing");
+
+    harness.rerender({ on: false });
+    await act(async () => { answer(previewResponse); await pending; });
+
+    expect(harness.result.current).toBeUndefined();
+    expect(menuCalls("/commit")).toHaveLength(0);
+  });
+
   it("takes the entry back only after /me is read again once feature_disabled stopped it", async () => {
     api.post.mockRejectedValueOnce(rejection(404, "feature_disabled"));
     const harness = setup(true);
@@ -219,6 +257,21 @@ describe("useReservationMenuChange: preview, confirm, save", () => {
     expect(menuCalls("/commit")).toHaveLength(0);
   });
 
+  it("dismiss clears the notice of a finished change, and only an idle one", async () => {
+    const harness = setup();
+    await previewIt(harness);
+    expect(harness.menu().change.notice).toBeUndefined();
+    act(() => { harness.menu().change.dismiss(); });
+    expect(harness.state().kind).toBe("confirming");
+
+    await confirmIt(harness);
+    await waitFor(() => expect(harness.state()).toMatchObject({ kind: "idle", notice: { text: "メニューを変更しました" } }));
+    act(() => { harness.menu().change.dismiss(); });
+
+    expect(harness.state()).toEqual({ kind: "idle" });
+    expect(harness.menu().change.notice).toBeUndefined();
+  });
+
   it("does not send again with a new version after version_conflict", async () => {
     api.post.mockImplementation(async (path: string) => {
       if (path === PREVIEW_PATH) return previewResponse;
@@ -251,6 +304,8 @@ describe("useReservationMenuChange: a failure stops the entry", () => {
     await previewIt(harness);
     await previewIt(harness).catch(() => undefined);
 
+    // The second press never leaves: the stopped entry sends no further preview.
+    expect(menuCalls("/preview")).toHaveLength(1);
     expect(harness.result.current === undefined || harness.result.current.disabled).toBe(true);
     expect(harness.result.current?.change.state.kind ?? "idle").toBe("idle");
     expect(menuCalls("/commit")).toHaveLength(0);
@@ -323,6 +378,18 @@ describe("useReservationMenuChange: an outcome not known", () => {
     expect(typeof harness.menu().change.check).toBe("function");
     expect(menuCalls("/commit")).toHaveLength(1);
     expect(checkCalls()).toHaveLength(0);
+  });
+
+  it("dismiss never drops the key of an outcome not known", async () => {
+    unknownThenCheck(() => commitResponse);
+    const harness = setup();
+    await unknownKey(harness);
+
+    act(() => { harness.menu().change.dismiss(); });
+
+    expect(harness.state().kind).toBe("unknown");
+    expect(harness.menu().change.unknown).toEqual({ checking: false });
+    expect(typeof harness.menu().change.check).toBe("function");
   });
 
   // Green before T045: pins what US1 already holds, so T045 cannot lose it.

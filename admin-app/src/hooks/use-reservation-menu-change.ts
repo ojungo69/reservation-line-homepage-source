@@ -1,4 +1,4 @@
-import { use, useEffect, useEffectEvent, useRef, useState } from "react";
+import { use, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { api, ApiError, ApiOutcomeUnknownError } from "@/lib/api-client";
 import { actionErrorMessage } from "@/lib/error-messages";
@@ -70,6 +70,8 @@ export type ReservationMenuChange = Readonly<{
   preview: (reservation: MenuChangeTarget, serviceIds: string[]) => Promise<void>;
   confirm: () => void;
   cancel: () => void;
+  // Clears the notice of a finished change; never a choice being made or a key held.
+  dismiss: () => void;
   // The key is held (sending, or an outcome not known): nothing else is written meanwhile.
   busy: boolean;
   // Only the send itself holds the detail open; a result not known may be left.
@@ -184,7 +186,7 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
 
   const confirm = () => {
     const current = stateRef.current;
-    if (current.kind !== "confirming") return;
+    if (disabled || current.kind !== "confirming") return;
     const { reservation, serviceIds, preview: shown, fingerprintHash } = current;
     const operation: Operation = {
       reservationId: reservation.id,
@@ -273,13 +275,23 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
     }
   };
 
+  const dismiss = () => {
+    const current = stateRef.current;
+    if (current.kind === "idle" && current.notice) move(IDLE);
+  };
+  // As the time change's hook does: a choice not sent yet goes when the switch goes off (a late preview answer with it); a held key stays.
+  const cancelFromEffect = useEffectEvent(cancel);
+  useLayoutEffect(() => {
+    if (disabled) cancelFromEffect();
+  }, [disabled]);
+
   const holdsKey = state.kind === "committing" || state.kind === "unknown";
   if (disabled && !holdsKey && state.kind === "idle" && !state.notice) return undefined;
   let reservationId: string | undefined;
   if (state.kind === "unknown") reservationId = state.operation.reservationId;
   else if (state.kind === "idle") reservationId = state.notice?.reservationId;
   const change: ReservationMenuChange = {
-    state, preview, confirm, cancel,
+    state, preview, confirm, cancel, dismiss,
     busy: holdsKey,
     pending: state.kind === "committing",
     phase: state.kind === "unknown" ? "idle" : state.kind,
