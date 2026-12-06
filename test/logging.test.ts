@@ -1434,6 +1434,8 @@ function rawErrorLogs(fileName: string, source: string): number[] {
   // it, or an element or field of a list or object it builds.
   const passesError = (node: ts.Node): boolean => {
     if (ts.isIdentifier(node)) return !isNamePosition(node) && isErrorName(node.text) && !madeByErrorText(node);
+    // A spread argument, `console.warn(...[err])`, logs what it spreads.
+    if (ts.isSpreadElement(node)) return passesError(node.expression);
     if (ts.isPropertyAccessExpression(node)) return isErrorName(node.name.text);
     if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) ||
       ts.isSatisfiesExpression(node) || ts.isAwaitExpression(node)) return passesError(node.expression);
@@ -1571,9 +1573,11 @@ describe("console calls in src", () => {
       "function d({ error }) { if (c) error = errorText(error);",
       "  console.error(error); }",
       "function k() { let note = errorText(x); note += y.message;",
-      '  console.error("x", note); }'
+      '  console.error("x", note); }',
+      "console.warn(...[err]);",
+      'console.error("x", ...errors);'
     ].join("\n");
-    expect(rawErrorLogs("bad.ts", source)).toEqual([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18, 20, 22, 24]);
+    expect(rawErrorLogs("bad.ts", source)).toEqual([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18, 20, 22, 24, 25, 26]);
   });
 
   it("let errorText, nested calls in it, lists it makes and literals through", () => {
@@ -1591,7 +1595,8 @@ describe("console calls in src", () => {
       "function first() { const text = err.message; return text; }",
       'function second() { const text = errorText(err); console.error("x", text); }',
       'function third() { const message = errorText(err); console.error(message, { error: message }); }',
-      "function after() { try { run(); } catch (error) { handle(error); } const error = errorText(x); console.error(error); }"
+      "function after() { try { run(); } catch (error) { handle(error); } const error = errorText(x); console.error(error); }",
+      "console.warn(...[errorText(err)]);"
     ].join("\n");
     expect(rawErrorLogs("good.ts", source)).toEqual([]);
   });
