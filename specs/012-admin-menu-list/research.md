@@ -37,7 +37,7 @@
   1. `selectedService` は `visibleServices` から探す。`selectedServiceId` が見つからなくなったら（読み込み中を除く）、`selectedServiceId` を `null` に戻す（選びを外したあとで、同じメニューのパネルが勝手に開き直らないように）。
   2. `ServiceDetailPanel` に、追加の任意の prop を 2 つ足す。`onCloseAutoFocus?: (event: Event) => void`（`SheetContent` へ渡す。`SheetContent` は残りの props を Radix へ転送する）と、`onDeleted?: (id: string) => void`（削除の成功で、`onClose()` の前に呼ぶ）。
   3. `menu.tsx` の `onCloseAutoFocus` は、**いつも** `event.preventDefault()` する。行き先は、(a) 開いた行（`ref` の Map で持つ）が描画されていて、かつ「削除が成功し、かつ「無効のメニューも表示」が選ばれていない」でないなら、その行。(b) それ以外は、checkbox。削除が成功して無効を出していないときは、行がまもなく消えると分かっているので、再取得が閉じる動きより遅くても、閉じる時点で checkbox へ移す。
-  4. 行が、フォーカスを持ったまま、閉じた後に消える場合（利用者が閉じて行にフォーカスが戻った後で、ほかの人の操作の読み込み直しで消える）だけ、行の `ref` のコールバックで受ける。行が外された（`null`）とき、`queueMicrotask` の中で、その要素が `isConnected` でなく、`document.activeElement` が `body` なら、checkbox へフォーカスする（再描画での付け替えでは動かない）。3 で足りる場合に不要になるなら、作らない。
+  4. 行が、フォーカスを持ったまま、閉じた後に消える場合（利用者が閉じて行にフォーカスが戻った後で、ほかの人の操作の読み込み直しで消える）だけ、行の `ref` のコールバックで受ける。行が外された（`null`）とき、`queueMicrotask` の中で、その要素が `isConnected` でなく、`document.activeElement` が `body` なら、checkbox へフォーカスする（再描画での付け替えでは動かない）。3 だけでは、行が閉じた後に消える場合（フォーカスが行にあるまま消える）を拾えないので、必ず作る。
   5. 削除の確認のダイアログ（`PendingConfirmDialog`）には、既存の `returnFocusRef`（`pending-confirm-dialog.tsx`）を渡し、削除のボタンへ戻す。今は、取り消すとフォーカスが `body` に落ちる。
 - **Rationale**: Radix の返しは当てにならず（`triggerRef` が null）、閉じるアニメーション（`data-[state=closed]:duration-300`）の後に起きるので、`effect` の中で `focus()` しても上書きされる。そのため、返す先を prop で渡す。行き先を閉じる時点で決めるので、設定の再取得が閉じる動きより早くても遅くても、同じ結果になる（SC-002）。先例は `PendingConfirmDialog` の `returnFocusRef` と `app-shell-v2.tsx` の返し先。共有の `ServiceDetailPanel` と `Sheet` には、任意の prop だけを足す（憲法 VIII）。利用者が閉じたときに行へ戻すのは新しい振る舞いで、憲法 VIII の MUST（閉じた後のフォーカスの戻り先を決める）を満たす。
 - **Alternatives considered**:

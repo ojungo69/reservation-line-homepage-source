@@ -12,7 +12,7 @@
 
 - **[P]**: 別のファイルを触り、終わっていない作業に依存しないので、同時に進められる
 - **[Story]**: 対応するユーザーストーリー（US1〜US4。spec.md のとおり US1 = 既定で有効だけ・無効の表示、US2 = 行が消えたときのフォーカス、US3 = 並びの共通化、US4 = 予約一覧の絞り込み）
-- 「（非公開）」の付いた作業は、非公開リポジトリで行う。付いていない作業は公開 source（このリポジトリ）で行う。
+- 「（非公開）」の付いた作業は、非公開リポジトリで行う。付いていない作業は公開 source（このリポジトリ）で行う（T035 は Phase 7 にあるが公開 source の作業）。`specs/` は非公開側に採用されない（非公開の `.public-source.json` の `files` に無い。非公開の `specs/012-reservation-followups` と番号も重なる）ので、確認の結果は公開 source の `specs/012-admin-menu-list/tasks.md` にだけ書く。
 
 ## Path Conventions
 
@@ -88,8 +88,8 @@
 
 ### Tests for User Story 2
 
-- [ ] T012 [US2] `admin-app/src/pages/menu.test.tsx` に試験を足し、赤を確かめる（パネルは今の stub のまま。stub が `onCloseAutoFocus` と `onDeleted` の prop を受け取り、試験から呼べるようにしておく）。この作業の試験は、すべて新しい振る舞いで、今のコードでは赤（checkbox も、`onCloseAutoFocus` を渡す仕組みも、今は無い）。
-  - 行を開いた後、`services` から行が消えて再描画されると（無効化・削除・読み込み直し）、パネルの stub が消え、`document.activeElement` が「無効のメニューも表示」の checkbox になる（FR-006）。
+- [ ] T012 [US2] `admin-app/src/pages/menu.test.tsx` に試験を足し、赤を確かめる（パネルは今の stub のまま。stub が `onCloseAutoFocus` と `onDeleted` の prop を受け取り、試験から呼べるようにしておく。さらに stub は、`service` が `null` になって消えるときに、受け取った `onCloseAutoFocus` を呼ぶ。Radix が閉じた後に呼ぶ道の代わりで、FR-006 の本当の道を通す）。この作業の試験は、すべて新しい振る舞いで、今のコードでは赤（checkbox も、`onCloseAutoFocus` を渡す仕組みも、今は無い）。
+  - 行を開いた後、`services` から行が消えて再描画されると（無効化・削除・読み込み直し）、パネルの stub が消え、stub が `onCloseAutoFocus` を呼び、`document.activeElement` が「無効のメニューも表示」の checkbox になる（FR-006）。
   - 消えた後に、その ID のメニューが戻っても（無効を出すなど）、パネルが勝手に開き直らない（R4-1）。
   - `onCloseAutoFocus` を呼ぶと、いつも `preventDefault` される。行き先は、開いた行が描画されていればその行、無ければ checkbox。`onDeleted` の後で「無効のメニューも表示」が選ばれていなければ、行が描画されたままでも checkbox（再取得が遅い場合）。選ばれていれば行（FR-008、US2 の 7・8）。
   - 「無効のメニューも表示」が選ばれているときの無効化（行が `active: false` に変わっても残る）は、パネルが開いたまま（FR-008）。
@@ -110,7 +110,7 @@
 - [ ] T016 [US2] `admin-app/src/pages/menu.tsx` に、research.md R4 の仕組みを足す。
   1. `selectedService` を `visibleServices` から探し、`selectedServiceId` が見つからなくなったら（読み込み中を除く）`null` に戻す。
   2. 開いた行の要素を `ref` の Map で持ち、`ServiceDetailPanel` の `onCloseAutoFocus` で、いつも `event.preventDefault()` し、開いた行が描画されていて（`onDeleted` で削除が分かり、かつ「無効のメニューも表示」が選ばれていないときを除く）その行へ、そうでなければ checkbox へフォーカスする。`onDeleted` で削除した ID を `ref` に持つ。
-  3. 各行の `ref` のコールバックで、行が外されたとき（`null`）に、フォーカスがその行にあったかを記録し、`queueMicrotask` の中で、要素が `isConnected` でなく、`document.activeElement` が `body` なら checkbox にフォーカスする（再描画での付け替えでは動かない。2 で足りる場合は作らない）。
+  3. 各行の `ref` のコールバックで、行が外されたとき（`null`）に、フォーカスがその行にあったかを記録し、`queueMicrotask` の中で、要素が `isConnected` でなく、`document.activeElement` が `body` なら checkbox にフォーカスする（再描画での付け替えでは動かない）。必ず作る（2 は閉じる時点の行き先だけを決め、行が閉じた後に消える場合を拾えない）。
 - [ ] T017 [US2] `admin-app/src/components/menu/service-detail-panel.test.tsx` に、削除の確認の文の試験を足し、赤を確かめる（FR-013）。確認の文が、research.md R7 の文（`「{name}」を削除しますか？削除すると、お客様の予約画面とメニュー一覧（無効を表示していないとき）に出なくなります。これまでの予約の記録は残ります。将来の予約がある場合は削除できません。`）と完全に一致する。題名「メニューを削除」とボタン「削除する」は変わらない（前後とも緑）。今のコードで赤になる理由: 今の文は `「{name}」を削除しますか？将来の予約がある場合は削除できません。` だけ。
 - [ ] T018 [US2] `service-detail-panel.tsx` の `PendingConfirmDialog` の `description`（約 585〜588 行）を、research.md R7 の文にする。削除ができる条件（将来の予約が無いこと）と、`handleDelete`・`handleToggleActive` は変えない
 - [ ] T019 [US2] T012・T013・T014・T017 が緑、`npm run admin:test -- src/pages/menu.test.tsx src/pages/menu-focus.test.tsx src/components/menu/service-detail-panel.test.tsx src/components/menu/service-detail-panel.category.test.tsx` と `npm run admin:typecheck` が通ることを確かめる。結果をこの作業の下に書く
@@ -162,14 +162,15 @@
 **Purpose**: 管理画面だけの変更を、確認用環境で確かめてから本番へ出す（憲法 I。オーナー承認済み、2026-12-06）。
 
 - [ ] T030 （非公開）T029 のマージの後の公開 main を採用する（`docs/PUBLIC_SOURCE_OPERATIONS.md` の Import one fixed revision）。
-  - 前に、前回採用した公開の SHA から新しい SHA までの公開の差と、`ops/production-live` から昇格する SHA までの非公開の差を確かめ、012 以外の変更（migration、`gated` の変更。公開 source の specs/011-reservation-menu-change の PR-B など）が入っていないかを見る。入っていれば、PR の本文の「管理画面と設定の並びだけで、migration が無い」を書き換え、T033 は、その spec の確認用環境の確認が済むまで待つ。
+  - 前に、前回採用した公開の SHA から新しい SHA までの公開の差と、`ops/production-live` から昇格する SHA までの非公開の差を確かめ、公開 source の specs/012-admin-menu-list 以外の変更（migration、`gated` の変更。公開 source の specs/011-reservation-menu-change の PR-B など）が入っていないかを見る。入っていれば、PR の本文の「管理画面と設定の並びだけで、migration が無い」を書き換え、T033 は、その spec の確認用環境の確認が済むまで待つ。
   - import の前に、新しい 3 つのファイル（`src/reservations/service-order.ts`、`test/admin-settings-service-order.test.ts`、`admin-app/src/pages/menu-focus.test.tsx`）を、`.public-source.json` の `lock.files` に足す（持ち主の無いファイルを import は拒む）。import は新しいファイルを git に add しないので、自分で `git add` する（手元の verify は追跡していないファイルでも通るが、CI は commit されたものしか見ない）。
   - `admin-app/src/lib/service-pricing.test.ts` は非公開側の overlay。この機能は変えない（T021）ので、overlay の突き合わせは要らない。変えてしまったときは、overlay の突き合わせと `privateSha256` の更新が要る。
   - lock の作り直し、`public/source.html` と `docs/PUBLIC_SOURCE_OPERATIONS.md` の採用した SHA の更新を、同じ PR で行う。順は import → quality（トークンを渡さない。手元では GitHub API の上限で 403 になるので、止まったら PR にそう書き、証拠は Sonar の workflow の「Verify pinned public source and quality」にする）→ push の前に `node scripts/public-source.mjs verify <公開 source の checkout>`。
 - [ ] T031 （非公開）採用の PR の CI（Sonar の「Verify pinned public source and quality」を含む）とレビュー（`review-changes` のすべてのレビュー）を通し、マージする。取り込んだコードへのボットの指摘（Sourcery、cubic、Greptile など）は、この repo では直接直さない（非公開の `AGENTS.md` の採用 PR の決まり）。誤りの指摘は、理由をスレッドに返信して解決にする（ルールセットはスレッドの解決を求める）。壊れる・危ないもの（バグ、セキュリティ、データ）は、公開側で直して取り込み直すまで、マージせず、スレッドも解決しない。軽いもの（遅い、好み、まれな表示のずれ）は、公開側の次の PR で直すことを返信して解決にし、作業の記録に残す。マージで staging に出ること（`gated` は staging まで）を、配備の run で確かめる
-- [ ] T032 （非公開）確認用環境で、[quickstart.md](./quickstart.md) の「手で確かめること」を、Claude in Chrome で、読むだけで歩く（staging は Cloudflare Access の後ろなので、オーナーの Chrome のログインを使う。ログイン画面が出たら、資格情報は入れずに止めて報告する）。メニューの追加・無効化・削除・予約の作成はしない。本番の管理画面は開かない。確かめること: 既定の一覧で無効が並ばない・「無効のメニューも表示（N件）」・並びが予約画面と同じ・予約一覧の絞り込み・作成パネルの並び・コンソールにエラーが無い。結果（日付・どの手順・何を見たか）をこの作業の下に書く。無効化・削除の後のフォーカスの移し（歩けない。メニューを変えないため）は、`menu-focus.test.tsx`（T014。閉じる動きの前後の時期を再現する）が代わりに確かめる。狭い幅（Chrome の幅を約 343px に。ウィンドウの大きさは遅れて効くので、タブを開き直して確かめ、終わったらオーナーの元の大きさに戻す）で、道具の並びが折り返し、横にあふれないことも見る。iPhone と iPad の実機の見え方と、VoiceOver の読み上げ（切り替えの `role="status"` の文を含む）は、オーナーの確認として `[ ]` のまま、日付付きの注記で残す（確認していなければ「未確認」と書く。憲法 VI）（`[ ]` のまま、日付付きの注記）
-- [ ] T033 （非公開）問題が無く、T030 で見つけた 012 以外の `gated` の変更があればその確認も済んでいれば、`docs/ENVIRONMENT.md` の「Deploy scope and production promotion」の塊をそのまま使って本番へ昇格し、返った run ID を最後まで見届ける。管理画面（`admin-app/`）の変更なので、昇格の前に、手順の「変更が触れる画面を開く」は T032 で行ったことを確かめる。配備の run の記録で、本番の配備の smoke が通ったことを確かめる（本番の管理画面は開かない）
-- [ ] T034 （非公開）非公開の `CLAUDE.md` の Active feature の記述（公開 source の specs/011-reservation-menu-change の進み具合と並べて、公開 source の specs/012-admin-menu-list の状態）、自動メモリ、作業の記録を更新する。spec が終わったら、`specs/012-admin-menu-list/tasks.md` の `[ ]` の残り（VoiceOver の確認など）を日付付きで書き残す
+- [ ] T032 （非公開）確認用環境で、[quickstart.md](./quickstart.md) の「手で確かめること」を、Claude in Chrome で、読むだけで歩く（staging は Cloudflare Access の後ろなので、オーナーの Chrome のログインを使う。ログイン画面が出たら、資格情報は入れずに止めて報告する）。メニューの追加・無効化・削除・予約の作成はしない。本番の管理画面は開かない。確かめること: 既定の一覧で無効が並ばない・「無効のメニューも表示（N件）」・並びが予約画面と同じ・予約一覧の絞り込み・作成パネルの並び・コンソールにエラーが無い。結果（日付・どの手順・何を見たか）は、非公開側では書けないので、T035 で公開 source の `specs/012-admin-menu-list/tasks.md` のこの作業の下に書く（ここでは控えておく）。無効化・削除の後のフォーカスの移し（歩けない。メニューを変えないため）は、`menu-focus.test.tsx`（T014。閉じる動きの前後の時期を再現する）が代わりに確かめる。狭い幅は、Chrome のウィンドウを約 500px より狭くできない（`resize_window` は端末の模倣ではなく、headless でも 360・375 の指定が 500 になった、2026-11-30）ので、ウィンドウの幅では確かめない。Claude in Chrome の `javascript_tool` で、メニューの画面の main の幅を約 343px（375px の端末から左右の余白 16px を引いた幅）に絞り（media query は効かないので、その旨を記録する）、道具の並びが折り返し、横にあふれないかを見る。できない場合は「未確認」と書いて、オーナーの iPhone の確認に回す。手元の build を chrome-devtools の `emulate`・`resize_page` で 375px にして開ける場合は、そちらも記録する。iPhone と iPad の実機の見え方と、VoiceOver の読み上げ（切り替えの `role="status"` の文を含む）は、オーナーの確認として `[ ]` のまま、日付付きの注記で残す（確認していなければ「未確認」と書く。憲法 VI）
+- [ ] T033 （非公開）問題が無く、T030 で見つけた公開 source の specs/012-admin-menu-list 以外の `gated` の変更があればその確認も済んでいれば、`docs/ENVIRONMENT.md` の「Deploy scope and production promotion」の塊をそのまま使って本番へ昇格し、返った run ID を最後まで見届ける。管理画面（`admin-app/`）の変更なので、昇格の前に、手順の「変更が触れる画面を開く」は T032 で行ったことを確かめる。配備の run の記録で、本番の配備の smoke が通ったことを確かめる（本番の管理画面は開かない）
+- [ ] T034 （非公開）非公開の `CLAUDE.md` の Active feature の記述（公開 source の specs/011-reservation-menu-change の進み具合と並べて、公開 source の specs/012-admin-menu-list の状態）、自動メモリ、作業の記録を更新する。公開 source の `specs/012-admin-menu-list/tasks.md` の `[ ]` の残り（VoiceOver の確認など）は、T035 で日付付きで書き残す
+- [ ] T035 公開 source で、文書だけの PR を出す（公開 source の `specs/010-same-phone-notice` の公開 #95 と同じ。`specs/` は非公開側に採用されない）。`specs/012-admin-menu-list/tasks.md` に、T030〜T033 の結果（日付、どの手順、何を見たか、昇格の run ID）と、`[ ]` のまま残す確認（VoiceOver、iPhone、iPad。日付付きで「未確認」か結果）を書き、T032・T034 の記録の書き先にする。文書だけの変更なので、非公開側の採用は要らない。マージは、公開側の CI と GitHub の CodeRabbit のチェックを待つ。T033 の後に行う
 
 ---
 
@@ -182,7 +183,7 @@
 - Phase 4 の中: T012・T013（赤）・T014（探りの後に赤）・T017（赤）→ T015 → T016 → T018 → T019。T013 と T017 は同じファイル（`service-detail-panel.test.tsx`）を触るので、並べない。T012 は `menu.test.tsx`、T014 は `menu-focus.test.tsx` で別のファイル。
 - Phase 5 の中: T020（赤）・T021（緑の固定）→ T022 → T023。T020 と T021 は別のファイルなので並べてよい。
 - 公開 source の specs/011-reservation-menu-change の PR-B（共通の選択部品とメニューの変更のダイアログ）が公開 main に先に入ったときは、`reservation-create-panel.tsx` の `storeServices` が選択部品へ移っていないかを、T021 の前に確かめ、固定の試験を選択部品の側に合わせる。この機能は選択部品のマークアップに触れない。
-- Phase 7 は、T029 のマージの後。T032（確認用環境の確認）の前に T033（昇格）をしない。
+- Phase 7 は、T029 のマージの後。T032（確認用環境の確認）の前に T033（昇格）をしない。T035（公開 source の文書だけの PR）は、T032・T033 の結果が出た後。
 
 ## Parallel Example
 

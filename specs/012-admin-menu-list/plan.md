@@ -91,9 +91,10 @@ admin-app/src/components/schedule/reservation-create-panel.test.tsx   # サー�
 ## 出し方
 
 1. **公開 source の PR 1 本**（migration なし）: Worker の並び、管理画面の 4 つの変更、試験、`specs/012-admin-menu-list` の文書。すべてのレビュー（`review-changes`）と CI を通してマージする。
-2. **非公開側への採用**（前に、前回採用した公開の SHA から新しい SHA までの公開の差と、`ops/production-live` から昇格する SHA までの非公開の差を確かめ、012 以外の `gated` の変更や migration が入っていないかを見る）: `docs/PUBLIC_SOURCE_OPERATIONS.md` の Import one fixed revision で、固定の SHA を採用する PR。公開側の品質の設定のファイル（`QUALITY_FILES`・`TOOLCHAIN_QUALITY_FILES`）には触れない。
+2. **非公開側への採用**（前に、前回採用した公開の SHA から新しい SHA までの公開の差と、`ops/production-live` から昇格する SHA までの非公開の差を確かめ、公開 source の specs/012-admin-menu-list 以外の `gated` の変更や migration が入っていないかを見る）: `docs/PUBLIC_SOURCE_OPERATIONS.md` の Import one fixed revision で、固定の SHA を採用する PR。公開側の品質の設定のファイル（`QUALITY_FILES`・`TOOLCHAIN_QUALITY_FILES`）には触れない。
 3. **確認用環境の確認**（非公開リポジトリの `AGENTS.md` のデプロイ範囲ゲート）: 採用が staging に出た後、Claude in Chrome で、管理画面のメニュー（既定の一覧・無効の表示・並び）と予約一覧の絞り込みを、読むだけで歩く。予約作成パネルのメニューの並びも見る。本番の管理画面は開かない。
-4. **本番への昇格**: `gated`。012 以外の `gated` の変更が一緒に出るときは、その spec の確認用環境の確認が済むまで待つ。管理画面だけの変更で、確認用環境で確かめた後に本番へ出すことは、オーナーが承認済み（2026-12-06）。昇格の手順は `docs/ENVIRONMENT.md` の「Deploy scope and production promotion」をそのまま使い、返った run ID を最後まで見届ける。
+4. **本番への昇格**: `gated`。公開 source の specs/012-admin-menu-list 以外の `gated` の変更が一緒に出るときは、その spec の確認用環境の確認が済むまで待つ。管理画面だけの変更で、確認用環境で確かめた後に本番へ出すことは、オーナーが承認済み（2026-12-06）。昇格の手順は `docs/ENVIRONMENT.md` の「Deploy scope and production promotion」をそのまま使い、返った run ID を最後まで見届ける。
+5. **結果の記録**（公開 source の文書だけの PR。tasks.md の T035）: 非公開側は `specs/` を採用しないので、確認用環境の確認の結果と、オーナーの確認の残り（VoiceOver・iPhone・iPad）は、公開 source の `specs/012-admin-menu-list/tasks.md` に書く（010 の公開 #95 と同じ）。
 
 ## 検証
 
