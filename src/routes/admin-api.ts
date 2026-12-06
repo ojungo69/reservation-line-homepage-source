@@ -34,7 +34,7 @@ import {
   statusForAdminDeleteCustomerVisitResult,
   statusForAdminCreateCustomerResult
 } from "./shared";
-import { isAdminCalendarV2Enabled, isWorkflowEnabled } from "../runtime-config";
+import { isAdminCalendarV2Enabled, isReservationMenuChangeEnabled, isWorkflowEnabled } from "../runtime-config";
 import { countAdminReservationsByDay } from "../admin/reservation-month-counts";
 import { authenticateAdmin } from "../admin/access";
 import { adminWriteGuard, adminWriteWasRevoked } from "../admin/write-authorization";
@@ -285,6 +285,7 @@ adminApiRoutes.get("/me", async (c) => {
       admin: { email: "dev@local", role: "owner" as const, staffMemberId: null, storeId: null },
       vapidPublicKey: adminPushPublicKey(c.env),
       calendarV2: isAdminCalendarV2Enabled(c.env),
+      menuChange: isReservationMenuChangeEnabled(c.env),
     }, 200, ADMIN_PRIVATE_HEADERS);
   }
 
@@ -312,6 +313,7 @@ adminApiRoutes.get("/me", async (c) => {
     // Describes the deployment, like the key above: the SPA picks the new or the
     // current calendar from it.
     calendarV2: isAdminCalendarV2Enabled(c.env),
+    menuChange: isReservationMenuChangeEnabled(c.env),
   }, 200, ADMIN_PRIVATE_HEADERS);
 });
 
