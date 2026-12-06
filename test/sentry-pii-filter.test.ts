@@ -1198,6 +1198,72 @@ describe("URL parts read once decoded", () => {
     expect(urlOf(url)).toBe(expected);
   });
 
+  // A part is read four layers deep, as a log reads a query key, and one that still decodes after the fourth goes.
+  it.each([
+    [
+      "a fragment key after a reference, escaped four times",
+      "https://e.com/p?x&#38;%25252561ccess_token=MK1&z=1",
+      "https://e.com/p?x=#[REDACTED]"
+    ],
+    [
+      "a fragment key after a reference, escaped five times",
+      "https://e.com/p?x&#38;%2525252561ccess_token=MK1&z=1",
+      "https://[REDACTED]"
+    ],
+    ["a path segment escaped five times", "https://e.com/p/MK1%2525252541/r", "https://e.com/p/[REDACTED]/r"],
+    ["a query value escaped five times", "https://e.com/p?a=MK1%2525252541&b=2", "https://e.com/p?a=[REDACTED]&b=2"],
+    ["a number over a slash, escaped four times", "https://e.com/c/090%2525252D1234/5678/r", "https://e.com/[REDACTED]"]
+  ])("reads a URL part four layers deep and takes out one escaped deeper: %s", (_name, url, expected) => {
+    expect(urlOf(url)).toBe(expected);
+  });
+
+  // A segment that sets a sensitive key is read anyway: another reading of it can hide a value with no raw end.
+  it.each([
+    ["a relative URL", "MK1/5%26%25252565mail%3D", "[REDACTED]"],
+    ["an absolute URL", "https://x.test/MK1/5%26%25252565mail%3D", "https://[REDACTED]"],
+    ["an absolute URL, after a slash", "https://x.test/MK1/%2F%25252565mail=&%25=", "https://x.test/[REDACTED]"]
+  ])("hears every reading of a segment that sets a sensitive key four layers deep in %s", (_name, url, expected) => {
+    expect(urlOf(url)).toBe(expected);
+  });
+
+  // Earlier releases show these URLs whole.
+  it.each([
+    [
+      "a path key found at the fifth layer, and what follows it",
+      "https://e.com/a/p/access_token%252525253D/MK1/end",
+      "https://e.com/a/p/[REDACTED]"
+    ],
+    [
+      "the value of a query key escaped too deep",
+      "https://e.com/p?b=2&%25%2525252F%2525252561ccess_token=MK1&c=3",
+      "https://e.com/p?b=2&[REDACTED]=[REDACTED]&c=3"
+    ]
+  ])("takes out %s", (_name, url, expected) => {
+    expect(urlOf(url)).toBe(expected);
+  });
+
+  it("keeps a URL part escaped four times that holds nothing", () => {
+    const url = "https://e.com/p/MK1%25252541/r?a=MK2%25252541&b=2#MK3%25252541";
+    expect(urlOf(url)).toBe(url);
+  });
+
+  // Earlier releases show these paths whole: they read no deeper than this one.
+  it.each([
+    ["the segment before", "https://e.com/v2/2start%2525252541/details", "https://e.com/v2/[REDACTED]/details"],
+    ["both segments beside it", "https://e.com/v2/2start%2525252541/3end", "https://e.com/v2/[REDACTED]/3end"]
+  ])("takes out only the segment escaped deeper, though a number could run into it from %s", (_name, url, expected) => {
+    expect(urlOf(url)).toBe(expected);
+  });
+
+  it.each([
+    ["a key escaped four times", [["%25252561ccess_token", "MK1"]], [["%25252561ccess_token", "[REDACTED]"]]],
+    ["a key escaped five times", [["%2525252561ccess_token", "MK1"]], [["[REDACTED]", "[REDACTED]"]]],
+    ["a value escaped five times", [["a", "MK1%2525252541"]], [["a", "[REDACTED]"]]]
+  ])("reads a query string four layers deep and takes out one escaped deeper: %s", (_name, query_string, expected) => {
+    const result = scrubSentryEvent({ type: undefined, request: { query_string } } as ErrorEvent);
+    expect(result?.request?.query_string).toEqual(expected);
+  });
+
   it.each([
     ["a query string value", { query_string: [["a", "/cb?access_token=abc"]] }, { query_string: [["a", "/cb?access_token=[REDACTED]"]] }],
     ["a URL", { url: "https://x.test/cb?access_token=abc&page=2" }, { url: "https://x.test/cb?access_token=[REDACTED]&page=2" }],

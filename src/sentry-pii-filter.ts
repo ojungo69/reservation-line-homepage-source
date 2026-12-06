@@ -136,14 +136,16 @@ function scrubQuery(
     if (inUrl) return text;
     const limit = cut ? width(text) : 0;
     const holds = [text, ...decodings(text)].some((reading) => holdsPiiOrKey(reading, cut && width(reading) <= limit));
-    return holds ? "[REDACTED]" : text;
+    return holds || escapedDeeper(text) ? "[REDACTED]" : text;
   };
   // A value is read once scrubbed, so a string is already cut to the log's length (a list's items are cut one by one).
   // Its key is read decoded too ("%61ccess_token"), except in the URL's own query, which redactDecodedParts reads.
   const scrubPair = ([key, value]: [string, unknown]): [string, string] => {
     const readings = inUrl ? [] : [key, ...decodings(key)];
     // A key that ends in a sensitive key after a separator ("x&access_token", from "x%26access_token") is that key.
-    const sensitive = readings.some((reading) => isSensitiveContextKey(reading) || setsSensitiveKey(`${reading}=`));
+    const sensitive =
+      (!inUrl && escapedDeeper(key)) ||
+      readings.some((reading) => isSensitiveContextKey(reading) || setsSensitiveKey(`${reading}=`));
     // A value that hides one with no raw end goes whole, as the part of a URL does (see redactDecodedParts).
     const [clean, hidesToEnd] = sensitive
       ? (["[REDACTED]", false] as const)
@@ -186,23 +188,44 @@ function canDecode(text: string): boolean {
 // holdsPii reads each with and without the marks.
 const DECODERS = [new TextDecoder("utf-8", { ignoreBOM: true }), new TextDecoder()];
 
+// The layers a part is decoded to: as deep as a log reads a query key (see hidesQueryValue in logging.ts).
+const LAYERS = 4;
+// The layers the release before decoded a part to: a path is decided at that depth first (see redactDecodedParts).
+const SHALLOW = 3;
+
+const decodeOnce = (decoder: TextDecoder, text: string): string =>
+  text.replace(/(?:%[\da-f]{2})+/gi, (run) =>
+    decoder.decode(Uint8Array.from(run.slice(1).split("%"), (hex) => Number.parseInt(hex, 16))));
+
 /**
- * What percent-encoded text decodes to, other than itself: up to three layers, as a URL can be escaped again inside
- * another ("next=%2Fu%2Falice%2540example.com"). Bytes that are no UTF-8 read as U+FFFD, so this never fails.
- * shortcut: three layers bound the reads per part; raise it if deeper escapes show up in events.
+ * What percent-encoded text decodes to, other than itself: up to four layers, as a URL can be escaped again inside
+ * another ("next=%2Fu%2Falice%2540example.com"). Bytes that are no UTF-8 read as U+FFFD, so this never fails. A part
+ * that still decodes after the fourth layer is taken out whole (see escapedDeeper).
  */
-function decodings(text: string): Set<string> {
-  const escapes = (decoder: TextDecoder) => (run: string) => decoder.decode(Uint8Array.from(run.slice(1).split("%"), (hex) => Number.parseInt(hex, 16)));
+function decodings(text: string, layers = LAYERS): Set<string> {
   const found = new Set<string>();
   for (const decoder of DECODERS) {
-    for (let layer = 0, current = text; layer < 3; layer += 1) {
-      const next = current.replace(/(?:%[\da-f]{2})+/gi, escapes(decoder));
+    for (let layer = 0, current = text; layer < layers; layer += 1) {
+      const next = decodeOnce(decoder, current);
       if (next === current) break;
       found.add(next);
       current = next;
     }
   }
   return found;
+}
+
+/** Whether text still decodes after the layers it is read to, as a log hides the value of a key escaped deeper. */
+function escapedDeeper(text: string): boolean {
+  return DECODERS.some((decoder) => {
+    let current = text;
+    for (let layer = 0; layer <= LAYERS; layer += 1) {
+      const next = decodeOnce(decoder, current);
+      if (next === current) return false;
+      current = next;
+    }
+    return true;
+  });
 }
 
 // A key ("access_token=…") after any separator, and after a "/" or "#" only: a URL inside a part can set one there
@@ -240,7 +263,7 @@ function uncut(url: string): { url: string; cutTail: string; dropped: string } {
   else if (query >= 0) end = query + 1;
   const tail = cut.slice(end);
   const continues = (reading: string): boolean => onNumber(normalizeForPii(reading).charAt(0));
-  const dropped = fragment < 0 && query < 0 && [tail, ...decodings(tail)].some(continues) ? tail : "";
+  const dropped = fragment < 0 && query < 0 && [tail, ...decodings(tail, SHALLOW)].some(continues) ? tail : "";
   return { url: cut.slice(0, end), cutTail: `[REDACTED]${TRUNCATED_MARK}`, dropped };
 }
 
@@ -249,8 +272,8 @@ function uncut(url: string): { url: string; cutTail: string; dropped: string } {
  * "=" ("access_token=…", "access_token%3D…"), or follows a "/" or "#" in it, is found: the passes over the whole URL
  * read none of these. `text` is what the part stands for before decoding.
  */
-function readingsOf(part: string, text = part): string[] {
-  return [...new Set([part, text, ...decodings(text)])];
+function readingsOf(part: string, text = part, layers = LAYERS): string[] {
+  return [...new Set([part, text, ...decodings(text, layers)])];
 }
 
 /** Whether a character can be part of a phone number: a digit or a separator. */
@@ -263,7 +286,7 @@ function onNumber(char: string | undefined): boolean {
  * a "/" ("5678%22…", "…%22090-1234"). Its raw escapes are not read: "%22" ends in digits.
  */
 function edgeOnNumber(part: string, end = false): boolean {
-  const decoded = [...decodings(part)];
+  const decoded = [...decodings(part, SHALLOW)];
   return (decoded.length > 0 ? decoded : [part]).some((text) => {
     const plain = Array.from(normalizeForPii(text));
     return onNumber(end ? plain.at(-1) : plain[0]);
@@ -271,12 +294,16 @@ function edgeOnNumber(part: string, end = false): boolean {
 }
 
 /**
- * A URL part, or "[REDACTED]" when a reading of it holds PII or sets a sensitive key (see readingsOf). Every reading is
- * read, so `toEnd` hears of each that hides a value with no raw end.
+ * Whether a reading of a URL part holds PII or sets a sensitive key (see readingsOf). Every reading is read, so `toEnd`
+ * hears of each that hides a value with no raw end.
  */
+function heldIn(part: string, text = part, toEnd?: () => void, layers = LAYERS): boolean {
+  return readingsOf(part, text, layers).filter((reading) => holdsPiiOrKey(reading, false, toEnd)).length > 0;
+}
+
+/** A URL part, or "[REDACTED]" when it is held (see heldIn) or escaped deeper than it is read. */
 function scrubPart(part: string, text = part, toEnd?: () => void): string {
-  const held = readingsOf(part, text).filter((reading) => holdsPiiOrKey(reading, false, toEnd));
-  return held.length > 0 ? "[REDACTED]" : part;
+  return heldIn(part, text, toEnd) || escapedDeeper(text) ? "[REDACTED]" : part;
 }
 
 /**
@@ -296,7 +323,9 @@ function scrubParam(param: string, toEnd?: () => void): string {
     bare(reading) ? setsSensitiveKey(reading) : holdsPiiOrKey(reading, false, toEnd)
   );
   const cleanValue = form(value) === value;
-  return `${form(param.slice(0, equals))}=${pair.length > 0 || !cleanValue ? "[REDACTED]" : value}`;
+  // A key escaped deeper than it is read goes, and its value with it, as a log hides the value of such a key.
+  const deepKey = escapedDeeper(param.slice(0, equals).replaceAll("+", " "));
+  return `${form(param.slice(0, equals))}=${pair.length > 0 || !cleanValue || deepKey ? "[REDACTED]" : value}`;
 }
 
 /**
@@ -320,11 +349,15 @@ function redactDecodedParts(scrubbed: string, toEnd?: () => void): string {
   const question = beforeHash.indexOf("?");
   const pathname = question < 0 ? beforeHash : beforeHash.slice(0, question);
   // A sensitive key's value in the path runs on past "/" ("access_token=https:/%2Ffcm…"), as a query value runs to
-  // "&": the segment that sets the key and every one after it go.
+  // "&": the segment that sets the key and every one after it go. The path is decided first as the release before
+  // decided it, three layers deep: its segments, a key in one and the whole path. Reading four layers deep then only
+  // takes more out, and is not read back into that decision, which could keep what the release before took out.
   const raw = pathname.split("/");
-  const keyAt = raw.findIndex((segment) => readingsOf(segment).some((reading) => setsSensitiveKey(reading)));
+  const keyIn = (layers: number): number =>
+    raw.findIndex((segment) => readingsOf(segment, segment, layers).some((reading) => setsSensitiveKey(reading)));
+  const keyAt = keyIn(SHALLOW);
   const kept = keyAt < 0 ? raw : [...raw.slice(0, keyAt), "[REDACTED]"];
-  const cleaned = kept.map((segment) => scrubPart(segment, segment, toEnd));
+  const cleaned = kept.map((segment) => (heldIn(segment, segment, toEnd, SHALLOW) ? "[REDACTED]" : segment));
   const segments = cleaned.join("/");
   // A number can run over a slash with only part of it escaped ("/090%2F1234/5678"), so the path is read whole too:
   // a segment taken out for a number of its own goes back in when one can run into it over a slash: it meets the
@@ -347,8 +380,16 @@ function redactDecodedParts(scrubbed: string, toEnd?: () => void): string {
   // It is read with the labels too, which can end a number that a segment put back would make too long to be one.
   const wholes = new Set([reread.join("/"), segments].map((text) => text + (keyAt < 0 ? dropped : "")));
   const lead = pathname.startsWith("/") ? "/" : "";
-  const keepPath = [...wholes].filter((whole) => scrubPart(whole, whole, toEnd) !== whole).length === 0;
-  const path = keepPath ? segments : `${lead}[REDACTED]`;
+  // The whole path is read four layers deep, so it goes wherever it went three layers deep.
+  const keepPath = [...wholes].filter((whole) => heldIn(whole, whole, toEnd)).length === 0;
+  // Four layers deep every segment is read, so `toEnd` hears each (the ones a key takes out too): a segment held there
+  // or escaped deeper goes, and so does every one from a key found there.
+  const deep = raw.map((segment) => scrubPart(segment, segment, toEnd));
+  // A segment escaped deeper goes whole, and it is read to its end for a key, whose value runs on past "/".
+  const keyDeep = keyIn(Infinity);
+  const end = keyDeep >= 0 && (keyAt < 0 || keyDeep < keyAt) ? keyDeep : kept.length;
+  const shown = cleaned.slice(0, end).map((segment, index) => (deep[index] === "[REDACTED]" ? deep[index] : segment));
+  const path = keepPath ? [...shown, ...(end < kept.length ? ["[REDACTED]"] : [])].join("/") : `${lead}[REDACTED]`;
   const host = url.slice(from, start);
   let result = url.slice(0, from) + scrubPart(host, host, toEnd) + path;
   if (question >= 0) {
