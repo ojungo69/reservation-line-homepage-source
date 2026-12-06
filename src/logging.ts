@@ -549,16 +549,21 @@ export function sanitizeValue(key: string, value: unknown, toEnd?: () => void): 
 
 /**
  * An error's message for a log line, with secrets and PII hidden as in a Sentry event's exception: a console call is
- * not passed through the log pass on its own. It reads what the console calls logged before, an Error's message and
- * anything else as String() reads it ("[object Object]" for a plain object), so no more of an error shows than did.
- * `plainMessage` reads a plain object's message too, as readErrorMessage does, for the calls that logged it. Like
- * every logged string, it is cut at MAX_STRING_LENGTH.
+ * not passed through the log pass on its own. It reads an error as the console call read it before, so no more and no
+ * less of it shows than did: `message` (the default) as an Error's message and anything else as String() reads it
+ * ("[object Object]" for a plain object), `plain` as readErrorMessage reads it (a plain object's message too), and
+ * `string` as String(error) (an Error with its type name, "TypeError: …"). Like every logged string, it is cut at
+ * MAX_STRING_LENGTH.
  */
-export function errorText(error: unknown, { plainMessage = false }: { plainMessage?: boolean } = {}): string {
+export function errorText(
+  error: unknown,
+  { read = "message" }: { read?: "message" | "plain" | "string" } = {}
+): string {
   try {
     // Made a string first: a message that is an object would otherwise keep its own toString past the log pass.
     let text: string;
-    if (plainMessage) text = String(readErrorMessage(error));
+    if (read === "plain") text = String(readErrorMessage(error));
+    else if (read === "string") text = String(error);
     else text = error instanceof Error ? String(error.message) : String(error);
     return String(sanitizeValue("error_message", text));
   } catch {

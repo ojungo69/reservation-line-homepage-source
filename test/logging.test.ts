@@ -1247,7 +1247,7 @@ describe("errorText", () => {
 
   it("reads a plain object as the console calls did, and its message only when asked", () => {
     expect(errorText({ message: "retry 090-1234-5678" })).toBe("[object Object]");
-    expect(errorText({ message: "retry 090-1234-5678" }, { plainMessage: true })).toBe("retry [REDACTED]");
+    expect(errorText({ message: "retry 090-1234-5678" }, { read: "plain" })).toBe("retry [REDACTED]");
   });
 
   it("hides a message that is not a string after making it one", () => {
@@ -1264,12 +1264,18 @@ describe("errorText", () => {
     expect(errorText(undefined)).toBe("undefined");
   });
 
+  it("reads an error as String(error) when asked, keeping its type name and hiding what it carries", () => {
+    expect(errorText(new TypeError("send failed for alice@example.com"), { read: "string" }))
+      .toBe("TypeError: send failed for [REDACTED]");
+  });
+
   it("never throws, as a logged failure must not become a thrown one", () => {
     expect(errorText(Object.create(null))).toBe("[unreadable error]");
     const error = new Error("boom");
     Object.defineProperty(error, "message", { get: () => { throw new Error("unreadable"); } });
     expect(errorText(error)).toBe("[unreadable error]");
-    expect(errorText({ message: Object.create(null) }, { plainMessage: true })).toBe("[unreadable error]");
+    expect(errorText({ message: Object.create(null) }, { read: "plain" })).toBe("[unreadable error]");
+    expect(errorText(Object.create(null), { read: "string" })).toBe("[unreadable error]");
   });
 });
 
@@ -1283,10 +1289,11 @@ const CONSOLE_METHODS = new Set(["log", "info", "warn", "error", "debug"]);
 
 /**
  * Lines where a console call in `source` logs an error's text without errorText (see errorText in logging.ts). It reads
- * the arguments of console calls, and the bindings of the names they log. The reading is lexical, not a data flow: every
- * binding of a name in the function it is made in counts, in any order, and an assignment counts in the function it
- * is written in. So it can stop a log that is safe (a rename fixes that), and it misses a raw value that an inner
- * function assigns to an outer variable; the forms the tests below list are found.
+ * the arguments of console calls, and the bindings of the names they log: declarations, assignments (compound ones
+ * too), parameters, caught errors and the parts a destructuring pattern takes. The reading is lexical, not a data flow:
+ * every binding of a name in the function it is made in counts, in any order, and an assignment counts in the function
+ * it is written in. So it can stop a log that is safe (a rename fixes that), and it misses a raw value that an inner
+ * function assigns to an outer variable or that a function it calls returns; the forms the tests below list are found.
  */
 function rawErrorLogs(fileName: string, source: string): number[] {
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
@@ -1296,57 +1303,128 @@ function rawErrorLogs(fileName: string, source: string): number[] {
   };
   const calls = (node: ts.Node, name: string): node is ts.CallExpression =>
     ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name;
-  // What each name in the file is first set to, so a message kept in a variable is found where it is logged.
-  // Every binding of a name (a declaration, a later assignment, a parameter, a caught error) is kept with the scope it
-  // holds in, so a name is read in its own scope. A parameter or a caught error has no value to read.
-  const declared = new Map<string, { scope: ts.Node; value: ts.Expression | undefined }[]>();
+  // What each name in the file is set to, so a message kept in a variable is found where it is logged. Every binding
+  // of a name (a declaration, a later assignment, a parameter, a caught error, a part a pattern takes) is kept with the
+  // scope it holds in, so a name is read in its own scope. A binding is raw when a pattern takes an error's text or the
+  // error itself out of a value by name (a message, a stack, a part named for an error); otherwise it holds what its
+  // values hold. A parameter or a caught error has no value to read.
+  type Binding = { scope: ts.Node; values: ts.Expression[]; raw: boolean };
+  const declared = new Map<string, Binding[]>();
   const scopeOf = (node: ts.Node): ts.Node => {
     let at = node.parent;
     while (at && !ts.isFunctionLike(at) && !ts.isSourceFile(at)) at = at.parent;
     return at ?? file;
   };
-  const bind = (name: ts.Identifier, scope: ts.Node, value: ts.Expression | undefined): void => {
-    declared.set(name.text, [...(declared.get(name.text) ?? []), { scope, value }]);
+  // `path` is the parts a pattern takes on the way to the name ("" for an element of a list or the rest), and
+  // `defaults` the values it falls back to.
+  const bind = (name: ts.Identifier, scope: ts.Node, from: ts.Expression | undefined, path: string[] = [],
+    defaults: ts.Expression[] = []): void => {
+    const raw = path.some((part) => part === "message" || part === "stack") || isErrorName(path.at(-1));
+    const values = [...(from && path.every((part) => part === "") ? [from] : []), ...defaults];
+    declared.set(name.text, [...(declared.get(name.text) ?? []), { scope, values, raw }]);
   };
-  // A destructured name has no value to read.
-  const bindAll = (name: ts.BindingName, scope: ts.Node, value: ts.Expression | undefined): void => {
-    if (ts.isIdentifier(name)) return bind(name, scope, value);
-    for (const element of name.elements) if (!ts.isOmittedExpression(element)) bindAll(element.name, scope, undefined);
+  const partName = (name: ts.PropertyName | undefined): string =>
+    name && (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) ? name.text : "";
+  const bindPattern = (name: ts.BindingName, scope: ts.Node, from: ts.Expression | undefined, path: string[],
+    defaults: ts.Expression[]): void => {
+    if (ts.isIdentifier(name)) return bind(name, scope, from, path, defaults);
+    for (const element of name.elements) {
+      if (ts.isOmittedExpression(element)) continue;
+      const part = ts.isArrayBindingPattern(name) || element.dotDotDotToken ? ""
+        : partName(element.propertyName ?? (ts.isIdentifier(element.name) ? element.name : undefined));
+      bindPattern(element.name, scope, from, [...path, part],
+        element.initializer ? [...defaults, element.initializer] : defaults);
+    }
+  };
+  // The targets of a destructuring assignment, `({ message: m } = err)` or `[m = fallback] = list`.
+  const bindTarget = (target: ts.Expression, scope: ts.Node, from: ts.Expression, path: string[],
+    defaults: ts.Expression[]): void => {
+    if (ts.isIdentifier(target)) return bind(target, scope, from, path, defaults);
+    if (ts.isParenthesizedExpression(target)) return bindTarget(target.expression, scope, from, path, defaults);
+    if (ts.isBinaryExpression(target) && target.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      return bindTarget(target.left, scope, from, path, [...defaults, target.right]);
+    }
+    if (ts.isArrayLiteralExpression(target)) {
+      for (const element of target.elements) {
+        bindTarget(ts.isSpreadElement(element) ? element.expression : element, scope, from, [...path, ""], defaults);
+      }
+    } else if (ts.isObjectLiteralExpression(target)) {
+      for (const property of target.properties) {
+        if (ts.isPropertyAssignment(property)) {
+          bindTarget(property.initializer, scope, from, [...path, partName(property.name)], defaults);
+        } else if (ts.isShorthandPropertyAssignment(property)) {
+          bind(property.name, scope, from, [...path, property.name.text], property.objectAssignmentInitializer
+            ? [...defaults, property.objectAssignmentInitializer] : defaults);
+        } else if (ts.isSpreadAssignment(property)) {
+          bindTarget(property.expression, scope, from, [...path, ""], defaults);
+        }
+      }
+    }
   };
   const assigns = (kind: ts.SyntaxKind): boolean =>
     kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
   const collect = (node: ts.Node): void => {
     if (ts.isCatchClause(node) && node.variableDeclaration) {
-      bindAll(node.variableDeclaration.name, node, undefined);
+      bindPattern(node.variableDeclaration.name, node, undefined, [], []);
     } else if (ts.isParameter(node)) {
-      bindAll(node.name, node.parent, undefined);
+      bindPattern(node.name, node.parent, undefined, [], node.initializer ? [node.initializer] : []);
     } else if (ts.isVariableDeclaration(node) && !ts.isCatchClause(node.parent)) {
-      bindAll(node.name, scopeOf(node), node.initializer);
-    } else if (ts.isBinaryExpression(node) && assigns(node.operatorToken.kind) && ts.isIdentifier(node.left)) {
-      bind(node.left, scopeOf(node), node.right);
+      bindPattern(node.name, scopeOf(node), node.initializer, [], []);
+    } else if (ts.isBinaryExpression(node) && assigns(node.operatorToken.kind)) {
+      if (ts.isIdentifier(node.left)) bind(node.left, scopeOf(node), node.right);
+      else if (node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        bindTarget(node.left, scopeOf(node), node.right, [], []);
+      }
     }
     ts.forEachChild(node, collect);
   };
   collect(file);
-  const valuesOf = (name: ts.Identifier): (ts.Expression | undefined)[] =>
-    (declared.get(name.text) ?? [])
-      .filter(({ scope }) => scope.pos <= name.pos && name.end <= scope.end)
-      .map(({ value }) => value);
+  const bindingsOf = (name: ts.Identifier): Binding[] =>
+    (declared.get(name.text) ?? []).filter(({ scope }) => scope.pos <= name.pos && name.end <= scope.end);
   // A value errorText made in every binding of its name in scope is hidden already, whatever the name says.
   const madeByErrorText = (node: ts.Node): boolean => {
     if (!ts.isIdentifier(node)) return false;
-    const values = valuesOf(node);
-    return values.length > 0 && values.every((value) => value !== undefined && calls(value, "errorText"));
+    const bindings = bindingsOf(node);
+    return bindings.length > 0 &&
+      bindings.every(({ values, raw }) => !raw && values.length === 1 && calls(values[0]!, "errorText"));
   };
-  // Whether an expression holds an error's text not made by errorText, through the variables it reads.
-  const holdsRawText = (node: ts.Node, seen: Set<string>): boolean => {
+  // Whether a value passes an error along whole: the error itself (by its name, or a part named for one), a branch of
+  // it, or an element or field of a list or object it builds.
+  const passesError = (node: ts.Node): boolean => {
+    if (ts.isIdentifier(node)) return !isNamePosition(node) && isErrorName(node.text) && !madeByErrorText(node);
+    if (ts.isPropertyAccessExpression(node)) return isErrorName(node.name.text);
+    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) ||
+      ts.isSatisfiesExpression(node) || ts.isAwaitExpression(node)) return passesError(node.expression);
+    if (ts.isConditionalExpression(node)) return passesError(node.whenTrue) || passesError(node.whenFalse);
+    if (ts.isBinaryExpression(node) && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken,
+      ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.CommaToken].includes(node.operatorToken.kind)) {
+      return passesError(node.left) || passesError(node.right);
+    }
+    if (ts.isArrayLiteralExpression(node)) {
+      return node.elements.some((element) => passesError(ts.isSpreadElement(element) ? element.expression : element));
+    }
+    if (ts.isObjectLiteralExpression(node)) {
+      return node.properties.some((property) =>
+        (ts.isPropertyAssignment(property) && passesError(property.initializer)) ||
+        (ts.isShorthandPropertyAssignment(property) && passesError(property.name)) ||
+        (ts.isSpreadAssignment(property) && passesError(property.expression)));
+    }
+    return false;
+  };
+  // Whether an expression holds an error's text not made by errorText, through the variables it reads. `whole` marks a
+  // value a name is set to, which an error it passes along whole also makes raw.
+  const holdsRawText = (node: ts.Node, seen: Set<Binding>, whole = false): boolean => {
     if (calls(node, "errorText")) return false;
+    if (whole && passesError(node)) return true;
     if (ts.isPropertyAccessExpression(node) && ["message", "stack"].includes(node.name.text)) return true;
     if (calls(node, "readErrorMessage")) return true;
     if ((calls(node, "String") || ts.isTemplateExpression(node)) && containsErrorName(node)) return true;
-    if (ts.isIdentifier(node) && !seen.has(node.text) && !isNamePosition(node)) {
-      seen.add(node.text);
-      if (valuesOf(node).some((value) => value !== undefined && holdsRawText(value, seen))) return true;
+    if (ts.isIdentifier(node) && !isNamePosition(node)) {
+      for (const binding of bindingsOf(node)) {
+        if (seen.has(binding)) continue;
+        seen.add(binding);
+        if (binding.raw || binding.values.some((value) => holdsRawText(value, seen, true))) return true;
+      }
     }
     return ts.forEachChild(node, (child) => holdsRawText(child, seen) || undefined) ?? false;
   };
@@ -1392,6 +1470,8 @@ function rawErrorLogs(fileName: string, source: string): number[] {
         // A value logged on its own (an error, its reason) is its text, read by the console as it is.
         const name = named(argument);
         if (!ts.isStringLiteral(argument) && isErrorName(name) && !madeByErrorText(argument)) mark(argument);
+        // An error passed along whole inside it (a field, an element, a branch) is logged the same way.
+        else if (passesError(argument)) mark(argument);
         check(argument);
       }
     }
@@ -1463,6 +1543,48 @@ describe("console calls in src", () => {
       'function second() { const text = errorText(err); console.error("x", text); }',
       'function third() { const message = errorText(err); console.error(message, { error: message }); }',
       "function after() { try { run(); } catch (error) { handle(error); } const error = errorText(x); console.error(error); }"
+    ].join("\n");
+    expect(rawErrorLogs("good.ts", source)).toEqual([]);
+  });
+
+  it("follow an error kept whole, a renamed or defaulted part of a pattern, and every binding of a name", () => {
+    const source = [
+      "function a() { try { run(); } catch (err) { const payload = err;",
+      "  console.error(payload); } }",
+      "const { message: text } = err;",
+      'console.error("x", text);',
+      "const [first] = [err.message];",
+      'console.error("x", first);',
+      "const { detail: { message: inner } } = result;",
+      'console.warn("x", { note: inner });',
+      "let m; ({ message: m } = err);",
+      'console.error("x", m);',
+      "let n; [n] = [err.stack];",
+      'console.error("x", n);',
+      "const { label = err.message } = options;",
+      'console.error("x", label);',
+      'let suffix = "x"; let prefix = "s"; prefix += suffix;',
+      "function f(err) { const suffix = err.message; const note = prefix + suffix;",
+      "  console.warn(note); }",
+      "const { error: inner2 } = outcome;",
+      'console.error("x", inner2);',
+      "const wrapped = { cause: err };",
+      'console.error("x", wrapped);',
+      "const c = outcome.cause;",
+      'console.error("x", c);',
+      'console.error("x", { note: err });'
+    ].join("\n");
+    expect(rawErrorLogs("bad.ts", source)).toEqual([2, 4, 6, 8, 10, 12, 14, 17, 19, 21, 23, 24]);
+  });
+
+  it("let a value errorText made through a compound assignment, and parts that are not an error's text", () => {
+    const source = [
+      'function g() { let t; t ??= errorText(x); console.error("x", t); }',
+      'function h() { let t = ""; t ||= errorText(x); console.error("x", t); }',
+      "function i() { try { run(); } catch (err) { const payload = errorText(err); console.error(payload); } }",
+      'function l() { const { code, status } = err; console.error("x", { code, status }); }',
+      'function o() { const [first] = errorText(err).split(":"); console.error("x", first); }',
+      'function r() { const id = err.id; console.error("x", { id, ok: isRetryable(err) }); }'
     ].join("\n");
     expect(rawErrorLogs("good.ts", source)).toEqual([]);
   });

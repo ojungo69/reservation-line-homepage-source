@@ -234,7 +234,7 @@ export async function createAdminCustomer(input: {
       // ignore — fall through to write_failed below
     }
     console.error("createAdminCustomer batch failed", {
-      error: errorText(error),
+      error: errorText(error, { read: "string" }),
     });
     return { ok: false, reason: "write_failed" };
   }

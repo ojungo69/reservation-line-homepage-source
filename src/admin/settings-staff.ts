@@ -630,7 +630,7 @@ async function handleStaffDeleteBatchError(
   }
   console.error("softDeleteAdminStaff batch failed", {
     staffId: input.staffId,
-    error: errorText(error, { plainMessage: true })
+    error: errorText(error, { read: "plain" })
   });
   return { ok: false, error: "write_failed" };
 }

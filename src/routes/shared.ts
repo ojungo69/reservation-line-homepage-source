@@ -139,7 +139,7 @@ export const triggerReservationWorkflow = (
     params: { reservationId, version }
   }).catch((error: unknown) => {
     if (isDuplicateWorkflowInstanceError(error)) return;
-    console.error("workflow_create_failed", { instanceId, error: errorText(error) });
+    console.error("workflow_create_failed", { instanceId, error: errorText(error, { read: "string" }) });
     scheduleQueueKicks(c, { google: true, line: true });
   });
 
