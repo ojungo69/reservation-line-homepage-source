@@ -13,6 +13,7 @@ import {
   type LineQuotaStatus
 } from "./quota";
 import { sendOperationsNotificationEmail } from "../notifications/operations-email";
+import { raisedOnlyByMenuChangesSql } from "../notifications/reminder-dispatcher";
 
 export type LineNotificationResult = {
   processed: number;
@@ -889,6 +890,13 @@ const SUPERSEDING_TEMPLATES: Record<string, readonly string[]> = {
   ]
 };
 
+// The version a reminder job was made for, from its `:revision:<n>` key suffix.
+// A job stays sendable at a later version only when succeeded menu changes
+// alone raised it (spec 011): the reminder reads the date and store, which a
+// menu change keeps, so it reads the same as if the menu had not changed.
+const REMINDER_JOB_REVISION_SQL = `CAST(substr(eligible_job.dedupe_key,
+            length(rtrim(eligible_job.dedupe_key, '0123456789')) + 1) AS INTEGER)`;
+
 // Closed template constants, never request input. Share this predicate between
 // ordinary eligibility, FIFO admission and the final send transaction.
 const SUPERSEDING_TEMPLATE_SQL = Object.entries(SUPERSEDING_TEMPLATES)
@@ -918,8 +926,8 @@ const customerNotificationEligibilitySql = (jobIdSql: string): string => `
         AND eligible_reservation.start_at > eligibility_clock.now_iso
         AND (rtrim(eligible_job.dedupe_key, '0123456789') = eligible_job.dedupe_key
           OR substr(rtrim(eligible_job.dedupe_key, '0123456789'), -10) != ':revision:'
-          OR CAST(substr(eligible_job.dedupe_key,
-            length(rtrim(eligible_job.dedupe_key, '0123456789')) + 1) AS INTEGER) = eligible_reservation.version))
+          OR ${REMINDER_JOB_REVISION_SQL} = eligible_reservation.version
+          OR ${raisedOnlyByMenuChangesSql("eligible_reservation.id", REMINDER_JOB_REVISION_SQL, "eligible_reservation.version")}))
     )
     AND NOT EXISTS (
       SELECT 1 FROM notification_jobs newer
@@ -1050,12 +1058,18 @@ const isLineNotificationStillEligible = async (
       );
     case "reservation_reminder": {
       // Legacy reminder keys had no revision; current keys belong only to the
-      // revision that entered its reminder window, even after a reschedule.
+      // revision that entered its reminder window, even after a reschedule,
+      // unless succeeded menu changes alone raised the version since (the SQL
+      // twin is the reminder branch of customerNotificationEligibilitySql).
       const revision = /:revision:(\d+)$/.exec(row.dedupe_key ?? "")?.[1];
       return reservation?.status === "confirmed" &&
         reservation.start_at !== null &&
         reservation.start_at > nowIso &&
-        (revision === undefined || Number(revision) === reservation.version);
+        (revision === undefined || Number(revision) === reservation.version ||
+          (Number(revision) < reservation.version && (await db.prepare(
+            `SELECT 1 FROM (SELECT ? AS reservation_id, ? AS revision, ? AS version) reminder_job
+              WHERE ${raisedOnlyByMenuChangesSql("reminder_job.reservation_id", "reminder_job.revision", "reminder_job.version")}`
+          ).bind(row.reservation_id, Number(revision), reservation.version).first()) !== null));
     }
     default:
       // Includes the retired change_request_* templates: any legacy row that

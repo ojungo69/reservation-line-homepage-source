@@ -12,6 +12,8 @@ type MeResponse = {
   vapidPublicKey?: string;
   /** Absent on older deployments — treated as off. */
   calendarV2?: boolean;
+  /** Absent on older deployments — treated as off. */
+  menuChange?: boolean;
 };
 
 export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
@@ -54,7 +56,7 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
   const isPrivileged = user.role === "owner" || user.role === "system_admin";
 
   return (
-    <AuthContext value={{ user, isPrivileged, vapidPublicKey: data.vapidPublicKey ?? "", calendarV2: data.calendarV2 === true }}>
+    <AuthContext value={{ user, isPrivileged, vapidPublicKey: data.vapidPublicKey ?? "", calendarV2: data.calendarV2 === true, menuChange: data.menuChange === true }}>
       {isError && <div className="flex items-center justify-center gap-2 border-b p-2 text-sm" role="alert">
         <p>ログイン状態の更新に失敗しました。入力内容は保持されています。</p>
         <Button size="sm" variant="outline" onClick={() => { void refetch(); }} disabled={isFetching}>再取得</Button>

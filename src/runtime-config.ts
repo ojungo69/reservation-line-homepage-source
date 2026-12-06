@@ -50,3 +50,9 @@ export function isAdminCalendarV2Enabled(
 ): boolean {
   return (env.ENVIRONMENT === "staging" || env.ENVIRONMENT === "local") && env.ADMIN_CALENDAR_V2_ENABLED === "true";
 }
+
+// Reservation menu change (specs/011). No env var: production stays closed until a
+// later change adds it here, so a kept var cannot open it.
+export function isReservationMenuChangeEnabled(env: Partial<Pick<WorkerBindings, "ENVIRONMENT">>): boolean {
+  return env.ENVIRONMENT === "staging" || env.ENVIRONMENT === "local";
+}

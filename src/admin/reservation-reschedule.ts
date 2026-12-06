@@ -135,14 +135,19 @@ const fetchReservation = async (db: D1Database, reservationId: string, admin?: A
     .first<ReservationRow & { actor_authorized?: number }>();
 };
 
-const fetchAuthorizedRescheduleReservation = async (
+// Staff can change reservations at their own store on any date. `actorAuthorized` is the read's own
+// adminWriteSnapshot answer; undefined skips the current-actor check.
+export const isReservationAccessRefused = (
+  admin: AdminUser, reservation: { store_id: string }, actorAuthorized?: number | boolean
+) => (actorAuthorized !== undefined && !actorAuthorized) ||
+  (admin.role === "staff" && (!admin.store_id || reservation.store_id !== admin.store_id));
+
+export const fetchAuthorizedRescheduleReservation = async (
   db: D1Database, admin: AdminUser, reservationId: string, checkCurrentActor = false
 ) => {
   const reservation = await fetchReservation(db, reservationId, checkCurrentActor ? admin : undefined);
   if (!reservation) return { ok: false, reason: "not_found" } as const;
-  // Staff can change reservations at their own store on any date.
-  if ((checkCurrentActor && !reservation.actor_authorized) ||
-    (admin.role === "staff" && (!admin.store_id || reservation.store_id !== admin.store_id))) {
+  if (isReservationAccessRefused(admin, reservation, checkCurrentActor ? reservation.actor_authorized ?? 0 : undefined)) {
     return { ok: false, reason: "forbidden" } as const;
   }
   return { ok: true, reservation } as const;
@@ -408,7 +413,7 @@ const describeRescheduleWindow = (startAt: Date, endAt: Date, occupancyMinutes: 
 const notificationJobKey = (reservationId: string, version: number) =>
   `reservation:${reservationId}:template:reservation_time_changed:revision:${version}`;
 
-const calendarJobKey = (reservationId: string, version: number) =>
+export const calendarJobKey = (reservationId: string, version: number) =>
   `reservation:${reservationId}:google:upsert:revision:${version}`;
 
 type AdminReschedulePreviewResult = {
@@ -482,11 +487,11 @@ const resolvePreviewChange = (
   return { ok: true, startAt, durationMinutes, time } as const;
 };
 
-const ACTIVE_EXTERNAL_BLOCK_OVERLAP_SQL = `SELECT 1 FROM external_blocks
+export const ACTIVE_EXTERNAL_BLOCK_OVERLAP_SQL = `SELECT 1 FROM external_blocks
   WHERE store_id = ? AND resource_id = ? AND status = 'active' AND start_at < ? AND end_at > ?`;
 
 // Reads only: the overlaps the write path's unique locks reject, plus active external blocks (contract ch.3).
-const findPreviewConflict = async (
+export const findPreviewConflict = async (
   db: D1Database,
   reservation: ReservationRow,
   slotTimes: string[],
@@ -1027,19 +1032,27 @@ const resolveChangeOperation = async (
   return undefined;
 };
 
-const changeWriteAuthorization = (input: RescheduleCommit, reservation: ReservationRow) => {
-  const actor = adminWriteSnapshot(input.admin);
-  const undo = undoSourceCondition(reservation.id, input.request.intent);
+// Every operation-row write re-checks the current actor and the reservation's store (ADR 0001 invariant 7).
+// `extra` carries a time-change undo's source condition; the menu change (spec 011) has none.
+export const changeWriteAuthorization = (
+  admin: AdminUser,
+  reservation: Pick<ReservationRow, "id" | "store_id">,
+  extra: { sql: string; bindings: ReadonlyArray<string | number> } = { sql: "", bindings: [] }
+) => {
+  const actor = adminWriteSnapshot(admin);
   return {
-    sql: `${actor.sql} AND EXISTS (SELECT 1 FROM reservations WHERE id = ? AND store_id = ?) ${undo.sql}`,
-    bindings: [...actor.bindings, reservation.id, reservation.store_id, ...undo.bindings],
+    sql: `${actor.sql} AND EXISTS (SELECT 1 FROM reservations WHERE id = ? AND store_id = ?) ${extra.sql}`,
+    bindings: [...actor.bindings, reservation.id, reservation.store_id, ...extra.bindings],
   };
 };
+
+const rescheduleWriteAuthorization = (input: RescheduleCommit, reservation: ReservationRow) =>
+  changeWriteAuthorization(input.admin, reservation, undoSourceCondition(reservation.id, input.request.intent));
 
 const insertChangeOperation = (
   input: RescheduleCommit, reservation: ReservationRow, operationId: string, status: "started" | "not_applied"
 ) => {
-  const authorization = changeWriteAuthorization(input, reservation);
+  const authorization = rescheduleWriteAuthorization(input, reservation);
   const { intent, idempotencyKey } = input.request;
   const nowIso = toIso(new Date());
   return input.db.prepare(`
@@ -1054,7 +1067,7 @@ const insertChangeOperation = (
 };
 
 const setChangeNotApplied = (input: RescheduleCommit, reservation: ReservationRow, operationId: string) => {
-  const authorization = changeWriteAuthorization(input, reservation);
+  const authorization = rescheduleWriteAuthorization(input, reservation);
   const started = startedOperationCondition(input, operationId);
   return input.db.prepare(`
     UPDATE reservation_change_operations SET status = 'not_applied', updated_at = ?

@@ -34,7 +34,7 @@ import {
   statusForAdminDeleteCustomerVisitResult,
   statusForAdminCreateCustomerResult
 } from "./shared";
-import { isAdminCalendarV2Enabled, isWorkflowEnabled } from "../runtime-config";
+import { isAdminCalendarV2Enabled, isReservationMenuChangeEnabled, isWorkflowEnabled } from "../runtime-config";
 import { countAdminReservationsByDay } from "../admin/reservation-month-counts";
 import { authenticateAdmin } from "../admin/access";
 import { adminWriteGuard, adminWriteWasRevoked } from "../admin/write-authorization";
@@ -70,6 +70,13 @@ import {
   type AdminReschedulePreviewRequest,
   type AdminRescheduleReservationRequest
 } from "../admin/reservation-reschedule";
+import {
+  commitAdminReservationMenuChange,
+  parseMenuChangeCommitRequest,
+  parseMenuChangeMode,
+  parseMenuChangePreviewRequest,
+  previewAdminReservationMenuChange
+} from "../admin/reservation-menu-change";
 import {
   cancelAdminExternalBlock,
   createAdminExternalBlock,
@@ -285,6 +292,7 @@ adminApiRoutes.get("/me", async (c) => {
       admin: { email: "dev@local", role: "owner" as const, staffMemberId: null, storeId: null },
       vapidPublicKey: adminPushPublicKey(c.env),
       calendarV2: isAdminCalendarV2Enabled(c.env),
+      menuChange: isReservationMenuChangeEnabled(c.env),
     }, 200, ADMIN_PRIVATE_HEADERS);
   }
 
@@ -312,6 +320,7 @@ adminApiRoutes.get("/me", async (c) => {
     // Describes the deployment, like the key above: the SPA picks the new or the
     // current calendar from it.
     calendarV2: isAdminCalendarV2Enabled(c.env),
+    menuChange: isReservationMenuChangeEnabled(c.env),
   }, 200, ADMIN_PRIVATE_HEADERS);
 });
 
@@ -3423,6 +3432,76 @@ adminApiRoutes.post("/reservations/:id/reschedule/commit", async (c) => {
     scheduleQueueKicks(c, { google: true, line: Boolean(result.effects.notification.jobId) });
   }
   return c.json(result, result.ok ? 200 : RESCHEDULE_COMMIT_FAILURE_STATUS[result.reason], ADMIN_PRIVATE_HEADERS);
+});
+
+const MENU_CHANGE_PREVIEW_FAILURE_STATUS = {
+  invalid_request: 400,
+  unsupported_contract: 400,
+  forbidden: 403,
+  not_found: 404,
+  feature_disabled: 404,
+  version_conflict: 409,
+  invalid_transition: 409,
+  no_change: 409,
+  service_not_available: 400,
+  outside_business_hours: 400,
+  store_closed: 400,
+  slot_unavailable: 409,
+  customer_time_conflict: 409,
+} as const;
+
+adminApiRoutes.post("/reservations/:id/menu-change/preview", async (c) => {
+  const gate = await authenticateAdminWithDb(c, ADMIN_PRIVATE_HEADERS);
+  if (!gate.ok) return gate.response;
+  const parsed = await parseJsonBody(c, ADMIN_PRIVATE_HEADERS);
+  if (!parsed.ok) return parsed.response;
+  const request = parseMenuChangePreviewRequest(parsed.body);
+  if (!request.ok) return c.json(request, 400, ADMIN_PRIVATE_HEADERS);
+
+  const result = await previewAdminReservationMenuChange({
+    db: gate.db,
+    admin: gate.admin,
+    reservationId: c.req.param("id"),
+    request: request.request,
+    featureEnabled: isReservationMenuChangeEnabled(c.env),
+  });
+  return c.json(result, result.ok ? 200 : MENU_CHANGE_PREVIEW_FAILURE_STATUS[result.reason], ADMIN_PRIVATE_HEADERS);
+});
+
+const MENU_CHANGE_COMMIT_FAILURE_STATUS = {
+  ...MENU_CHANGE_PREVIEW_FAILURE_STATUS,
+  idempotency_conflict: 409,
+  idempotency_in_progress: 409,
+  operation_not_applied: 409,
+  preview_stale: 409,
+  write_failed: 500,
+} as const;
+
+adminApiRoutes.post("/reservations/:id/menu-change/commit", async (c) => {
+  const gate = await authenticateAdminWithDb(c, ADMIN_PRIVATE_HEADERS);
+  if (!gate.ok) return gate.response;
+  const modes = c.req.queries("mode") ?? [];
+  const mode = parseMenuChangeMode(modes.length > 1 ? "" : modes[0]);
+  if (!mode.ok) return c.json(mode, 400, ADMIN_PRIVATE_HEADERS);
+  const parsed = await parseJsonBody(c, ADMIN_PRIVATE_HEADERS);
+  if (!parsed.ok) return parsed.response;
+  const request = parseMenuChangeCommitRequest(parsed.body);
+  if (!request.ok) return c.json(request, 400, ADMIN_PRIVATE_HEADERS);
+
+  const featureEnabled = isReservationMenuChangeEnabled(c.env);
+
+  const result = await commitAdminReservationMenuChange({
+    db: gate.db,
+    admin: gate.admin,
+    reservationId: c.req.param("id"),
+    request: request.request,
+    featureEnabled,
+    check: mode.check,
+  });
+  if (result.ok && !result.replayed) {
+    scheduleQueueKicks(c, { google: true, line: false });
+  }
+  return c.json(result, result.ok ? 200 : MENU_CHANGE_COMMIT_FAILURE_STATUS[result.reason], ADMIN_PRIVATE_HEADERS);
 });
 
 // D1 の一過性障害は operator が再実行できる 503、それ以外は従来どおり 500。

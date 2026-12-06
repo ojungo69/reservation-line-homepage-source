@@ -60,6 +60,8 @@ export const ADMIN_PATH_TEMPLATES: readonly PathTemplate[] = [
   { pattern: new RegExp(`^/api/admin/reservations/${ID}/reschedule$`),    template: "/api/admin/reservations/:id/reschedule" },
   { pattern: new RegExp(`^/api/admin/reservations/${ID}/reschedule/preview$`), template: "/api/admin/reservations/:id/reschedule/preview" },
   { pattern: new RegExp(`^/api/admin/reservations/${ID}/reschedule/commit$`), template: "/api/admin/reservations/:id/reschedule/commit" },
+  { pattern: new RegExp(`^/api/admin/reservations/${ID}/menu-change/preview$`), template: "/api/admin/reservations/:id/menu-change/preview" },
+  { pattern: new RegExp(`^/api/admin/reservations/${ID}/menu-change/commit$`), template: "/api/admin/reservations/:id/menu-change/commit" },
   { pattern: new RegExp(`^/api/admin/reservations/${ID}/cancellation-fee$`), template: "/api/admin/reservations/:id/cancellation-fee" },
   { pattern: new RegExp(`^/api/admin/reservations/${ID}$`),               template: "/api/admin/reservations/:id" },
 

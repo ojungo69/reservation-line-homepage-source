@@ -4,6 +4,8 @@ import type { ScheduleContext } from "@/lib/schedule-context";
 import { useSettings } from "@/hooks/use-settings";
 import { useExternalBlocks } from "@/hooks/use-external-blocks";
 import { useReservations } from "@/hooks/use-reservations";
+import type { ReservationMenuChange } from "@/hooks/use-reservation-menu-change";
+import { api, ApiOutcomeUnknownError } from "@/lib/api-client";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,10 +20,13 @@ vi.mock("@/components/schedule/sync-attention", () => ({ ScheduleSyncAttention: 
 let privileged = true;
 // 2 店舗の設定は全店舗を見られるオーナーにだけ返る（店舗スタッフには自店舗だけ）。
 let signedInAsOwner = false;
+// /me の menuChange。undefined は「欠けている」。
+let menuChangeFlag: boolean | undefined;
 let isNarrow = false;
 let selectedStoreId: string | null = "store-1";
 let renderRealCreatePanel = false;
 let pendingReservations: Array<{ id: string; startAt: string; storeId: string }> = [];
+let detailChange: ReservationMenuChange | undefined;
 let loadingReservationDate: string | null = null;
 // WeekView の読み込み中・失敗分岐を切り替えるため可変にする (通常は7日分の
 // useReservations が同一オブジェクトを共有する)。
@@ -75,6 +80,7 @@ vi.mock("@/hooks/use-stores", () => ({
 vi.mock("@/hooks/use-auth", () => ({
   useAuth: () => ({
     isPrivileged: privileged,
+    menuChange: menuChangeFlag,
     user: signedInAsOwner
       ? { email: "owner@example.test", role: "owner", storeId: null }
       : { email: "staff@example.test", role: "staff", storeId: "store-1" },
@@ -159,21 +165,31 @@ vi.mock("@/components/schedule/timeline-grid", () => ({
 }));
 
 vi.mock("@/components/schedule/pending-approvals-card", () => ({
-  PendingApprovalsCard: ({ onSelect }: { onSelect: (id: string) => void }) => pendingReservations.map((reservation) => (
-    <button key={reservation.id} onClick={() => onSelect(reservation.id)}>承認待ちを選択</button>
+  PendingApprovalsCard: ({ onSelect, heldReservationId }: { onSelect: (id: string) => void; heldReservationId?: string }) => pendingReservations.map((reservation) => (
+    <div key={reservation.id}>
+      <button onClick={() => onSelect(reservation.id)}>承認待ちを選択</button>
+      <button type="button" disabled={reservation.id === heldReservationId}>承認</button>
+    </div>
   )),
 }));
 
 vi.mock("@/components/schedule/reservation-detail-panel", () => ({
-  ReservationDetailPanel: ({ reservationId, onOpenChart, look }: {
+  ReservationDetailPanel: ({ reservationId, onOpenChart, look, menuChange }: {
     reservationId: string | null;
+    menuChange?: { disabled: boolean; change: ReservationMenuChange };
     onOpenChart: (customerId: string, reservationId: string) => void;
     look?: string;
-  }) => (
-    <div data-look={look}>予約詳細: {reservationId ?? "閉じています"}<input aria-label="編集中の詳細メモ" />
-      {reservationId && <button onClick={() => onOpenChart("customer-1", reservationId)}>カルテを開く</button>}
-    </div>
-  ),
+  }) => {
+    detailChange = menuChange?.change;
+    return (
+      <div data-look={look}>予約詳細: {reservationId ?? "閉じています"}<input aria-label="編集中の詳細メモ" />
+        {reservationId && <button onClick={() => onOpenChart("customer-1", reservationId)}>カルテを開く</button>}
+        <output aria-label="メニュー変更の入口">
+          {menuChange ? `${menuChange.disabled ? "disabled" : "enabled"}:${menuChange.change ? "change" : "no-change"}` : "absent"}
+        </output>
+      </div>
+    );
+  },
 }));
 
 vi.mock("@/components/schedule/reservation-create-panel", async (importOriginal) => {
@@ -223,10 +239,12 @@ beforeEach(() => {
   routerState.navigate.mockReset();
   privileged = true;
   signedInAsOwner = false;
+  menuChangeFlag = undefined;
   isNarrow = false;
   selectedStoreId = "store-1";
   renderRealCreatePanel = false;
   pendingReservations = [];
+  detailChange = undefined;
   loadingReservationDate = null;
   reservationsQuery.isPending = false;
   reservationsQuery.data = { ok: true, reservations: [] };
@@ -277,6 +295,49 @@ describe("SchedulePage", () => {
       scheduleContext: { ...savedScheduleContext, viewMode, mobileView: "agenda" },
     } });
     expect(routerState.navigate).toHaveBeenNthCalledWith(2, "/customers?customerId=customer-1&reservationId=pending-1", { state: { fromSchedule: true } });
+  });
+
+  it("メニュー変更がオンなら、開いた予約詳細へメニュー変更の入口（menuChange）を渡す（011 T031）", async () => {
+    const user = userEvent.setup();
+    menuChangeFlag = true;
+    pendingReservations = [{ id: "pending-1", startAt: savedScheduleContext.date, storeId: "store-1" }];
+    render(<main id="main-content"><SchedulePage /></main>);
+    await user.click(screen.getByRole("button", { name: "承認待ちを選択" }));
+    expect(screen.getByText("予約詳細: pending-1")).toBeTruthy();
+    expect(screen.getByLabelText("メニュー変更の入口").textContent).toBe("enabled:change");
+  });
+
+  it.each(["日", "週"])("%s表示ではメニュー変更が保留中の予約の承認を無効にする", async (viewMode) => {
+    const user = userEvent.setup();
+    menuChangeFlag = true;
+    const id = "pending-1";
+    const startAt = savedScheduleContext.date;
+    pendingReservations = [{ id, startAt, storeId: "store-1" }];
+    const snapshot = { services: [], treatmentMinutes: 60, occupancyMinutes: 60, startAt, endAt: "2026-08-03T01:30:00.000Z" };
+    vi.spyOn(api, "post")
+      .mockResolvedValueOnce({
+        ok: true, contractVersion: "reservation-menu-change-v1", reservationId: id, version: 1,
+        before: snapshot, after: snapshot, lockPlan: "unchanged", previewFingerprint: "0123456789abcdef".repeat(4),
+      })
+      .mockRejectedValueOnce(new ApiOutcomeUnknownError(new Error("lost")));
+    render(<main id="main-content"><SchedulePage /></main>);
+    if (viewMode === "週") await user.click(screen.getByRole("button", { name: "週表示へ" }));
+    await user.click(screen.getByRole("button", { name: "承認待ちを選択" }));
+    await act(async () => { await detailChange?.preview({ id, version: 1 }, ["service-1"]); });
+    await act(async () => { detailChange?.confirm(); });
+    expect(detailChange?.state.kind).toBe("unknown");
+
+    expect(screen.getByRole("button", { name: "承認" })).toHaveProperty("disabled", true);
+  });
+
+  it.each([false, undefined])("メニュー変更が %s（/me に無い場合を含む）なら、予約詳細へ menuChange を渡さず今と同じ", async (flag) => {
+    const user = userEvent.setup();
+    menuChangeFlag = flag;
+    pendingReservations = [{ id: "pending-1", startAt: savedScheduleContext.date, storeId: "store-1" }];
+    render(<main id="main-content"><SchedulePage /></main>);
+    await user.click(screen.getByRole("button", { name: "承認待ちを選択" }));
+    expect(screen.getByText("予約詳細: pending-1")).toBeTruthy();
+    expect(screen.getByLabelText("メニュー変更の入口").textContent).toBe("absent");
   });
 
   it("カルテから時間軸に戻ると読込完了後に日付・詳細・縦横スクロールを復元する", () => {

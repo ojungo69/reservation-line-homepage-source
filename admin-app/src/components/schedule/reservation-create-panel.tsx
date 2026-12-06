@@ -43,16 +43,15 @@ import {
   resolveCreateTarget,
   type StoreResources,
 } from "@/lib/store-resources";
+import { ServicePicker, type ServiceChoice } from "@/components/schedule/service-picker";
 import {
   MAX_ADMIN_TOTAL_SERVICE_DURATION_MINUTES,
   MAX_SERVICE_SELECTIONS,
   buildServiceSelectionPayload,
-  canAddService,
   isOverSelectionLimit,
   nextTimeAfterServiceChange,
   splitRebookServiceIds,
   totalServiceDuration,
-  type SelectableService,
 } from "@/lib/service-selection";
 import type { AvailableSlot, AvailableSlotsResponse, CustomerSearchItem, CreateReservationPayload, CreateReservationOrigin, Resource } from "@/types/api";
 
@@ -79,8 +78,6 @@ type SelectedCustomer = {
   displayNameKana: string | null;
   phoneNormalized: string | null;
 };
-
-type ServiceChoice = SelectableService & { name: string };
 
 // Candidate list shows only the last 4 digits; selecting a customer books against
 // their customerId, so the raw phone never needs to enter the form.
@@ -210,87 +207,6 @@ function renderCustomerResults({
     </ul>
     <CustomerSearchHints truncated={truncated} className="px-3 py-2 text-xs text-muted-foreground" />
     </>
-  );
-}
-
-function ServiceSelectionFieldset({
-  storeId,
-  services,
-  selectedIds,
-  totalMinutes,
-  overLimit,
-  unavailableNotice,
-  onToggle,
-}: Readonly<{
-  storeId: string;
-  services: ServiceChoice[];
-  selectedIds: string[];
-  totalMinutes: number;
-  overLimit: boolean;
-  unavailableNotice: string | null;
-  onToggle: (id: string) => void;
-}>) {
-  const limitHintVisible = !overLimit && services.some(
-    (service) => !selectedIds.includes(service.id) && !canAddService(service, selectedIds, services),
-  );
-  const hintIds = [
-    selectedIds.length > 0 ? "rcp-service-summary" : null,
-    limitHintVisible ? "rcp-service-limit-hint" : null,
-    overLimit ? "rcp-service-over-limit" : null,
-    unavailableNotice ? "rcp-service-unavailable" : null,
-  ].filter(Boolean).join(" ") || undefined;
-  return (
-    <fieldset className="space-y-1" aria-describedby={hintIds}>
-      <legend className="text-xs font-medium text-muted-foreground">メニュー（複数選択可）</legend>
-      {services.length === 0 ? (
-        <p className="text-sm text-muted-foreground">
-          {storeId ? "選択できるメニューがありません" : "店舗を選択してください"}
-        </p>
-      ) : (
-        <div className="max-h-48 space-y-0.5 overflow-y-auto rounded-md border p-2">
-          {services.map((service) => {
-            const checked = selectedIds.includes(service.id);
-            const disabled = !checked && !canAddService(service, selectedIds, services);
-            return (
-              <label
-                key={service.id}
-                className={cn(
-                  "flex min-h-11 cursor-pointer items-center gap-2 rounded px-1 py-1 text-sm hover:bg-accent",
-                  disabled && "cursor-not-allowed opacity-50",
-                )}
-              >
-                <input
-                  type="checkbox"
-                  className="h-4 w-4 accent-primary"
-                  checked={checked}
-                  disabled={disabled}
-                  onChange={() => onToggle(service.id)}
-                />
-                <span>{service.name} ({service.durationMinutes}分)</span>
-              </label>
-            );
-          })}
-        </div>
-      )}
-      {selectedIds.length > 0 && (
-        <p id="rcp-service-summary" className="text-xs text-muted-foreground">
-          選択中 {selectedIds.length}件・施術 合計{totalMinutes}分
-        </p>
-      )}
-      {limitHintVisible && (
-        <p id="rcp-service-limit-hint" className="text-xs text-muted-foreground">
-          メニューは最大{MAX_SERVICE_SELECTIONS}件・施術時間の合計{MAX_ADMIN_TOTAL_SERVICE_DURATION_MINUTES}分まで選択できます
-        </p>
-      )}
-      {overLimit && (
-        <p id="rcp-service-over-limit" className="text-xs text-destructive" role="alert">
-          メニューは最大{MAX_SERVICE_SELECTIONS}件・施術時間の合計{MAX_ADMIN_TOTAL_SERVICE_DURATION_MINUTES}分以内になるように選択を減らしてください
-        </p>
-      )}
-      {unavailableNotice && (
-        <p id="rcp-service-unavailable" className="text-xs text-muted-foreground" role="status">{unavailableNotice}</p>
-      )}
-    </fieldset>
   );
 }
 
@@ -907,7 +823,7 @@ export function ReservationCreatePanel({
               </Field>
             )}
 
-            <ServiceSelectionFieldset
+            <ServicePicker
               storeId={target.storeId}
               services={storeServices}
               selectedIds={serviceIds}

@@ -3,11 +3,14 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import ReservationsPage from "./reservations";
 import { useReservationSearch } from "@/hooks/use-reservation-search";
+import type { ReservationMenuChange } from "@/hooks/use-reservation-menu-change";
+import { api, ApiError, ApiOutcomeUnknownError } from "@/lib/api-client";
 
 const authState = vi.hoisted(() => ({
   storeId: null as string | null,
   selectedStoreId: undefined as string | null | undefined,
   selectStore: vi.fn(),
+  menuChange: undefined as boolean | undefined,
 }));
 
 const settingsState = vi.hoisted(() => ({
@@ -57,18 +60,23 @@ const reservations = [
     cancellationFeeUnpaidAt: null,
   },
 ];
+let detailChange: ReservationMenuChange | undefined;
+let detailClose: (() => void) | undefined;
 
 vi.mock("react-router", () => ({
   useNavigate: () => reservationState.navigate,
   useLocation: () => ({ state: reservationState.locationState }),
 }));
 
-vi.mock("@tanstack/react-query", () => ({
+// Keep the real exports (the menu change hook reads QueryClientContext) and stub only the mutation state.
+vi.mock("@tanstack/react-query", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-query")>()),
   useMutationState: () => [],
 }));
 
 vi.mock("@/hooks/use-auth", () => ({
   useAuth: () => ({
+    menuChange: authState.menuChange,
     user: {
       id: "user-1",
       role: "owner",
@@ -131,13 +139,29 @@ vi.mock("@/hooks/use-media-query", () => ({
 }));
 
 vi.mock("@/components/schedule/pending-approvals-card", () => ({
-  PendingApprovalsCard: ({ selectedStoreId, fullList, nameFilter }: { selectedStoreId: string | null; fullList?: boolean; nameFilter?: string }) =>
-    <p>全期間承認待ち: {selectedStoreId ?? "全店舗"} / {String(fullList)} / {nameFilter}</p>,
+  PendingApprovalsCard: ({ selectedStoreId, fullList, nameFilter, heldReservationId }: {
+    selectedStoreId: string | null;
+    fullList?: boolean;
+    nameFilter?: string;
+    heldReservationId?: string;
+  }) => (
+    <p data-held-reservation-id={heldReservationId}>全期間承認待ち: {selectedStoreId ?? "全店舗"} / {String(fullList)} / {nameFilter}</p>
+  ),
 }));
 
 vi.mock("@/components/schedule/reservation-detail-panel", () => ({
-  ReservationDetailPanel: ({ reservationId }: { reservationId: string | null }) =>
-    reservationId ? <p>予約詳細: {reservationId}</p> : null,
+  ReservationDetailPanel: ({ reservationId, menuChange, onClose }: { reservationId: string | null; menuChange?: { disabled: boolean; change: ReservationMenuChange }; onClose: () => void }) => {
+    detailChange = menuChange?.change;
+    detailClose = onClose;
+    return reservationId ? (
+      <>
+        <p>予約詳細: {reservationId}</p>
+        <output aria-label="メニュー変更の入口">
+          {menuChange ? `${menuChange.disabled ? "disabled" : "enabled"}:${menuChange.change ? "change" : "no-change"}` : "absent"}
+        </output>
+      </>
+    ) : null;
+  },
 }));
 
 vi.mock("@/components/schedule/reject-reason-dialog", () => ({
@@ -165,6 +189,7 @@ vi.mock("@/components/schedule/reject-reason-dialog", () => ({
 afterEach(() => {
   authState.storeId = null;
   authState.selectedStoreId = undefined;
+  authState.menuChange = undefined;
   authState.selectStore.mockClear();
   reservationState.isNarrow = false;
   reservationState.navigate.mockClear();
@@ -173,8 +198,11 @@ afterEach(() => {
   reservationState.locationState = null;
   reservationState.rows = null;
   settingsState.data = undefined;
+  detailChange = undefined;
+  detailClose = undefined;
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.mocked(useReservationSearch).mockClear();
 });
 
@@ -219,6 +247,21 @@ describe("ReservationsPage user flows", () => {
     fireEvent.click(screen.getByLabelText("佐藤 太郎の予約詳細を開く"));
 
     expect(screen.getByText("予約詳細: reservation-2")).toBeTruthy();
+  });
+
+  it("メニュー変更がオンなら、予約詳細へメニュー変更の入口（menuChange）を渡す（011 T031）", () => {
+    authState.menuChange = true;
+    render(<ReservationsPage />);
+    fireEvent.click(screen.getByLabelText("佐藤 太郎の予約詳細を開く"));
+    expect(screen.getByLabelText("メニュー変更の入口").textContent).toBe("enabled:change");
+  });
+
+  it.each([false, undefined])("メニュー変更が %s（/me に無い場合を含む）なら、予約詳細へ menuChange を渡さず今と同じ", (menuChange) => {
+    authState.menuChange = menuChange;
+    render(<ReservationsPage />);
+    fireEvent.click(screen.getByLabelText("佐藤 太郎の予約詳細を開く"));
+    expect(screen.getByText("予約詳細: reservation-2")).toBeTruthy();
+    expect(screen.getByLabelText("メニュー変更の入口").textContent).toBe("absent");
   });
 
   it("承認待ちは日付検索を停止して現在の店舗の全期間キューを開く", () => {
@@ -303,6 +346,95 @@ describe("ReservationsPage user flows", () => {
       reason: "同時間帯に別のご予約が重なったため",
     });
     expect(screen.queryByRole("heading", { name: "予約を却下しますか?" })).toBeNull();
+  });
+});
+
+describe("ReservationsPage メニュー変更の保留中", () => {
+  const reason = "メニューの変更を保存できたか確認するまで、承認・却下はできません。";
+  const contractVersion = "reservation-menu-change-v1";
+
+  async function holdMenuKey() {
+    const { id, startAt, endAt } = reservations[0];
+    const snapshot = { services: [], treatmentMinutes: 60, occupancyMinutes: 60, startAt, endAt };
+    const post = vi.spyOn(api, "post")
+      .mockResolvedValueOnce({
+        ok: true, contractVersion, reservationId: id, version: 1, before: snapshot, after: snapshot,
+        lockPlan: "unchanged", previewFingerprint: "0123456789abcdef".repeat(4),
+      })
+      .mockRejectedValueOnce(new ApiOutcomeUnknownError(new Error("lost")));
+    await act(async () => { await detailChange?.preview({ id, version: 1 }, ["service-1"]); });
+    await act(async () => { detailChange?.confirm(); });
+    expect(detailChange?.state.kind).toBe("unknown");
+    return post;
+  }
+
+  it.each([{ layout: "テーブル", narrow: false }, { layout: "カード", narrow: true }])(
+    "$layout の検索結果では保留中の予約だけを理由付きで操作不可にする",
+    async ({ narrow }) => {
+      authState.menuChange = true;
+      reservationState.isNarrow = narrow;
+      reservationState.rows = [reservations[0], { ...reservations[1], status: "pending_approval" }];
+      render(<ReservationsPage />);
+      const row = (name: string) => within(screen.getByRole("button", { name: `${name}の顧客情報を開く` }).closest(narrow ? "article" : "tr")!);
+      const held = row("山田 花子");
+      const other = row("佐藤 太郎");
+      fireEvent.click(narrow
+        ? held.getByRole("button", { name: "詳細" })
+        : screen.getByRole("row", { name: "山田 花子の予約詳細を開く" }));
+      await holdMenuKey();
+
+      for (const name of ["承認", "却下"]) {
+        const button = held.getByRole("button", { name });
+        expect(button).toHaveProperty("disabled", true);
+        expect(held.getByRole("button", { name, description: reason })).toBe(button);
+        expect(other.getByRole("button", { name })).toHaveProperty("disabled", false);
+      }
+      expect(held.getByText(reason).tagName).toBe("P");
+    },
+  );
+
+  it.each(["承認", "却下"])("%sの確認を開いた予約が保留になったら送信しない", async (actionName) => {
+    authState.menuChange = true;
+    render(<ReservationsPage />);
+    fireEvent.click(screen.getByRole("row", { name: "山田 花子の予約詳細を開く" }));
+    fireEvent.click(screen.getByRole("button", { name: actionName }));
+    const confirm = screen.getByRole("button", { name: `${actionName}する` });
+    await holdMenuKey();
+
+    fireEvent.click(confirm);
+    expect(reservationState.mutate).not.toHaveBeenCalled();
+    // The confirmation closes instead of staying open with a button that does nothing; the row says why.
+    expect(screen.queryByRole("button", { name: `${actionName}する` })).toBeNull();
+  });
+
+  it("表の止めたボタンの上のクリックは、行の詳細を開かない", async () => {
+    authState.menuChange = true;
+    reservationState.rows = [reservations[0], { ...reservations[1], status: "pending_approval" }];
+    render(<ReservationsPage />);
+    fireEvent.click(screen.getByRole("row", { name: "山田 花子の予約詳細を開く" }));
+    await holdMenuKey();
+    act(() => detailClose?.());
+    expect(screen.queryByText(/^予約詳細:/)).toBeNull();
+
+    // A disabled button takes no pointer events (disabled:pointer-events-none), so the press lands on its wrapper.
+    const held = within(screen.getByRole("row", { name: "山田 花子の予約詳細を開く" }));
+    fireEvent.click(held.getByRole("button", { name: "承認" }).parentElement!);
+    expect(screen.queryByText(/^予約詳細:/)).toBeNull();
+  });
+
+  it("承認待ちの一覧にはキーを保持している間だけ予約IDを渡す", async () => {
+    authState.menuChange = true;
+    render(<ReservationsPage />);
+    fireEvent.click(screen.getByRole("row", { name: "山田 花子の予約詳細を開く" }));
+    const post = await holdMenuKey();
+    fireEvent.click(screen.getByRole("button", { name: "承認待ち" }));
+    const card = screen.getByText(/全期間承認待ち:/);
+    expect(card.dataset.heldReservationId).toBe("reservation-1");
+
+    post.mockRejectedValueOnce(new ApiError(409, { ok: false, reason: "operation_not_applied" }));
+    await act(async () => { detailChange?.check?.(); });
+    expect(detailChange?.notice?.reservationId).toBe("reservation-1");
+    expect(card.dataset.heldReservationId).toBeUndefined();
   });
 });
 

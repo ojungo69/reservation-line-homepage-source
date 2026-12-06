@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router";
@@ -43,6 +43,7 @@ import { Button } from "@/components/ui/button";
 import { PendingConfirmDialog } from "@/components/ui/pending-confirm-dialog";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useAuth } from "@/hooks/use-auth";
+import { useReservationMenuChange } from "@/hooks/use-reservation-menu-change";
 import { undoUnavailableReason, useCalendarReschedule } from "@/hooks/use-calendar-reschedule";
 import { ignoreHeldEnter } from "@/hooks/use-confirmed-submit";
 import { useExternalBlockCancel } from "@/hooks/use-external-blocks";
@@ -170,18 +171,31 @@ export default function ScheduleV2Page(props: Readonly<{ onCommitSessionChange?:
 }
 
 function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Readonly<{ onCommitSessionChange?: (open: boolean) => void; dropReturn?: boolean }>) {
-  const { isPrivileged, user, calendarV2 } = useAuth();
+  const { isPrivileged, user, calendarV2, menuChange: menuChangeOn } = useAuth();
   const calendarScope = loginScope(user);
+  // One hook per screen: its key and unknown result outlive the detail (spec 011 D10).
+  const menuChange = useReservationMenuChange({ scope: calendarScope, enabled: menuChangeOn === true });
+  // The save in flight or not known yet holds the key, so nothing else is written from the grid meanwhile.
+  const menuBusy = menuChange?.change.busy === true;
+  const heldReservationId = menuBusy ? menuChange.change.reservationId : undefined;
   const queryClient = useQueryClient();
   // The next successful /me response takes precedence over a rejection observed here.
   const meRevision = () => queryClient.getQueryState(["auth", "me"])?.dataUpdateCount ?? 0;
   const [rescheduleUnavailableAt, setRescheduleUnavailableAt] = useState<number | null>(null);
   const rescheduleDisabled = calendarV2 !== true || rescheduleUnavailableAt === meRevision();
+  // AppRoutes keeps this page while a write holds its key, the time change's or the menu change's: both report
+  // here, and it hears whether either still does.
+  const heldKeys = useRef({ timeChange: false, menuChange: false });
+  const reportHeld = useCallback((source: "timeChange" | "menuChange", open: boolean) => {
+    heldKeys.current[source] = open;
+    onCommitSessionChange?.(heldKeys.current.timeChange || heldKeys.current.menuChange);
+  }, [onCommitSessionChange]);
+  const reportCalendarHeld = useCallback((open: boolean) => reportHeld("timeChange", open), [reportHeld]);
   const calendarChange = useCalendarReschedule({
     scope: calendarScope,
     disabled: rescheduleDisabled,
     onUnavailable: () => setRescheduleUnavailableAt(meRevision()),
-    onCommitSessionChange,
+    onCommitSessionChange: reportCalendarHeld,
   });
   const { stores, selectedStoreId } = useStores();
   const storeId = visibleStoreId(selectedStoreId, stores);
@@ -260,6 +274,15 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
     [...new Set(states.filter(test).map((state) => state.column.storeName))];
   const { overlayRef, scrollerRef, columnsViewport, layout, columnsOverflow } = useCalendarLayout(columns.length, periodKey);
   const detailId = detailReservationId ?? calendarChange.unknown?.operation.id ?? null;
+  // The key is held while it is in use, while the detail still shows the result of the save, and while its menu dialog
+  // is on screen (pressing メニューを変更 again clears that result): the legacy grid would drop any of these.
+  const menuPhase = menuChange?.change.phase;
+  const menuHeld = menuBusy || (detailId !== null && (menuChange?.change.notice?.reservationId === detailId || menuPhase === "previewing" || menuPhase === "confirming"));
+  useEffect(() => {
+    if (!menuHeld) return;
+    reportHeld("menuChange", true);
+    return () => reportHeld("menuChange", false);
+  }, [menuHeld, reportHeld]);
   const clearDrop = useEffectEvent(() => {
     // An open detail keeps its form, confirmation and result; a drop and a result over the grid were
     // the last period's. The result goes first, so the notice that ends a stale re-check stays.
@@ -273,14 +296,16 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   }, [periodKey]);
 
   // Page move stays shut while a sheet of this page is open (see ShellV2).
-  const sheetOpen = detailId !== null || createDefaults !== null || pendingOpen || searchOpen || cancelBlock !== null || calendarChange.busy;
+  // A save not finished holds the page without a sheet on screen, so focus does not wait for it.
+  const focusSheetOpen = detailId !== null || createDefaults !== null || pendingOpen || searchOpen || cancelBlock !== null || calendarChange.busy;
+  const sheetOpen = focusSheetOpen || menuBusy;
   useEffect(() => {
     if (!shell) return;
     shell.setPaletteBlocked(sheetOpen);
     return () => shell.setPaletteBlocked(false);
   }, [shell, sheetOpen]);
 
-  const opener = useReturnFocus(sheetOpen, scrollerRef);
+  const opener = useReturnFocus(focusSheetOpen, scrollerRef);
   // Made when a detail opens, so one opened from <body> does not take the last one's place.
   const detailAnchor = useRef<ReturnType<typeof stableAnchor> | null>(null);
   // Chosen when it opens and kept while open: a switch across 64rem would mount a
@@ -734,7 +759,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
         {feedbackShown && calendarChange.notice?.saved && undoable && (undoReason
           ? <p className="text-sm">{undoReason}</p>
           : (
-            <Button size="sm" variant="outline" className="pointer-events-auto mt-2" disabled={rescheduleDisabled}
+            <Button size="sm" variant="outline" className="pointer-events-auto mt-2" disabled={rescheduleDisabled || menuBusy}
               onKeyDown={ignoreHeldEnter} onClick={() => undoFromBar(undoable.reservation.id)}>
               変更を戻す
             </Button>
@@ -793,6 +818,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
         key={calendarScope}
         reservationId={detailId}
         calendarReschedule={{ scope: calendarScope, disabled: rescheduleDisabled, change: calendarChange }}
+        menuChange={menuChange}
         layout={detailLayout}
         look="calendar-v2"
         anchor={detailAnchor}
@@ -856,6 +882,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
           <div className="mt-4">
             <PendingApprovalsCard
               selectedStoreId={storeId}
+              heldReservationId={heldReservationId}
               fullList
               listCapped={pendingCapped}
               onSelect={(id) => {

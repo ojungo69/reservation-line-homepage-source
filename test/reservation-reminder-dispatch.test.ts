@@ -346,3 +346,359 @@ describe("reservation reminder dispatch", () => {
     expect(row.status).toBe("queued");
   });
 });
+
+// ── Spec 011: a menu change keeps the reminder of the earlier revision ──
+// (research.md D7) A version raised only by succeeded menu changes does not
+// get a new reminder job; any other bump still does.
+const MENU_RESERVATION_ID = "res_menu";
+
+const seedReminderJob = (
+  d1: SqliteD1Database,
+  opts: { reservationId: string; revision: number; status: string; lastError?: string | null }
+) => {
+  d1.sqlite
+    .prepare(
+      `INSERT INTO notification_jobs (
+         id, dedupe_key, template_key, recipient_type, recipient_id, reservation_id, status, last_error
+       ) VALUES (?, ?, 'reservation_reminder', 'customer', ?, ?, ?, ?)`
+    )
+    .run(
+      `job_${opts.reservationId}_${opts.revision}`,
+      `reservation:${opts.reservationId}:template:reservation_reminder:revision:${opts.revision}`,
+      LINE_IDENTITY_ID,
+      opts.reservationId,
+      opts.status,
+      opts.lastError ?? null
+    );
+};
+
+// A succeeded menu change that raised the reservation to `appliedVersion`.
+const seedMenuChange = (
+  d1: SqliteD1Database,
+  opts: { reservationId: string; appliedVersion: number; operationId?: string; status?: string }
+) => {
+  const operationId = opts.operationId ?? `op_${opts.reservationId}_${opts.appliedVersion}`;
+  const succeeded = (opts.status ?? "succeeded") === "succeeded";
+  d1.sqlite
+    .prepare(
+      `INSERT INTO reservation_menu_change_operations (
+         operation_id, reservation_id, actor_id, idempotency_key, request_hash, status,
+         created_at, updated_at, before_version, applied_version,
+         before_snapshot_json, after_snapshot_json, effects_json
+       ) VALUES (?, ?, 'actor_menu', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      operationId,
+      opts.reservationId,
+      `key_${operationId}`,
+      "a".repeat(64),
+      opts.status ?? "succeeded",
+      "2026-06-01T09:00:00.000Z",
+      "2026-06-01T09:00:00.000Z",
+      succeeded ? opts.appliedVersion - 1 : null,
+      succeeded ? opts.appliedVersion : null,
+      succeeded ? '{"occupancyMinutes":60}' : null,
+      succeeded ? '{"occupancyMinutes":90}' : null,
+      succeeded ? '{"notification":{"kind":"none"}}' : null
+    );
+};
+
+const reminderKeys = (d1: SqliteD1Database, reservationId: string): string[] =>
+  (d1.sqlite
+    .prepare(
+      `SELECT dedupe_key FROM notification_jobs
+       WHERE template_key = 'reservation_reminder' AND reservation_id = ? ORDER BY dedupe_key`
+    )
+    .all(reservationId) as Array<{ dedupe_key: string }>).map((row) => row.dedupe_key);
+
+const revisionKey = (reservationId: string, revision: number) =>
+  `reservation:${reservationId}:template:reservation_reminder:revision:${revision}`;
+
+// Runs `onSelected` once, right after the dispatcher's candidate SELECT returns and before it registers anything.
+const raceAfterSelect = (d1: SqliteD1Database, onSelected: () => void) => {
+  let selected = false;
+  const db = new Proxy(d1, {
+    get(target, property) {
+      if (property === "prepare") {
+        return (sql: string) => {
+          const statement = target.prepare(sql);
+          if (!sql.includes("JOIN store_settings")) return statement;
+          return {
+            bind: (...values: unknown[]) => {
+              const bound = (statement as unknown as { bind(...v: unknown[]): D1PreparedStatement }).bind(...values);
+              return {
+                all: async () => {
+                  const result = await bound.all();
+                  if (!selected) {
+                    selected = true;
+                    onSelected();
+                  }
+                  return result;
+                }
+              };
+            }
+          };
+        };
+      }
+      const value = Reflect.get(target, property);
+      return typeof value === "function" ? value.bind(target) : value;
+    }
+  });
+  return { db: db as unknown as D1Database, selected: () => selected };
+};
+
+describe("reservation reminder dispatch after a menu change", () => {
+  let d1: SqliteD1Database;
+  const run = () => dispatchReservationReminders(d1 as unknown as D1Database, NOW_MS);
+
+  beforeEach(() => {
+    d1 = createMigratedSqliteD1();
+    seedCustomer(d1, CUSTOMER_ID);
+    seedLineIdentity(d1, LINE_IDENTITY_ID, CUSTOMER_ID, "U0000000000000000000000000000001");
+    setReminderOffset(d1, STORE_ID, 30);
+  });
+
+  afterEach(() => {
+    d1.sqlite.close();
+  });
+
+  it("(a) creates no job for a delivered reminder after a menu change, then creates one after a time change", async () => {
+    seedReservation(d1, { id: MENU_RESERVATION_ID, storeId: STORE_ID, version: 2 });
+    seedReminderJob(d1, { reservationId: MENU_RESERVATION_ID, revision: 1, status: "succeeded" });
+    seedMenuChange(d1, { reservationId: MENU_RESERVATION_ID, appliedVersion: 2 });
+
+    expect((await run()).enqueued).toBe(0);
+    expect(reminderKeys(d1, MENU_RESERVATION_ID)).toEqual([revisionKey(MENU_RESERVATION_ID, 1)]);
+
+    // A start-time change raises the version to 3 without a menu-change row.
+    d1.sqlite.exec(`UPDATE reservations SET version = 3 WHERE id = '${MENU_RESERVATION_ID}'`);
+
+    expect((await run()).enqueued).toBe(1);
+    expect(reminderKeys(d1, MENU_RESERVATION_ID)).toEqual([
+      revisionKey(MENU_RESERVATION_ID, 1),
+      revisionKey(MENU_RESERVATION_ID, 3)
+    ]);
+  });
+
+  it.each(["queued", "retryable", "processing"])(
+    "(b) creates no job while the earlier revision's job is %s",
+    async (status) => {
+      seedReservation(d1, { id: MENU_RESERVATION_ID, storeId: STORE_ID, version: 2 });
+      seedReminderJob(d1, { reservationId: MENU_RESERVATION_ID, revision: 1, status });
+      seedMenuChange(d1, { reservationId: MENU_RESERVATION_ID, appliedVersion: 2 });
+
+      expect((await run()).enqueued).toBe(0);
+      expect(reminderKeys(d1, MENU_RESERVATION_ID)).toEqual([revisionKey(MENU_RESERVATION_ID, 1)]);
+    }
+  );
+
+  it("(c) creates no job when an unsent job from a time change sits between the delivered one and the menu change", async () => {
+    seedReservation(d1, { id: MENU_RESERVATION_ID, storeId: STORE_ID, version: 3 });
+    seedReminderJob(d1, { reservationId: MENU_RESERVATION_ID, revision: 1, status: "succeeded" });
+    seedReminderJob(d1, { reservationId: MENU_RESERVATION_ID, revision: 2, status: "queued" });
+    seedMenuChange(d1, { reservationId: MENU_RESERVATION_ID, appliedVersion: 3 });
+
+    expect((await run()).enqueued).toBe(0);
+    expect(reminderKeys(d1, MENU_RESERVATION_ID)).toEqual([
+      revisionKey(MENU_RESERVATION_ID, 1),
+      revisionKey(MENU_RESERVATION_ID, 2)
+    ]);
+  });
+
+  it.each([
+    { name: "dead", status: "dead", lastError: "line-push-failed" },
+    { name: "failed", status: "failed", lastError: "line-push-failed" },
+    { name: "monthly soft cap", status: "succeeded", lastError: "suppressed_line_monthly_soft_cap" },
+    {
+      name: "non-production channel",
+      status: "succeeded",
+      lastError: "suppressed_non_production_line_channel"
+    }
+  ])("(d) creates no job when the earlier revision's job ended as $name", async ({ status, lastError }) => {
+    seedReservation(d1, { id: MENU_RESERVATION_ID, storeId: STORE_ID, version: 2 });
+    seedReminderJob(d1, { reservationId: MENU_RESERVATION_ID, revision: 1, status, lastError });
+    seedMenuChange(d1, { reservationId: MENU_RESERVATION_ID, appliedVersion: 2 });
+
+    expect((await run()).enqueued).toBe(0);
+    expect(reminderKeys(d1, MENU_RESERVATION_ID)).toEqual([revisionKey(MENU_RESERVATION_ID, 1)]);
+  });
+
+  it("(e) creates a job for the current revision when the earlier one was closed as superseded", async () => {
+    seedReservation(d1, { id: MENU_RESERVATION_ID, storeId: STORE_ID, version: 2 });
+    seedReminderJob(d1, {
+      reservationId: MENU_RESERVATION_ID,
+      revision: 1,
+      status: "succeeded",
+      lastError: "superseded_by_reservation_state"
+    });
+    seedMenuChange(d1, { reservationId: MENU_RESERVATION_ID, appliedVersion: 2 });
+
+    expect((await run()).enqueued).toBe(1);
+    expect(reminderKeys(d1, MENU_RESERVATION_ID)).toEqual([
+      revisionKey(MENU_RESERVATION_ID, 1),
+      revisionKey(MENU_RESERVATION_ID, 2)
+    ]);
+  });
+
+  it("(f) creates a job when a time change comes before the menu change", async () => {
+    seedReservation(d1, { id: MENU_RESERVATION_ID, storeId: STORE_ID, version: 3 });
+    seedReminderJob(d1, { reservationId: MENU_RESERVATION_ID, revision: 1, status: "succeeded" });
+    seedMenuChange(d1, { reservationId: MENU_RESERVATION_ID, appliedVersion: 3 });
+
+    expect((await run()).enqueued).toBe(1);
+    expect(reminderKeys(d1, MENU_RESERVATION_ID)).toEqual([
+      revisionKey(MENU_RESERVATION_ID, 1),
+      revisionKey(MENU_RESERVATION_ID, 3)
+    ]);
+  });
+
+  it("(f) creates a job when the menu change comes before the time change", async () => {
+    seedReservation(d1, { id: MENU_RESERVATION_ID, storeId: STORE_ID, version: 3 });
+    seedReminderJob(d1, { reservationId: MENU_RESERVATION_ID, revision: 1, status: "succeeded" });
+    seedMenuChange(d1, { reservationId: MENU_RESERVATION_ID, appliedVersion: 2 });
+
+    expect((await run()).enqueued).toBe(1);
+    expect(reminderKeys(d1, MENU_RESERVATION_ID)).toEqual([
+      revisionKey(MENU_RESERVATION_ID, 1),
+      revisionKey(MENU_RESERVATION_ID, 3)
+    ]);
+  });
+
+  it("(f) counts two succeeded rows of the same version once, so a mixed change still creates a job", async () => {
+    seedReservation(d1, { id: MENU_RESERVATION_ID, storeId: STORE_ID, version: 3 });
+    seedReminderJob(d1, { reservationId: MENU_RESERVATION_ID, revision: 1, status: "succeeded" });
+    // Version 2 came from a time change; version 3 has two menu-change rows.
+    seedMenuChange(d1, { reservationId: MENU_RESERVATION_ID, appliedVersion: 3, operationId: "op_menu_a" });
+    seedMenuChange(d1, { reservationId: MENU_RESERVATION_ID, appliedVersion: 3, operationId: "op_menu_b" });
+
+    expect((await run()).enqueued).toBe(1);
+    expect(reminderKeys(d1, MENU_RESERVATION_ID)).toEqual([
+      revisionKey(MENU_RESERVATION_ID, 1),
+      revisionKey(MENU_RESERVATION_ID, 3)
+    ]);
+  });
+
+  it.each(["started", "not_applied"])("does not count a %s menu-change row as an explanation", async (status) => {
+    seedReservation(d1, { id: MENU_RESERVATION_ID, storeId: STORE_ID, version: 2 });
+    seedReminderJob(d1, { reservationId: MENU_RESERVATION_ID, revision: 1, status: "succeeded" });
+    seedMenuChange(d1, { reservationId: MENU_RESERVATION_ID, appliedVersion: 2, status });
+
+    expect((await run()).enqueued).toBe(1);
+  });
+
+  it("keeps creating a job for a reservation without any menu change (FR-016, unchanged behaviour)", async () => {
+    seedReservation(d1, { id: MENU_RESERVATION_ID, storeId: STORE_ID, version: 2 });
+    seedReminderJob(d1, { reservationId: MENU_RESERVATION_ID, revision: 1, status: "succeeded" });
+
+    expect((await run()).enqueued).toBe(1);
+    expect(reminderKeys(d1, MENU_RESERVATION_ID)).toEqual([
+      revisionKey(MENU_RESERVATION_ID, 1),
+      revisionKey(MENU_RESERVATION_ID, 2)
+    ]);
+  });
+
+  it("does not let another reservation's menu change explain this reservation's version bump", async () => {
+    seedReservation(d1, { id: MENU_RESERVATION_ID, storeId: STORE_ID, version: 2 });
+    seedReservation(d1, { id: "res_other", storeId: STORE_ID, version: 2 });
+    seedReminderJob(d1, { reservationId: MENU_RESERVATION_ID, revision: 1, status: "succeeded" });
+    seedReminderJob(d1, { reservationId: "res_other", revision: 1, status: "succeeded" });
+    seedMenuChange(d1, { reservationId: "res_other", appliedVersion: 2 });
+
+    expect((await run()).enqueued).toBe(1);
+    expect(reminderKeys(d1, MENU_RESERVATION_ID)).toEqual([
+      revisionKey(MENU_RESERVATION_ID, 1),
+      revisionKey(MENU_RESERVATION_ID, 2)
+    ]);
+    expect(reminderKeys(d1, "res_other")).toEqual([revisionKey("res_other", 1)]);
+  });
+
+  it("reads the earlier revisions' jobs through the dedupe_key index, never by scanning notification_jobs", async () => {
+    seedReservation(d1, { id: MENU_RESERVATION_ID, storeId: STORE_ID, version: 1 });
+    const statements: Array<{ sql: string; values: unknown[] }> = [];
+    const prepare = d1.prepare.bind(d1);
+    const spy = vi.spyOn(d1, "prepare").mockImplementation((sql) => {
+      const statement = prepare(sql);
+      return {
+        bind: (...values: unknown[]) => {
+          statements.push({ sql, values });
+          return statement.bind(...values);
+        }
+      } as unknown as D1PreparedStatement;
+    });
+
+    expect((await run()).enqueued).toBe(1);
+    spy.mockRestore();
+
+    // The candidate SELECT and the INSERT that checks it again.
+    expect(statements.map(({ sql }) => sql.trim().split(/\s+/, 1)[0])).toEqual(["SELECT", "INSERT"]);
+    for (const { sql, values } of statements) {
+      const plan = (d1.sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(values as Array<string | number>)) as Array<{
+        detail: string;
+      }>).map((row) => row.detail);
+      // Reservations without a succeeded menu change are told apart by the menu-change index first.
+      expect(plan).toContainEqual(expect.stringMatching(/^SEARCH menu_change USING COVERING INDEX /));
+      expect(plan).toContainEqual(expect.stringMatching(/^SEARCH earlier USING INDEX \S+ \(dedupe_key>\? AND dedupe_key<\?\)$/));
+      expect(plan.filter((detail) => /^SCAN (TABLE )?(notification_jobs|nj|earlier)\b/.test(detail))).toEqual([]);
+    }
+  });
+
+  describe("a change that lands between selecting the reservation and registering its job", () => {
+    it("registers one job for the version read at registration, not the one selected", async () => {
+      seedReservation(d1, { id: MENU_RESERVATION_ID, storeId: STORE_ID, version: 1 });
+      const race = raceAfterSelect(d1, () => {
+        d1.sqlite.exec(`UPDATE reservations SET version = 2 WHERE id = '${MENU_RESERVATION_ID}'`);
+        seedMenuChange(d1, { reservationId: MENU_RESERVATION_ID, appliedVersion: 2 });
+      });
+
+      await dispatchReservationReminders(race.db, NOW_MS);
+
+      expect(race.selected()).toBe(true);
+      expect(reminderKeys(d1, MENU_RESERVATION_ID)).toEqual([revisionKey(MENU_RESERVATION_ID, 2)]);
+    });
+
+    it("skips the intermediate version when a menu change follows a time change", async () => {
+      // Selected at version 2 (a time change, no job yet); a menu change makes it 3 before registering.
+      seedReservation(d1, { id: MENU_RESERVATION_ID, storeId: STORE_ID, version: 2 });
+      seedReminderJob(d1, { reservationId: MENU_RESERVATION_ID, revision: 1, status: "succeeded" });
+      const race = raceAfterSelect(d1, () => {
+        d1.sqlite.exec(`UPDATE reservations SET version = 3 WHERE id = '${MENU_RESERVATION_ID}'`);
+        seedMenuChange(d1, { reservationId: MENU_RESERVATION_ID, appliedVersion: 3 });
+      });
+
+      await dispatchReservationReminders(race.db, NOW_MS);
+
+      expect(race.selected()).toBe(true);
+      expect(reminderKeys(d1, MENU_RESERVATION_ID)).toEqual([
+        revisionKey(MENU_RESERVATION_ID, 1),
+        revisionKey(MENU_RESERVATION_ID, 3)
+      ]);
+    });
+
+    it("registers nothing when the reservation stops being eligible after it was selected", async () => {
+      seedReservation(d1, { id: MENU_RESERVATION_ID, storeId: STORE_ID, version: 1 });
+      const race = raceAfterSelect(d1, () => {
+        d1.sqlite.exec(`UPDATE reservations SET status = 'cancelled_by_admin' WHERE id = '${MENU_RESERVATION_ID}'`);
+      });
+
+      await dispatchReservationReminders(race.db, NOW_MS);
+
+      expect(race.selected()).toBe(true);
+      expect(reminderKeys(d1, MENU_RESERVATION_ID)).toEqual([]);
+    });
+
+    it("leaves exactly one job when two dispatchers overlap across the change", async () => {
+      seedReservation(d1, { id: MENU_RESERVATION_ID, storeId: STORE_ID, version: 1 });
+      const race = raceAfterSelect(d1, () => {
+        d1.sqlite.exec(`UPDATE reservations SET version = 2 WHERE id = '${MENU_RESERVATION_ID}'`);
+        seedMenuChange(d1, { reservationId: MENU_RESERVATION_ID, appliedVersion: 2 });
+      });
+
+      await Promise.all([
+        dispatchReservationReminders(race.db, NOW_MS),
+        dispatchReservationReminders(race.db, NOW_MS)
+      ]);
+
+      expect(reminderKeys(d1, MENU_RESERVATION_ID)).toEqual([revisionKey(MENU_RESERVATION_ID, 2)]);
+    });
+  });
+});

@@ -137,3 +137,12 @@ describe("2026-10-14 に撤去した顧客タブ承認コードの履歴用監�
     expect(formatTargetLabel("admin_user")).toBe("管理ユーザー");
   });
 });
+
+describe("予約のメニュー変更の監査ラベル", () => {
+  it("admin_reservation_menu_changed を日本語で表示する (内部コードを出さない)", () => {
+    const staff = new Map([["staff-1", "山田 花子"]]);
+    expect(formatAuditSummary(log({ action: "admin_reservation_menu_changed" }), staff)).toBe(
+      "山田 花子 が 予約のメニューを変更",
+    );
+  });
+});

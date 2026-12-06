@@ -1,10 +1,12 @@
 import type { ReactNode } from "react";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { cn } from "@/lib/utils";
 
 type PendingDialogProps = {
   open: boolean;
   pending: boolean;
   onClose: () => void;
+  className?: string;
   children: ReactNode;
 };
 
@@ -12,6 +14,7 @@ export function PendingDialog({
   open,
   pending,
   onClose,
+  className,
   children,
 }: Readonly<PendingDialogProps>) {
   return (
@@ -22,7 +25,7 @@ export function PendingDialog({
       }}
     >
       <DialogContent
-        className="max-w-md"
+        className={cn("max-w-md", className)}
         onEscapeKeyDown={(event) => {
           if (pending) event.preventDefault();
         }}
