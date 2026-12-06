@@ -16,7 +16,7 @@
 
 ## 2. `ServicePicker`（`service-picker.tsx`）
 
-引数は #127 の部品のまま、項目の型に任意の項目を 1 つ足す。
+引数は #127 の部品のまま、項目の型に任意の項目を 1 つ、部品に任意の prop `grouped` を 1 つ足す。
 
 ```ts
 export type ServiceChoice = SelectableService & {
@@ -24,11 +24,12 @@ export type ServiceChoice = SelectableService & {
   inactive?: boolean;
   mensMenu?: boolean; // 追加。無ければ偽として扱う
 };
+// 追加の prop: grouped?: boolean（既定は偽）
 ```
 
-引数（`storeId`・`services`・`selectedIds`・`totalMinutes`・`overLimit`・`unavailableNotice`・`onToggle`・`idPrefix`）の型と意味は変えない。`onToggle` には今と同じくメニューの ID が渡る。
+引数（`storeId`・`services`・`selectedIds`・`totalMinutes`・`overLimit`・`unavailableNotice`・`onToggle`・`idPrefix`）の型と意味は変えない。`grouped` が偽（既定）のとき、DOM・クラス・見た目は #127 の部品と同じ（一覧の枠は `max-h-48 space-y-0.5 overflow-y-auto rounded-md border p-2`、要約と案内は `fieldset` の直下の `<p>`、`scroll-mb` なし。見出し・帯・画面に出ない名前の接頭辞も無く、メンズの印があっても名前は全名）。以下の「出力の DOM」と「固定の帯」は、`grouped` が真のとき。`onToggle` には今と同じくメニューの ID が渡る。
 
-### 出力の DOM
+### 出力の DOM（`grouped` が真）
 
 | 状態 | DOM |
 |---|---|
@@ -41,7 +42,7 @@ export type ServiceChoice = SelectableService & {
 - 項目の並びは、`services` の並びを保つ。画面側で並べ替えない。
 - 選択を変えても、グループ分けと並びは変わらない。
 
-### 固定の帯
+### 固定の帯（`grouped` が真）
 
 `selectedIds.length > 0`、`limitHintVisible`、`overLimit`、`unavailableNotice` のどれかが真のときだけ、`<div className="sticky bottom-0 z-10 space-y-1 border-t bg-popover py-1">` を一覧の枠の後ろ（`fieldset` の中）に置く。中の 4 つの `<p>`（要約・上限の案内・超過の警告・利用不可の案内）の `id`（`{idPrefix}-summary` など）・`role`（`alert`・`status`）・文言・表示の条件・`fieldset` の `aria-describedby` は #127 の部品のまま。
 
@@ -51,14 +52,14 @@ export type ServiceChoice = SelectableService & {
 
 ## 3. 呼び出し側
 
-- `reservation-create-panel.tsx`: **変えない**。`storeServices` は `settings?.services`（`Service`。`mensMenu: boolean` を必ず持つ）を絞り込んだ配列で、そのまま `services` に渡るので、`ServiceChoice` の任意の `mensMenu` を読めば、印は部品に届く。
-- `reservation-menu-dialog.tsx`: `ServiceChoice` の組み立てに `mensMenu: s.mensMenu` を足す。それ以外は変えない。
+- `reservation-create-panel.tsx`: 既存の `useAuth()` の分割代入に `menuChange` を足し、`grouped={menuChange === true}` を渡す（1〜2 行だけ）。`storeServices` は `settings?.services`（`Service`。`mensMenu: boolean` を必ず持つ）を絞り込んだ配列で、そのまま `services` に渡るので、`ServiceChoice` の任意の `mensMenu` を読めば、印は部品に届く。
+- `reservation-menu-dialog.tsx`: `ServiceChoice` の組み立てに `mensMenu: s.mensMenu` を足し、`ServicePicker` に `grouped` を渡す（ダイアログの入口が `menuChange` の後ろなので常に）。それ以外は変えない。
 - どちらも、確定で送る内容（`serviceIds`）は変わらない。
 
 ## 4. 予約一覧の絞り込み（`pages/reservations.tsx`）
 
 1. 選択肢 = `settings.services.filter((s) => s.active || s.id === serviceId)`（#128 の規則のまま）。
-2. `groupMenusByStore(選択肢, settings.stores)`。結果が 2 つ以上: `<SelectGroup key={storeId}><SelectLabel>{storeName}</SelectLabel>…<SelectItem>…</SelectItem></SelectGroup>`。1 つ以下: 今と同じ平らな `<SelectItem>`。
+2. `groupMenusByStore(選択肢, settings.stores)`。ページが既に読む `menuChange`（`menuChangeOn`）が真で、結果が 2 つ以上: `<SelectGroup key={storeId}><SelectLabel>{storeName}</SelectLabel>…<SelectItem>…</SelectItem></SelectGroup>`。`menuChangeOn` が偽、または結果が 1 つ以下: 今と同じ平らな `<SelectItem>`。
 3. 項目の文言（`displayServiceName(name)` と、無効のとき ` (停止中)`）、`value`、「全メニュー」の先頭の項目は変えない。
 4. `SelectLabel` は、選べず、キーボードの移動・文字の入力による選択の対象にならない。
 
@@ -69,6 +70,6 @@ export type ServiceChoice = SelectableService & {
 ## 6. 試験で固定すること
 
 - 部品: [research.md](../research.md) R7 の場合の表、並びと入力を変更しないこと、`groupMenusByStore` の店舗の順・不明な店舗・空の店舗。
-- 選択部品: 見出しの数、グループの順、中の順、名前の前置きの除去、1 グループのときの項目の構造・名前・まとまりの無いことが今と同じであること（枠の `max-h-48` が無いこと、帯、`scroll-mb-28` は別に固定）、同じ本体の名前を持つ項目（印のある「A」、「脱毛｜A」、「フェイシャル｜A」）が、チェックボックスの名前で区別できること、`role="group"` と名前、使われていないメニューの位置、帯の中の `id`・`role`、帯が条件のときだけあること（`bg-popover`、`bg-background` でないこと）、`scroll-mb-28`、`onToggle` の ID。
-- 呼び出し側: 作成パネルは、`Service` の印が部品に届くこと（本体を変えずに、印があり前置きが無いメニューが「メンズ」に入る）、ダイアログは、組み立てで `mensMenu` を渡すこと。どちらも、確定で送る `serviceIds` が同じこと。
-- 絞り込み: 2 店舗でラベルとグループ、1 店舗でラベルなし、選んでいる無効のメニューが自分の店舗のグループに入ること、ラベルが選べないこと。
+- 選択部品: `grouped` を渡さないとき、今と同じ DOM・クラス（見出し・帯・`scroll-mb-28` が無く、`max-h-48 overflow-y-auto` が残る。メンズの印があっても全名）。`grouped` が真のとき: 見出しの数、グループの順、中の順、名前の前置きの除去、1 グループのときの項目の構造・名前・まとまりの無いことが今と同じであること（枠の `max-h-48` が無いこと、帯、`scroll-mb-28` は別に固定）、同じ本体の名前を持つ項目（印のある「A」、「脱毛｜A」、「フェイシャル｜A」）が、チェックボックスの名前で区別できること、`role="group"` と名前、使われていないメニューの位置、帯の中の `id`・`role`、帯が条件のときだけあること（`bg-popover`、`bg-background` でないこと）、`scroll-mb-28`、`onToggle` の ID。
+- 呼び出し側: 作成パネルは、`menuChange` が真のときだけ `grouped` を渡すこと（偽・未定義では今と同じ表示）、`Service` の印が部品に届くこと（印があり前置きが無いメニューが「メンズ」に入る）、ダイアログは、組み立てで `mensMenu` と `grouped` を渡すこと。どれも、確定で送る `serviceIds` が同じこと。
+- 絞り込み: `menuChange` が真で 2 店舗のときラベルとグループ、`menuChange` が偽なら 2 店舗でもラベルなし、1 店舗でラベルなし、選んでいる無効のメニューが自分の店舗のグループに入ること、ラベルが選べないこと。
