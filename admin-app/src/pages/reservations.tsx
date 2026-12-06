@@ -692,7 +692,7 @@ export default function ReservationsPage() {
                   </TableCell>
                   <TableCell>
                     {r.status === "pending_approval" && (
-                      <div className="flex items-center gap-1.5" data-row-actions="">
+                      <div className="flex w-fit items-center gap-1.5" data-row-actions="">
                         <Button
                           size="sm"
                           disabled={pendingReservationIds.has(r.id) || r.id === heldReservationId}
