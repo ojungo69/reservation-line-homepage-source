@@ -175,6 +175,7 @@ test/
 ├── admin-reservation-menu-change-recovery.test.ts          # 新: 冪等・照合・割り込み・権限・0 行の batch
 ├── admin-reservation-menu-change-switch.test.ts            # 新: ENVIRONMENT ごとの切り替え
 ├── reservation-reminder-dispatch.test.ts（既存）            # 扱い済み・未送信・時刻の変更との組み合わせ
+├── notifications-reminder-menu-change.test.ts               # 新: メニューの変更だけの版で前の版のリマインダーを送る（`notifications-reminder-version-supersede.test.ts` は変えない）
 ├── admin-authz-matrix-sync.test.ts（既存）                  # 権限の表の 2 行が入口と合うこと
 └── sentry-traces-sampler-path-normalize.test.ts（既存）     # 入口の型の整合
 

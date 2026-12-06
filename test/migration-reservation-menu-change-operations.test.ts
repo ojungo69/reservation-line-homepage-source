@@ -82,6 +82,7 @@ describe("0062 reservation menu change operations", () => {
     expect(() => insertOperation({ hash: "a".repeat(63) + "A" })).toThrow(/CHECK constraint failed/);
     expect(() => insertOperation({ hash: "a".repeat(63) + "g" })).toThrow(/CHECK constraint failed/);
     expect(() => insertOperation({ hash: operation.hash + "\0" })).toThrow(/CHECK constraint failed/);
+    expect(() => insertOperation({ hash: new Uint8Array(64).fill(0x61) })).toThrow(/CHECK constraint failed/);
   });
 
   it("keeps an idempotency key to 128 characters, with no NUL to hide the rest from length()", () => {

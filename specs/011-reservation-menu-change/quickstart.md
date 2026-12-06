@@ -6,7 +6,7 @@
 
 ```bash
 nvm use 24 >/dev/null && npm run typecheck && npm run knip
-nvm use 24 >/dev/null && npm run test:unit -- test/migration-reservation-menu-change-operations.test.ts test/admin-reservation-menu-change-request.test.ts test/admin-reservation-menu-change-preview.test.ts test/admin-reservation-menu-change-commit.test.ts test/admin-reservation-menu-change-recovery.test.ts test/admin-reservation-menu-change-switch.test.ts test/reservation-reminder-dispatch.test.ts test/admin-authz-matrix-sync.test.ts test/admin-error-codes-drift.test.ts test/sentry-traces-sampler-path-normalize.test.ts
+nvm use 24 >/dev/null && npm run test:unit -- test/migration-reservation-menu-change-operations.test.ts test/admin-reservation-menu-change-request.test.ts test/admin-reservation-menu-change-preview.test.ts test/admin-reservation-menu-change-commit.test.ts test/admin-reservation-menu-change-recovery.test.ts test/admin-reservation-menu-change-switch.test.ts test/reservation-reminder-dispatch.test.ts test/notifications-reminder-menu-change.test.ts test/notifications-reminder-version-supersede.test.ts test/admin-authz-matrix-sync.test.ts test/admin-error-codes-drift.test.ts test/sentry-traces-sampler-path-normalize.test.ts
 nvm use 24 >/dev/null && npm run test:unit
 nvm use 24 >/dev/null && (cd admin-app && npm test)
 ```
@@ -30,6 +30,7 @@ nvm use 24 >/dev/null && (cd admin-app && npm test)
     - 届いたリマインダー → 時刻の変更で作られた未送信の仕事 → メニューの変更: 新しい仕事を作らず、時刻の変更の後の仕事が送られる。
     - dead のリマインダー、月の上限で送らなかったリマインダー → メニューの変更: 作らない。
     - 時刻の変更とメニューの変更が混ざって上がった版: 今どおり古い仕事を閉じ、新しい版で作る。
+    - 古いとして閉じられていた前の版の仕事 → メニューの変更: 今の版で作る。
 11. 権限（research D15）: 店舗スタッフが他店舗の予約に送ると `forbidden`（予約の中身を返さない）。確保の後・batch の前に権限を取り消す、または予約の店舗が変わると、`forbidden` で予約・メニュー・ロック・仕事・監査が変わらない。成功の後に所属が変わったスタッフの同じ鍵の commit・照合も `forbidden`。
 12. batch の割り込み（research D16、`admin-reschedule-commit.test.ts:581–612` の `holdNextStatement` が手本）: 確保と batch の間に照合を挟む場面と、別の書き込みで版を上げる場面。どちらも `reservation_services`・予約・ロック・仕事・監査が変わらず、結果は `operation_not_applied`。
 13. 要求の形: preview の 4 項目目、commit の項目の過不足、形の違う冪等キー・照合値、129 字のメニュー ID、文字列でない要素は、DB に触れずに `invalid_request`。preview・commit・照合は、管理画面の書き込みの回数の制限（共通の入口）に入り、上限では 429 の `rate_limited`。

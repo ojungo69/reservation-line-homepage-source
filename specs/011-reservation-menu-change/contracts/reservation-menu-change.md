@@ -100,7 +100,7 @@ type MenuChangeCommitRequest = MenuChangePreviewRequest & {
 | 409 | `version_conflict` | 最新の予約を読み、選び直してもらう（自動で新しい版を使って送り直さない） |
 | 409 | `invalid_transition` | 完了・取消などの最新の状態を出す |
 | 409 | `preview_stale` | 確認し直す |
-| 409 | `no_change` | 書かずに閉じる |
+| 409 | `no_change` | 「変更がありません」と出し、書かずに閉じる（FR-008） |
 | 409 | `slot_unavailable` / `customer_time_conflict` | 重なりを伝え、選び直せる状態に戻す |
 | 400 | `outside_business_hours` / `store_closed` | 理由を伝え、選び直せる状態に戻す |
 | 400 | `service_not_available` | 使えないメニューがあることを伝え、選ぶ画面を読み直す |

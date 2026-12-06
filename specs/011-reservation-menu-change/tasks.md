@@ -8,7 +8,7 @@
 
 **Organization**: 公開の 3 つの PR と、それぞれの非公開側への採用・昇格（plan.md の「出し方の順序」）。
 
-- PR-A（Phase 2）: migration `0062` だけ。PR-B の作業は、#124 と PR-A が公開 main に入った後に始めてよい。PR-B の公開 main へのマージ（T053）は、PR-A の採用と昇格（T009）の後（憲法 V、plan.md の出し方）。
+- PR-A（Phase 2）: migration `0062` だけ。PR-B の作業は、#124 と PR-A が公開 main に入った後に始めてよい（#124 が入らないときは T010 の代わりの手順で、PR-A のマージは必ず待つ）。PR-B の公開 main へのマージ（T053）は、PR-A の採用と昇格（T009）の後（憲法 V、plan.md の出し方）。
 - PR-B（Phase 3〜8）: サーバーと管理画面。本番では切り替えでオフ。採用・昇格・staging の確かめまで。
 - PR-C（Phase 9）: 本番を開く。staging で問題が無ければ、オーナーの確認を待たずに進める（2026-12-06 のオーナーの承認）。
 
@@ -41,7 +41,7 @@
 
 **Purpose**: 操作の記録の表を、Worker の変更より前の別の PR で入れる（憲法 V、research.md D2）。今の Worker はこの表を読まない。
 
-**⚠️ CRITICAL**: PR-B の公開 main へのマージ（T053）は、この段の昇格（T009）が終わってから。PR-B の作業（Phase 3 から）は、#124 と PR-A が公開 main に入った後（T010）に始めてよい。公開 #38（spec 014 の draft、マージしない）も `0062` を使うので、011 の PR-A を先に入れ、#38 を進めるときは `0063` 以降へ振り直す（憲法 V）。
+**⚠️ CRITICAL**: PR-B の公開 main へのマージ（T053）は、この段の昇格（T009）が終わってから。PR-B の作業（Phase 3 から）は、#124 と PR-A が公開 main に入った後（T010。#124 が入らないときは T010 の代わりの手順）に始めてよい。公開 #38（spec 014 の draft、マージしない）も `0062` を使うので、011 の PR-A を先に入れ、#38 を進めるときは `0063` 以降へ振り直す（憲法 V）。
 
 - [X] T003 [P] `test/migration-reservation-menu-change-operations.test.ts` を新しく書き、赤（表が無い）を確かめる。手本は `test/migration-reservation-change-operations.test.ts`。確かめること: data-model.md §1 の `reservation_menu_change_operations` の列と制約（`succeeded` のときだけ `before_version`・`applied_version`（`= before_version + 1`）・`before_snapshot_json`・`after_snapshot_json`・`effects_json` がそろい、`started`・`not_applied` ではすべて NULL、`request_hash` は 16 進 64 文字、`idempotency_key` は 128 字までで NUL を含まない、成功の結果の JSON の 3 列も NUL を含まない、`UNIQUE (actor_id, idempotency_key)`）、2 つの trigger（終端の行は変えられない、ID・予約・操作者・鍵・hash・作成時刻は変えられない）、予約を消したときの連動の削除、索引 `(reservation_id, status, applied_version)`
   - 2026-12-06: 15 件を書き、migration の前に 15 件とも赤（表が無い）を確かめた。
@@ -50,12 +50,13 @@
 - [X] T005 `/speckit-verify-tasks` を、実装の文脈を持たない新しいサブエージェントで、`specs/011-reservation-menu-change/tasks.md` の T002〜T004 に流す。指摘は 1 件ずつコードで確かめて直し、結果をこの作業の下に書いて PR-A に含める（憲法の流れ 4）
   - 2026-12-06（verify-tasks、新しいサブエージェント）: T002・T003・T004 とも VERIFIED、中身の無い印は無い。T002 は `0a9c2a6` に spec の 9 文書。T003 の 15 件は data-model.md §1 の列・CHECK・UNIQUE・連動の削除・索引・2 つの trigger を覆う。T004 の migration は §1 と、0061 から `kind`・`inverse_of_operation_id` を除いた形に一致（hash の CHECK と状態の CHECK は 0061 と同じ）。T003 の「migration の前に赤」は、試験と migration が同じ commit（`43af549`）に入ったので git では確かめられず、作業の記録が根拠。
   - 2026-12-06 追記: その後の commit で、T003 に鍵の NUL の場面（`cbfe3b4`）と、成功の結果の JSON の 3 列の NUL の場面（赤 `2ef6bc2` → 緑 `21f0d6e`）を足し、T004 の migration にも同じ CHECK を足した（data-model.md §1 と一致）。列と索引の試験は 0061 と同じ厳密な一致。
+  - 2026-12-06（verify-tasks の 2 回目、新しいサブエージェント、`faf2ce8`）: T002・T004 は VERIFIED。T003 は試験の中身が data-model.md §1 のすべての制約を覆う（2 ファイル 27 件が緑）が、最初の赤は試験と migration が同じ commit（`43af549`）なので git の順では示せず、作業の記録が根拠（結果の JSON の NUL は試験 `2ef6bc2` → 実装 `21f0d6e` の順。鍵の NUL は `cbfe3b4` の 1 commit）。指摘に従い、`request_hash` が文字列でない値（BLOB）を断る試験を足した（`typeof` の条件を外すと落ちることを確かめた）。
 - [ ] T006 PR-A（`specs/011-reservation-menu-change/`、`migrations/0062_reservation_menu_change_operations.sql`、`test/migration-reservation-menu-change-operations.test.ts`）を出してマージする: `npm run test:unit`・`npm run test:worker`・`npm run typecheck`（`src/worker-configuration.d.ts` が無ければ先に `npm run cf:types`）・`npm run knip`・`npm run admin:build`・`git diff --check`（憲法 VI の型検査・試験・build・knip）→ `review-changes`（ocr・codex・ponytail）→ 公開の PR → CI と GitHub の CodeRabbit（`Finished` を確かめる）→ `review-changes`（すべてのレビュー）→ 指摘の対応 → `gh pr merge --squash --match-head-commit <SHA> --delete-branch`
 - [ ] T007 （非公開）PR-A のマージの後の公開 main を採用する（`docs/PUBLIC_SOURCE_OPERATIONS.md`）。同じ PR で、migration の関門を上げる: `.github/workflows/migrations-guard.yml` の `THRESHOLD` を `63` にして `0062` の説明の行を足し、`test/migrations-guard.test.ts` の受け入れる一覧に `0062_reservation_menu_change_operations.sql` を足し、拒む例を `0063_unreviewed.sql` にする（手本は `0061` の採用）。push の前に `node scripts/public-source.mjs verify <公開 source の checkout>`（CHK034）。同じ PR で、非公開の `docs/SPEC.md:170` の「成功済み予約の所要時間・ロックは後のメニュー変更で書き換えない」を、メニューの定義の変更（施術時間の変更・無効化）の話だと分かる文に直す（今の動きのまま。spec 011 と食い違わないように先に直す、憲法 II）
 - [ ] T008 （非公開）採用の PR（`.public-source.json`、`.github/workflows/migrations-guard.yml`、`test/migrations-guard.test.ts`）の CI（Sonar の「Verify pinned public source and quality」を含む）とレビューを通し、マージする
 - [ ] T009 （非公開）`docs/ENVIRONMENT.md` の昇格の塊をそのまま使って昇格し、返った run ID を最後まで見届ける。staging と本番の配備の run の記録で、`0062` が当たったことと、Worker が前のままであることを確かめる（本番の DB と管理画面は開かない）
 
-**Checkpoint**: 表が staging と本番にあり、今の Worker はそのまま動いている。
+**Checkpoint**: 表が staging と本番にあり、今の Worker はそのまま動いている（PR-B の作業は T006 の後に始めてよく、PR-B のマージは T009 の後）。
 
 ---
 
@@ -122,7 +123,7 @@
 
 - [ ] T035 [US2] `src/admin/reservation-menu-change.ts` に、予約の長さが変わるときだけの確かめ（`ensureBusinessTime`、`findPreviewConflict`）を足す。予約の UPDATE の外部ブロックの条件と bind も、予約の長さが変わるときだけにする（research.md D6）。T033 を緑にする
 - [ ] T036 [US2] batch のメニューの確かめの文を新しく書く（`slot-times.ts:122–139` の `bookingCatalogGuard` と同じ仕組み、`isBookingCatalogGuardError` で `service_not_available` に読み替え。今付いているか新しく足すかは保存の前の読み取りで分けて bind、新しく足すものだけ `active = 1`、席は見ない、`applied` を条件にする）。UNIQUE の衝突と休業の trigger の読み替えを足す（research.md D13）。T034 を緑にする
-- [ ] T037 [P] [US2] `admin-app/src/components/schedule/reservation-menu-dialog.test.tsx` に、理由ごとの文と動き（重なり・営業時間・休業は理由を出して「変更する」を押せない、`version_conflict` は最新の予約を読んで選び直し、`service_not_available` は選ぶ画面を読み直す、`no_change` は書かずに閉じる、`rate_limited` は少し待ってもらう、自動で送り直さず旧い書き込みの経路へも送らない）の試験を足して赤を確かめ、`reservation-menu-dialog.tsx` と `use-reservation-menu-change.ts` で緑にする（contracts §4、FR-021、CHK025・CHK037）
+- [ ] T037 [P] [US2] `admin-app/src/components/schedule/reservation-menu-dialog.test.tsx` に、理由ごとの文と動き（重なり・営業時間・休業は理由を出して「変更する」を押せない、`version_conflict` は最新の予約を読んで選び直し、`service_not_available` は選ぶ画面を読み直す、`no_change` は「変更がありません」と出して書かずに閉じる（FR-008。文言も試験で確かめる）、`rate_limited` は少し待ってもらう、自動で送り直さず旧い書き込みの経路へも送らない）の試験を足して赤を確かめ、`reservation-menu-dialog.tsx` と `use-reservation-menu-change.ts` で緑にする（contracts §4、FR-021、CHK025・CHK037）
 
 **Checkpoint**: 断る場面で、何も書かれず、画面に理由が出る。
 
@@ -160,12 +161,12 @@
 
 ### Tests for User Story 4 ⚠️
 
-- [ ] T046 [P] [US4] リマインダーの試験を足して赤を確かめる（research.md D7 の試験）。選び出し（`test/reservation-reminder-dispatch.test.ts`）: (a) 届いた → メニューの変更で作らない、続けて開始時刻を変えると作る。(b) queued・retryable・processing → メニューの変更で作らない。(c) 届いた → 時刻の変更で作られた未送信 → メニューの変更で作らない。(d) dead・月の上限・本番以外のチャネルで送らなかった → 作らない。(e) 古いとして閉じられていた → 作る。(f) 時刻の変更とメニューの変更が混ざった版（同じ版の成功の行が 2 つでも）→ 今どおり作る。送信（`test/notifications-reminder-version-supersede.test.ts` と同じ形で、新しい試験を足す）: 版 `r` の queued の仕事はメニューの変更の後も古いとして閉じずに送る。retryable の仕事の送り直しが 409 なら「届いた」として閉じ、2 通目を送らない。時刻の変更を含む版の上がり方では今どおり閉じる。メニューの変更の無い予約の今の動き（`test/notifications-reminder-version-supersede.test.ts` は変えない）は変わらない（FR-016、SC-004、CHK036）
+- [ ] T046 [P] [US4] リマインダーの試験を足して赤を確かめる（research.md D7 の試験）。選び出し（`test/reservation-reminder-dispatch.test.ts`）: (a) 届いた → メニューの変更で作らない、続けて開始時刻を変えると作る。(b) queued・retryable・processing → メニューの変更で作らない。(c) 届いた → 時刻の変更で作られた未送信 → メニューの変更で作らない。(d) dead・月の上限・本番以外のチャネルで送らなかった → 作らない。(e) 古いとして閉じられていた → 作る。(f) 時刻の変更とメニューの変更が混ざった版（同じ版の成功の行が 2 つでも）→ 今どおり作る。送信（新しく `test/notifications-reminder-menu-change.test.ts` を、`test/notifications-reminder-version-supersede.test.ts` と同じ形で書く）: 版 `r` の queued の仕事はメニューの変更の後も古いとして閉じずに送る。retryable の仕事の送り直しが 409 なら「届いた」として閉じ、2 通目を送らない。時刻の変更を含む版の上がり方では今どおり閉じる。判定の SQL の断片と JS の確かめが、同じ入力（版が同じ、メニューの変更だけ、混ざった版、同じ版の成功の行が 2 つ、行が無い）で同じ答えを出す。選び出しで、予約を選んでから登録するまでにメニューの変更が挟まっても、版の違う仕事が 2 つ残らない。メニューの変更の無い予約の今の動き（`test/notifications-reminder-version-supersede.test.ts` は変えない）は変わらない（FR-016、SC-004、CHK036）
 - [ ] T047 [P] [US4] `test/admin-reservation-menu-change-commit.test.ts` に、メニューを変えた後の Google の予定の題名（`reservation_services.name_snapshot` から）と終了（`end_at` から）を、今の同期の関数で作ると新しいメニューになること、管理画面の予約の詳細の API と、お客様のカルテ（来店の一覧）の API が新しいメニューを返すこと、お客様の予約一覧の API が新しいメニューを返すこと、控えの無い古い予約が変えた後に控えを持つことを足す（今の仕組みで緑になるはずの固定の試験。新しいメニューの行を一時的に入れないと赤になることを確かめて戻す）（FR-012・FR-013、SC-005）
 
 ### Implementation for User Story 4
 
-- [ ] T048 [US4] research.md D7 の「メニューの変更だけで上がった」判定を 1 つの SQL の断片にし（`COUNT(DISTINCT applied_version) = 今の版 - r`、`reservation_menu_change_operations` の索引 `(reservation_id, status, applied_version)` を使う）、3 か所で使う: `src/line/notifications.ts` の `customerNotificationEligibilitySql`（`:916–922`）と、同じ判定の JS（`:1051–1058`。`r` が今の版より小さいときだけ数える）に枝を足し、`src/notifications/reminder-dispatcher.ts` の `FIND_ELIGIBLE_SQL`（`:63–83`）に `NOT EXISTS` を足す。版が同じ枝と、版の無い古い鍵の枝は変えない。T046 を緑にし、`test/notifications-reminder-version-supersede.test.ts` を変えずに緑のまま通す。それぞれの上のコメント（`reminder-dispatcher.ts:42–60` ほか）にも足す
+- [ ] T048 [US4] research.md D7 の「メニューの変更だけで上がった」判定を 1 つの SQL の断片にし（`COUNT(DISTINCT applied_version) = 今の版 - r`、`reservation_menu_change_operations` の索引 `(reservation_id, status, applied_version)` を使う）、3 か所で使う: `src/line/notifications.ts` の `customerNotificationEligibilitySql`（`:916–922`）と、同じ判定の JS（`:1051–1058`。`r` が今の版より小さいときだけ数える）に枝を足し、`src/notifications/reminder-dispatcher.ts` の `FIND_ELIGIBLE_SQL`（`:63–83`）に `NOT EXISTS` を足す。版が同じ枝と、版の無い古い鍵の枝は変えない。前の版の仕事は `dedupe_key` の範囲で探し（表ごと読まないことを `EXPLAIN QUERY PLAN` で確かめる）、メニューの変更の無い予約は先に数えて飛ばし、登録は選んだ版と条件を確かめ直す 1 つの `INSERT … SELECT … WHERE` にする（research.md D7）。T046 を緑にし、`test/notifications-reminder-version-supersede.test.ts` を変えずに緑のまま通す。それぞれの上のコメント（`reminder-dispatcher.ts:42–60` ほか）にも足す
 
 **Checkpoint**: Google・監査・お客様の画面がそろい、リマインダーは 1 回だけ届く。
 
