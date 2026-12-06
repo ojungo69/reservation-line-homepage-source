@@ -395,6 +395,15 @@ describe("ReservationMenuDialog: focus and keyboard (T029)", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("closes on キャンセル", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+
+    await user.click(screen.getByRole("button", { name: "キャンセル" }));
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("does not close on Escape while it is saving", async () => {
     const user = userEvent.setup();
     renderDialog("committing");

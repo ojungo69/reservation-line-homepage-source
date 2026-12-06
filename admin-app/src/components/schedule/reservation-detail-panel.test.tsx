@@ -80,12 +80,15 @@ vi.mock("./reservation-duration-dialog", () => ({
 // The real dialog is spec 011 T028; this stub shows that the panel opens it for the booking, and gives the
 // two buttons and the refusal the panel's own tests need (T066, T072): what the dialog is handed is the panel's.
 vi.mock("./reservation-menu-dialog", () => ({
-  ReservationMenuDialog: ({ reservation, change }: {
+  ReservationMenuDialog: ({ reservation, change, onClose }: {
     reservation: { id: string } | null;
     change?: { preview?: (serviceIds: string[]) => void; commit?: () => void; confirmation?: unknown; notice?: { text: string; error?: boolean } };
+    onClose?: () => void;
   }) =>
     reservation ? (
       <div role="dialog" aria-label="メニュー変更ダイアログ（試験用）" data-reservation={reservation.id}>
+        {/* The real dialog's キャンセル and Escape both call onClose (reservation-menu-dialog.test.tsx). */}
+        <button type="button" onClick={() => onClose?.()}>閉じる（試験用）</button>
         <button type="button" onClick={() => change?.preview?.(["service-1"])}>確認（試験用）</button>
         {change?.confirmation !== undefined && <button type="button" onClick={() => change?.commit?.()}>変更する（試験用）</button>}
         {change?.notice?.error && <p role="alert">{change.notice.text}</p>}
@@ -1619,6 +1622,21 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
     fetching = false;
     view.rerender(<CalendarPanel />);
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: ENTRY })));
+  });
+
+  // T027: closing without a save (キャンセル or Escape, both onClose) gives focus back to the entry too, on every screen.
+  it("保存せずに閉じたら、フォーカスが「メニューを変更」に戻る", async () => {
+    const user = userEvent.setup();
+    renderLive();
+    const entry = screen.getByRole("button", { name: ENTRY });
+    await open(user);
+    await press(user, "確認（試験用）");
+    await screen.findByRole("button", { name: "変更する（試験用）" });
+
+    await press(user, "閉じる（試験用）");
+    await waitFor(() => expect(dialog()).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(entry));
+    expect(post).toHaveBeenCalledTimes(1);
   });
 });
 
