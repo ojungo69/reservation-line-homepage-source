@@ -1463,11 +1463,15 @@ function rawErrorLogs(fileName: string, source: string): number[] {
   // counts (a field that describes the value, `payload.code`, is not the error's text, but `text.slice()` still is).
   const isConcatenation = (node: ts.Node): boolean =>
     ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken;
+  // `err.toString()` and `err.toJSON()` give an error's text as String(err) does.
+  const readsErrorAsText = (node: ts.Node): boolean =>
+    ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
+    ["toString", "toJSON"].includes(node.expression.name.text) && isErrorName(named(node.expression.expression));
   const holdsRawText = (node: ts.Node, seen: Set<Binding>, whole = false, errors = true): boolean => {
     if (calls(node, "errorText") || mapsThroughErrorText(node)) return false;
     if (whole && errors && passesError(node)) return true;
     if (ts.isPropertyAccessExpression(node) && ["message", "stack"].includes(node.name.text)) return true;
-    if (calls(node, "readErrorMessage")) return true;
+    if (calls(node, "readErrorMessage") || readsErrorAsText(node)) return true;
     if ((calls(node, "String") || ts.isTemplateExpression(node) || isConcatenation(node)) &&
       containsErrorName(node)) return true;
     if (ts.isIdentifier(node) && !isNamePosition(node)) {
@@ -1482,7 +1486,7 @@ function rawErrorLogs(fileName: string, source: string): number[] {
   // A name inside errorText(...) is made safe by it, so it does not count.
   const containsErrorName = (node: ts.Node): boolean =>
     !calls(node, "errorText") && !mapsThroughErrorText(node) &&
-    ((ts.isIdentifier(node) && isErrorName(node.text)) ||
+    ((ts.isIdentifier(node) && isErrorName(node.text) && !madeByErrorText(node)) ||
       (ts.forEachChild(node, (child) => containsErrorName(child) || undefined) ?? false));
   const isNamePosition = (node: ts.Identifier): boolean =>
     (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) ||
@@ -1513,7 +1517,8 @@ function rawErrorLogs(fileName: string, source: string): number[] {
     if (ts.isIdentifier(node) && !isNamePosition(node) &&
       holdsRawText(node, new Set(), false, !readsAField(node))) mark(node);
     if (ts.isPropertyAccessExpression(node) && ["message", "stack"].includes(node.name.text)) mark(node);
-    else if (calls(node, "String") || calls(node, "readErrorMessage") || ts.isTemplateExpression(node)) mark(node);
+    else if (calls(node, "String") || calls(node, "readErrorMessage") || readsErrorAsText(node) ||
+      ts.isTemplateExpression(node)) mark(node);
     else if (isConcatenation(node) && containsErrorName(node)) mark(node);
     else if (ts.isShorthandPropertyAssignment(node) && isErrorName(node.name.text) && !madeByErrorText(node.name)) {
       mark(node);
@@ -1590,9 +1595,11 @@ describe("console calls in src", () => {
       "function mixed() { const errors = [errorText(a), err]; console.warn(...errors); }",
       'console.error("failed: " + err);',
       'function joined() { const m = "f: " + err; console.error(m); }',
-      'console.error("x", err.message + "!");'
+      'console.error("x", err.message + "!");',
+      'console.error("failed", error.toString());',
+      "function shows() { const shown = err.toString(); console.error(shown); }"
     ].join("\n");
-    expect(rawErrorLogs("bad.ts", source)).toEqual([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18, 20, 22, 24, 25, 26, 27, 28, 29, 30]);
+    expect(rawErrorLogs("bad.ts", source)).toEqual([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18, 20, 22, 24, 25, 26, 27, 28, 29, 30, 31, 32]);
   });
 
   it("let errorText, nested calls in it, lists it makes and literals through", () => {
@@ -1615,7 +1622,8 @@ describe("console calls in src", () => {
       "function spread() { const errors = [errorText(err)]; console.warn(...errors); }",
       'console.error("x" + errorText(err));',
       'console.log("count " + count);',
-      'function shorthand() { const error = errorText(err); console.error("x", { error }); }'
+      'function shorthand() { const error = errorText(err); console.error("x", { error }); }',
+      'function plus() { const error = errorText(err); console.error("a" + error); }'
     ].join("\n");
     expect(rawErrorLogs("good.ts", source)).toEqual([]);
   });
