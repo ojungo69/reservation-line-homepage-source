@@ -4,14 +4,14 @@
 
 **Prerequisites**: plan.md、spec.md、research.md、contracts/settings-service-order.md、quickstart.md、checklists/requirements.md（data-model.md は作らない。データ・列・状態の遷移が変わらない）
 
-**Tests**: 試験を先に書く（plan.md の Constitution Check VI）。新しい振る舞いの試験は、実装の前に正しい理由で赤くなるのを見る。今の振る舞いを固定する試験（予約画面のメニューの並び、停止中を出したときの無効化・削除、利用者がパネルを閉じたときのフォーカス、作成パネルがサーバーの順のまま出すこと）は、変更の前後とも緑のまま通す。期待値は固定の値で書き、試験の中でコードと同じ計算をし直さない。店舗とメニューの名前は架空のものだけ。今のコードで緑になるはずの固定の試験は、守っている条件を一時的に外して赤になることを確かめてから戻す（公開 source の `specs/010-same-phone-notice` の T025 と同じ）。
+**Tests**: 試験を先に書く（plan.md の Constitution Check VI）。新しい振る舞いの試験は、実装の前に正しい理由で赤くなるのを見る。今の振る舞いを固定する試験（予約画面のメニューの並び、無効化・有効化でパネルが開いたまま、作成パネルがサーバーの順のまま出すこと）は、変更の前後とも緑のまま通す。期待値は固定の値で書き、試験の中でコードと同じ計算をし直さない。店舗とメニューの名前は架空のものだけ。「無効のメニューも表示」の操作が要る試験と、閉じた後のフォーカスの行き先（利用者が閉じたときを含む）の試験は、新しい振る舞いで、今のコードでは赤になる。今のコードで緑になるはずの固定の試験は、守っている条件を一時的に外して赤になることを確かめてから戻す（公開 source の `specs/010-same-phone-notice` の T025 と同じ）。
 
 **Organization**: 公開の PR 1 本（migration なし。Phase 1〜6）と、その非公開側への採用・確認用環境の確認・本番への昇格（Phase 7、「（非公開）」の作業）。サーバーの並び（Phase 2）は US3 のサーバー側で、画面の作業（Phase 3〜5）の前提ではないが、先に緑にして commit する。
 
 ## Format: `[ID] [P?] [Story] Description`
 
 - **[P]**: 別のファイルを触り、終わっていない作業に依存しないので、同時に進められる
-- **[Story]**: 対応するユーザーストーリー（US1〜US4。spec.md のとおり US1 = 既定で有効だけ・停止中の表示、US2 = 行が消えたときのフォーカス、US3 = 並びの共通化、US4 = 予約一覧の絞り込み）
+- **[Story]**: 対応するユーザーストーリー（US1〜US4。spec.md のとおり US1 = 既定で有効だけ・無効の表示、US2 = 行が消えたときのフォーカス、US3 = 並びの共通化、US4 = 予約一覧の絞り込み）
 - 「（非公開）」の付いた作業は、非公開リポジトリで行う。付いていない作業は公開 source（このリポジトリ）で行う。
 
 ## Path Conventions
@@ -55,61 +55,63 @@
 
 ## Phase 3: User Story 1 - メニュー一覧に、使っているメニューだけが出る (Priority: P1) 🎯 MVP
 
-**Goal**: 既定で有効なメニューだけが並び、「停止中のメニューも表示（N件）」で無効も出せる。空の状態の文が出る。
+**Goal**: 既定で有効なメニューだけが並び、「無効のメニューも表示（N件）」で無効も出せる。空の状態の文が出る。
 
 **Independent Test**: 有効 3 件・無効 2 件の店舗で「メニュー」を開くと 3 件だけが並び、操作は「（2件）」。選ぶと 5 件になり、無効に「無効」の印が付く。
 
 ### Tests for User Story 1
 
 - [ ] T009 [US1] `admin-app/src/pages/menu.test.tsx` に試験を足し、赤を確かめる（`useServiceList` のモックの `services` を使う。今の試験の枠組みのまま）。
-  - 既定: 有効 3 件・無効 2 件で、有効の 3 件の名前だけが出て、無効は出ない。「停止中のメニューも表示（2件）」の checkbox があり、選ばれていない（FR-001・FR-002）。
+  - 既定: 有効 3 件・無効 2 件で、有効の 3 件の名前だけが出て、無効は出ない。「無効のメニューも表示（2件）」の checkbox があり、選ばれていない（FR-001・FR-002）。
   - 選ぶと、無効の 2 件も出て、「無効」の印が付く。有効の 3 件の位置は変わらない。もう一度選ぶと隠れる（FR-002・FR-004）。
   - 件数 0 でも、checkbox は出ていて、押せる（`disabled` でない。「（0件）」。FR-002）。
-  - 空の状態: 有効が 0 件・無効が 1 件以上で、「使っているメニューがありません。停止中のメニューを見るには、「停止中のメニューも表示」を選んでください。」が出る。メニューが 1 件も無いときは「メニューがありません」のまま（FR-005）。
+  - 空の状態: 有効が 0 件・無効が 1 件以上で、「使っているメニューがありません。無効のメニューを見るには、「無効のメニューも表示」を選んでください。」が出る。メニューが 1 件も無いときは「メニューがありません」のまま（FR-005）。
   - 店舗の切り替え（`useStores` のモックの `selectedStoreId` と `useServiceList` の戻りを変えて再描画）で、選びが残り、件数が変わる（FR-003）。一度閉じて開き直す（再描画ではなくマウントし直し）と、選ばれていない状態に戻る。
+  - 切り替えると、`role="status"` に「無効のメニューを N 件表示しました」「無効のメニューを隠しました」が出る（FR-016）。
   - メンズの印: 有効なメニューで、`mensMenu` の印は今どおり出る（FR-004）。
   - 今のコードで赤になる理由: 今は `serviceList` を全部出し、checkbox が無い。既存の権限の試験（`MenuPage 権限マトリクス`）は、有効なメニューだけを使うので、前後とも緑。
 
 ### Implementation for User Story 1
 
-- [ ] T010 [US1] `admin-app/src/pages/menu.tsx` に、`showInactive`（`useState(false)`）と、`serviceList` から導く `inactiveCount` と `visibleServices` を足し、表は `visibleServices` を出す。道具の並び（見出しの行の右側、店舗の選択と「+ 追加」の並び）に、素の `<input type="checkbox">` と `<label>`（`flex min-h-11 items-center gap-2 text-sm`、`h-4 w-4 accent-primary`。`service-detail-panel.tsx` の「メンズ向けメニューにする」と同じ作り。生の色を使わない。デザイン token の試験の語の一覧に `menu` などが入っているので、新しい id・className・文字列の定数に、色に読める裸の語を使わない）で「停止中のメニューも表示（{N}件）」を置き、`ref` で持つ。空の状態の文（FR-005）を表の中に出す。`useServiceList`（`admin-app/src/hooks/use-services.ts`）と `allServices`（`useServiceList(null)`、詳細パネルと追加ダイアログへ渡す全部のメニュー）は変えない（research.md R3・R5）
+- [ ] T010 [US1] `admin-app/src/pages/menu.tsx` に、`showInactive`（`useState(false)`）と、`serviceList` から導く `inactiveCount` と `visibleServices` を足し、表は `visibleServices` を出す。道具の並び（見出しの行の右側、店舗の選択と「+ 追加」の並び。`flex-wrap` を付けて折り返し、ラベルは `whitespace-nowrap`。スマホの幅で横にあふれない）に、素の `<input type="checkbox">` と `<label>`（`flex min-h-11 items-center gap-2 text-sm`、`h-4 w-4 accent-primary`。`service-detail-panel.tsx` の「メンズ向けメニューにする」と同じ作り。生の色を使わない。デザイン token の試験の語の一覧に `menu` などが入っているので、新しい id・className・文字列の定数に、色に読める裸の語を使わない）で「無効のメニューも表示（{N}件）」を置き、`ref` で持つ。空の状態の文（FR-005）を表の中に出し、切り替えの結果を `role="status"` の `sr-only` の領域に出す（FR-016）。`useServiceList`（`admin-app/src/hooks/use-services.ts`）と `allServices`（`useServiceList(null)`、詳細パネルと追加ダイアログへ渡す全部のメニュー）は変えない（research.md R3・R5）
 - [ ] T011 [US1] T009 が緑、`npm run admin:test -- src/pages/menu.test.tsx`・`npm run admin:typecheck` が通り、`npm run test:unit -- test/design-tokens-parity.test.ts` が通ることを確かめる（FR-015）。結果をこの作業の下に書く
 
-**Checkpoint**: 既定の一覧と停止中の表示が緑。ここで止めても、行が消えた後のフォーカスだけが未対応（Phase 4 まで出さない）。
+**Checkpoint**: 既定の一覧と無効の表示が緑。ここで止めても、行が消えた後のフォーカスだけが未対応（Phase 4 まで出さない）。
 
 ---
 
 ## Phase 4: User Story 2 - メニューを無効にした・削除した後も、操作を見失わない (Priority: P1)
 
-**Goal**: 選んでいた行が消えたら、パネルを閉じ、フォーカスを「停止中のメニューも表示」へ渡す。削除の確認の文を直す（FR-013）。
+**Goal**: 選んでいた行が消えたら、パネルを閉じ、フォーカスを「無効のメニューも表示」へ渡す。行が残るなら、閉じた後のフォーカスは開いた行へ戻す（今は body に落ちる）。削除の確認の文を直す（FR-013）。
 
-**Independent Test**: 既定の一覧で有効なメニューの詳細パネルから「無効化」または「削除」を押すと、行が消え、パネルが閉じ、フォーカスが「停止中のメニューも表示」にある。
+**Independent Test**: 既定の一覧で有効なメニューの詳細パネルから「無効化」または「削除」を押すと、行が消え、パネルが閉じ、フォーカスが「無効のメニューも表示」にある。
 
 ### Tests for User Story 2
 
-- [ ] T012 [US2] `admin-app/src/pages/menu.test.tsx` に試験を足し、赤を確かめる（パネルは今の stub のまま。stub が `onCloseAutoFocus` の prop を受け取って見えるようにしておく）。
-  - 行を開いた後、`services` から行が消えて再描画されると（無効化・削除・読み込み直し）、パネルの stub が消え、`document.activeElement` が「停止中のメニューも表示」の checkbox になる（FR-006）。
-  - 消えた後に、その ID のメニューが戻っても（停止中を出すなど）、パネルが勝手に開き直らない（`selectedServiceId` の整理。research.md R4-1）。
-  - 「停止中のメニューも表示」が選ばれているときの無効化（行が `active: false` に変わっても残る）は、パネルが開いたまま（FR-008）。
-  - 選びを外して、開いている無効のメニューの行が消えるときは、パネルが閉じ、フォーカスは checkbox のまま（FR-007。防御の試験で、モーダルの外の操作は実機では起きにくい。research.md R4 の注意）。
-  - 行が消えたとき、`onCloseAutoFocus` が渡され、呼ぶと `preventDefault` されて checkbox にフォーカスが行く。行がまだあるときは、呼んでも何もしない（`preventDefault` しない）。
-  - フォーカスがある行が消えたとき（行にフォーカスして、再描画で行を外す）、フォーカスが checkbox に行く（行の `ref` のコールバック。research.md R4-3）。フォーカスが行に無いときは、フォーカスを動かさない。同じ行の再描画（付け替え）では、フォーカスを動かさない。
-  - 今のコードで赤になる理由: 行が消えても `selectedServiceId` が残り、フォーカスを動かす仕組みが無い（フォーカスの試験・開き直さない試験）。「停止中を出しているときはパネルが開いたまま」と「行が残っているときは `onCloseAutoFocus` が何もしない」は、今の動きの固定で、前後とも緑。
-- [ ] T013 [P] [US2] `admin-app/src/components/menu/service-detail-panel.test.tsx` に試験を足す。`ServiceDetailPanel` に任意の prop `onCloseAutoFocus` を渡すと、パネルを閉じたときに `SheetContent` の閉じた後のフォーカスのイベントで呼ばれる（赤: 今は prop が無く、呼ばれない）。prop が無いときは、閉じたときの動きが今と同じ（前後とも緑）。
-- [ ] T014 [US2] `admin-app/src/pages/menu-focus.test.tsx` を新しく書く（本物の `ServiceDetailPanel` と `Sheet`。`@/hooks/use-services` の変更用のフックと `use-settings`・`use-stores`・`use-auth` はモックで、`services` の中身を変えて再描画する）。**最初に、jsdom と Radix で、閉じた後のフォーカスの返しがどう動くか**を確かめる試験（探り）を書いて、結果をこの作業の下に書く: パネルを閉じる前のフォーカス（押した行）へ返るか、閉じるアニメーションの終わりを待つか、`onCloseAutoFocus` が呼ばれるか。その結果に合わせて、次を試験にする（赤: 今のコードでは、行が消えたあとでフォーカスが `body` に落ちる）。
-  - 有効なメニューの行を開き、パネルが開いている間に `services` から行を外して再描画 → パネルが閉じ、`document.activeElement` が checkbox（`waitFor`）。
-  - 行を開いて、パネルを閉じ（Esc または閉じるボタン）、行がまだあるとき → フォーカスが行へ戻る（今と同じ。前後とも緑）。
-  - 削除の成功（パネルの `onClose` で閉じ、フォーカスが行へ返った後に行が消える）→ フォーカスが checkbox。
-  - jsdom で閉じるアニメーションの終わりが待てず、再現できない順序は、どの層（`menu.test.tsx` の stub、実機の確認）が代わりに確かめるかを、この作業の下に書く。
+- [ ] T012 [US2] `admin-app/src/pages/menu.test.tsx` に試験を足し、赤を確かめる（パネルは今の stub のまま。stub が `onCloseAutoFocus` と `onDeleted` の prop を受け取り、試験から呼べるようにしておく）。この作業の試験は、すべて新しい振る舞いで、今のコードでは赤（checkbox も、`onCloseAutoFocus` を渡す仕組みも、今は無い）。
+  - 行を開いた後、`services` から行が消えて再描画されると（無効化・削除・読み込み直し）、パネルの stub が消え、`document.activeElement` が「無効のメニューも表示」の checkbox になる（FR-006）。
+  - 消えた後に、その ID のメニューが戻っても（無効を出すなど）、パネルが勝手に開き直らない（R4-1）。
+  - `onCloseAutoFocus` を呼ぶと、いつも `preventDefault` される。行き先は、開いた行が描画されていればその行、無ければ checkbox。`onDeleted` の後で「無効のメニューも表示」が選ばれていなければ、行が描画されたままでも checkbox（再取得が遅い場合）。選ばれていれば行（FR-008、US2 の 7・8）。
+  - 「無効のメニューも表示」が選ばれているときの無効化（行が `active: false` に変わっても残る）は、パネルが開いたまま（FR-008）。
+  - 選びを外して、開いている無効のメニューの行が消えるときは、パネルが閉じ、フォーカスは checkbox のまま（FR-007。画面の状態から導く守りの試験で、受け入れの場面ではない。モーダルの外の操作は実機では起きない。R4 の注意）。
+  - フォーカスのある行が閉じた後に消えたとき、フォーカスが checkbox に行く（行の `ref` のコールバック。R4-4）。フォーカスが行に無いときは動かさない。同じ行の再描画（付け替え）では動かさない。
+  - 今のコードで赤になる理由: 行が消えても `selectedServiceId` が残り、フォーカスを動かす仕組みも、checkbox も無い。
+- [ ] T013 [P] [US2] `admin-app/src/components/menu/service-detail-panel.test.tsx` に試験を足す。任意の prop `onCloseAutoFocus` を渡すと、パネルを閉じたときに `SheetContent` の閉じた後のフォーカスのイベントで呼ばれる（赤: 今は prop が無い）。`onDeleted` は、削除の成功で `onClose` の前に、その ID で呼ばれる（赤）。削除の確認のダイアログを取り消すと、フォーカスが削除のボタンへ戻る（赤: 今は `body` に落ちる。R4-5）。prop が無いときの閉じ方・削除の動きは今と同じ（前後とも緑）。
+- [ ] T014 [US2] `admin-app/src/pages/menu-focus.test.tsx` を新しく書く（本物の `ServiceDetailPanel` と `Sheet`。`@/hooks/use-services` の変更用のフックと `use-settings`・`use-stores`・`use-auth` はモックで、`services` の中身を変えて再描画する）。**最初に、jsdom と Radix で、閉じた後のフォーカスの返しがどう動くか**を確かめる試験（探り）を書いて、結果をこの作業の下に書く（`triggerRef` が null で `body` に落ちること、`onCloseAutoFocus` が呼ばれること）。jsdom は、既定では `animationName` を `none` と読み、Presence が閉じる動きを待たずにすぐ外すので、`getComputedStyle` の `animationName` を stub して、閉じる動きを待たせ、`animationend` を後から送って再現する（時期を試験で決める）。次を試験にする（赤: 今のコードでは、閉じた後に `body` に落ちる）。
+  - パネルが開いている間に行を外す → パネルが閉じ、`document.activeElement` が checkbox（`waitFor`）。
+  - 利用者が閉じ（Esc または閉じるボタン）、行が残るとき → フォーカスが開いた行へ戻る（新しい振る舞い。赤）。
+  - 削除の成功（無効を出していない）: 行が消えるのが閉じる動きの前の場合と、`animationend` の後の場合の両方で、フォーカスが checkbox（SC-002）。無効を出しているときの削除は、フォーカスが行。
+  - 再現できない順序があれば、どの層（`menu.test.tsx` の stub、確認用環境の確認）が代わりに確かめるかを、この作業の下に書く。
+
 
 ### Implementation for User Story 2
 
-- [ ] T015 [US2] `admin-app/src/components/menu/service-detail-panel.tsx` に、追加の任意の prop `onCloseAutoFocus?: (event: Event) => void` を足し、`SheetContent`（`admin-app/src/components/ui/sheet.tsx` は残りの props を Radix へ転送する。変えない）へ渡す。prop が無いときの動きは変えない（憲法 VIII の「共有の部品は任意の prop だけ」）
-- [ ] T016 [US2] `admin-app/src/pages/menu.tsx` に、research.md R4 の 3 つの仕組みを足す。
+- [ ] T015 [US2] `admin-app/src/components/menu/service-detail-panel.tsx` に、追加の任意の prop `onCloseAutoFocus?: (event: Event) => void` と `onDeleted?: (id: string) => void` を足す。前者は `SheetContent`（`admin-app/src/components/ui/sheet.tsx` は残りの props を Radix へ転送する。変えない）へ渡す。後者は、削除の成功で `onClose()` の前に呼ぶ。削除の確認の `PendingConfirmDialog` に、削除のボタンの ref を `returnFocusRef` として渡す（R4-5）。prop が無いときの動きは変えない（憲法 VIII の「共有の部品は任意の prop だけ」）
+- [ ] T016 [US2] `admin-app/src/pages/menu.tsx` に、research.md R4 の仕組みを足す。
   1. `selectedService` を `visibleServices` から探し、`selectedServiceId` が見つからなくなったら（読み込み中を除く）`null` に戻す。
-  2. 最後に開いた行の ID を `ref` に持ち、`ServiceDetailPanel` の `onCloseAutoFocus` で、その行が `visibleServices` に無ければ `event.preventDefault()` して checkbox にフォーカスする（あれば何もしない）。
-  3. 各行の `ref` のコールバックで、行が外されたとき（`null`）に、フォーカスがその行にあったかを記録し、`queueMicrotask` の中で、要素が `isConnected` でなく、`document.activeElement` が `body` なら checkbox にフォーカスする（再描画での付け替えでは動かない）。
-- [ ] T017 [US2] `admin-app/src/components/menu/service-detail-panel.test.tsx` に、削除の確認の文の試験を足し、赤を確かめる（FR-013）。確認の文が、research.md R7 の文（`「{name}」を削除しますか？削除すると、お客様の予約画面とメニュー一覧（停止中を表示していないとき）に出なくなります。これまでの予約の記録は残ります。将来の予約がある場合は削除できません。`）と完全に一致する。題名「メニューを削除」とボタン「削除する」は変わらない（前後とも緑）。今のコードで赤になる理由: 今の文は `「{name}」を削除しますか？将来の予約がある場合は削除できません。` だけ。
+  2. 開いた行の要素を `ref` の Map で持ち、`ServiceDetailPanel` の `onCloseAutoFocus` で、いつも `event.preventDefault()` し、開いた行が描画されていて（`onDeleted` で削除が分かり、かつ「無効のメニューも表示」が選ばれていないときを除く）その行へ、そうでなければ checkbox へフォーカスする。`onDeleted` で削除した ID を `ref` に持つ。
+  3. 各行の `ref` のコールバックで、行が外されたとき（`null`）に、フォーカスがその行にあったかを記録し、`queueMicrotask` の中で、要素が `isConnected` でなく、`document.activeElement` が `body` なら checkbox にフォーカスする（再描画での付け替えでは動かない。2 で足りる場合は作らない）。
+- [ ] T017 [US2] `admin-app/src/components/menu/service-detail-panel.test.tsx` に、削除の確認の文の試験を足し、赤を確かめる（FR-013）。確認の文が、research.md R7 の文（`「{name}」を削除しますか？削除すると、お客様の予約画面とメニュー一覧（無効を表示していないとき）に出なくなります。これまでの予約の記録は残ります。将来の予約がある場合は削除できません。`）と完全に一致する。題名「メニューを削除」とボタン「削除する」は変わらない（前後とも緑）。今のコードで赤になる理由: 今の文は `「{name}」を削除しますか？将来の予約がある場合は削除できません。` だけ。
 - [ ] T018 [US2] `service-detail-panel.tsx` の `PendingConfirmDialog` の `description`（約 585〜588 行）を、research.md R7 の文にする。削除ができる条件（将来の予約が無いこと）と、`handleDelete`・`handleToggleActive` は変えない
 - [ ] T019 [US2] T012・T013・T014・T017 が緑、`npm run admin:test -- src/pages/menu.test.tsx src/pages/menu-focus.test.tsx src/components/menu/service-detail-panel.test.tsx src/components/menu/service-detail-panel.category.test.tsx` と `npm run admin:typecheck` が通ることを確かめる。結果をこの作業の下に書く
 
@@ -121,21 +123,22 @@
 
 **Goal**: 予約一覧のメニューの絞り込みは、有効なメニューと、選択中の無効のメニューだけ。作成パネルは、サーバーの順のまま出す。
 
-**Independent Test**: 無効のメニューがある店舗で、絞り込みを開くと有効なメニューだけがサーバーの順で出る。無効のメニューで絞っているときは、それも「（停止中）」付きで出る。
+**Independent Test**: 無効のメニューがある店舗で、絞り込みを開くと有効なメニューだけがサーバーの順で出る。無効のメニューで絞っているときは、それも「 (停止中)」付きで出る。
 
 ### Tests for User Story 4
 
 - [ ] T020 [US4] `admin-app/src/pages/reservations.test.tsx` に試験を足し、赤を確かめる。設定のモックに、有効 3 件・無効 2 件のメニュー（並びの順を、設定の応答の順＝わざと名前順と違う順にして）を入れ、絞り込みを開く（FR-009・SC-006）。
   - 「全メニュー」と有効な 3 件だけが、サーバーの順のまま出る（名前順や ID 順に並べ替えない。FR-012）。
-  - 無効のメニューで絞っているとき、そのメニューが「（停止中）」付きで出る。別のメニューか「全メニュー」に変えると、消える。
+  - 無効のメニューで絞っているとき、そのメニューが「 (停止中)」付きで出る。別のメニューか「全メニュー」に変えると、消える。
   - 選択中のメニューの Badge（467 行付近）は、無効のメニューでも名前が出る（今の動きの固定。前後とも緑）。
-  - 今のコードで赤になる理由: 今は `settings.services` を全部出し、停止中のメニューが常に選択肢に入る。
-- [ ] T021 [P] [US3] `admin-app/src/components/schedule/reservation-create-panel.test.tsx`（と `admin-app/src/lib/service-pricing.test.ts`）に、作成パネルのメニューの選択が、設定の応答の順のまま（有効で店舗が同じメニューだけ）出る試験を足す。わざと名前順と違う順の `services` を渡す。今のコードで緑で、変更の後も緑（コードは変えない。`storeServices` は並べ替えない）。固定の試験なので、`storeServices` の絞り込みの `.filter` の後に `.sort(...)` を一時的に足して赤になることを見てから戻す。記録を作業の下に書く。あわせて `admin-app/src/lib/service-pricing.test.ts` に、`prefixCandidates`・`categoryCandidates` が、入力の順（脱毛が先頭の順）の重複を除いた並びを返す試験を足す（FR-012、research.md R1。今のコードで緑。固定の試験）
+  - 「 (停止中)」は、今のコードと同じ文字（半角の括弧で、名前の前に半角の空白が 1 つ）で確かめる（T022 は付け方を変えない）。
+  - 今のコードで赤になる理由: 今は `settings.services` を全部出し、無効のメニューが常に選択肢に入る。
+- [ ] T021 [P] [US3] `admin-app/src/components/schedule/reservation-create-panel.test.tsx` に、作成パネルのメニューの選択が、設定の応答の順のまま（有効で店舗が同じメニューだけ）出る試験を足す。わざと名前順と違う順の `services` を渡す。今のコードで緑で、変更の後も緑（コードは変えない。`storeServices` は並べ替えない）。固定の試験なので、`storeServices` の絞り込みの `.filter` の後に `.sort(...)` を一時的に足して赤になることを見てから戻す。記録を作業の下に書く。カテゴリと組み合わせの候補（`prefixCandidates`・`categoryCandidates`）が入力の順のまま重複を除くことは、`admin-app/src/lib/service-pricing.test.ts` の既存の試験（「dedupes per store in appearance order」「出現順 dedup」。並べ替えると赤になる並びの fixture）がすでに固定しているので、足さない（このファイルは非公開側の overlay で、変えると採用の手間が増える）。
 
 ### Implementation for User Story 4
 
-- [ ] T022 [US4] `admin-app/src/pages/reservations.tsx` の絞り込み（415〜430 行）を、`settings.services` から `service.active || service.id === serviceId` のものだけにする。「（停止中）」の付け方・`displayServiceName`・項目を出す条件・選択中の Badge は変えない（research.md R6）
-- [ ] T023 [US4] T020・T021 が緑、`npm run admin:test -- src/pages/reservations.test.tsx src/components/schedule/reservation-create-panel.test.tsx src/lib/service-pricing.test.ts` と `npm run admin:typecheck` が通ることを確かめる。結果をこの作業の下に書く
+- [ ] T022 [US4] `admin-app/src/pages/reservations.tsx` の絞り込み（415〜430 行）を、`settings.services` から `service.active || service.id === serviceId` のものだけにする。「 (停止中)」の付け方・`displayServiceName`・項目を出す条件・選択中の Badge は変えない（research.md R6）
+- [ ] T023 [US4] T020・T021 が緑、`npm run admin:test -- src/pages/reservations.test.tsx src/components/schedule/reservation-create-panel.test.tsx` と `npm run admin:typecheck` が通ることを確かめる。結果をこの作業の下に書く
 
 **Checkpoint**: 4 つのストーリーが緑。
 
@@ -158,11 +161,15 @@
 
 **Purpose**: 管理画面だけの変更を、確認用環境で確かめてから本番へ出す（憲法 I。オーナー承認済み、2026-12-06）。
 
-- [ ] T030 （非公開）T029 のマージの後の公開 main を採用する（`docs/PUBLIC_SOURCE_OPERATIONS.md` の Import one fixed revision）。push の前に `node scripts/public-source.mjs verify <公開 source の checkout>`。採用の PR の本文に、変更が管理画面と設定の並びだけで、migration が無いことを書く
-- [ ] T031 （非公開）採用の PR の CI（Sonar の「Verify pinned public source and quality」を含む）とレビュー（`review-changes` のすべてのレビュー）を通し、マージする。マージで staging に出ること（`gated` は staging まで）を、配備の run で確かめる
-- [ ] T032 （非公開）確認用環境で、[quickstart.md](./quickstart.md) の「手で確かめること」を、Claude in Chrome で、読むだけで歩く（staging は Cloudflare Access の後ろなので、オーナーの Chrome のログインを使う。ログイン画面が出たら、資格情報は入れずに止めて報告する）。メニューの追加・無効化・削除・予約の作成はしない。本番の管理画面は開かない。確かめること: 既定の一覧で無効が並ばない・「停止中のメニューも表示（N件）」・並びが予約画面と同じ・予約一覧の絞り込み・作成パネルの並び・コンソールにエラーが無い。結果（日付・どの手順・何を見たか）をこの作業の下に書く。無効化・削除の後のフォーカスの移し（歩けない）は、`menu-focus.test.tsx`（T014）が代わりに確かめ、実機での VoiceOver の読み上げはオーナーの確認として残す（`[ ]` のまま、日付付きの注記）
-- [ ] T033 （非公開）問題が無ければ、`docs/ENVIRONMENT.md` の「Deploy scope and production promotion」の塊をそのまま使って本番へ昇格し、返った run ID を最後まで見届ける。管理画面（`admin-app/`）の変更なので、昇格の前に、手順の「変更が触れる画面を開く」は T032 で行ったことを確かめる。配備の run の記録で、本番の配備の smoke が通ったことを確かめる（本番の管理画面は開かない）
-- [ ] T034 （非公開）非公開の `CLAUDE.md` の Active feature の記述（spec 011 の進み具合と並べて、spec 012 の状態）、自動メモリ、作業の記録を更新する。spec が終わったら、`specs/012-admin-menu-list/tasks.md` の `[ ]` の残り（VoiceOver の確認など）を日付付きで書き残す
+- [ ] T030 （非公開）T029 のマージの後の公開 main を採用する（`docs/PUBLIC_SOURCE_OPERATIONS.md` の Import one fixed revision）。
+  - 前に、前回採用した公開の SHA から新しい SHA までの公開の差と、`ops/production-live` から昇格する SHA までの非公開の差を確かめ、012 以外の変更（migration、`gated` の変更。公開 source の specs/011-reservation-menu-change の PR-B など）が入っていないかを見る。入っていれば、PR の本文の「管理画面と設定の並びだけで、migration が無い」を書き換え、T033 は、その spec の確認用環境の確認が済むまで待つ。
+  - import の前に、新しい 3 つのファイル（`src/reservations/service-order.ts`、`test/admin-settings-service-order.test.ts`、`admin-app/src/pages/menu-focus.test.tsx`）を、`.public-source.json` の `lock.files` に足す（持ち主の無いファイルを import は拒む）。import は新しいファイルを git に add しないので、自分で `git add` する（手元の verify は追跡していないファイルでも通るが、CI は commit されたものしか見ない）。
+  - `admin-app/src/lib/service-pricing.test.ts` は非公開側の overlay。この機能は変えない（T021）ので、overlay の突き合わせは要らない。変えてしまったときは、overlay の突き合わせと `privateSha256` の更新が要る。
+  - lock の作り直し、`public/source.html` と `docs/PUBLIC_SOURCE_OPERATIONS.md` の採用した SHA の更新を、同じ PR で行う。順は import → quality（トークンを渡さない。手元では GitHub API の上限で 403 になるので、止まったら PR にそう書き、証拠は Sonar の workflow の「Verify pinned public source and quality」にする）→ push の前に `node scripts/public-source.mjs verify <公開 source の checkout>`。
+- [ ] T031 （非公開）採用の PR の CI（Sonar の「Verify pinned public source and quality」を含む）とレビュー（`review-changes` のすべてのレビュー）を通し、マージする。取り込んだコードへのボットの指摘（Sourcery、cubic、Greptile など）は、この repo では直接直さない（非公開の `AGENTS.md` の採用 PR の決まり）。誤りの指摘は、理由をスレッドに返信して解決にする（ルールセットはスレッドの解決を求める）。壊れる・危ないもの（バグ、セキュリティ、データ）は、公開側で直して取り込み直すまで、マージせず、スレッドも解決しない。軽いもの（遅い、好み、まれな表示のずれ）は、公開側の次の PR で直すことを返信して解決にし、作業の記録に残す。マージで staging に出ること（`gated` は staging まで）を、配備の run で確かめる
+- [ ] T032 （非公開）確認用環境で、[quickstart.md](./quickstart.md) の「手で確かめること」を、Claude in Chrome で、読むだけで歩く（staging は Cloudflare Access の後ろなので、オーナーの Chrome のログインを使う。ログイン画面が出たら、資格情報は入れずに止めて報告する）。メニューの追加・無効化・削除・予約の作成はしない。本番の管理画面は開かない。確かめること: 既定の一覧で無効が並ばない・「無効のメニューも表示（N件）」・並びが予約画面と同じ・予約一覧の絞り込み・作成パネルの並び・コンソールにエラーが無い。結果（日付・どの手順・何を見たか）をこの作業の下に書く。無効化・削除の後のフォーカスの移し（歩けない。メニューを変えないため）は、`menu-focus.test.tsx`（T014。閉じる動きの前後の時期を再現する）が代わりに確かめる。狭い幅（Chrome の幅を約 343px に。ウィンドウの大きさは遅れて効くので、タブを開き直して確かめ、終わったらオーナーの元の大きさに戻す）で、道具の並びが折り返し、横にあふれないことも見る。iPhone と iPad の実機の見え方と、VoiceOver の読み上げ（切り替えの `role="status"` の文を含む）は、オーナーの確認として `[ ]` のまま、日付付きの注記で残す（確認していなければ「未確認」と書く。憲法 VI）（`[ ]` のまま、日付付きの注記）
+- [ ] T033 （非公開）問題が無く、T030 で見つけた 012 以外の `gated` の変更があればその確認も済んでいれば、`docs/ENVIRONMENT.md` の「Deploy scope and production promotion」の塊をそのまま使って本番へ昇格し、返った run ID を最後まで見届ける。管理画面（`admin-app/`）の変更なので、昇格の前に、手順の「変更が触れる画面を開く」は T032 で行ったことを確かめる。配備の run の記録で、本番の配備の smoke が通ったことを確かめる（本番の管理画面は開かない）
+- [ ] T034 （非公開）非公開の `CLAUDE.md` の Active feature の記述（公開 source の specs/011-reservation-menu-change の進み具合と並べて、公開 source の specs/012-admin-menu-list の状態）、自動メモリ、作業の記録を更新する。spec が終わったら、`specs/012-admin-menu-list/tasks.md` の `[ ]` の残り（VoiceOver の確認など）を日付付きで書き残す
 
 ---
 
@@ -174,7 +181,7 @@
 - Phase 3 の中: T009（赤）→ T010 → T011。
 - Phase 4 の中: T012・T013（赤）・T014（探りの後に赤）・T017（赤）→ T015 → T016 → T018 → T019。T013 と T017 は同じファイル（`service-detail-panel.test.tsx`）を触るので、並べない。T012 は `menu.test.tsx`、T014 は `menu-focus.test.tsx` で別のファイル。
 - Phase 5 の中: T020（赤）・T021（緑の固定）→ T022 → T023。T020 と T021 は別のファイルなので並べてよい。
-- spec 011 の PR-B（共通の選択部品とメニューの変更のダイアログ）が公開 main に先に入ったときは、`reservation-create-panel.tsx` の `storeServices` が選択部品へ移っていないかを、T021 の前に確かめ、固定の試験を選択部品の側に合わせる。この機能は選択部品のマークアップに触れない。
+- 公開 source の specs/011-reservation-menu-change の PR-B（共通の選択部品とメニューの変更のダイアログ）が公開 main に先に入ったときは、`reservation-create-panel.tsx` の `storeServices` が選択部品へ移っていないかを、T021 の前に確かめ、固定の試験を選択部品の側に合わせる。この機能は選択部品のマークアップに触れない。
 - Phase 7 は、T029 のマージの後。T032（確認用環境の確認）の前に T033（昇格）をしない。
 
 ## Parallel Example
@@ -190,14 +197,14 @@ Task: "T021 reservation-create-panel.test.tsx のサーバーの順の固定の�
 |---|---|
 | FR-001・FR-002・FR-003・FR-004 | T009、T010 |
 | FR-005 | T009、T010 |
-| FR-006・FR-007・FR-008 | T012、T013、T014、T015、T016 |
+| FR-006・FR-007・FR-008 | T012、T013、T014、T015、T016、T018（削除の確認の取り消しは T013・T015） |
 | FR-009 | T020、T022 |
 | FR-010・FR-011 | T004、T005、T006、T007 |
 | FR-012 | T020、T021、T004（サーバーの順を引き継ぐ） |
 | FR-013 | T017、T018 |
 | FR-014 | T008（API の形・予約画面の応答の不変）、T025 |
-| FR-015 | T010、T011、T024 |
-| FR-016 | T009（件数の文）、T032（目視。読み上げは VoiceOver をオーナーの確認に残す） |
+| FR-015 | T010、T011、T024、T032（狭い幅の確認） |
+| FR-016 | T009（切り替えの知らせの文）、T010、T032（目視。読み上げは VoiceOver をオーナーの確認に残す） |
 | SC-001 | T009 |
 | SC-002 | T012、T014 |
 | SC-003 | T004 |
@@ -208,7 +215,7 @@ Task: "T021 reservation-create-panel.test.tsx のサーバーの順の固定の�
 ## Implementation Strategy
 
 1. Phase 1・2: 文書を commit し、`/speckit-analyze` を通してから、サーバーの並びを緑にして commit する（並びだけの変更で、画面は今のまま。単独でも出せる）。
-2. Phase 3（US1）で既定の一覧と停止中の表示まで行う。ここで止めない（行が消えた後のフォーカスが無いまま出さない。P1 の US2 がそろうまで PR を出さない）。
+2. Phase 3（US1）で既定の一覧と無効の表示まで行う。ここで止めない（行が消えた後のフォーカスが無いまま出さない。P1 の US2 がそろうまで PR を出さない）。
 3. Phase 4（US2）でフォーカスと削除の文を足して commit する。
 4. Phase 5（US4・US3 の画面側の固定）で絞り込みを足す。
 5. Phase 6 で CI と同じ確認、`/speckit-converge`、`/speckit-verify-tasks`、レビューを通して、公開の PR 1 本をマージする。

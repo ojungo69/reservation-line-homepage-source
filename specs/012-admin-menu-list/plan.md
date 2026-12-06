@@ -9,7 +9,7 @@
 2 つのことを、API の形を変えずに行う。
 
 1. **並び**: 管理画面の設定の応答（`getAdminSettingsSnapshot`）のメニューを、店舗の ID 昇順を先頭に、予約画面（`fetchCatalogFromD1`）と同じ並びで返す。並びの SQL は新しい共通の部品 `src/reservations/service-order.ts` に 1 つだけ置き、両方が使う（[research.md](./research.md) R1）。管理画面は並べ替えない。メニュー一覧・予約一覧の絞り込み・予約作成パネルの選択は、この順をそのまま引き継ぐ（[contracts/settings-service-order.md](./contracts/settings-service-order.md)）。
-2. **隠す**: メニュー一覧は、画面の状態（保存しない）で、既定では有効なメニューだけを出し、「停止中のメニューも表示（N件）」で無効のメニューも出す。選んでいた行が消えたら、パネルを閉じてフォーカスをその操作に渡す（R3〜R5）。予約一覧の絞り込みは、有効なメニューと、選択中の無効のメニューだけにする（R6）。削除の確認の文を直す（R7）。
+2. **隠す**: メニュー一覧は、画面の状態（保存しない）で、既定では有効なメニューだけを出し、「無効のメニューも表示（N件）」で無効のメニューも出す。選んでいた行が消えたら、パネルを閉じてフォーカスをその操作に渡し、行が残るときは、閉じた後に開いた行へ戻す（R3〜R5）。予約一覧の絞り込みは、有効なメニューと、選択中の無効のメニューだけにする（R6）。削除の確認の文を直す（R7）。
 
 データ・migration・認可・削除と無効化の条件・予約画面は変えない。
 
@@ -44,9 +44,9 @@
 | III. 公開と非公開 | ✅ | 公開 source で実装・検証・レビューし、固定の SHA の採用で非公開側へ入れる。試験の店舗・メニューの名前は架空のものだけ。本番の件数・日付・店舗の値は、文書に書かない。 |
 | IV. データ・個人情報 | ✅ | 書き込みなし、個人情報なし。メニューの削除（データの変更）はこの機能に含めない（オーナーが、アプリの「削除」で行う）。 |
 | V. DB と migration | ✅ | migration なし。読む列も変えない。 |
-| VI. 試験と証拠 | ✅ | 新しい振る舞いの試験を先に書いて、今のコードで赤を見る（並び、隠す、フォーカス、絞り込み、削除の文）。今の振る舞いを固定する試験（予約画面の並び、停止中を出したときの無効化・削除の動き、利用者が閉じたとき）は、変更の前後とも緑で通す。型検査・試験・build・knip・デザイン token の試験を通す。`/speckit-verify-tasks` を流す。 |
+| VI. 試験と証拠 | ✅ | 新しい振る舞いの試験を先に書いて、今のコードで赤を見る（並び、隠す、フォーカス、絞り込み、削除の文）。今の振る舞いを固定する試験（予約画面の並び、作成パネルの順、無効化・有効化でパネルが開いたまま）は、変更の前後とも緑で通す。閉じた後のフォーカスの行き先は、新しい振る舞いとして先に赤を見る。型検査・試験・build・knip・デザイン token の試験を通す。`/speckit-verify-tasks` を流す。 |
 | VII. 認可と安全な書き込み | ✅ | 認可と書き込みは変えない（読むだけの並びと、画面の表示の変更）。見られるメニューの範囲は今のまま（staff は自店舗）。`docs/admin-authz-matrix.md` は変えない（経路・ガード・範囲が変わらないため）。 |
-| VIII. 画面の品質 | ✅ | 色は今の token（`text-muted-foreground` など）だけ。「停止中のメニューも表示」は素の checkbox と label（既存の「メンズ向けメニューにする」と同じ作りで、触れる高さ `min-h-11`）。キーボードと読み上げで操作でき、件数は操作の名前に含める。行が消えた後のフォーカスの戻り先を決めた（R3〜R5）。新しい動きは足さない。本番の画面が変わる（管理画面だけ）ことは、オーナーの承認済みの範囲（管理画面の改善の依頼）。共有の部品は任意の prop だけ（R4）。文言は丁寧な日本語で、既存の言い回しに揃える。 |
+| VIII. 画面の品質 | ✅ | 色は今の token（`text-muted-foreground` など）だけ。「無効のメニューも表示」は素の checkbox と label（既存の「メンズ向けメニューにする」と同じ作りで、触れる高さ `min-h-11`）。キーボードと読み上げで操作でき、件数は操作の名前に含める。閉じた後のフォーカスの戻り先を決めた（R3〜R5。行が残れば開いた行へ、消えれば「無効のメニューも表示」へ。今は、閉じるたびに body に落ちるのを直す）。切り替えの結果は `role="status"` で伝え、狭い幅では道具の並びを折り返す。新しい動きは足さない。本番の画面が変わる（管理画面だけ）ことは、オーナーの承認済みの範囲（管理画面の改善の依頼）。共有の部品は任意の prop だけ（R4）。文言は丁寧な日本語で、既存の言い回しに揃える。 |
 
 Phase 1 の後の再確認: 設計（[contracts/](./contracts/)、R1〜R9）は上の表のまま。違反なし。
 
@@ -67,7 +67,7 @@ specs/012-admin-menu-list/
 └── tasks.md
 ```
 
-`data-model.md` は作らない（データ・列・状態の遷移が変わらない。隠れている件数と「停止中も表示」の状態は、画面が持つ導出の値で、保存しない）。
+`data-model.md` は作らない（データ・列・状態の遷移が変わらない。隠れている件数と「無効のメニューも表示」の状態は、画面が持つ導出の値で、保存しない）。
 
 ### Source Code (repository root)
 
@@ -76,25 +76,24 @@ src/reservations/service-order.ts        # 新規: メニューの並びの SQL�
 src/reservations/public-options.ts       # fetchCatalogFromD1 の services の ORDER BY を共通の部品に置き換える
 src/admin/operations.ts                  # getAdminSettingsSnapshot の services の ORDER BY を共通の部品に置き換える
 test/admin-settings-service-order.test.ts  # 新規: 管理画面の設定と予約画面の並びの一致、固定の期待の並び
-admin-app/src/pages/menu.tsx             # 既定で有効だけ、「停止中のメニューも表示（N件）」、空の状態、フォーカスの移し
+admin-app/src/pages/menu.tsx             # 既定で有効だけ、「無効のメニューも表示（N件）」、空の状態、フォーカスの移し
 admin-app/src/pages/menu.test.tsx
 admin-app/src/pages/menu-focus.test.tsx  # 新規: 本物の詳細パネルを使い、フォーカスの行き先を確かめる
-admin-app/src/components/menu/service-detail-panel.tsx       # 追加の任意の prop onCloseAutoFocus と、削除の確認の文
+admin-app/src/components/menu/service-detail-panel.tsx       # 追加の任意の prop（onCloseAutoFocus・onDeleted）、削除の確認の文と returnFocusRef
 admin-app/src/components/menu/service-detail-panel.test.tsx
 admin-app/src/pages/reservations.tsx     # 絞り込みを、有効＋選択中のメニューだけにする
 admin-app/src/pages/reservations.test.tsx
 admin-app/src/components/schedule/reservation-create-panel.test.tsx   # サーバーの順のまま出すことの固定（コードは変えない）
-admin-app/src/lib/service-pricing.test.ts                            # カテゴリと組み合わせの候補が、入力の順（サーバーの順）のままであることの固定（コードは変えない）
 ```
 
 **Structure Decision**: 今の Worker（`src/`、試験は `test/`）と管理画面（`admin-app/src/`、試験は同じフォルダ）の構成のまま。新しいファイルは、並びの部品 1 つと、試験 2 つ。`admin-app/src/hooks/use-services.ts` と `reservation-create-panel.tsx` は変えない（件数と絞り込みは `menu.tsx` が持ち、パネルはサーバーの順を引き継ぐ）。
 
 ## 出し方
 
-1. **公開 source の PR 1 本**（migration なし）: Worker の並び、管理画面の 4 つの変更、試験、`spec 012` の文書。すべてのレビュー（`review-changes`）と CI を通してマージする。
-2. **非公開側への採用**: `docs/PUBLIC_SOURCE_OPERATIONS.md` の Import one fixed revision で、固定の SHA を採用する PR。公開側の品質の設定のファイル（`QUALITY_FILES`・`TOOLCHAIN_QUALITY_FILES`）には触れない。
-3. **確認用環境の確認**（非公開リポジトリの `AGENTS.md` のデプロイ範囲ゲート）: 採用が staging に出た後、Claude in Chrome で、管理画面のメニュー（既定の一覧・停止中の表示・並び）と予約一覧の絞り込みを、読むだけで歩く。予約作成パネルのメニューの並びも見る。本番の管理画面は開かない。
-4. **本番への昇格**: `gated`。管理画面だけの変更で、確認用環境で確かめた後に本番へ出すことは、オーナーが承認済み（2026-12-06）。昇格の手順は `docs/ENVIRONMENT.md` の「Deploy scope and production promotion」をそのまま使い、返った run ID を最後まで見届ける。
+1. **公開 source の PR 1 本**（migration なし）: Worker の並び、管理画面の 4 つの変更、試験、`specs/012-admin-menu-list` の文書。すべてのレビュー（`review-changes`）と CI を通してマージする。
+2. **非公開側への採用**（前に、前回採用した公開の SHA から新しい SHA までの公開の差と、`ops/production-live` から昇格する SHA までの非公開の差を確かめ、012 以外の `gated` の変更や migration が入っていないかを見る）: `docs/PUBLIC_SOURCE_OPERATIONS.md` の Import one fixed revision で、固定の SHA を採用する PR。公開側の品質の設定のファイル（`QUALITY_FILES`・`TOOLCHAIN_QUALITY_FILES`）には触れない。
+3. **確認用環境の確認**（非公開リポジトリの `AGENTS.md` のデプロイ範囲ゲート）: 採用が staging に出た後、Claude in Chrome で、管理画面のメニュー（既定の一覧・無効の表示・並び）と予約一覧の絞り込みを、読むだけで歩く。予約作成パネルのメニューの並びも見る。本番の管理画面は開かない。
+4. **本番への昇格**: `gated`。012 以外の `gated` の変更が一緒に出るときは、その spec の確認用環境の確認が済むまで待つ。管理画面だけの変更で、確認用環境で確かめた後に本番へ出すことは、オーナーが承認済み（2026-12-06）。昇格の手順は `docs/ENVIRONMENT.md` の「Deploy scope and production promotion」をそのまま使い、返った run ID を最後まで見届ける。
 
 ## 検証
 
