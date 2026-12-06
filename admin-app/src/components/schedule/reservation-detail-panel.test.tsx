@@ -998,7 +998,7 @@ describe("ReservationDetailPanel look", () => {
 // Spec 011 T030: the optional menuChange prop. Without it the detail is what it was.
 describe("ReservationDetailPanel のメニューの変更", () => {
   const ENTRY = "メニューを変更";
-  const menuChange = (disabled: boolean, state: { busy?: boolean; unknown?: { checking: boolean } | null } = {}) => {
+  const menuChange = (disabled: boolean, state: { busy?: boolean; unknown?: { checking: boolean } | null; reservationId?: string } = {}) => {
     const change = { busy: false, pending: false, unknown: null, notice: undefined, check: vi.fn(), close: vi.fn(), ...state };
     return { disabled, change: change as never, check: change.check };
   };
@@ -1056,7 +1056,7 @@ describe("ReservationDetailPanel のメニューの変更", () => {
   it("disabled が true で結果不明の鍵を持つとき、入口は出さず「確認する」が効く", async () => {
     const user = userEvent.setup();
     reservation = { ...reservation, status: "confirmed" };
-    const { check, ...prop } = menuChange(true, { unknown: { checking: false } });
+    const { check, ...prop } = menuChange(true, { unknown: { checking: false }, reservationId: "reservation-1" } as never);
     render(panel(prop));
     expect(screen.queryByRole("button", { name: ENTRY })).toBeNull();
     expect(screen.getByText("保存できたか確認できていません")).toBeTruthy();
@@ -1105,7 +1105,7 @@ describe("ReservationDetailPanel のメニューの変更の排他", () => {
   const anchor = { current: { getBoundingClientRect: () => new DOMRect(200, 100, 40, 20) } };
   const heldKey = {
     sending: { busy: true, pending: true, unknown: null, phase: "committing" },
-    unknown: { busy: true, pending: false, unknown: { checking: false }, phase: "idle" },
+    unknown: { busy: true, pending: false, unknown: { checking: false }, reservationId: "reservation-1", phase: "idle" },
   } as const;
   const menuProp = (state: keyof typeof heldKey, disabled = false) => ({
     disabled,
@@ -1151,16 +1151,36 @@ describe("ReservationDetailPanel のメニューの変更の排他", () => {
       expect(screen.getByRole<HTMLButtonElement>("button", { name: "変更を戻す" }).disabled).toBe(true);
     });
 
-    it("予約が変わっても、結果不明の表示を消さず、ダイアログを閉じる cancel も呼ばない", () => {
+    // A2: the held result belongs to the booking it was made on; another booking shows no 確認する for it.
+    it("予約が変わっても、鍵は保たれ cancel は呼ばないが、結果不明の表示は元の予約にだけ出す", () => {
       reservation = { ...reservation, status: "confirmed" };
       const prop = menuProp(state, true);
       const { rerender } = render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} menuChange={prop} />);
+      expect(screen.queryByText("保存できたか確認できていません") !== null).toBe(state === "unknown");
       reservation = { ...reservation, id: "reservation-2" };
       rerender(<ReservationDetailPanel reservationId="reservation-2" onClose={() => {}} menuChange={prop} />);
       expect((prop.change as { cancel: ReturnType<typeof vi.fn> }).cancel).not.toHaveBeenCalled();
-      expect(screen.queryByText("保存できたか確認できていません") !== null).toBe(state === "unknown");
+      expect(screen.queryByText("保存できたか確認できていません")).toBeNull();
+      expect(screen.queryByRole("button", { name: "確認する" })).toBeNull();
       expect(screen.getByRole<HTMLButtonElement>("button", { name: "完了" }).disabled).toBe(true);
+
+      reservation = { ...reservation, id: "reservation-1" };
+      rerender(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} menuChange={prop} />);
+      expect(screen.queryByText("保存できたか確認できていません") !== null).toBe(state === "unknown");
     });
+  });
+
+  it("保存の結果の通知も、その予約にだけ出す", () => {
+    reservation = { ...reservation, status: "confirmed" };
+    const prop = {
+      disabled: false,
+      change: { busy: false, pending: false, unknown: null, phase: "idle", reservationId: "reservation-1", notice: { text: "メニューを変更しました", reservationId: "reservation-1" }, cancel: vi.fn() } as never,
+    };
+    const { rerender } = render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} menuChange={prop} />);
+    expect(screen.getByText("メニューを変更しました")).toBeTruthy();
+    reservation = { ...reservation, id: "reservation-2" };
+    rerender(<ReservationDetailPanel reservationId="reservation-2" onClose={() => {}} menuChange={prop} />);
+    expect(screen.queryByText("メニューを変更しました")).toBeNull();
   });
 
   describe("閉じる", () => {
@@ -1399,5 +1419,33 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
     expect(shown.getAttribute("role")).toBe("alert");
     expect(shown.className).toContain("text-destructive");
     expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  // A9: the save closes the dialog while the booking is read again, and 「メニューを変更」 is off until that ends.
+  it("保存で閉じた後、読み直しが終わったら、フォーカスが「メニューを変更」に戻る", async () => {
+    const user = userEvent.setup();
+    const calendarReschedule = {
+      scope: "scope-1",
+      disabled: false,
+      change: { busy: false, pending: false, unknown: null, notice: undefined, check: vi.fn(), close: vi.fn(), dismiss: vi.fn(), undoable: undefined } as never,
+    };
+    function CalendarPanel() {
+      const menu = useReservationMenuChange({ scope: "login-1", enabled: true });
+      return <ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} menuChange={menu} calendarReschedule={calendarReschedule} />;
+    }
+    const view = render(<CalendarPanel />, { wrapper: createQueryWrapper(createTestQueryClient()) });
+    const entry = screen.getByRole<HTMLButtonElement>("button", { name: ENTRY });
+    await open(user);
+    // The save raises the version: the booking is read again from here on.
+    fetching = true;
+    await press(user, "確認（試験用）");
+    await press(user, "変更する（試験用）");
+    await waitFor(() => expect(dialog()).toBeNull());
+    expect(entry.disabled).toBe(true);
+    expect(document.activeElement).not.toBe(entry);
+
+    fetching = false;
+    view.rerender(<CalendarPanel />);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: ENTRY })));
   });
 });

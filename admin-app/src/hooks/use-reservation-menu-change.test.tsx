@@ -477,6 +477,61 @@ describe("useReservationMenuChange: an outcome not known", () => {
     expect(harness.menu().change.unknown).toBeNull();
   });
 
+  // A2: the detail shows what the hook holds only on the booking it belongs to, so the hook says which that is.
+  it("says which reservation the unknown outcome and the notices belong to", async () => {
+    unknownThenCheck(() => ({ ...commitResponse, replayed: true }));
+    const harness = setup();
+    await unknownKey(harness);
+    expect(harness.menu().change.reservationId).toBe("res-1");
+
+    await checkIt(harness);
+    await waitFor(() => expect(harness.state().kind).toBe("idle"));
+    expect(harness.menu().change.notice).toMatchObject({ text: expect.any(String), reservationId: "res-1" });
+    expect(harness.menu().change.reservationId).toBe("res-1");
+  });
+
+  it("says which reservation a refused preview belongs to", async () => {
+    api.post.mockRejectedValueOnce(rejection(409, "slot_unavailable"));
+    const harness = setup();
+    await act(async () => { await harness.menu().change.preview({ id: "res-2", version: 1 }, SERVICE_IDS); });
+    expect(harness.menu().change.notice).toMatchObject({ error: true });
+    expect(harness.menu().change.reservationId).toBe("res-2");
+  });
+
+  // A10: a check that answers after the key expired must not undo a newer save.
+  it("a check answered after the key expired and a new save began leaves the new save committing", async () => {
+    clock = vi.spyOn(performance, "now").mockReturnValue(5_000);
+    let answerCheck!: (value: unknown) => void;
+    let commits = 0;
+    api.post.mockImplementation((path: string) => {
+      if (path === PREVIEW_PATH) return Promise.resolve(previewResponse);
+      if (path === CHECK_PATH) return new Promise((resolve) => { answerCheck = resolve; });
+      if (path === COMMIT_PATH) {
+        commits += 1;
+        return commits === 1 ? Promise.reject(new ApiOutcomeUnknownError(new Error("network"))) : new Promise(() => {});
+      }
+      throw new Error(`unexpected POST ${path}`);
+    });
+    const harness = setup();
+    await unknownKey(harness);
+    await checkIt(harness);
+    expect(checkCalls()).toHaveLength(1);
+
+    clock.mockReturnValue(5_000 + DAY + 1_000);
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(harness.state().kind).toBe("idle");
+    await previewIt(harness);
+    await confirmIt(harness);
+    expect(harness.state().kind).toBe("committing");
+
+    const invalidate = vi.spyOn(harness.client, "invalidateQueries");
+    await act(async () => { answerCheck({ ...commitResponse, replayed: true }); });
+    expect(harness.state().kind).toBe("committing");
+    expect(harness.menu().change.busy).toBe(true);
+    // The late answer still tells the screen to read again.
+    expect(invalidate).toHaveBeenCalledWith(expect.objectContaining({ queryKey: ["reservations"] }));
+  });
+
   it("throws the key away when the login scope changes, and does not bring it back", async () => {
     unknownThenCheck(() => commitResponse);
     const harness = setup();

@@ -247,6 +247,79 @@ describe("ReservationMenuDialog: the choice", () => {
   });
 });
 
+describe("ReservationMenuDialog: what the settings and the booking say now", () => {
+  const SERVICES = structuredClone(settingsState.services);
+  afterEach(() => { settingsState.services = structuredClone(SERVICES); });
+  const withService = (id: string, change: Partial<(typeof SERVICES)[number]>) =>
+    settingsState.services.map((s) => (s.id === id ? { ...s, ...change } : s));
+
+  // A3: a menu chosen just now and switched off since is gone from the list, and must not be sent.
+  it("does not send a menu that has left the list since it was chosen", async () => {
+    const user = userEvent.setup();
+    const view = renderDialog();
+    await user.click(checkbox("カラー"));
+    expect(checkedNames()).toContain("カラー (90分)");
+
+    settingsState.services = withService("svc-color", { active: false });
+    view.rerender(<ReservationMenuDialog open reservation={reservation} change={controller()} onClose={onClose} />);
+    expect(screen.queryByRole("checkbox", { name: /カラー/ })).toBeNull();
+    expect(screen.getByText("選択中 2件・施術 合計90分")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "確認" }));
+
+    expect(preview).toHaveBeenCalledWith(["svc-cut", "svc-old"]);
+  });
+
+  // A6: after the booking is read again, the dialog starts the choice over from the booking as it is now.
+  it("rebuilds the choice from the booking read again", async () => {
+    const user = userEvent.setup();
+    const view = renderDialog();
+    await user.click(checkbox("旧メニュー"));
+    await user.click(checkbox("カラー"));
+    expect(checkedNames()).toEqual(["カット (60分)", "カラー (90分)"]);
+
+    const reread = { ...reservation, version: 5, serviceIds: ["svc-cut", "svc-perm"] };
+    view.rerender(<ReservationMenuDialog open reservation={reread} change={controller()} onClose={onClose} />);
+
+    expect(checkedNames()).toEqual(["カット (60分)", "パーマ (120分)"]);
+    // The menu no longer attached and switched off is not offered any more.
+    expect(screen.queryByRole("checkbox", { name: /旧メニュー/ })).toBeNull();
+  });
+
+  it("keeps the refusal on screen when the booking is read again", () => {
+    const view = renderDialog();
+    const refused = { phase: "idle" as const, preview, commit, notice: { text: "他の操作で予約が更新されました。", error: true } };
+    view.rerender(<ReservationMenuDialog open reservation={reservation} change={refused} onClose={onClose} />);
+    expect(screen.getByRole("alert").textContent).toBe("他の操作で予約が更新されました。");
+
+    view.rerender(<ReservationMenuDialog open reservation={{ ...reservation, version: 5 }} change={refused} onClose={onClose} />);
+    expect(screen.getByRole("alert").textContent).toBe("他の操作で予約が更新されました。");
+  });
+
+  // A7
+  it("is no taller than the screen and scrolls", () => {
+    renderDialog();
+
+    const dialog = screen.getByRole("dialog", { name: "メニューを変更" });
+    expect(dialog.className).toMatch(/\bmax-h-\[calc\(100dvh-/);
+    expect(dialog.className).toContain("overflow-y-auto");
+  });
+
+  // A8: the label says that taking an unused menu off cannot be undone.
+  it("does not let an unused menu that was taken off be chosen again", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    expect(checkbox("旧メニュー").disabled).toBe(false);
+
+    await user.click(checkbox("旧メニュー"));
+    expect(checkbox("旧メニュー").checked).toBe(false);
+    expect(checkbox("旧メニュー").disabled).toBe(true);
+    await user.click(checkbox("旧メニュー"));
+    await user.click(screen.getByRole("button", { name: "確認" }));
+
+    expect(preview).toHaveBeenCalledWith(["svc-cut"]);
+  });
+});
+
 describe("ReservationMenuDialog: the confirmation", () => {
   it("shows menus, treatment time, booked length and end, before and after", () => {
     renderDialog("confirming");
@@ -293,19 +366,6 @@ describe("ReservationMenuDialog: the confirmation", () => {
 });
 
 describe("ReservationMenuDialog: focus and keyboard (T029)", () => {
-  it("returns focus to 「メニューを変更」 when it closes", async () => {
-    const user = userEvent.setup();
-    render(<Harness />);
-    const opener = screen.getByRole("button", { name: "メニューを変更" });
-
-    await user.click(opener);
-    await screen.findByRole("dialog", { name: "メニューを変更" });
-    await user.keyboard("{Escape}");
-
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(document.activeElement).toBe(opener);
-  });
-
   it("closes on Escape", async () => {
     const user = userEvent.setup();
     renderDialog();

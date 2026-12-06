@@ -123,6 +123,13 @@ describe("admin reservation menu change recovery", () => {
     const prepare = db.prepare.bind(db);
     const held = pause();
     let intercepted = false;
+    // Run inside a batch, the same statement waits for the batch. Patched now: a caller reads db.batch before it binds.
+    const batchHeld = new Set<D1PreparedStatement>();
+    const batch = db.batch.bind(db);
+    db.batch = async (statements) => {
+      if (statements.some((statement) => batchHeld.has(statement))) await held.wait();
+      return batch(statements);
+    };
     db.prepare = (sql) => {
       const statement = prepare(sql);
       if (intercepted || !matches(sql)) return statement;
@@ -132,12 +139,17 @@ describe("admin reservation menu change recovery", () => {
         const bound = bind(...values);
         const run = bound.run.bind(bound);
         bound.run = async <T>() => { await held.wait(); return run<T>(); };
+        const all = bound.all.bind(bound);
+        bound.all = async <T>() => { await held.wait(); return all<T>(); };
+        batchHeld.add(bound);
         return bound;
       };
       return statement;
     };
     return held;
   };
+  // The menus read inside the checks: the reservation and the key's row were read just before.
+  const holdMenuRead = () => holdNextStatement((sql) => sql.includes("FROM reservation_services WHERE reservation_id"));
   const holdOperationInsert = () =>
     holdNextStatement((sql) => sql.includes("INSERT INTO reservation_menu_change_operations"));
   const holdOperationNotApplied = () => holdNextStatement((sql) =>
@@ -536,6 +548,57 @@ describe("admin reservation menu change recovery", () => {
       await expectError(await post("commit", request), 409, "version_conflict");
 
       expect(lookup.used).toBe(true);
+      expect(domainState()).toEqual(before);
+      expect(operations()).toEqual([]);
+    });
+  });
+
+  describe("two sends of one key at the same time", () => {
+    it("answers the saved change to the second send, not no_change, when the first commits after the second's reads", async () => {
+      const request = await confirm([COLOR]);
+      const held = holdMenuRead();
+      const second = post("commit", request);
+      await held.entered;
+      const first = await readSuccess(await post("commit", request));
+      expect(first.replayed).toBe(false);
+      const before = domainState();
+      const savedOperations = operations();
+      held.release();
+
+      expect(await readSuccess(await second)).toMatchObject({
+        replayed: true, operationId: first.operationId, change: first.change,
+      });
+      expect(domainState()).toEqual(before);
+      expect(operations()).toEqual(savedOperations);
+    });
+
+    it("answers one snapshot of the reservation and its menus when another write lands while the saved change is read again", async () => {
+      const request = await confirm([COLOR]);
+      const saved = await readSuccess(await post("commit", request));
+      const held = holdMenuRead();
+      const replay = post("commit", request);
+      await held.entered;
+      db.sqlite.exec(`
+        UPDATE reservation_services SET service_id = '${SHORT}' WHERE reservation_id = '${RESERVATION}';
+        UPDATE reservations SET version = 5 WHERE id = '${RESERVATION}';
+      `);
+      held.release();
+
+      expect(await readSuccess(await replay)).toMatchObject({
+        replayed: true, operationId: saved.operationId, reservation: { version: 5, serviceIds: [SHORT] },
+      });
+    });
+
+    it("still answers no_change when no row exists for the key", async () => {
+      const previewFingerprint = "a".repeat(64);
+      const request = {
+        contractVersion: CONTRACT, expectedVersion: 3, serviceIds: [CUT], previewFingerprint,
+        idempotencyKey: makeKey(previewFingerprint),
+      };
+      const before = domainState();
+
+      await expectError(await post("commit", request), 409, "no_change");
+
       expect(domainState()).toEqual(before);
       expect(operations()).toEqual([]);
     });
