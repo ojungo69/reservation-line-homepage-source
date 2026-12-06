@@ -1200,12 +1200,21 @@ describe("URL parts read once decoded", () => {
 
   // A part is read four layers deep, as a log reads a query key, and one that still decodes after the fourth goes.
   it.each([
-    ["a fragment key after a reference, escaped four times", "https://e.com/p?x&#38;%25252561ccess_token=MK1&z=1"],
-    ["a fragment key after a reference, escaped five times", "https://e.com/p?x&#38;%2525252561ccess_token=MK1&z=1"],
-    ["a path segment escaped five times", "https://e.com/p/MK1%2525252541/r"],
-    ["a query value escaped five times", "https://e.com/p?a=MK1%2525252541&b=2"]
-  ])("reads a URL part four layers deep and takes out one escaped deeper: %s", (_name, url) => {
-    expect(urlOf(url)).not.toContain("MK1");
+    [
+      "a fragment key after a reference, escaped four times",
+      "https://e.com/p?x&#38;%25252561ccess_token=MK1&z=1",
+      "https://e.com/p?x=#[REDACTED]"
+    ],
+    [
+      "a fragment key after a reference, escaped five times",
+      "https://e.com/p?x&#38;%2525252561ccess_token=MK1&z=1",
+      "https://[REDACTED]"
+    ],
+    ["a path segment escaped five times", "https://e.com/p/MK1%2525252541/r", "https://e.com/p/[REDACTED]/r"],
+    ["a query value escaped five times", "https://e.com/p?a=MK1%2525252541&b=2", "https://e.com/p?a=[REDACTED]&b=2"],
+    ["a number over a slash, escaped four times", "https://e.com/c/090%2525252D1234/5678/r", "https://e.com/[REDACTED]"]
+  ])("reads a URL part four layers deep and takes out one escaped deeper: %s", (_name, url, expected) => {
+    expect(urlOf(url)).toBe(expected);
   });
 
   // A segment that sets a sensitive key is read anyway: another reading of it can hide a value with no raw end.
@@ -1247,12 +1256,12 @@ describe("URL parts read once decoded", () => {
   });
 
   it.each([
-    ["a key escaped four times", [["%25252561ccess_token", "MK1"]]],
-    ["a key escaped five times", [["%2525252561ccess_token", "MK1"]]],
-    ["a value escaped five times", [["a", "MK1%2525252541"]]]
-  ])("reads a query string four layers deep and takes out one escaped deeper: %s", (_name, query_string) => {
+    ["a key escaped four times", [["%25252561ccess_token", "MK1"]], [["%25252561ccess_token", "[REDACTED]"]]],
+    ["a key escaped five times", [["%2525252561ccess_token", "MK1"]], [["[REDACTED]", "[REDACTED]"]]],
+    ["a value escaped five times", [["a", "MK1%2525252541"]], [["a", "[REDACTED]"]]]
+  ])("reads a query string four layers deep and takes out one escaped deeper: %s", (_name, query_string, expected) => {
     const result = scrubSentryEvent({ type: undefined, request: { query_string } } as ErrorEvent);
-    expect(JSON.stringify(result?.request?.query_string)).not.toContain("MK1");
+    expect(result?.request?.query_string).toEqual(expected);
   });
 
   it.each([
