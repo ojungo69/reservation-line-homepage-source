@@ -1,18 +1,19 @@
 # verify-tasks report: specs/013-admin-menu-picker
 
 - Date: 2026-12-07
-- Scope: branch (HEAD b4c00f8 against origin/main aaf86f0; 19 files changed, 12 under `admin-app/src/`, the rest under `specs/013-admin-menu-picker/`)
-- Tasks verified: 26 (T001-T025, T035), all marked `[X]`. T026, T027 and T036 are `[ ]` and out of scope.
+- Scope: branch (HEAD 4c4e032 against origin/main 8292793, after the rebase that brought in spec 011 PR-B3; 20 files changed: 12 under `admin-app/src/`, the rest under `specs/013-admin-menu-picker/`)
+- Tasks verified: 27 (T001-T026 and T035), all marked `[X]`. T027, T036 and T028-T034 are `[ ]` and out of scope.
 - FRESH SESSION ADVISORY: run this in a session separate from the one that implemented the tasks. This run was done by a fresh verifier with no implementation context.
+- Converge (run just before this report): no unbuilt work found against FR-001 to FR-015, SC-001 to SC-006, the plan and the contract; `tasks.md` left unchanged.
 
 ## Execution evidence gathered this run
 
-The whole suites (`npm run admin:test`, `npm run test:unit`, `npm run test:worker`, the CI list in T023) were deliberately not run (verifier instruction). Only the test files the tasks name were run.
+The full suites (`npm run admin:test`, `npm run test:unit`, `npm run test:worker`, the CI list in T023) were deliberately not run. Only the test files the tasks name were run, against the current tree.
 
 | Command | Result |
 |---|---|
-| `cd admin-app && npx vitest run src/lib/service-pricing.test.ts src/components/ui/select.test.tsx src/components/schedule/service-picker.test.tsx src/components/schedule/reservation-create-panel.test.tsx src/components/schedule/reservation-menu-dialog.test.tsx src/pages/reservations.test.tsx` | 6 files passed, 219 tests passed |
-| `cd admin-app && npx vitest run src/pages/schedule.test.tsx` | 1 file, 38 tests passed |
+| `cd admin-app && npx vitest run src/lib/service-pricing.test.ts src/components/ui/select.test.tsx src/components/schedule/service-picker.test.tsx src/components/schedule/reservation-create-panel.test.tsx src/components/schedule/reservation-menu-dialog.test.tsx src/pages/reservations.test.tsx src/pages/schedule.test.tsx` | 7 files, 258 tests passed (service-pricing 47, select 2, service-picker 27, create-panel 70, menu-dialog 38, reservations 36, schedule 38) |
+| `cd admin-app && npx vitest run src/pages/schedule-v2.test.tsx src/pages/schedule-v2-month.test.tsx src/pages/schedule-v2-search.test.tsx src/pages/schedule-reservation-change.test.tsx` | 4 files, 498 tests passed |
 | `npx vitest run test/design-tokens-parity.test.ts` (repo root) | 1 file, 33 tests passed |
 | `git diff --check origin/main...HEAD` | clean |
 
@@ -20,66 +21,108 @@ The whole suites (`npm run admin:test`, `npm run test:unit`, `npm run test:worke
 
 | Verdict | Count |
 |---|---|
-| VERIFIED | 21 |
-| VERIFIED (by execution) | 1 (T007) |
+| VERIFIED | 16 |
+| VERIFIED (by execution) | 5 (T007, T012, T016, T019, T022) |
 | PARTIAL (code) | 0 |
-| PARTIAL (record) | 0 |
-| WEAK | 3 (T002, T023, T035) |
+| PARTIAL (record) | 1 (T003) |
+| WEAK | 5 (T002, T023, T025, T026, T035) |
 | NOT_FOUND | 0 |
 | SKIPPED | 0 |
 
 ## Flagged items
 
-### T002: WEAK
-Claim: before the change, `npm run admin:test` (123 files, 2,292 tests) and `npm run test:unit` (205 files, 5,402 tests, 1 skipped) were green.
-Layers 1-4: not applicable (no files or symbols). Layer 5: a run record about a past state of the tree. It cannot be checked by grep, and the whole suites were not run here. The targeted runs above are green, which is consistent with the claim but is not the claim.
-Missing: a re-run of the full suites by whoever owns the T023 gate.
+### T003 - PARTIAL (record)
 
-### T023: WEAK
-Claim: every `ci.yml` check passed (typecheck, knip, coverage runs, worker tests, GitHub scripts, admin build and coverage, `cf:check`, audits, `admin:test`, `git diff --check`).
-Evidence for parts: `git diff --check` clean; `test/design-tokens-parity.test.ts` passes (33 tests); the six task test files pass; `.github/` and the quality files have no diff (see T024). The remaining gates (knip, typecheck, coverage numbers 94.18% and 91.89%, audits, build, `cf:check`) were not run here and cannot be graded by grep.
-Missing: re-run of the CI list on the head that will be merged (T036 already requires the head to be the reviewed one).
+The task and its note: `service-pricing.test.ts` gets tests for `menuGroupOf`, `nameWithoutCategory`, `groupMenus` and `groupMenusByStore`. The note says "既存 31 件は成功。追加した 19 件".
 
-### T035: WEAK (manual measurement, record only)
-Claim: P1-P3 of SC-003 measured on a local build at 343x670 (P1 520.5 and 440.5 px; P2 538 px; P3 8 rows with zero margin), SC-004 with no horizontal overflow, US4 checked as owner.
-The task states the throwaway worktree (with its local `src/admin/access.ts` patch) is gone. `git worktree list` confirms no such worktree exists, and the branch has no `src/` change, so the patch was not committed. The measurement cannot be repeated from the branch alone, and none of it was re-measured here.
-Code check (does the measured code exist on the branch?): yes. `admin-app/src/components/schedule/service-picker.tsx:94` (`max-h-[60dvh]` when grouped), `:102` (group heading with `wrap-anywhere`), `admin-app/src/pages/reservations.tsx:441-447` (store groups), `admin-app/src/components/ui/select.tsx:108` (`SelectLabel`).
-Record issue (low): the record says the implementation measured was `c2cff46`. `c2cff46` is a docs-only commit (`quickstart.md` and `tasks.md`). The code is unchanged between `6ae7cd5` (the implementation) and HEAD (`git diff --name-only 6ae7cd5 HEAD` shows only `specs/` files), so the measured code is on the branch, but the hash in the record names the wrong commit.
-Risk: P3 has zero margin, as the record itself says. Any later change to heading or row spacing needs a re-measure (T036 already says so for a rebase that touches the picker).
+| Layer | Result |
+|---|---|
+| 1 File existence | positive |
+| 2 Git diff | positive (file changed) |
+| 3 Content | positive (the four `describe` blocks exist, lines 238-287 and after) |
+| 4 Dead code | positive (all four functions are used in `service-picker.tsx` and `reservations.tsx`) |
+| 5 Semantic | positive for the work; the note's count is wrong |
+
+Gap: the test file passes 47 tests now. 47 minus the 19 added is 28 existing, not 31 (`31 + 19 = 50`). T007's 49 (47 + 2 in `select.test.tsx`) matches the tree. The code is done; only the number "31" in the T003 note is stale. Fix the record (change 31 to 28).
+
+### T002 - WEAK
+
+The task is a record of a full run (`admin:test` 123 files 2,292 tests, `test:unit` 205 files 5,402 tests) on the rebased branch before changes. Past full runs cannot be checked from the tree, and this run did not repeat the full suites. The recorded counts are consistent with later notes (T023, 205 files 5,402 tests). CI runs the same check on the final head.
+
+### T023 - WEAK
+
+The task is a record of the whole CI list run (typecheck, knip, unit, worker, admin build, coverage, audits). It cannot be checked from the tree. Partial evidence this run: `test/design-tokens-parity.test.ts` 33 passed, `git diff --check` clean, and the admin test files named by the feature pass. The note's admin figure "124 ファイル・2,332 件" and T025's post-rebase "2,345 件" differ because the later note counts the extra tests added after rebase; this is not contradicted by anything in the tree. CI runs the full list on the final head.
+
+### T025 - WEAK
+
+The task is a record that `review-changes` was run. A review run leaves nothing in the tree. The two fixes the note names are visible in the code: (1) the collision check collapses inner spaces (`shown` in `renderNamedItems`, `service-picker.tsx`), with the test at `service-picker.test.tsx:323` ("前置きを除いた名前が中の空白だけ違うときも、衝突として両方の全名を表示する"); (2) the group heading carries `wrap-anywhere` (`service-picker.tsx`, no test pins the class). The "after the rebase" gate rerun in the second note is a past full run and is unverifiable here.
+
+### T026 - WEAK
+
+The task is a record that converge and verify-tasks were run and that the report is included in the PR. The report file exists in the tree (this file replaces the one from before the rebase). The note describes the earlier run ("26 件 … 23 VERIFIED、3 WEAK") and does not describe this one. The run itself cannot be checked from the tree. After this report is committed, the note can say that a re-run followed the rebase onto 8292793.
+
+### T035 - WEAK
+
+The task is a manual measurement (P1 to P3, SC-004, US4) taken in a browser on a disposable worktree, including a second measurement after the rebase. It cannot be re-measured from the tree. The code that the measurement depends on is present and matches the notes: `max-h-[60dvh]` frame when `grouped`, summary and notices outside the frame, the group heading with `text-muted-foreground`, the dialog change in `reservation-menu-dialog.tsx` (PR-B3 lines kept, `mensMenu: s.mensMenu` added), and the dialog test file passes (38 tests). The P3 margin of 0 recorded there stays an open risk for any later change to heading or row spacing.
 
 ## Verified items
 
 | Task | Verdict | Evidence |
 |---|---|---|
-| T001 | VERIFIED | `origin/main` is `aaf86f0`, the base the record names; `gh pr view 127` returns MERGED (#128 not re-queried). `ServicePicker` is used only by the create panel, the dialog and `service-picker.test.tsx`; `SelectGroup` exists in `select.tsx`. |
-| T003 | VERIFIED | `admin-app/src/lib/service-pricing.test.ts` has `describe` blocks for `menuGroupOf`, `nameWithoutCategory`, `groupMenus`, `groupMenusByStore` (`it.each` cases for the listed rules); passes. |
-| T004 | VERIFIED | `admin-app/src/components/ui/select.test.tsx`: real Radix; group named by label, 3 options only, `SelectItem` classes asserted, ArrowDown and typeahead `z` skip the label (`data-highlighted`), second test for a matching initial; jsdom stubs are local to the file (`vitest.setup.ts` untouched). Passes. |
-| T005 | VERIFIED | `admin-app/src/lib/service-pricing.ts:83-118`: four exports, `"メンズ"`/`"その他"` only, sync comment with `public/app.js`. Used by the picker and `reservations.tsx` (not dead). |
-| T006 | VERIFIED | `admin-app/src/components/ui/select.tsx:108-118` and export at `:147`; consumed at `admin-app/src/pages/reservations.tsx`. |
-| T007 | VERIFIED (by execution) | The two component test files pass (49 tests in the targeted run). The full `admin:test` was not run. |
-| T008 | VERIFIED | `admin-app/src/components/schedule/service-picker.test.tsx`: ungrouped flat cases, 3 headings, mensMenu grouping, `queryAllByRole("heading")` length 0 (`:291`), `text-muted-foreground`/`text-xs` (`:289`), 1-group flat, name collisions. Passes. |
-| T009 | VERIFIED | `admin-app/src/components/schedule/reservation-create-panel.test.tsx`: group "メンズ", `serviceIds: ["service-2","service-1"]` (selection order), store switch shows "ネイル" and drops "メンズ". Passes. |
-| T010 | VERIFIED | `admin-app/src/components/schedule/service-picker.tsx:32,43-84,93-108`: `grouped`, `mensMenu`, 1 group stays flat, `role="group"` + `aria-labelledby` + `<p>`, "その他" full names, sr-only prefix, collision fallback. |
-| T011 | VERIFIED | `admin-app/src/components/schedule/reservation-create-panel.tsx:827`, a single added line (diff is +1). |
-| T012 | VERIFIED | Targeted files and `schedule.test.tsx` pass. Other `schedule*.test.tsx` files were not run. |
-| T013 | VERIFIED | `service-picker.test.tsx` "使われていない項目だけの種類も登場順に出し、注意つきで外せる". Passes. |
-| T014 | VERIFIED | `admin-app/src/components/schedule/reservation-menu-dialog.test.tsx`: inactive item inside the "ネイル" group, checked, notice shown, cannot be re-selected, preview and commit post `["svc-cut","svc-color"]`. Passes. |
-| T015 | VERIFIED | `admin-app/src/components/schedule/reservation-menu-dialog.tsx:80,128`: `mensMenu: s.mensMenu` and `grouped`; dialog `max-h` untouched. |
-| T016 | VERIFIED | Dialog test file passes; existing expectations unchanged in the diff (only additions). |
-| T017 | VERIFIED | `service-picker.test.tsx:365-366` (`max-h-48` vs `max-h-[60dvh]`), notices outside the frame (`:355-359`). Passes. |
-| T018 | VERIFIED | `service-picker.tsx:93-96`, `overflow-y-auto` kept; design-tokens test passes. |
-| T019 | VERIFIED | Three component test files pass. |
-| T020 | VERIFIED | `admin-app/src/pages/reservations.test.tsx`: 2-store grouping in first-appearance order with a differently ordered `stores`, same-name menus filter by their own IDs, 1-store flat, selected inactive menu in its store group, unknown store gives a flat list; mock extended with `SelectGroup`/`SelectLabel`. Passes. |
-| T021 | VERIFIED | `admin-app/src/pages/reservations.tsx:182-183,441-447`: `groupMenusByStore`, groups only when 2 or more stores, else flat; `ALL_SENTINEL` item and `value`s unchanged. |
-| T022 | VERIFIED | Full `reservations.test.tsx` passes. |
-| T024 | VERIFIED | `git diff --name-status origin/main...HEAD` outside `specs/` lists only 12 files under `admin-app/src/` (6 source, 6 test). No `src/`, `migrations/`, `public/`, `test/`, `menu.tsx`, `components/menu/`, `vitest.setup.ts`, `vitest.config.ts`, `knip.jsonc`, `tsconfig*`, `.gitignore`, `.github/`, `.npmrc` or `scripts/public-source.mjs` in the diff. `git diff --check` clean. |
-| T025 | VERIFIED (fixes only) | Both recorded fixes are in the tree: whitespace-normalised collision check (`service-picker.tsx:68-70`, test at `service-picker.test.tsx` "中の空白だけ違うとき"), `wrap-anywhere` on the heading (`:102`). Whether the three reviewers ran cannot be checked from the tree. |
+| T001 | VERIFIED | `service-picker.tsx` exists; `ServicePicker` is used only in `reservation-create-panel.tsx`, `reservation-menu-dialog.tsx` and tests (`git grep`); `Service` in `types/api.ts` has `mensMenu`; `SelectGroup` exists in `select.tsx`. The note names base `aaf86f0`; the branch is now on `8292793` (later notes cover that rebase). |
+| T004 | VERIFIED | `select.test.tsx` exists, 2 tests pass; `SelectLabel` exported in `select.tsx`. The red reason cannot be re-checked. |
+| T005 | VERIFIED | The four functions exist in `service-pricing.ts` and are wired from `service-picker.tsx` and `reservations.tsx`; the sync comment with `public/app.js` is present. |
+| T006 | VERIFIED | `SelectLabel` defined and exported in `select.tsx`; used in `reservations.tsx`. |
+| T007 (by execution) | VERIFIED (by execution) | `service-pricing.test.ts` 47 and `select.test.tsx` 2 pass this run (49, as noted). |
+| T008 | VERIFIED | New grouped, collision, mens and single-group tests exist in `service-picker.test.tsx` (27 tests now, 14 at base) and pass. |
+| T009 | VERIFIED | 2 new tests in `reservation-create-panel.test.tsx` (45 to 47); pass. |
+| T010 | VERIFIED | `grouped`, `mensMenu` and the group rendering exist in `service-picker.tsx`; ungrouped output is the flat list with full names; the sr-only prefix and collision fallback are present. |
+| T011 | VERIFIED | One-line `grouped` in `reservation-create-panel.tsx` (diff is 1 line). |
+| T012 (by execution) | VERIFIED (by execution) | create-panel, service-picker and `schedule*.test.tsx` (6 files named by the glob that touch the panel) pass this run. |
+| T013 | VERIFIED | Inactive-in-group test exists in `service-picker.test.tsx` (inactive items at lines 178 and 336); passes. |
+| T014 | VERIFIED | 1 new test in `reservation-menu-dialog.test.tsx` (32 to 33); passes. |
+| T015 | VERIFIED | `grouped` and `mensMenu: s.mensMenu` in `reservation-menu-dialog.tsx` (PR-B3 lines kept). |
+| T016 (by execution) | VERIFIED (by execution) | `reservation-menu-dialog.test.tsx` 38 pass (the note's 37 predates the PR-B3 test brought in by the rebase). |
+| T017 | VERIFIED | Frame-height and notice-position tests exist and pass. |
+| T018 | VERIFIED | `grouped ? "max-h-[60dvh]" : "max-h-48"` with `overflow-y-auto`; the four `<p>` notices are unchanged and outside the frame. |
+| T019 (by execution) | VERIFIED (by execution) | The three named files pass (27 + 70 + 38 = 135; the note's 133 predates the T025 additions). |
+| T020 | VERIFIED | New store-group tests exist in `reservations.test.tsx` (28 to 32) with the `optgroup` mock at line 137; pass. |
+| T021 | VERIFIED | `groupMenusByStore` and `SelectGroup`/`SelectLabel` in `reservations.tsx`, flat fallback for 1 store or `null`. |
+| T022 (by execution) | VERIFIED (by execution) | `reservations.test.tsx` 36 pass, matching the note. |
+| T024 | VERIFIED | `git diff --name-only origin/main` has no `src/`, `migrations/`, `public/`, `test/`, menu-list screen, or quality-config files (`vitest.config.ts`, `tsconfig*`, `knip`, `.github`, `.npmrc`, `.gitignore`); all 12 non-spec files sit in the admin components, lib and `reservations` page; `git diff --check` clean. |
 
 ## Unassessable items (SKIPPED)
 
 None.
 
-## Notes (not verdicts)
+## Machine-parseable verdicts
 
-- `admin-app/src/pages/reservations.tsx` dropped the old inline comment about "spec 012 FR-009" server order when the filter was refactored. Behaviour is unchanged (tests pass). Cosmetic.
-- This report file is new and untracked; T026 asks for it to be committed with the PR.
+| Task | Verdict | Summary |
+|---|---|---|
+| T001 | ✅ VERIFIED | base facts hold; `ServicePicker` used only by the panel and the dialog |
+| T002 | ⚠️ WEAK | record of a past full run; not checkable from the tree |
+| T003 | 🔍 PARTIAL (record) | code and tests present and passing; note says 31 existing tests, the tree has 28 |
+| T004 | ✅ VERIFIED | `select.test.tsx` and `SelectLabel` present, 2 tests pass |
+| T005 | ✅ VERIFIED | four functions present and wired |
+| T006 | ✅ VERIFIED | `SelectLabel` exported and used |
+| T007 | ✅ VERIFIED (by execution) | 47 + 2 tests pass |
+| T008 | ✅ VERIFIED | new picker tests present and pass |
+| T009 | ✅ VERIFIED | 2 new panel tests present and pass |
+| T010 | ✅ VERIFIED | grouped rendering present, ungrouped output unchanged |
+| T011 | ✅ VERIFIED | one-line `grouped` in the panel |
+| T012 | ✅ VERIFIED (by execution) | named files pass this run |
+| T013 | ✅ VERIFIED | inactive-in-group test present and passes |
+| T014 | ✅ VERIFIED | dialog test present and passes |
+| T015 | ✅ VERIFIED | `grouped` and `mensMenu` in the dialog, PR-B3 lines kept |
+| T016 | ✅ VERIFIED (by execution) | dialog file 38 pass |
+| T017 | ✅ VERIFIED | height and notice tests present and pass |
+| T018 | ✅ VERIFIED | `max-h-[60dvh]` when grouped, notices outside the frame |
+| T019 | ✅ VERIFIED (by execution) | three files pass |
+| T020 | ✅ VERIFIED | store-group tests present and pass |
+| T021 | ✅ VERIFIED | `groupMenusByStore` wiring with flat fallback |
+| T022 | ✅ VERIFIED (by execution) | `reservations.test.tsx` 36 pass |
+| T023 | ⚠️ WEAK | record of a past CI-list run; partial evidence only |
+| T024 | ✅ VERIFIED | scope clean, no quality-config files touched |
+| T025 | ⚠️ WEAK | review run is a record; both named fixes are present in code |
+| T026 | ⚠️ WEAK | record of an earlier converge and verify run; the note describes the earlier run |
+| T035 | ⚠️ WEAK | manual measurement; supporting code present and the dialog test passes |

@@ -49,7 +49,7 @@
 ### Tests
 
 - [X] T003 [P] `admin-app/src/lib/service-pricing.test.ts` に、`menuGroupOf`・`nameWithoutCategory`・`groupMenus`・`groupMenusByStore` の試験を足し、赤を確かめる。期待する赤: 4 つの export が無い（`is not a function`）。
-  - 2026-12-07: 既存 31 件は成功。追加した 19 件は、4 つの関数が未定義で「is not a function」になった。
+  - 2026-12-07: 既存 28 件は成功（初めの記録の「31 件」は数え違い。T026 の 2 回目の verify-tasks が見つけ、元の main の版を流して 28 件と確かめた）。追加した 19 件は、4 つの関数が未定義で「is not a function」になった。
   - `menuGroupOf`（予約画面の規則から導いた場合。予約画面の試験にも同じ場合があるのは、メンズの印があり前置きが無い・前置きなし・最初の登場順の 3 つだけ。research.md R7）: 印があり名前に前置きが無い → `"メンズ"`、印があり別の種類の前置き（「脱毛｜…」）→ `"メンズ"`、「脱毛 ｜…」（区切りの前に空白）と「脱毛｜…」→ どちらも `"脱毛"`、前置きなし → `"その他"`、先頭が「｜」→ `"その他"`、区切りの前が空白だけ → `"その他"`、名前に「｜」が 2 つ → 最初の前だけが種類、「その他｜X」→ `"その他"`（種類名がたまたま「その他」で、前置きの無い名前と同じグループ）。
   - `nameWithoutCategory`: 種類あり → 後ろの前後の空白を除いた名前、種類なし → 全名、後ろが空（「脱毛｜」「脱毛｜  」）→ 全名、先頭が「｜」→ 全名、残りの「｜」は残る。
   - `groupMenus`: 最初の登場順（印のある項目が途中にあっても、その位置で「メンズ」が現れる）、グループの中は入力の順、入力を変更しない、空は空、全部が 1 グループなら長さ 1。
@@ -201,6 +201,7 @@
   - 2026-12-07（載せ直しの後）: T036 のとおり、関門を流し直した（Node 24）: `typecheck`・`knip`・`test:unit`（205 ファイル 5402 件、スキップ 1）・`test:worker`（35 件）・`admin:typecheck`・`admin:test`（124 ファイル 2345 件）・`admin:build`・`coverage:admin`・`cf:check`・`audit:root`・`audit:admin`・`git diff --check` がすべて通った。レビューは、T036 で最後の head にすべてのレビューを流す。
 - [X] T026 マージの前に、`/speckit-converge` で、計画に書いたのにまだ作っていない作業を確かめ、新しい実装の文脈を持たないセッションで `/speckit-verify-tasks`（対象は公開 source の `specs/013-admin-menu-picker`）を実行する。指摘は 1 件ずつコードで確かめて直し、report をこの PR に含める（commit する）。この後に head を動かす作業は、T036 の指摘の修正だけにする。
   - 2026-12-07: 実装の文脈を持たない新しいエージェントで、`/speckit-converge`（抜けは無く、tasks.md は変わらなかった）と `/speckit-verify-tasks`（[X] の 26 件、範囲は枝）を流した。23 件が VERIFIED（T007 は試験の実行で）、3 件が WEAK: T002・T023 は過去の実行の記録で、木からは確かめられない（CI が最後の head で同じ確かめを流す）。T035 は手で測った記録で、測った SHA の書き方を直した。report は `verify-tasks-report.md`。
+  - 2026-12-07（載せ直しの後）: T036 のとおり、実装の文脈を持たない新しいエージェントで `/speckit-converge`（抜けは無く、tasks.md は変えなかった）と `/speckit-verify-tasks`（[X] の 27 件、範囲は枝）を流し直した。VERIFIED 16 件、試験の実行で VERIFIED 5 件（T007・T012・T016・T019・T022）、PARTIAL（記録）1 件（T003 の既存の試験の数。上のとおり直した）、WEAK 5 件（T002・T023・T025 は過去の実行の記録、T026 は前の回の記録、T035 は手で測った記録で、木からは確かめられない）。NOT_FOUND は無い。report は `verify-tasks-report.md` を置き換えた。
 - [ ] T027 PR を開く（本文は `mattpocock-skills:pr`。公開 source の specs/013-admin-menu-picker と、公開 #127・公開 #128 への依存、非公開側の作業が残ることを書く）。T026 の report を含む head で開く。マージは T036 で、公開 source の specs/011-reservation-menu-change の PR-B2 と PR-C の採用と昇格の後に行う（T028 の止める条件）。CodeRabbit が head をレビューしているかを確かめ、していなければ手で始める。
 - [ ] T036 T026・T027 の後に、PR の head（T026 の report を含む）で、`review-changes` をすべてのレビューで実行し、CI とボットのレビューを待って、指摘を 1 件ずつコードで確かめて直す。直して head が動いたら、動いた head でレビューをやり直す。レビューした head とマージする head を同じにする。マージの方法は、過去の PR と同じものを `--match-head-commit` つきで指定する。マージは、公開 source の specs/011-reservation-menu-change の PR-B2 と PR-C が非公開側に採用され、昇格まで済んでから行う（T028 の止める条件。済んでいなければ待つ）。待つ間に main が進んで枝を載せ直したら、載せ直しが選択部品・作成パネル・メニュー変更のダイアログ（`service-picker.tsx`・`reservation-create-panel.tsx`・`reservation-menu-dialog.tsx` とその試験）に触れていれば、T035 の測定・T025 の関門・T026 の report をやり直してから、ここに戻る。このマージが、公開の PR の最後の作業。
 
