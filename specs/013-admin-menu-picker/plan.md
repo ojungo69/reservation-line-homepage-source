@@ -11,10 +11,10 @@
 管理画面の 3 つのメニューの選択（予約作成パネル、メニュー変更のダイアログ、予約一覧の絞り込み）を直す。前の 2 つは、#127 が作った共通の `ServicePicker` を直す。
 
 1. **種類ごとのグループ**: お客様の予約画面と同じ規則（メンズの印 → 名前の最初の「｜」の前 → 「その他」）でまとめ、グループが 2 つ以上のときだけ見出しを出す。規則は `admin-app/src/lib/service-pricing.ts` の `categoryOfName` の隣の関数 1 つにし、予約画面の試験の場合と同じ場合を試験で固定する（[research.md](research.md) R1・R2）。
-2. **高さ**: 高さ 192px の内側の枠をやめる。選択中の件数・合計・上限の案内は、`position: sticky` の下端の帯にして、一覧が長くても見える位置に残す（R3）。
+2. **高さ**: 高さ 192px の内側の枠をやめる。選択中の件数・合計・上限の案内は、`position: sticky` の下端の帯（`bg-popover`）にして、一覧が長くても見える位置に残す（R3）。
 3. **予約一覧の絞り込み**: 選択肢が 2 店舗以上にまたがるとき、店舗ごとのグループにして店舗名を選べないラベルにする。`components/ui/select.tsx` に `SelectLabel` を足す（R5・R6）。
 
-部品の引数は、項目に任意の `mensMenu` を足すだけ。サーバー・API・migration・データ・お客様の画面は変えない。確定で送る内容は変わらない（[contracts/picker-component.md](contracts/picker-component.md)）。
+部品の引数は、項目に任意の `mensMenu` を足すだけ（見た目は、既定で変わる。下の VIII）。サーバー・API・migration・データ・お客様の画面は変えない。確定で送る内容は変わらない（[contracts/picker-component.md](contracts/picker-component.md)）。
 
 ## Technical Context
 
@@ -42,16 +42,16 @@
 
 | 原則 | 確かめ | 結果 |
 |---|---|---|
-| I. 本番を壊さない | サーバーも書き込みも変えない。確定で送る内容は同じ（試験で固定）。作成パネルと絞り込みは本番の画面も変わるが、お客様に届く文言・本番のデータ・費用は変わらない（Clarifications）。メニュー変更のダイアログは、spec 011 の切り替えの後ろ（確認用環境だけ）のまま。`gated` なので、マージの後、非公開側への採用・staging の確認・本番への昇格まで 1 つの作業にする（非公開側の作業。tasks.md の Phase 8）。 | 合格 |
+| I. 本番を壊さない | サーバーも書き込みも変えない。確定で送る内容は同じ（試験で固定）。作成パネルと絞り込みは本番の画面も変わる（`ServicePicker` は本番の作成パネルと共有）ので、オーナーの承認を得るまで昇格しない（VIII、tasks.md T031）。お客様に届く文言・本番のデータ・費用は変わらない。メニュー変更のダイアログは、spec 011 の切り替えの後ろ（確認用環境だけ）のまま。`gated` なので、マージの後、非公開側への採用・staging の確認・オーナーの承認・本番への昇格まで 1 つの作業にする（非公開側の作業。tasks.md の Phase 8）。 | 合格 |
 | II. 計画してから作る | spec → clarify → plan → tasks の順。高さの置き方（R3）は、実機の測定で崩れたら、先に spec の FR-008・SC-003 と plan を直してから実装する。 | 合格 |
 | III. 公開と非公開を分ける | 実装・試験・レビューは公開 source。非公開側は固定の SHA の採用、staging の確認、昇格。公開に店舗の値・個人情報を入れない（試験の店舗・メニューは架空）。 | 合格 |
 | IV. データ・個人情報 | 書き込みなし、ログなし。試験と staging の確認は架空のメニューと、読むだけの操作（予約は作らない）。本番の管理画面は開かない。 | 合格 |
 | V. migration の互換 | migration なし。 | 合格（対象外） |
-| VI. 試験と証拠 | 新しい振る舞いごとに、基点（#127・#128 の後の main）で失敗する試験を先に書く（tasks.md の各 Tests）。既存の試験は期待値を変えず緑のまま。型検査・単体・knip・build・色の試験を関門にする。`review-changes`（OCR・Codex・ponytail、マージ前は全部）。実機の確認はオーナーの結果を tasks.md に書き、確認していなければ「未確認」。 | 合格 |
+| VI. 試験と証拠 | 新しい振る舞いごとに、基点（#127・#128 の後の main）で失敗する試験を先に書く（tasks.md の各 Tests）。既存の試験は期待値を変えず緑のまま。型検査・単体・knip・build・色の試験を関門にする。`review-changes`（commit の前は OCR・Codex・ponytail、Phase 2 の Checkpoint の commit も同じ。マージ前は全部）。非公開側の採用も、CI と同じ一式と Sonar の証拠を通す（T028）。実機の確認はオーナーの結果を tasks.md に書き、確認していなければ「未確認」。 | 合格 |
 | VII. 認可と安全な書き込み | 認可・書き込みを触らない（管理画面の表示だけ）。`docs/admin-authz-matrix.md` は変わらない。 | 合格（対象外） |
-| VIII. 画面の品質 | 色は `bg-background`・`border`・`text-muted-foreground` など意味のある token。コントラストは今の項目と同じ token の組。キーボード（Tab の順は今のまま、固定の帯にフォーカスが隠れない: `scroll-mb`）、読み上げ（グループの名前、見出しは heading にしない）、動きを足さない、ダーク表示は token が追従する。文言は新しく作らない（種類の名前と店舗名だけ）。共有部品（`ServicePicker`、`select.tsx`）は任意の prop・追加の export だけで、見出しを出さない（1 グループ）ときの DOM は今と同じにする（試験で固定）。 | 合格 |
+| VIII. 画面の品質 | 色は `bg-popover`・`border`・`text-muted-foreground` など意味のある token（`bg-popover` は `--mg-active-paper-elevated`。Sheet・Dialog の `glass-modal` の面が、透明度を下げる・ぼかしに対応しない設定で使う token と同じで、通常は 95% の不透明の同系色）。コントラストは今の項目と同じ token の組。キーボード（Tab の順は今のまま、固定の帯にフォーカスが隠れない: `scroll-mb`）、読み上げ（グループの名前、見出しは heading にしない、同じ名前の項目はチェックボックスの名前で区別できる）、動きを足さない、ダーク表示は token が追従する。文言は新しく作らない（種類の名前と店舗名だけ）。共有部品: `select.tsx` は追加の export だけ。**`ServicePicker` は、任意の prop だけでは済まない**: グループ・見出し・内側の枠の撤去・固定の帯・`scroll-mb` は既定で常に効き、1 グループのときも、枠・帯・`scroll-mb` は変わる（項目の構造・名前・まとまりの無いことだけが今と同じ）。本番の作成パネルと予約一覧の見た目が変わるので、オーナーの承認が要る（MUST）。 | 条件つきで合格（オーナーの承認待ち。Complexity Tracking、tasks.md T031。承認が無ければ昇格しない） |
 
-Phase 1 の後の見直し: 設計（[contracts/picker-component.md](contracts/picker-component.md)）は上の表のとおりで、破る点は無い。
+Phase 1 の後の見直し: 設計（[contracts/picker-component.md](contracts/picker-component.md)）は上の表のとおり。破る点は VIII の 1 つ（共有部品の既定の見た目が変わる）で、オーナーの承認を得て出す。
 
 ## 設計の概要
 
@@ -68,14 +68,14 @@ Phase 1 の後の見直し: 設計（[contracts/picker-component.md](contracts/p
 
 [contracts/picker-component.md](contracts/picker-component.md) のとおり。
 
-- 項目に任意の `mensMenu`。`groupMenus` の結果が 2 グループ以上のとき、グループごとに `<div role="group" aria-labelledby>` と見出しの `<p id>`、項目の名前は `nameWithoutCategory`。1 グループのときは、今と同じ平らな DOM と全名。
+- 項目に任意の `mensMenu`。`groupMenus` の結果が 2 グループ以上のとき、グループごとに `<div role="group" aria-labelledby>` と見出しの `<p id>`、項目の名前は `nameWithoutCategory`。前置きを除いた項目と印のある項目には、画面に出ない `<span className="sr-only">{グループ名}｜</span>` を名前の先頭に置き、読み上げの名前を「脱毛｜A (60分)」「メンズ｜A (60分)」にして、同じ本体の名前を区別する（契約の 2）。1 グループのときは、項目の構造と全名が今と同じ平らな DOM（枠・帯・`scroll-mb` は、見出しの有無に依らず変わる）。
 - 一覧の枠は `max-h-48 overflow-y-auto` をやめ、`space-y-0.5 rounded-md border p-2` だけ。
-- 選択中の要約・上限の案内・超過の警告・利用不可の案内は、1 つの `sticky bottom-0 bg-background` の帯（`<div>`）に入れる。帯の中の各 `<p>` の `id`・`role`・文言は変えない。要約が無く案内も無いときは、帯を置かない。
+- 選択中の要約・上限の案内・超過の警告・利用不可の案内は、1 つの `sticky bottom-0 bg-popover` の帯（`<div>`）に入れる。帯の中の各 `<p>` の `id`・`role`・文言は変えない。要約が無く案内も無いときは、帯を置かない。
 - 項目のチェックボックスに `scroll-mb-28`（帯にフォーカスが隠れない。FR-010）。
 
 ### 3. 呼び出し側
 
-- `reservation-create-panel.tsx`: `storeServices` の項目に `mensMenu` を渡す（1 行）。パネル（Sheet）の枠は変えない。
+- `reservation-create-panel.tsx`: **変えない**。`storeServices` は `settings?.services` の `Service`（`mensMenu: boolean` を必ず持つ。`admin-app/src/types/api.ts`）をそのまま絞り込んで `services={storeServices}` で渡すので、`ServiceChoice` に任意の `mensMenu` を足せば印は部品に届く。パネル（Sheet）の枠も変えない。
 - `reservation-menu-dialog.tsx`: `ServiceChoice` の組み立てに `mensMenu: s.mensMenu`（1 行）。ダイアログの `max-h-[calc(100dvh-2rem)] overflow-y-auto` は、そのまま唯一のスクロール。
 
 ### 4. 予約一覧の絞り込み（`pages/reservations.tsx`、#128 が直す）
@@ -110,8 +110,7 @@ admin-app/src/lib/service-pricing.ts                       # menuGroupOf・nameW
 admin-app/src/lib/service-pricing.test.ts                  # 予約画面の試験の場合と同じ場合、並び、店舗のグループ
 admin-app/src/components/schedule/service-picker.tsx       # グループ・見出し・sticky の帯（#127 が作る）
 admin-app/src/components/schedule/service-picker.test.tsx
-admin-app/src/components/schedule/reservation-create-panel.tsx       # mensMenu を渡す
-admin-app/src/components/schedule/reservation-create-panel.test.tsx
+admin-app/src/components/schedule/reservation-create-panel.test.tsx   # 試験だけ（本体は変えない。印が部品に届くことを固定）
 admin-app/src/components/schedule/reservation-menu-dialog.tsx        # mensMenu を渡す
 admin-app/src/components/schedule/reservation-menu-dialog.test.tsx
 admin-app/src/components/ui/select.tsx                     # SelectLabel を追加（追加の export だけ）
@@ -131,4 +130,8 @@ admin-app/src/pages/reservations.test.tsx
 
 ## Complexity Tracking
 
-違反なし。
+| 違反 | 理由 | より単純な案を採らない理由 |
+|---|---|---|
+| VIII「今の本番の画面と共有している部品は、追加の任意の prop に留める。本番の見た目や動きが変わる変更は、先にオーナーに確かめる」: `ServicePicker` の既定の見た目が変わる（グループ・見出し・枠の撤去・固定の帯） | 選びにくさの原因（種類の見分けが無い、小さな枠のスクロール）が、本番の作成パネルにある。直すには本番の画面を変える必要があり、オーナーが 2026-12-06 に直接頼んだ。承認は、確認用環境の画面写しをオーナーに 1 回見せて得る（T031）。 | 任意の prop（例: `grouped`）で、確認用環境だけ新しい表示にし、本番の呼び出し側は今の表示のままにする案: 依頼の目的（本番の選びにくさ）を満たさず、承認後に既定へ切り替える二度手間になる。**承認が得られなければ、この案に切り替える**（公開側で新しい PR）。 |
+
+憲法の流れ 6 の一覧（オーナーの承認が要るもの）には「本番の画面が変わる共有部品の変更」があり、この spec はそれに当たる。一覧そのものは変えない。
