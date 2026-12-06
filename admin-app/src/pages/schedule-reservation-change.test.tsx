@@ -4,8 +4,9 @@ import { createHash, webcrypto } from "node:crypto";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useNavigate } from "react-router";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { MENU_CHANGE_APPROVAL_BLOCKED_REASON } from "@/hooks/use-reservation-menu-change";
 import { AuthProvider } from "@/providers/auth-provider";
 import { createTestQueryClient } from "@/test-utils/query-client";
 import type { ReservationDetail } from "@/types/api";
@@ -77,6 +78,8 @@ const settings = {
 let reservation: ReservationDetail;
 let listVersion: number | undefined;
 let calendarV2: boolean;
+let menuChange: boolean;
+let pendingReservations: ReservationDetail[];
 let adminEmail: string;
 let googleCalendarId: string | null;
 let detailResponse: () => Response | Promise<Response>;
@@ -86,11 +89,26 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit): Promise<Respons
   const path = new URL(url, "http://admin.test");
   switch (path.pathname) {
     case "/api/admin/me":
-      return Response.json({ ok: true, calendarV2, admin: { email: adminEmail, role: "system_admin", storeId: "s1", staffMemberId: null } });
+      return Response.json({ ok: true, calendarV2, menuChange, admin: { email: adminEmail, role: "system_admin", storeId: "s1", staffMemberId: null } });
     case "/api/admin/reservations":
       return Response.json({ ok: true, reservations: path.searchParams.get("date") === "2026-11-23" ? [{ ...reservation, version: listVersion }] : [] });
     case "/api/admin/reservations/pending":
-      return Response.json({ ok: true, reservations: [] });
+      return Response.json({ ok: true, reservations: pendingReservations });
+    case `${DETAIL}/menu-change/preview`: {
+      const snapshot = { ...before, services: [{ serviceId: "svc", name: "カット", durationMinutes: 55 }] };
+      return Response.json({
+        ok: true, contractVersion: "reservation-menu-change-v1", reservationId: reservation.id,
+        version: reservation.version, before: snapshot, after: snapshot, lockPlan: "unchanged",
+        previewFingerprint: FINGERPRINT,
+      });
+    }
+    case `${DETAIL}/menu-change/commit`:
+      if (path.searchParams.get("mode") === "check") {
+        return Response.json({ ok: false, reason: "operation_not_applied" }, { status: 409 });
+      }
+      throw new Error("Connection lost");
+    case "/api/admin/reservations/res-2/approve":
+      return Response.json({ ok: true });
     case DETAIL:
       return detailResponse();
     case "/api/admin/settings":
@@ -110,11 +128,21 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit): Promise<Respons
   }
 });
 
+function TestNavigation() {
+  const navigate = useNavigate();
+  return (
+    <>
+      <button onClick={() => navigate("/reservations", { state: { reservationView: "pending" } })}>予約管理へ</button>
+      <button onClick={() => navigate("/")}>予定表へ</button>
+    </>
+  );
+}
+
 function renderSchedule(client = createTestQueryClient()) {
   const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <AuthProvider><AppRoutes /></AuthProvider>
+        <AuthProvider>{menuChange && <TestNavigation />}<AppRoutes /></AuthProvider>
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -221,8 +249,10 @@ function pointer(type: "pointerDown" | "pointerMove" | "pointerUp", target: Elem
 }
 
 beforeAll(async () => {
-  // Load both lazy modules before starting DOM waits under the full suite's parallel load.
-  await Promise.all([import("./schedule-v2"), import("./schedule")]);
+  // Load lazy routes and their shell before starting DOM waits under the full suite's parallel load.
+  await Promise.all([
+    import("./schedule-v2"), import("./schedule"), import("./reservations"), import("@/components/shell-v2/app-shell-v2"),
+  ]);
 });
 
 beforeEach(() => {
@@ -232,6 +262,8 @@ beforeEach(() => {
   reservation = initialReservation;
   listVersion = 4;
   calendarV2 = true;
+  menuChange = false;
+  pendingReservations = [];
   adminEmail = "owner@example.invalid";
   googleCalendarId = null;
   detailResponse = () => Response.json({ ok: true, reservation });
@@ -2743,4 +2775,99 @@ it("確認の保存を続けて2回押しても、commit は1回だけ送る（I
   fireEvent.click(save);
   await screen.findByText("予約を変更しました");
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
+});
+
+async function previewMenuChange() {
+  fireEvent.click(await screen.findByRole("button", { name: "詳細" }, { timeout: 4000 }));
+  const entry = await screen.findByRole<HTMLButtonElement>("button", { name: "メニューを変更" });
+  await waitFor(() => expect(entry.disabled).toBe(false));
+  fireEvent.click(entry);
+  const preview = await screen.findByRole<HTMLButtonElement>("button", { name: "確認" });
+  await waitFor(() => expect(preview.disabled).toBe(false));
+  fireEvent.click(preview);
+  return screen.findByRole("button", { name: "変更する" });
+}
+
+it("予約管理に移ってもメニュー変更の照合と承認・却下の保留が続く", async () => {
+  menuChange = true;
+  reservation = { ...initialReservation, status: "pending_approval" };
+  pendingReservations = [reservation, { ...reservation, id: "res-2", customerDisplayName: "別のお客様" }];
+  const { client } = renderSchedule();
+  fireEvent.click(await previewMenuChange());
+  await screen.findByRole("button", { name: "確認する" });
+  calendarV2 = false;
+  await act(async () => { await client.invalidateQueries({ queryKey: ["auth", "me"] }); });
+  expect(document.querySelector("[data-calendar-period-heading]")).toBeTruthy();
+
+  fireEvent.click(screen.getByText("予約管理へ"));
+
+  const row = within((await screen.findByText(CUSTOMER, {}, { timeout: 4000 })).closest("li")!);
+  for (const name of ["承認", "却下"]) {
+    const button = row.getByRole<HTMLButtonElement>("button", { name });
+    expect(button.disabled).toBe(true);
+    expect(row.getByRole("button", { name, description: MENU_CHANGE_APPROVAL_BLOCKED_REASON })).toBe(button);
+  }
+
+  fireEvent.click(screen.getByRole("button", { name: /まとめて承認/ }));
+  const bulk = within(screen.getByRole("alertdialog"));
+  expect(bulk.getByRole("list", { name: "承認対象外" }).textContent).toContain(CUSTOMER);
+  fireEvent.click(bulk.getByRole("button", { name: "1 件を承認する" }));
+  await bulk.findByText("成功 1 件 / 失敗 0 件");
+  expect(posts().filter(([url]) => url.endsWith("/approve")).map(([url]) => url)).toEqual(["/api/admin/reservations/res-2/approve"]);
+  fireEvent.click(bulk.getByRole("button", { name: "閉じる" }));
+
+  fireEvent.click(row.getByRole("button", { name: new RegExp(CUSTOMER) }));
+  fireEvent.click(await screen.findByRole("button", { name: "確認する" }));
+  const menuPosts = posts().filter(([url]) => url.includes("/menu-change/commit"));
+  expect(menuPosts.map(([url]) => url)).toEqual([`${DETAIL}/menu-change/commit`, `${DETAIL}/menu-change/commit?mode=check`]);
+  expect(menuPosts[1][1]?.body).toBe(menuPosts[0][1]?.body);
+});
+
+// The new calendar writes nothing from the grid while a menu-change key is held, a key carried in from another page included.
+it("新しい予定表は、ほかのページから持ち越した鍵のあいだ「予約を追加」で作成を開かない", async () => {
+  menuChange = true;
+  calendarV2 = true;
+  renderSchedule();
+  fireEvent.click(await previewMenuChange());
+  await screen.findByRole("button", { name: "確認する" });
+  fireEvent.click(screen.getByText("予約管理へ"));
+  await screen.findByRole("region", { name: "承認待ちの予約" }, { timeout: 4000 });
+  fireEvent.click(screen.getByText("予定表へ"));
+
+  const buttons = await screen.findAllByRole("button", { name: "予約を追加" }, { timeout: 4000 });
+  for (const button of buttons) fireEvent.click(button);
+  expect(screen.queryByRole("dialog", { name: /予約作成/ })).toBeNull();
+});
+
+it("予定表を離れたら、送っていないメニュー変更の確認は破棄する", async () => {
+  menuChange = true;
+  renderSchedule();
+  await previewMenuChange();
+  fireEvent.click(screen.getByText("予約管理へ"));
+  await screen.findByRole("region", { name: "承認待ちの予約" }, { timeout: 4000 });
+  fireEvent.click(screen.getByText("予定表へ"));
+
+  fireEvent.click(await screen.findByRole("button", { name: "詳細" }, { timeout: 4000 }));
+  const entry = await screen.findByRole<HTMLButtonElement>("button", { name: "メニューを変更" });
+  await waitFor(() => expect(entry.disabled).toBe(false));
+  fireEvent.click(entry);
+  expect(screen.getByRole("button", { name: "確認" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "変更する" })).toBeNull();
+});
+
+it("予定表を離れたら、照合済みのメニュー変更の通知を消す", async () => {
+  menuChange = true;
+  renderSchedule();
+  fireEvent.click(await previewMenuChange());
+  fireEvent.click(await screen.findByRole("button", { name: "確認する" }));
+  const notice = "保存されていません。この変更はこの後も保存されません。";
+  await within(await screen.findByRole("dialog", { name: "予約詳細" })).findByText(notice);
+  fireEvent.click(screen.getByText("予約管理へ"));
+  await screen.findByRole("region", { name: "承認待ちの予約" }, { timeout: 4000 });
+  fireEvent.click(screen.getByText("予定表へ"));
+  fireEvent.click(await screen.findByRole("button", { name: "詳細" }, { timeout: 4000 }));
+
+  const detail = within(await screen.findByRole("dialog", { name: "予約詳細" }));
+  await detail.findByRole("button", { name: "メニューを変更" });
+  expect(detail.queryByText(notice)).toBeNull();
 });

@@ -19,8 +19,7 @@ import { ExternalBlockCreateDialog } from "@/components/schedule/external-block-
 import { PendingConfirmDialog } from "@/components/ui/pending-confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/hooks/use-auth";
-import { useReservationMenuChange } from "@/hooks/use-reservation-menu-change";
-import { loginScope } from "@/providers/auth-context";
+import { usePageReservationMenuChange } from "@/providers/reservation-menu-change-provider";
 import { useMediaQuery, NARROW_QUERY } from "@/hooks/use-media-query";
 import { useTimelineDensity } from "@/hooks/use-timeline-density";
 import type { ExternalBlock, Reservation, Store } from "@/types/api";
@@ -29,9 +28,8 @@ export default function SchedulePage() {
   const { selectedStoreId } = useStores();
   // One-off external blocks are owner/system_admin only (the backend rejects
   // staff), so only privileged users get the create action.
-  const { isPrivileged, user, menuChange: menuChangeOn } = useAuth();
-  // One hook per screen: its key and unknown result outlive the detail (spec 011 D10).
-  const menuChange = useReservationMenuChange({ scope: loginScope(user), enabled: menuChangeOn === true });
+  const { isPrivileged, user } = useAuth();
+  const menuChange = usePageReservationMenuChange();
   const heldReservationId = menuChange?.change.busy ? menuChange.change.reservationId : undefined;
   const location = useLocation();
   const navigate = useNavigate();

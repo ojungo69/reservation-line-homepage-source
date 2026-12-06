@@ -88,9 +88,9 @@ export type ReservationMenuChange = Readonly<{
 
 export const MENU_CHANGE_APPROVAL_BLOCKED_REASON = "メニューの変更を保存できたか確認するまで、承認・却下はできません。";
 
-// A checked-in reservation reaches the detail as `confirmed`, so this is the whole rule.
+// The admin API exposes check-in separately even though the stored status is confirmed.
 export function canChangeReservationMenu(status: string) {
-  return status === "pending_approval" || status === "confirmed";
+  return status === "pending_approval" || status === "confirmed" || status === "checked_in";
 }
 
 function checkTimeLeft(operation: Operation) {

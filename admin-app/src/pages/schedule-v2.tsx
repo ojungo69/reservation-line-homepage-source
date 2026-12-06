@@ -43,7 +43,7 @@ import { Button } from "@/components/ui/button";
 import { PendingConfirmDialog } from "@/components/ui/pending-confirm-dialog";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useAuth } from "@/hooks/use-auth";
-import { useReservationMenuChange } from "@/hooks/use-reservation-menu-change";
+import { usePageReservationMenuChange } from "@/providers/reservation-menu-change-provider";
 import { undoUnavailableReason, useCalendarReschedule } from "@/hooks/use-calendar-reschedule";
 import { ignoreHeldEnter } from "@/hooks/use-confirmed-submit";
 import { useExternalBlockCancel } from "@/hooks/use-external-blocks";
@@ -171,10 +171,9 @@ export default function ScheduleV2Page(props: Readonly<{ onCommitSessionChange?:
 }
 
 function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Readonly<{ onCommitSessionChange?: (open: boolean) => void; dropReturn?: boolean }>) {
-  const { isPrivileged, user, calendarV2, menuChange: menuChangeOn } = useAuth();
+  const { isPrivileged, user, calendarV2 } = useAuth();
   const calendarScope = loginScope(user);
-  // One hook per screen: its key and unknown result outlive the detail (spec 011 D10).
-  const menuChange = useReservationMenuChange({ scope: calendarScope, enabled: menuChangeOn === true });
+  const menuChange = usePageReservationMenuChange();
   // The save in flight or not known yet holds the key, so nothing else is written from the grid meanwhile.
   const menuBusy = menuChange?.change.busy === true;
   const heldReservationId = menuBusy ? menuChange.change.reservationId : undefined;
@@ -537,8 +536,9 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   });
   // The sidebar's 予約を追加 and the ＋ button: the shown store and day, no time,
   // as the current calendar's create button.
+  // A held menu-change key writes nothing else from the calendar, as the grid's own create (sheetOpen).
   const openCreate = (from: HTMLElement) => {
-    if (calendarChange.busy) return;
+    if (calendarChange.busy || menuBusy) return;
     shell?.closeMenu();
     opener.current = from;
     setCreateDefaults(NO_DEFAULTS);
@@ -557,7 +557,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
     openDetail(found.id, opener.current ?? document.body);
   };
   const onBlock = (block: ExternalBlock, from: HTMLElement) => {
-    if (calendarChange.busy) return;
+    if (calendarChange.busy || menuBusy) return;
     opener.current = from;
     setCancelBlock(block);
   };

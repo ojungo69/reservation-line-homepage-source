@@ -1,6 +1,8 @@
+import { ReservationMenuChangeProvider } from "@/providers/reservation-menu-change-provider";
+import type { ReactNode } from "react";
 import type { KeyboardEvent } from "react";
 import { onlineManager } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render as renderWithTestingLibrary, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CustomerListItem, CustomerSearchItem } from "@/types/api";
 import {
@@ -788,3 +790,7 @@ describe("CustomersPage", () => {
     expect(document.activeElement).toBe(search);
   });
 });
+
+function render(element: ReactNode) {
+  return renderWithTestingLibrary(element, { wrapper: ReservationMenuChangeProvider });
+}

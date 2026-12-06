@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { ReservationMenuChangeProvider } from "@/providers/reservation-menu-change-provider";
+import { act, fireEvent, render as renderWithTestingLibrary, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import ReservationsPage from "./reservations";
@@ -653,3 +654,7 @@ describe("ReservationsPage メニューの絞り込みの選択肢 (spec 012)", 
     expect(screen.getByText("旧マッサージ")).toBeTruthy();
   });
 });
+
+function render(element: ReactNode) {
+  return renderWithTestingLibrary(element, { wrapper: ReservationMenuChangeProvider });
+}

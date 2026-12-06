@@ -1,4 +1,5 @@
 import { mocks } from "@/test-utils/hook-mocks";
+import { ReservationMenuChangeProvider } from "@/providers/reservation-menu-change-provider";
 import { useState } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -161,7 +162,9 @@ function renderPage({ shell, state, client = createTestQueryClient() }: { shell?
     ...render(
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={[{ pathname: "/", state }]}>
-          {shell ? <ShellV2Context.Provider value={shell}>{page}</ShellV2Context.Provider> : page}
+          <ReservationMenuChangeProvider>
+            {shell ? <ShellV2Context.Provider value={shell}>{page}</ShellV2Context.Provider> : page}
+          </ReservationMenuChangeProvider>
         </MemoryRouter>
       </QueryClientProvider>,
     ),

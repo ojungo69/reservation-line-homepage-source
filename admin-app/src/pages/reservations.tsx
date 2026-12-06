@@ -51,8 +51,8 @@ import { ReservationListCard } from "@/components/schedule/reservation-list-card
 import { useSettings } from "@/hooks/use-settings";
 import { useStores } from "@/hooks/use-stores";
 import { useAuth } from "@/hooks/use-auth";
-import { MENU_CHANGE_APPROVAL_BLOCKED_REASON, useReservationMenuChange } from "@/hooks/use-reservation-menu-change";
-import { loginScope } from "@/providers/auth-context";
+import { usePageReservationMenuChange } from "@/providers/reservation-menu-change-provider";
+import { MENU_CHANGE_APPROVAL_BLOCKED_REASON } from "@/hooks/use-reservation-menu-change";
 import {
   useReservationSearch,
   type ReservationSearchFilter,
@@ -148,9 +148,8 @@ function ReservationResultCount({ data }: Readonly<{ data: ReservationSearchResp
 }
 
 export default function ReservationsPage() {
-  const { user, menuChange: menuChangeOn } = useAuth();
-  // One hook per screen: its key and unknown result outlive the detail (spec 011 D10).
-  const menuChange = useReservationMenuChange({ scope: loginScope(user), enabled: menuChangeOn === true });
+  const { user } = useAuth();
+  const menuChange = usePageReservationMenuChange();
   const heldReservationId = menuChange?.change.busy ? menuChange.change.reservationId : undefined;
   const heldReasonId = heldReservationId === undefined ? undefined : `menu-change-approval-blocked-${heldReservationId}`;
   const { data: settingsData } = useSettings();

@@ -1,3 +1,4 @@
+import { ReservationMenuChangeProvider } from "@/providers/reservation-menu-change-provider";
 import { useEffect, type ReactNode } from "react";
 import type { Reservation, SettingsResponse } from "@/types/api";
 import type { ScheduleContext } from "@/lib/schedule-context";
@@ -6,7 +7,7 @@ import { useExternalBlocks } from "@/hooks/use-external-blocks";
 import { useReservations } from "@/hooks/use-reservations";
 import type { ReservationMenuChange } from "@/hooks/use-reservation-menu-change";
 import { api, ApiOutcomeUnknownError } from "@/lib/api-client";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render as renderWithTestingLibrary, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -769,3 +770,7 @@ describe("SchedulePage", () => {
     expect(reservationsQuery.refetch).toHaveBeenCalled();
   });
 });
+
+function render(element: ReactNode) {
+  return renderWithTestingLibrary(element, { wrapper: ReservationMenuChangeProvider });
+}
