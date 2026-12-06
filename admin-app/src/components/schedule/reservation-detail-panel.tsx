@@ -678,7 +678,7 @@ export function ReservationDetailPanel({
               <CalendarRescheduleFeedback change={calendarReschedule.change} disabled={calendarReschedule.disabled} />
             )}
             {menuChangeState && <MenuChangeFeedback change={menuChangeState} reservationId={reservation.id} hideNotice={menuOpen} />}
-            {calendarReschedule && reservationQuery.isError && (
+            {(calendarReschedule || menuChange) && reservationQuery.isError && (
               <div className="space-y-2">
                 <p role="alert" className="text-sm">最新の予約情報を取得できませんでした。</p>
                 <Button size="sm" variant="outline" onClick={() => { void reservationQuery.refetch(); }} disabled={isFetching}>

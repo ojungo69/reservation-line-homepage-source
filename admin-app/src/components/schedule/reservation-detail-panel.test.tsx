@@ -1576,6 +1576,28 @@ describe("ReservationDetailPanel の「メニューを変更」の入口の止�
     }
   });
 
+  // The entry is off while the read has failed, so the reason and the retry show wherever the entry does.
+  it("読み直しの失敗のとき、calendarReschedule が無い画面でも理由と「予約情報を再取得」を出す", async () => {
+    const user = userEvent.setup();
+    queryFailed = true;
+    open();
+    expect(entry().disabled).toBe(true);
+    expect(screen.getByRole("alert").textContent).toBe("最新の予約情報を取得できませんでした。");
+    await user.click(screen.getByRole("button", { name: "予約情報を再取得" }));
+    expect(refetchReservation).toHaveBeenCalledTimes(1);
+  });
+
+  it("読み直しが失敗していなければ、理由は出さない", () => {
+    open();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("menuChange も calendarReschedule も無い画面では、読み直しの失敗でも理由を出さない（今のまま）", () => {
+    queryFailed = true;
+    render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
+    expect(screen.queryByText("最新の予約情報を取得できませんでした。")).toBeNull();
+  });
+
   it("メニュー側の止め（disabled）なら、入口は出ない", () => {
     open(timeChange(false), { ...menu(), disabled: true });
     expect(screen.queryByRole("button", { name: ENTRY })).toBeNull();
