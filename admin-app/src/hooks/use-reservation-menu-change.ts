@@ -275,6 +275,9 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
 
   const holdsKey = state.kind === "committing" || state.kind === "unknown";
   if (disabled && !holdsKey && state.kind === "idle" && !state.notice) return undefined;
+  let reservationId: string | undefined;
+  if (state.kind === "unknown") reservationId = state.operation.reservationId;
+  else if (state.kind === "idle") reservationId = state.notice?.reservationId;
   const change: ReservationMenuChange = {
     state, preview, confirm, cancel,
     busy: holdsKey,
@@ -283,7 +286,7 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
     confirmation: state.kind === "confirming" || state.kind === "committing" ? state.preview : undefined,
     unknown: state.kind === "unknown" ? { checking: state.checking } : null,
     notice: state.kind === "idle" ? state.notice : undefined,
-    reservationId: state.kind === "unknown" ? state.operation.reservationId : state.kind === "idle" ? state.notice?.reservationId : undefined,
+    reservationId,
     check: state.kind === "unknown" ? check : undefined,
   };
   return { disabled, change };

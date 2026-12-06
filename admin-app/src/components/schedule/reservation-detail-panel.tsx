@@ -446,6 +446,17 @@ export function ReservationDetailPanel({
   const formError = calendarChange?.notice?.error ? calendarChange.notice.text : undefined;
 
   const reservation = data?.ok ? data.reservation : null;
+  // A read that raises the version while a choice is being checked leaves its table about the old booking
+  // (and a send that would be refused): the dialog goes back to the picker. Not while sending or unknown.
+  const reservationVersion = reservation?.version;
+  useEffect(() => {
+    const phase = menuChangeRef.current?.phase;
+    if (menuTargetRef.current && (phase === "previewing" || phase === "confirming")) {
+      // Leaving a working phase would close the dialog as an end; this is not one.
+      menuWorking.current = false;
+      menuChangeRef.current?.cancel();
+    }
+  }, [reservationVersion]);
   const hardConsent = reservation?.duplicateConsent?.stage === "hard";
   // The menu save raises the booking's version, so a write meanwhile would conflict.
   const menuChangeBusy = menuChangeState?.busy ?? false;
@@ -883,6 +894,7 @@ export function ReservationDetailPanel({
                   size="sm"
                   variant="outline"
                   disabled={isActioning || calendarChangeUnavailable}
+                  onKeyDown={calendarReschedule && ignoreHeldEnter}
                   onClick={(event) => {
                     openForm(event.currentTarget);
                     setMenuTarget(reservation);
