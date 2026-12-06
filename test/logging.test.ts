@@ -1283,8 +1283,10 @@ const CONSOLE_METHODS = new Set(["log", "info", "warn", "error", "debug"]);
 
 /**
  * Lines where a console call in `source` logs an error's text without errorText (see errorText in logging.ts). It reads
- * the arguments of console calls only: a value built in a variable before the call is found by the field or the name
- * it is logged under.
+ * the arguments of console calls, and the bindings of the names they log. The reading is lexical, not a data flow: every
+ * binding of a name in the function it is made in counts, in any order, and an assignment counts in the function it
+ * is written in. So it can stop a log that is safe (a rename fixes that), and it misses a raw value that an inner
+ * function assigns to an outer variable; the forms the tests below list are found.
  */
 function rawErrorLogs(fileName: string, source: string): number[] {
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
@@ -1306,15 +1308,21 @@ function rawErrorLogs(fileName: string, source: string): number[] {
   const bind = (name: ts.Identifier, scope: ts.Node, value: ts.Expression | undefined): void => {
     declared.set(name.text, [...(declared.get(name.text) ?? []), { scope, value }]);
   };
+  // A destructured name has no value to read.
+  const bindAll = (name: ts.BindingName, scope: ts.Node, value: ts.Expression | undefined): void => {
+    if (ts.isIdentifier(name)) return bind(name, scope, value);
+    for (const element of name.elements) if (!ts.isOmittedExpression(element)) bindAll(element.name, scope, undefined);
+  };
+  const assigns = (kind: ts.SyntaxKind): boolean =>
+    kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
   const collect = (node: ts.Node): void => {
-    if (ts.isCatchClause(node) && node.variableDeclaration && ts.isIdentifier(node.variableDeclaration.name)) {
-      bind(node.variableDeclaration.name, node, undefined);
-    } else if (ts.isParameter(node) && ts.isIdentifier(node.name)) {
-      bind(node.name, node.parent, undefined);
-    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && !ts.isCatchClause(node.parent)) {
-      bind(node.name, scopeOf(node), node.initializer);
-    } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-      ts.isIdentifier(node.left)) {
+    if (ts.isCatchClause(node) && node.variableDeclaration) {
+      bindAll(node.variableDeclaration.name, node, undefined);
+    } else if (ts.isParameter(node)) {
+      bindAll(node.name, node.parent, undefined);
+    } else if (ts.isVariableDeclaration(node) && !ts.isCatchClause(node.parent)) {
+      bindAll(node.name, scopeOf(node), node.initializer);
+    } else if (ts.isBinaryExpression(node) && assigns(node.operatorToken.kind) && ts.isIdentifier(node.left)) {
       bind(node.left, scopeOf(node), node.right);
     }
     ts.forEachChild(node, collect);
@@ -1428,9 +1436,15 @@ describe("console calls in src", () => {
       "function caught() { const error = errorText(x); try { run(); } catch (error) {",
       "  console.error(error); } }",
       "function later() { let note = errorText(x); note = y.message;",
+      '  console.error("x", note); }',
+      "function p() { const error = errorText(x); function inner(error) {",
+      "  console.error(error); } }",
+      "function d({ error }) { if (c) error = errorText(error);",
+      "  console.error(error); }",
+      "function k() { let note = errorText(x); note += y.message;",
       '  console.error("x", note); }'
     ].join("\n");
-    expect(rawErrorLogs("bad.ts", source)).toEqual([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18]);
+    expect(rawErrorLogs("bad.ts", source)).toEqual([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18, 20, 22, 24]);
   });
 
   it("let errorText, nested calls in it, lists it makes and literals through", () => {
@@ -1447,7 +1461,8 @@ describe("console calls in src", () => {
       'console.error("x", safe, { note: safe });',
       "function first() { const text = err.message; return text; }",
       'function second() { const text = errorText(err); console.error("x", text); }',
-      'function third() { const message = errorText(err); console.error(message, { error: message }); }'
+      'function third() { const message = errorText(err); console.error(message, { error: message }); }',
+      "function after() { try { run(); } catch (error) { handle(error); } const error = errorText(x); console.error(error); }"
     ].join("\n");
     expect(rawErrorLogs("good.ts", source)).toEqual([]);
   });
