@@ -421,11 +421,14 @@ export default function ReservationsPage() {
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value={ALL_SENTINEL}>全メニュー</SelectItem>
-                          {settings.services.map((service) => (
-                            <SelectItem key={service.id} value={service.id}>
-                              {displayServiceName(service.name)}{!service.active ? " (停止中)" : ""}
-                            </SelectItem>
-                          ))}
+                          {/* 有効なメニューと、今選んでいる無効のメニューだけ (サーバーの順のまま。spec 012 FR-009)。 */}
+                          {settings.services
+                            .filter((service) => service.active || service.id === serviceId)
+                            .map((service) => (
+                              <SelectItem key={service.id} value={service.id}>
+                                {displayServiceName(service.name)}{!service.active ? " (停止中)" : ""}
+                              </SelectItem>
+                            ))}
                         </SelectContent>
                       </Select>
                     </div>

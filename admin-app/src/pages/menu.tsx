@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -29,8 +29,59 @@ export default function MenuPage() {
 
   const [selectedServiceId, setSelectedServiceId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  // 画面を開いている間だけの見え方の選び。保存せず、店舗を切り替えても変えない (spec 012 FR-003)。
+  const [showInactive, setShowInactive] = useState(false);
+  const [toggleStatus, setToggleStatus] = useState("");
+  const showInactiveRef = useRef<HTMLInputElement>(null);
 
-  const selectedService = serviceList.find((s) => s.id === selectedServiceId) ?? null;
+  // 隠れている件数は、表と同じ serviceList から数える (食い違わない)。
+  const inactiveCount = serviceList.filter((s) => !s.active).length;
+  const visibleServices = showInactive ? serviceList : serviceList.filter((s) => s.active);
+
+  const selectedService = visibleServices.find((s) => s.id === selectedServiceId) ?? null;
+
+  // 選んでいた行が一覧から消えたら (無効化・削除・読み込み直し・選びを外す)、選びも外す。
+  // 外さないと、同じ ID のメニューが戻ったときに、パネルが勝手に開き直る。
+  useEffect(() => {
+    if (selectedServiceId !== null && !isPending && selectedService === null) {
+      setSelectedServiceId(null);
+    }
+  }, [selectedServiceId, isPending, selectedService]);
+
+  // 閉じた後のフォーカスの行き先は、閉じる時点でここが決める。Radix の返しは、トリガーの無い
+  // 詳細パネルでは body に落ちるので当てにしない (research.md R4)。
+  const rowRefs = useRef(new Map<string, HTMLTableRowElement>());
+  const openedIdRef = useRef<string | null>(null);
+  const deletedIdRef = useRef<string | null>(null);
+
+  const openService = (id: string) => {
+    openedIdRef.current = id;
+    setSelectedServiceId(id);
+  };
+
+  const handleCloseAutoFocus = (event: Event) => {
+    event.preventDefault();
+    const openedId = openedIdRef.current;
+    const deleted = openedId !== null && deletedIdRef.current === openedId;
+    deletedIdRef.current = null;
+    const row = openedId === null ? undefined : rowRefs.current.get(openedId);
+    // 削除が成功して無効を出していないときは、行がまもなく消える。再取得が閉じる動きより遅くても、
+    // 行ではなく checkbox へ渡す。
+    const target = row && !(deleted && !showInactive) ? row : showInactiveRef.current;
+    target?.focus();
+  };
+
+  // 結果の案内は選んだ店舗の件数なので、店舗を切り替えたら消す (前の店舗の件数を読み上げに残さない)。
+  useEffect(() => {
+    setToggleStatus("");
+  }, [selectedStoreId]);
+
+  const toggleShowInactive = (checked: boolean) => {
+    setShowInactive(checked);
+    setToggleStatus(
+      checked ? `無効のメニューを ${inactiveCount} 件表示しました` : "無効のメニューを隠しました",
+    );
+  };
 
   // staff は自店舗のメニューを追加・編集できる。サーバ側は settings-services.ts の
   // isAdminAllowedForStoreSettings で既に自店舗 staff を許可済みで、/api/admin/settings も
@@ -66,24 +117,41 @@ export default function MenuPage() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {serviceList.length === 0 ? (
+            {visibleServices.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={5} className="text-center text-muted-foreground">
-                  メニューがありません
+                  {serviceList.length === 0
+                    ? "メニューがありません"
+                    : "使っているメニューがありません。無効のメニューを見るには、「無効のメニューも表示」を選んでください。"}
                 </TableCell>
               </TableRow>
             ) : (
-              serviceList.map((s) => (
+              visibleServices.map((s) => (
                 <TableRow
                   key={s.id}
                   tabIndex={0}
                   aria-label={`${s.name}の詳細を開く`}
                   className="cursor-pointer hover:bg-muted/50"
-                  onClick={() => setSelectedServiceId(s.id)}
+                  ref={(element) => {
+                    if (!element) return;
+                    rowRefs.current.set(s.id, element);
+                    // 行が外れるとき、フォーカスを持ったまま外れたら checkbox へ渡す。同じ行の再描画での
+                    // 付け替えでは、要素がまだ DOM にあるので動かさない。
+                    return () => {
+                      if (rowRefs.current.get(s.id) === element) rowRefs.current.delete(s.id);
+                      if (document.activeElement !== element) return;
+                      queueMicrotask(() => {
+                        if (!element.isConnected && document.activeElement === document.body) {
+                          showInactiveRef.current?.focus();
+                        }
+                      });
+                    };
+                  }}
+                  onClick={() => openService(s.id)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
-                      setSelectedServiceId(s.id);
+                      openService(s.id);
                     }
                   }}
                 >
@@ -123,8 +191,18 @@ export default function MenuPage() {
     <div className="space-y-4 p-4 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold">メニュー</h1>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <StoreSelect stores={stores} value={selectedStoreId} onChange={selectStore} />
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 whitespace-nowrap text-sm">
+            <input
+              ref={showInactiveRef}
+              type="checkbox"
+              className="h-4 w-4 accent-primary"
+              checked={showInactive}
+              onChange={(e) => toggleShowInactive(e.target.checked)}
+            />
+            <span>無効のメニューも表示（{inactiveCount}件）</span>
+          </label>
           {canManageMenus && (
             <Button onClick={() => setCreateOpen(true)}>+ 追加</Button>
           )}
@@ -133,6 +211,8 @@ export default function MenuPage() {
 
       {/* 再取得の失敗では一覧を残したまま知らせる。置き換えると、開いた編集ダイアログの裏で再読み込みに届かない。 */}
       {isError && settingsData && <SettingsLoadError onRetry={() => { void refetch(); }} />}
+      {/* フォーカスの無い checkbox は、名前が変わっても読み上げが知らせないので、結果をここで伝える。 */}
+      <div role="status" className="sr-only">{toggleStatus}</div>
       {menuContent}
 
       <ServiceDetailPanel
@@ -141,6 +221,10 @@ export default function MenuPage() {
         services={allServices}
         canEdit={canEditSelected}
         onClose={() => setSelectedServiceId(null)}
+        onCloseAutoFocus={handleCloseAutoFocus}
+        onDeleted={(id) => {
+          deletedIdRef.current = id;
+        }}
       />
 
       {canManageMenus && (

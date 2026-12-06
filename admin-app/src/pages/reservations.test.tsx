@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import ReservationsPage from "./reservations";
@@ -8,6 +8,10 @@ const authState = vi.hoisted(() => ({
   storeId: null as string | null,
   selectedStoreId: undefined as string | null | undefined,
   selectStore: vi.fn(),
+}));
+
+const settingsState = vi.hoisted(() => ({
+  data: undefined as unknown,
 }));
 
 const reservationState = vi.hoisted(() => ({
@@ -74,7 +78,7 @@ vi.mock("@/hooks/use-auth", () => ({
 }));
 
 vi.mock("@/hooks/use-settings", () => ({
-  useSettings: () => ({ data: undefined }),
+  useSettings: () => ({ data: settingsState.data }),
 }));
 vi.mock("@/hooks/use-stores", () => ({
   useStores: () => ({
@@ -168,6 +172,7 @@ afterEach(() => {
   reservationState.rejectReason = "";
   reservationState.locationState = null;
   reservationState.rows = null;
+  settingsState.data = undefined;
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.mocked(useReservationSearch).mockClear();
@@ -411,5 +416,108 @@ describe("ReservationsPage 状態の選択肢", () => {
 
     expect(screen.getByLabelText("顧客名・カナ・電話番号")).toHaveProperty("value", "");
     expect(useReservationSearch).toHaveBeenLastCalledWith(expect.objectContaining({ statuses: undefined, keyword: undefined }));
+  });
+});
+
+// spec 012 US4: メニューの絞り込みには、有効なメニューと、選んでいる無効のメニューだけを、サーバーの順のまま出す。
+// 設定の応答の順は、名前の順にも ID の順にもしていない (画面側で並べ替えないことを見るため)。
+describe("ReservationsPage メニューの絞り込みの選択肢 (spec 012)", () => {
+  const menuService = (id: string, name: string, active: boolean) => ({
+    id,
+    storeId: "store-1",
+    name,
+    durationMinutes: 60,
+    priceLabel: null,
+    priceAmount: null,
+    comboPriceAmount: null,
+    comboWithPrefix: null,
+    active,
+    mensMenu: false,
+  });
+  const useMenuSettings = () => {
+    settingsState.data = {
+      ok: true,
+      settings: {
+        stores: [],
+        services: [
+          menuService("svc-c", "全身コース", true),
+          menuService("svc-x", "旧脱毛", false),
+          menuService("svc-b", "光フェイシャル", true),
+          menuService("svc-y", "旧マッサージ", false),
+          menuService("svc-a", "ジェルネイル", true),
+        ],
+      },
+    };
+  };
+  const serviceFilter = () => {
+    const select = screen
+      .getAllByRole("combobox")
+      .find((element) => within(element).queryByRole("option", { name: "全メニュー" }));
+    if (!select) throw new Error("menu filter not found");
+    return select as HTMLSelectElement;
+  };
+  const optionTexts = () => Array.from(serviceFilter().options).map((option) => option.textContent);
+
+  it("既定では、全メニューと有効なメニューだけが、サーバーの順のまま出る", () => {
+    useMenuSettings();
+    render(<ReservationsPage />);
+
+    expect(optionTexts()).toEqual(["全メニュー", "全身コース", "光フェイシャル", "ジェルネイル"]);
+  });
+
+  // 無効のメニューは、選択肢に無い限り選べない。今選んでいる状態は、履歴の state から復元して作る。
+  const restoreFilter = (serviceId: string) => {
+    reservationState.locationState = {
+      reservationSearch: {
+        scope: "undefined:owner:",
+        value: {
+          from: "2026-10-18",
+          to: "2026-11-16",
+          keyword: "",
+          serviceId,
+          statusFilter: "__all__",
+          sortKey: "startAt",
+          sortDir: "desc",
+          viewMode: "history",
+        },
+      },
+    };
+  };
+
+  it("無効のメニューで絞っているとき、そのメニューが「 (停止中)」付きで、サーバーの順の位置に出る。別の選びに変えると消える", () => {
+    useMenuSettings();
+    restoreFilter("svc-y");
+    render(<ReservationsPage />);
+
+    expect(optionTexts()).toEqual([
+      "全メニュー",
+      "全身コース",
+      "光フェイシャル",
+      "旧マッサージ (停止中)",
+      "ジェルネイル",
+    ]);
+
+    fireEvent.change(serviceFilter(), { target: { value: "svc-b" } });
+    expect(optionTexts()).toEqual(["全メニュー", "全身コース", "光フェイシャル", "ジェルネイル"]);
+  });
+
+  it("無効のメニューで絞っているとき、「全メニュー」へ戻しても、その無効のメニューは選択肢から消える", () => {
+    useMenuSettings();
+    restoreFilter("svc-x");
+    render(<ReservationsPage />);
+    expect(optionTexts()).toContain("旧脱毛 (停止中)");
+
+    fireEvent.change(serviceFilter(), { target: { value: "__all__" } });
+
+    expect(optionTexts()).toEqual(["全メニュー", "全身コース", "光フェイシャル", "ジェルネイル"]);
+  });
+
+  it("選択中のメニューの Badge は、無効のメニューでも名前が出る (今の動き)", () => {
+    useMenuSettings();
+    restoreFilter("svc-y");
+    render(<ReservationsPage />);
+
+    // 選択肢の「旧マッサージ (停止中)」とは別に、Badge が名前だけを出す。
+    expect(screen.getByText("旧マッサージ")).toBeTruthy();
   });
 });

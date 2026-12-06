@@ -12,6 +12,7 @@ import {
   VISITED_AT_JST_ORDER_KEY
 } from "./shared";
 import { RESERVATION_INTERVAL_MINUTES } from "../reservations/slot-times";
+import { SERVICE_ORDER_SQL } from "../reservations/service-order";
 
 export type AdminReservationListRange = "today" | "tomorrow" | "date";
 export type ServiceNameSource = "snapshot" | "current" | "unrecorded";
@@ -1773,7 +1774,7 @@ export async function getAdminSettingsSnapshot(input: {
           SELECT id, store_id, name, price_label, price_amount, combo_price_amount, combo_with_prefix,
                  duration_minutes, active, mens_menu
           FROM services
-          ORDER BY store_id ASC, name ASC
+          ORDER BY store_id ASC, ${SERVICE_ORDER_SQL}
         `
       )
       .all<{ id: string; store_id: string; name: string; price_label: string | null; price_amount: number | null; combo_price_amount: number | null; combo_with_prefix: string | null; duration_minutes: number; active: number; mens_menu: number }>(),

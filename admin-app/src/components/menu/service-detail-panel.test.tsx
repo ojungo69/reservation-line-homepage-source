@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Service } from "@/types/api";
@@ -329,5 +329,86 @@ describe("ServiceDetailPanel", () => {
     expect(updateService).toHaveBeenCalledWith(
       expect.objectContaining({ id: "service-1", active: true }),
     );
+  });
+});
+
+// spec 012 US2: 閉じた後のフォーカスの行き先と、削除の完了を、呼び出し側が決められる (任意の prop)。
+describe("ServiceDetailPanel 閉じた後のフォーカスと削除の確認 (spec 012)", () => {
+  const panelProps = {
+    stores: [{ id: "store-1", name: "新宿店" }],
+    services: [service],
+    canEdit: true,
+  };
+
+  it("onCloseAutoFocus を渡すと、パネルが閉じた後に SheetContent の閉じた後のフォーカスのイベントで呼ばれる", async () => {
+    const onCloseAutoFocus = vi.fn();
+    const { rerender } = render(
+      <ServiceDetailPanel {...panelProps} service={service} onClose={() => {}} onCloseAutoFocus={onCloseAutoFocus} />,
+    );
+    expect(onCloseAutoFocus).not.toHaveBeenCalled();
+
+    rerender(
+      <ServiceDetailPanel {...panelProps} service={null} onClose={() => {}} onCloseAutoFocus={onCloseAutoFocus} />,
+    );
+
+    await waitFor(() => expect(onCloseAutoFocus).toHaveBeenCalledTimes(1));
+    expect(onCloseAutoFocus.mock.calls[0]?.[0]).toBeInstanceOf(Event);
+  });
+
+  it("onDeleted は、削除の成功で onClose の前に、そのメニューの ID で呼ばれる", async () => {
+    deleteService.mockImplementation((_id, options) => options?.onSuccess?.());
+    const order: string[] = [];
+    const user = userEvent.setup();
+    render(
+      <ServiceDetailPanel
+        {...panelProps}
+        service={service}
+        onClose={() => order.push("onClose")}
+        onDeleted={(id) => order.push(`onDeleted:${id}`)}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "削除" }));
+    await user.click(screen.getByRole("button", { name: "削除する" }));
+
+    expect(order).toEqual(["onDeleted:service-1", "onClose"]);
+  });
+
+  it("onDeleted が無くても、削除の成功は今までどおり onClose だけを呼ぶ", async () => {
+    deleteService.mockImplementation((_id, options) => options?.onSuccess?.());
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<ServiceDetailPanel {...panelProps} service={service} onClose={onClose} />);
+
+    await user.click(screen.getByRole("button", { name: "削除" }));
+    await user.click(screen.getByRole("button", { name: "削除する" }));
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("削除の確認のダイアログを取り消すと、フォーカスは削除のボタンへ戻る", async () => {
+    const user = userEvent.setup();
+    render(<ServiceDetailPanel {...panelProps} service={service} onClose={() => {}} />);
+    const deleteButton = screen.getByRole("button", { name: "削除" });
+
+    await user.click(deleteButton);
+    await user.click(screen.getByRole("button", { name: "キャンセル" }));
+
+    await waitFor(() => expect(document.activeElement).toBe(deleteButton));
+  });
+
+  it("削除の確認の文は、削除の結果 (予約画面とメニュー一覧から消え、記録は残る) と、将来の予約の条件を伝える", async () => {
+    const user = userEvent.setup();
+    render(<ServiceDetailPanel {...panelProps} service={service} onClose={() => {}} />);
+
+    await user.click(screen.getByRole("button", { name: "削除" }));
+
+    expect(screen.getByRole("alertdialog", { name: "メニューを削除" })).toBeTruthy();
+    expect(
+      screen.getByText(
+        "「脱毛｜全身」を削除しますか？削除すると、お客様の予約画面とメニュー一覧（無効を表示していないとき）に出なくなります。これまでの予約の記録は残ります。将来の予約がある場合は削除できません。",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "削除する" })).toBeTruthy();
   });
 });
