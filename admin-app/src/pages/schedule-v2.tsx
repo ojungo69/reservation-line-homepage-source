@@ -190,11 +190,6 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
     onCommitSessionChange?.(heldKeys.current.timeChange || heldKeys.current.menuChange);
   }, [onCommitSessionChange]);
   const reportCalendarHeld = useCallback((open: boolean) => reportHeld("timeChange", open), [reportHeld]);
-  useEffect(() => {
-    if (!menuBusy) return;
-    reportHeld("menuChange", true);
-    return () => reportHeld("menuChange", false);
-  }, [menuBusy, reportHeld]);
   const calendarChange = useCalendarReschedule({
     scope: calendarScope,
     disabled: rescheduleDisabled,
@@ -278,6 +273,13 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
     [...new Set(states.filter(test).map((state) => state.column.storeName))];
   const { overlayRef, scrollerRef, columnsViewport, layout, columnsOverflow } = useCalendarLayout(columns.length, periodKey);
   const detailId = detailReservationId ?? calendarChange.unknown?.operation.id ?? null;
+  // The key is held while it is in use, and while the detail still shows the result of the save: the legacy grid would drop it.
+  const menuHeld = menuBusy || (detailId !== null && menuChange?.change.notice?.reservationId === detailId);
+  useEffect(() => {
+    if (!menuHeld) return;
+    reportHeld("menuChange", true);
+    return () => reportHeld("menuChange", false);
+  }, [menuHeld, reportHeld]);
   const clearDrop = useEffectEvent(() => {
     // An open detail keeps its form, confirmation and result; a drop and a result over the grid were
     // the last period's. The result goes first, so the notice that ends a stale re-check stays.

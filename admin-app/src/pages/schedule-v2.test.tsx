@@ -750,15 +750,17 @@ describe("ScheduleV2Page: メニュー変更の保存が済んでいない間（
     expect(commitSession).toHaveBeenLastCalledWith(true);
     if (outcome === "committing") {
       await act(async () => { finishCommit({ ok: true, contractVersion: CONTRACT, replayed: false }); });
-      await waitFor(() => expect(menu().state.kind).toBe("idle"));
-      expect(commitSession).toHaveBeenLastCalledWith(false);
     } else {
       // A check that finds it saved ends the hold as well.
       mocks.api.post.mockImplementation(async () => ({ ok: true, contractVersion: CONTRACT, replayed: true }));
       await act(async () => { menu().check?.(); });
-      await waitFor(() => expect(menu().state.kind).toBe("idle"));
-      expect(commitSession).toHaveBeenLastCalledWith(false);
     }
+    await waitFor(() => expect(menu().state.kind).toBe("idle"));
+    // The open detail still shows "メニューを変更しました": the screen stays until it is left.
+    expect(menu().notice?.text).toBe("メニューを変更しました");
+    expect(commitSession).toHaveBeenLastCalledWith(true);
+    act(() => captured.detail?.onClose());
+    expect(commitSession).toHaveBeenLastCalledWith(false);
   });
 
   it("結果不明のまま詳細を閉じたら、鍵を持っていても、フォーカスを開いた予約へ戻す", async () => {
