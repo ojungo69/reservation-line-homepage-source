@@ -177,6 +177,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   const menuChange = useReservationMenuChange({ scope: calendarScope, enabled: menuChangeOn === true });
   // The save in flight or not known yet holds the key, so nothing else is written from the grid meanwhile.
   const menuBusy = menuChange?.change.busy === true;
+  const heldReservationId = menuBusy ? menuChange.change.reservationId : undefined;
   const queryClient = useQueryClient();
   // The next successful /me response takes precedence over a rejection observed here.
   const meRevision = () => queryClient.getQueryState(["auth", "me"])?.dataUpdateCount ?? 0;
@@ -758,7 +759,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
         {feedbackShown && calendarChange.notice?.saved && undoable && (undoReason
           ? <p className="text-sm">{undoReason}</p>
           : (
-            <Button size="sm" variant="outline" className="pointer-events-auto mt-2" disabled={rescheduleDisabled}
+            <Button size="sm" variant="outline" className="pointer-events-auto mt-2" disabled={rescheduleDisabled || menuBusy}
               onKeyDown={ignoreHeldEnter} onClick={() => undoFromBar(undoable.reservation.id)}>
               変更を戻す
             </Button>
@@ -881,6 +882,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
           <div className="mt-4">
             <PendingApprovalsCard
               selectedStoreId={storeId}
+              heldReservationId={heldReservationId}
               fullList
               listCapped={pendingCapped}
               onSelect={(id) => {

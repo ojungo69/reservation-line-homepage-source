@@ -32,6 +32,7 @@ export default function SchedulePage() {
   const { isPrivileged, user, menuChange: menuChangeOn } = useAuth();
   // One hook per screen: its key and unknown result outlive the detail (spec 011 D10).
   const menuChange = useReservationMenuChange({ scope: loginScope(user), enabled: menuChangeOn === true });
+  const heldReservationId = menuChange?.change.busy ? menuChange.change.reservationId : undefined;
   const location = useLocation();
   const navigate = useNavigate();
   const scope = JSON.stringify([user.email, user.role, user.storeId, selectedStoreId]);
@@ -351,6 +352,7 @@ export default function SchedulePage() {
         <PendingApprovalsCard
           selectedStoreId={selectedStoreId}
           onSelect={handlePendingSelect}
+          heldReservationId={heldReservationId}
         />
         {/* 週の各日の予約失敗は WeekView 内で表示する。 */}
         {(settingsError || blocksError) && renderDataStatus()}
@@ -373,6 +375,7 @@ export default function SchedulePage() {
       <PendingApprovalsCard
         selectedStoreId={selectedStoreId}
         onSelect={handlePendingSelect}
+        heldReservationId={heldReservationId}
       />
       {/* 取得失敗を「予約ゼロの日」と区別し、空き枠クリックも止める (issue #467)。 */}
       {renderDataStatus()}

@@ -51,7 +51,7 @@ import { ReservationListCard } from "@/components/schedule/reservation-list-card
 import { useSettings } from "@/hooks/use-settings";
 import { useStores } from "@/hooks/use-stores";
 import { useAuth } from "@/hooks/use-auth";
-import { useReservationMenuChange } from "@/hooks/use-reservation-menu-change";
+import { MENU_CHANGE_APPROVAL_BLOCKED_REASON, useReservationMenuChange } from "@/hooks/use-reservation-menu-change";
 import { loginScope } from "@/providers/auth-context";
 import {
   useReservationSearch,
@@ -151,6 +151,8 @@ export default function ReservationsPage() {
   const { user, menuChange: menuChangeOn } = useAuth();
   // One hook per screen: its key and unknown result outlive the detail (spec 011 D10).
   const menuChange = useReservationMenuChange({ scope: loginScope(user), enabled: menuChangeOn === true });
+  const heldReservationId = menuChange?.change.busy ? menuChange.change.reservationId : undefined;
+  const heldReasonId = heldReservationId === undefined ? undefined : `menu-change-approval-blocked-${heldReservationId}`;
   const { data: settingsData } = useSettings();
   const settings = settingsData?.ok ? settingsData.settings : null;
 
@@ -483,6 +485,7 @@ export default function ReservationsPage() {
         <PendingApprovalsCard
           selectedStoreId={storeId}
           onSelect={setSelectedReservationId}
+          heldReservationId={heldReservationId}
           fullList
           nameFilter={keyword}
         />
@@ -573,7 +576,8 @@ export default function ReservationsPage() {
                 <>
                   <Button
                     size="sm"
-                    disabled={pendingReservationIds.has(r.id)}
+                    disabled={pendingReservationIds.has(r.id) || r.id === heldReservationId}
+                    aria-describedby={r.id === heldReservationId ? heldReasonId : undefined}
                     onClick={() => setApproveTarget(r)}
                   >
                     承認
@@ -581,11 +585,13 @@ export default function ReservationsPage() {
                   <Button
                     size="sm"
                     variant="destructive"
-                    disabled={pendingReservationIds.has(r.id)}
+                    disabled={pendingReservationIds.has(r.id) || r.id === heldReservationId}
+                    aria-describedby={r.id === heldReservationId ? heldReasonId : undefined}
                     onClick={() => setRejectTarget(r)}
                   >
                     却下
                   </Button>
+                  {r.id === heldReservationId && <p id={heldReasonId} className="w-full text-xs text-muted-foreground">{MENU_CHANGE_APPROVAL_BLOCKED_REASON}</p>}
                 </>
               ) : undefined}
             />
@@ -685,7 +691,8 @@ export default function ReservationsPage() {
                       <div className="flex items-center gap-1.5">
                         <Button
                           size="sm"
-                          disabled={pendingReservationIds.has(r.id)}
+                          disabled={pendingReservationIds.has(r.id) || r.id === heldReservationId}
+                          aria-describedby={r.id === heldReservationId ? heldReasonId : undefined}
                           onClick={(e) => {
                             e.stopPropagation();
                             setApproveTarget(r);
@@ -696,7 +703,8 @@ export default function ReservationsPage() {
                         <Button
                           size="sm"
                           variant="destructive"
-                          disabled={pendingReservationIds.has(r.id)}
+                          disabled={pendingReservationIds.has(r.id) || r.id === heldReservationId}
+                          aria-describedby={r.id === heldReservationId ? heldReasonId : undefined}
                           onClick={(e) => {
                             e.stopPropagation();
                             setRejectTarget(r);
@@ -705,6 +713,9 @@ export default function ReservationsPage() {
                           却下
                         </Button>
                       </div>
+                    )}
+                    {r.status === "pending_approval" && r.id === heldReservationId && (
+                      <p id={heldReasonId} className="mt-1 text-xs text-muted-foreground">{MENU_CHANGE_APPROVAL_BLOCKED_REASON}</p>
                     )}
                   </TableCell>
                 </TableRow>
@@ -734,7 +745,7 @@ export default function ReservationsPage() {
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault();
-                if (!approveTarget) return;
+                if (!approveTarget || approveTarget.id === heldReservationId) return;
                 const target = approveTarget;
                 setApproveTarget(null);
                 rowAction.mutate({ reservationId: target.id, action: "approve" });
@@ -757,7 +768,7 @@ export default function ReservationsPage() {
           if (!open) setRejectTarget(null);
         }}
         onConfirm={(reason) => {
-          if (!rejectTarget) return;
+          if (!rejectTarget || rejectTarget.id === heldReservationId) return;
           const target = rejectTarget;
           setRejectTarget(null);
           rowAction.mutate({ reservationId: target.id, action: "reject", reason: reason || undefined });

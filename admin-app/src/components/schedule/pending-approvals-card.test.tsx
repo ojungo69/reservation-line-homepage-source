@@ -76,6 +76,93 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("PendingApprovalsCard", () => {
+  describe("メニュー変更の保留中", () => {
+    const reason = "メニューの変更を保存できたか確認するまで、承認・却下はできません。";
+    const card = (heldReservationId?: string) => (
+      <MemoryRouter>
+        <PendingApprovalsCard selectedStoreId="store-1" onSelect={() => {}} heldReservationId={heldReservationId} />
+      </MemoryRouter>
+    );
+
+    beforeEach(() => {
+      mocks.reservations = [
+        reservation("A", "store-1", "予約 花子", 3),
+        { ...reservation("B", "store-1", "予約 太郎", 4), startAt: "2026-07-24T10:00:00+09:00" },
+      ];
+      mocks.post.mockResolvedValue({ ok: true });
+    });
+
+    it("保留中の予約だけを理由付きで無効にし、別の予約は承認できる", async () => {
+      const user = userEvent.setup();
+      render(card("A"));
+      const held = within(screen.getByText("予約 花子").closest("li")!);
+      const other = within(screen.getByText("予約 太郎").closest("li")!);
+
+      for (const name of ["承認", "却下"]) {
+        const button = held.getByRole("button", { name });
+        expect(button).toHaveProperty("disabled", true);
+        expect(held.getByRole("button", { name, description: reason })).toBe(button);
+        expect(other.getByRole("button", { name })).toHaveProperty("disabled", false);
+      }
+      expect(held.getByText(reason).tagName).toBe("P");
+
+      await user.click(other.getByRole("button", { name: "承認" }));
+      await user.click(screen.getByRole("button", { name: "承認する" }));
+      expect(mocks.action.mutateAsync).toHaveBeenCalledExactlyOnceWith({ reservationId: "B", action: "approve", reason: undefined });
+    });
+
+    it("保留中の予約を一括承認の対象外に出し、別の予約だけを送信する", async () => {
+      const user = userEvent.setup();
+      render(card("A"));
+
+      const bulk = screen.getByRole("button", { name: /まとめて承認/ });
+      await user.click(bulk);
+      const dialog = within(screen.getByRole("alertdialog"));
+      const excluded = within(dialog.getByRole("list", { name: "承認対象外" }));
+      expect(excluded.getByRole("listitem").textContent).toContain("予約 花子 様");
+      expect(excluded.getByText(reason)).toBeTruthy();
+      expect(bulk.textContent).toBe("表示中の1件をまとめて承認");
+
+      await user.click(dialog.getByRole("button", { name: "1 件を承認する" }));
+      expect(await dialog.findByText("成功 1 件 / 失敗 0 件")).toBeTruthy();
+      expect(mocks.post).toHaveBeenCalledExactlyOnceWith("/api/admin/reservations/B/approve", expect.objectContaining({ expectedVersion: 4 }));
+    });
+
+    it.each(["承認", "却下"])("%sの確認を開いた予約が保留になったら送信できない", async (actionName) => {
+      const user = userEvent.setup();
+      const { rerender } = render(card());
+      const row = within(screen.getByText("予約 花子").closest("li")!);
+      await user.click(row.getByRole("button", { name: actionName }));
+      const confirm = screen.getByRole("button", { name: `${actionName}する` });
+      expect(confirm).toHaveProperty("disabled", false);
+
+      rerender(card("A"));
+      expect(confirm).toHaveProperty("disabled", true);
+      await user.click(confirm);
+      expect(mocks.action.mutateAsync).not.toHaveBeenCalled();
+    });
+
+    it("一括承認の送信待ちの予約が保留になったら送信せず理由を結果に出す", async () => {
+      const user = userEvent.setup();
+      let finishFirst: (() => void) | undefined;
+      mocks.post.mockImplementationOnce(() => new Promise((resolve) => {
+        finishFirst = () => resolve({ ok: true });
+      }));
+      const { rerender } = render(card());
+      await user.click(screen.getByRole("button", { name: "表示中の2件をまとめて承認" }));
+      await user.click(screen.getByRole("button", { name: "2 件を承認する" }));
+      expect(mocks.post).toHaveBeenCalledExactlyOnceWith("/api/admin/reservations/B/approve", expect.objectContaining({ expectedVersion: 4 }));
+
+      rerender(card("A"));
+      await act(async () => { finishFirst?.(); });
+
+      const dialog = within(await screen.findByRole("alertdialog", { name: "一括承認の結果" }));
+      expect(mocks.post).toHaveBeenCalledTimes(1);
+      expect(dialog.getByText("成功 1 件 / 失敗 1 件")).toBeTruthy();
+      expect(dialog.getByRole("listitem").textContent).toContain(`予約 花子 様: ${reason}`);
+    });
+  });
+
   it("単件失敗後の一括再試行は対象の古い案内だけを消し、他店舗の案内を保持する", async () => {
     const user = userEvent.setup();
     mocks.reservations = [reservation("reservation-1", "store-1", "申込 花子", 3), reservation("reservation-2", "store-1", "申込 太郎", 4), reservation("reservation-3", "store-2", "申込 次郎", 5)];

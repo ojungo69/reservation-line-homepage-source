@@ -82,14 +82,19 @@ vi.mock("@/components/schedule/pending-approvals-card", () => ({
     onSelect,
     selectedStoreId,
     listCapped,
+    heldReservationId,
   }: {
     onSelect: (id: string) => void;
     selectedStoreId: string | null;
     listCapped?: boolean;
+    heldReservationId?: string;
   }) => (
-    <button type="button" data-list-capped={String(Boolean(listCapped))} onClick={() => onSelect("res-b")}>
-      承認待ちの予約（{selectedStoreId ?? "全店舗"}）
-    </button>
+    <>
+      <button type="button" data-list-capped={String(Boolean(listCapped))} onClick={() => onSelect("res-b")}>
+        承認待ちの予約（{selectedStoreId ?? "全店舗"}）
+      </button>
+      <button type="button" disabled={heldReservationId === "res-b"}>承認</button>
+    </>
   ),
 }));
 
@@ -710,18 +715,16 @@ describe("ScheduleV2Page のメニュー変更の入口（011 T031）", () => {
 });
 
 describe("ScheduleV2Page: メニュー変更の保存が済んでいない間（011 PR-B review）", () => {
-  const MENU = "/api/admin/reservations/res-a/menu-change";
   const CONTRACT = "reservation-menu-change-v1";
   const snapshot = { services: [], treatmentMinutes: 55, occupancyMinutes: 60, startAt: jst("2026-11-20", "10:00"), endAt: jst("2026-11-20", "11:00") };
   const menu = () => (captured.detail?.menuChange as { change: ReservationMenuChange }).change;
   let finishCommit: (response: unknown) => void;
 
-  // Opens the detail of 山田 花子's booking and sends the menu change; the commit answers as `outcome`.
-  async function holdMenuKey(outcome: "committing" | "unknown") {
+  async function holdMenuKey(outcome: "committing" | "unknown", target = { id: "res-a", name: /^山田 花子、/ }) {
     auth.menuChange = true;
     mocks.api.post.mockImplementation(async (path: string) => {
-      if (path === `${MENU}/preview`) {
-        return { ok: true, contractVersion: CONTRACT, reservationId: "res-a", version: 3, before: snapshot, after: snapshot, lockPlan: "unchanged", previewFingerprint: "0123456789abcdef".repeat(4) };
+      if (path === `/api/admin/reservations/${target.id}/menu-change/preview`) {
+        return { ok: true, contractVersion: CONTRACT, reservationId: target.id, version: 3, before: snapshot, after: snapshot, lockPlan: "unchanged", previewFingerprint: "0123456789abcdef".repeat(4) };
       }
       if (outcome === "unknown") throw new ApiOutcomeUnknownError(new Error("lost"));
       return new Promise((resolve) => { finishCommit = resolve; });
@@ -729,12 +732,22 @@ describe("ScheduleV2Page: メニュー変更の保存が済んでいない間（
     const user = userEvent.setup();
     const shell = fakeShell();
     const view = renderPage({ shell });
-    await user.click(await eventButton(/^山田 花子、/));
-    await act(async () => { await menu().preview({ id: "res-a", version: 3 }, ["svc"]); });
+    await user.click(await eventButton(target.name));
+    await act(async () => { await menu().preview({ id: target.id, version: 3 }, ["svc"]); });
     await act(async () => { menu().confirm(); });
     await waitFor(() => expect(menu().state.kind).toBe(outcome));
     return { view, shell };
   }
+
+  it("承認待ちのシートでメニュー変更が保留中の予約の承認を無効にする", async () => {
+    const user = userEvent.setup();
+    await holdMenuKey("unknown", { id: "res-b", name: /^佐藤 一郎、/ });
+    act(() => captured.detail?.onClose());
+    await user.click(await screen.findByRole("button", { name: "承認待ち 1件" }));
+
+    const sheet = within(screen.getByRole("dialog", { name: "承認待ち" }));
+    expect(sheet.getByRole("button", { name: "承認" })).toHaveProperty("disabled", true);
+  });
 
   it.each(["committing", "unknown"] as const)("%s の間は、詳細を閉じても、予約を動かす操作（ハンドル）とパレットを止めたままにする", async (outcome) => {
     const { shell } = await holdMenuKey(outcome);
