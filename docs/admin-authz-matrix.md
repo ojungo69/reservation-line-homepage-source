@@ -16,7 +16,7 @@
 
 | role | 想定ユーザ | アクセス対象 |
 |---|---|---|
-| `staff` | 店舗スタッフ (iPad) | 自店舗の予約業務 (全期間 readonly + 承認/却下/完了/no-show/来店なし訂正/キャンセル/reschedule)。日付制限なし・店舗 scope のみ (2026-07-14 当日ガード撤廃) |
+| `staff` | 店舗スタッフ (iPad) | 自店舗の予約業務 (全期間 readonly + 承認/却下/完了/no-show/来店なし訂正/キャンセル/reschedule/メニュー変更)。日付制限なし・店舗 scope のみ (2026-07-14 当日ガード撤廃) |
 | `owner` | オーナー | 全店舗 / 全期間 / 設定編集 |
 | `system_admin` | 開発者 | owner + audit metadata 完全表示 + 同期障害対応 |
 
@@ -31,6 +31,8 @@
 
 2026-09-29 (specs/015): #664の残19ルート（同期・競合解消・外部ブロック・LINE友だち・顧客タブ承認・push・繰り返し作成・管理起動auto-complete）にも同じ書込時actor検査を適用する。claim、分割batch、最終監査も対象にし、権限失効後の新たな業務副作用を拒否する。失効前に完了した部分成功は保持し、自分が取得したclaimの解除や発行したchallengeの補償は失効後も行う。外部メール／push／provider読取は直前に最新actorを検査するが、DB検査と外部APIを原子的にはできないため、その間の失効raceまで消える保証ではない。Cron共有処理は管理起動時だけactorを渡し、自律処理を維持する。共通rate-limit、last_seen_at、staging診断をこの業務書込保証へ暗黙に含めない。詳細は このマトリクスの該当操作 を参照。 (うち顧客タブ承認の2ルートは2026-10-14に撤去)
 
+2026-12-06 (specs/011): 予約のメニュー変更の確定 (`menu-change/commit`) にも同じ書込時actor検査を適用する。操作の行の claim (`started`)、`?mode=check` の `not_applied` の追加と更新は、`changeWriteAuthorization` で現在のactorと予約の店舗を条件にする。予約の更新は `adminWriteGuard` の後に置き、権限の失効は batch 全体の rollback と 403 `forbidden` にする。通常保存・`?mode=check`・replay は、結果を返す前に認可を確かめ直す。preview は読み取りだけで書込はない。切り替えがオフのときは認可の後に `feature_disabled` を返し、保存済みの操作の replay だけは切り替えにかかわらず答える。
+
 凡例:
 - ✅ 既存 server-side ガードあり (data layer or handler)
 - ⚠️ 既存 server-side ガード不在 (Phase 0b で追加必要)
@@ -42,7 +44,7 @@
 
 | Endpoint | staff | owner | system_admin | 既存ガード位置 |
 |---|---|---|---|---|
-| `GET /api/admin/me` | ✅ 自分の email / role / staffMemberId / storeId、VAPID 公開鍵、新しい予定表の切り替え `calendarV2`（配備の設定。`ENVIRONMENT` が `staging` か `local` で `ADMIN_CALENDAR_V2_ENABLED` が `"true"` のときだけ true）のみ | ✅ | ✅ | `authenticateAdmin` (access.ts)。role 分岐なし。local 環境は dev owner を返す。認可ゲートというより SPA のセッション確認用 |
+| `GET /api/admin/me` | ✅ 自分の email / role / staffMemberId / storeId、VAPID 公開鍵、新しい予定表の切り替え `calendarV2`（配備の設定。`ENVIRONMENT` が `staging` か `local` で `ADMIN_CALENDAR_V2_ENABLED` が `"true"` のときだけ true）と、予約のメニュー変更の切り替え `menuChange`（配備の設定。`ENVIRONMENT` が `staging` か `local` のときだけ true。環境変数は無く、本番は常に false。`isReservationMenuChangeEnabled`、runtime-config.ts）のみ。どちらも role で変わらない | ✅ | ✅ | `authenticateAdmin` (access.ts)。role 分岐なし。local 環境は dev owner を返す。認可ゲートというより SPA のセッション確認用 |
 
 ### 予約 (reservations)
 
