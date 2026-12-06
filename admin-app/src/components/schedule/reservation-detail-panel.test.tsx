@@ -1337,6 +1337,45 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
     expect(sent()[2][1].expectedVersion).toBe(2);
   });
 
+  // T084: red before the fix. A refetch that raises the version while the table is shown left the old
+  // before/after next to the new booking, and 変更する sent the old version (the server would refuse it).
+  it("確認を見ている間に予約の版が変わったら、確認を捨てて、今の予約から選び直せる", async () => {
+    const user = userEvent.setup();
+    const view = renderLive();
+    await open(user);
+    await press(user, "確認（試験用）");
+    await screen.findByRole("button", { name: "変更する（試験用）" });
+    expect(post).toHaveBeenCalledTimes(1);
+
+    reservation = { ...reservation, version: 2 };
+    view.rerender(<LivePanel />);
+
+    await waitFor(() => expect(screen.queryByRole("button", { name: "変更する（試験用）" })).toBeNull());
+    expect(dialog()).not.toBeNull();
+    expect(post).toHaveBeenCalledTimes(1);
+    // Choosing again checks the current booking's version.
+    await press(user, "確認（試験用）");
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    expect(sent()[1][1].expectedVersion).toBe(2);
+  });
+
+  // T084: the entry gives focus back after a save, where a held Enter must not open the dialog again (INT-12-14).
+  it("「メニューを変更」で Enter を押し続けても、繰り返しは受け付けない (INT-12-14)", () => {
+    const calendarReschedule = {
+      scope: "scope-1",
+      disabled: false,
+      change: { busy: false, pending: false, unknown: null, notice: undefined, check: vi.fn(), close: vi.fn(), dismiss: vi.fn(), undoable: undefined } as never,
+    };
+    function CalendarPanel() {
+      const menu = useReservationMenuChange({ scope: "login-1", enabled: true });
+      return <ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} menuChange={menu} calendarReschedule={calendarReschedule} />;
+    }
+    render(<CalendarPanel />, { wrapper: createQueryWrapper(createTestQueryClient()) });
+    const entry = screen.getByRole("button", { name: ENTRY });
+    expect(fireEvent.keyDown(entry, { key: "Enter", repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(entry, { key: "Enter" })).toBe(true);
+  });
+
   // T072, green before T067: a refusal keeps the dialog open on its words, so the staff can choose again.
   it.each([
     ["slot_unavailable", 409],
