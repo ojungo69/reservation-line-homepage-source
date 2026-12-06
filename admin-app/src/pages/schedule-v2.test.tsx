@@ -761,6 +761,16 @@ describe("ScheduleV2Page: メニュー変更の保存が済んでいない間（
     }
   });
 
+  it("結果不明のまま詳細を閉じたら、鍵を持っていても、フォーカスを開いた予約へ戻す", async () => {
+    await holdMenuKey("unknown");
+    const opener = await eventButton(/^山田 花子、/);
+    // Whatever a closing dialog left behind: focus is on <body>, not on the booking.
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    expect(document.activeElement).not.toBe(opener);
+    act(() => captured.detail?.onClose());
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
+
   it("画面を離れるときも、保持を離す", async () => {
     const { view } = await holdMenuKey("unknown");
     expect(commitSession).toHaveBeenLastCalledWith(true);

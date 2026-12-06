@@ -291,14 +291,16 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   }, [periodKey]);
 
   // Page move stays shut while a sheet of this page is open (see ShellV2).
-  const sheetOpen = detailId !== null || createDefaults !== null || pendingOpen || searchOpen || cancelBlock !== null || calendarChange.busy || menuBusy;
+  // A save not finished holds the page without a sheet on screen, so focus does not wait for it.
+  const focusSheetOpen = detailId !== null || createDefaults !== null || pendingOpen || searchOpen || cancelBlock !== null || calendarChange.busy;
+  const sheetOpen = focusSheetOpen || menuBusy;
   useEffect(() => {
     if (!shell) return;
     shell.setPaletteBlocked(sheetOpen);
     return () => shell.setPaletteBlocked(false);
   }, [shell, sheetOpen]);
 
-  const opener = useReturnFocus(sheetOpen, scrollerRef);
+  const opener = useReturnFocus(focusSheetOpen, scrollerRef);
   // Made when a detail opens, so one opened from <body> does not take the last one's place.
   const detailAnchor = useRef<ReturnType<typeof stableAnchor> | null>(null);
   // Chosen when it opens and kept while open: a switch across 64rem would mount a
