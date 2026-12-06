@@ -4,11 +4,12 @@ import {
   calendarJobKey,
   changeWriteAuthorization,
   fetchAuthorizedRescheduleReservation,
-  findPreviewConflict
+  findPreviewConflict,
+  isReservationAccessRefused
 } from "./reservation-reschedule";
 import { addMinutes, isNonEmptyString, toIso } from "./reservation-time-utils";
 import { sha256Hex } from "./settings-common";
-import { adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
+import { adminWriteGuard, adminWriteSnapshot, adminWriteWasRevoked } from "./write-authorization";
 import { errorText } from "../logging";
 import { ensureBusinessTime } from "../reservations/business-hours";
 import {
@@ -356,26 +357,30 @@ const setOperationNotApplied = (input: MenuChangeCommit, reservation: Reservatio
   `).bind(toIso(new Date()), ...started.bindings, ...authorization.bindings).run();
 };
 
-// A saved change answers again only to an actor who may still see the reservation (contracts §3).
+// A saved change answers again only to an actor who may still see the reservation (contracts §3). The actor and the
+// store are checked in the same read that returns the reservation, so a right lost meanwhile never shows the snapshot.
 const readMenuChangeSuccess = async (
   input: MenuChangeCommit, operation: Extract<MenuChangeOperation, { status: "succeeded" }>, replayed: boolean
 ): Promise<MenuChangeCommitResult> => {
-  const authorized = await readCommitTarget(input);
-  if (!authorized.ok) return authorized;
   const effects = JSON.parse(operation.effects_json) as MenuChangeEffects;
+  const authorization = adminWriteSnapshot(input.admin);
   // One batch, so the reservation and its menus are one snapshot even if another save lands meanwhile.
   const [row, saved, legacy, job] = await input.db.batch([
     input.db.prepare(`
-      SELECT id, store_id, resource_id, status, start_at, end_at, duration_minutes, version, checked_in_at
+      SELECT id, store_id, resource_id, status, start_at, end_at, duration_minutes, version, checked_in_at,
+             ${authorization.sql} AS actor_authorized
       FROM reservations WHERE id = ?
-    `).bind(input.reservationId),
+    `).bind(...authorization.bindings, input.reservationId),
     ...menuStatements(input.db, input.reservationId),
     input.db.prepare("SELECT status FROM calendar_sync_jobs WHERE id = ?").bind(effects.calendar.jobId),
   ]);
   const reservation = row.results[0] as Pick<ReservationRow,
     "id" | "store_id" | "resource_id" | "status" | "start_at" | "end_at" | "duration_minutes" | "version" | "checked_in_at"
-  > | undefined;
+  > & { actor_authorized: number } | undefined;
   if (!reservation) return { ok: false, reason: "not_found" };
+  if (isReservationAccessRefused(input.admin, reservation, reservation.actor_authorized)) {
+    return { ok: false, reason: "forbidden" };
+  }
   const menus = (saved.results.length > 0 ? saved.results : legacy.results) as Menu[];
   const calendar = job.results[0] as { status: string } | undefined;
   // The Google job's state as it is now; the operation row keeps only its ID (data-model §4).

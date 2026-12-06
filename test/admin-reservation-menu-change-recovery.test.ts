@@ -711,6 +711,31 @@ describe("admin reservation menu change recovery", () => {
       expect(operations()).toEqual(savedOperations);
     });
 
+    it.each([
+      ["loses the store", () => moveStaff("menu-recovery-replay-staff")],
+      ["is turned off", () => db.sqlite.prepare("UPDATE admin_users SET active = 0 WHERE id = ?").run("menu-recovery-replay-staff")],
+    ])("answers forbidden, not the saved snapshot, when the actor %s while the replay reads the reservation", async (_name, revoke) => {
+      const token = seedActor("menu-recovery-replay-staff", "staff", "staff_owner_kyoto");
+      const request = await confirm([COLOR], 3, { token });
+      await readSuccess(await post("commit", request, { token }));
+      const before = domainState();
+      const savedOperations = operations();
+      const held = holdMenuRead();
+      const replay = post("commit", request, { token });
+      try {
+        await held.entered;
+        revoke();
+      } finally {
+        held.release();
+      }
+
+      const response = await replay;
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({ ok: false, reason: "forbidden" });
+      expect(domainState()).toEqual(before);
+      expect(operations()).toEqual(savedOperations);
+    });
+
     it.each(["insert", "update"] as const)("checks the actor again in the check's not_applied %s", async (method) => {
       const token = seedActor("menu-recovery-check-staff", "staff", "staff_owner_kyoto");
       const request = await confirm([COLOR], 3, { token });

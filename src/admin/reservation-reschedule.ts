@@ -135,14 +135,19 @@ const fetchReservation = async (db: D1Database, reservationId: string, admin?: A
     .first<ReservationRow & { actor_authorized?: number }>();
 };
 
+// Staff can change reservations at their own store on any date. `actorAuthorized` is the read's own
+// adminWriteSnapshot answer; undefined skips the current-actor check.
+export const isReservationAccessRefused = (
+  admin: AdminUser, reservation: { store_id: string }, actorAuthorized?: number | boolean
+) => (actorAuthorized !== undefined && !actorAuthorized) ||
+  (admin.role === "staff" && (!admin.store_id || reservation.store_id !== admin.store_id));
+
 export const fetchAuthorizedRescheduleReservation = async (
   db: D1Database, admin: AdminUser, reservationId: string, checkCurrentActor = false
 ) => {
   const reservation = await fetchReservation(db, reservationId, checkCurrentActor ? admin : undefined);
   if (!reservation) return { ok: false, reason: "not_found" } as const;
-  // Staff can change reservations at their own store on any date.
-  if ((checkCurrentActor && !reservation.actor_authorized) ||
-    (admin.role === "staff" && (!admin.store_id || reservation.store_id !== admin.store_id))) {
+  if (isReservationAccessRefused(admin, reservation, checkCurrentActor ? reservation.actor_authorized ?? 0 : undefined)) {
     return { ok: false, reason: "forbidden" } as const;
   }
   return { ok: true, reservation } as const;
