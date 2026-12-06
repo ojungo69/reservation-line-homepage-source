@@ -159,8 +159,10 @@
 
 ### Implementation for User Story 4
 
-- [ ] T022 [US4] `admin-app/src/pages/reservations.tsx` の絞り込み（415〜430 行）を、`settings.services` から `service.active || service.id === serviceId` のものだけにする。「 (停止中)」の付け方・`displayServiceName`・項目を出す条件・選択中の Badge は変えない（research.md R6）
-- [ ] T023 [US4] T020・T021 が緑、`npm run admin:test -- src/pages/reservations.test.tsx src/components/schedule/reservation-create-panel.test.tsx` と `npm run admin:typecheck` が通ることを確かめる。結果をこの作業の下に書く
+- [X] T022 [US4] `admin-app/src/pages/reservations.tsx` の絞り込み（415〜430 行）を、`settings.services` から `service.active || service.id === serviceId` のものだけにする。「 (停止中)」の付け方・`displayServiceName`・項目を出す条件・選択中の Badge は変えない（research.md R6）
+  - 2026-12-06: `admin-app/src/pages/reservations.tsx` の絞り込みを、`settings.services` から `service.active || service.id === serviceId` のものだけにした（サーバーの順のまま。「 (停止中)」の付け方・`displayServiceName`・項目を出す条件・選択中の Badge は変えていない）。T020 の試験を直した: 最初の版は、選択肢に無い無効のメニューを `fireEvent.change` で選ばせており（実機でも起きない操作で、赤の理由が偶然だった）、今選んでいる状態は、履歴の state（`reservationSearch`）から復元して作る形にした。直した版が、コードを戻した状態で 3 件赤（`[全メニュー, 全身コース, 旧脱毛 (停止中), …]`）になることを確かめた。
+- [X] T023 [US4] T020・T021 が緑、`npm run admin:test -- src/pages/reservations.test.tsx src/components/schedule/reservation-create-panel.test.tsx` と `npm run admin:typecheck` が通ることを確かめる。結果をこの作業の下に書く
+  - 2026-12-06: T020・T021 が緑。`reservations.test.tsx` 23 件・`reservation-create-panel.test.tsx` 68 件（T021 を含む）がすべて緑、`npm run admin:typecheck` は終了 0。`|| service.id === serviceId` を一時的に外すと、選んでいる無効のメニューの 2 件が赤になることを確かめて戻した（`git diff` に残っていない）。`npm run admin:test` は 120 ファイル・2039 件すべて緑（基点は 119 ファイル・2000 件。新しい `menu-focus.test.tsx` を含む）。`test/design-tokens-parity.test.ts` は 33 件すべて緑。
 
 **Checkpoint**: 4 つのストーリーが緑。
 

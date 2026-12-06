@@ -465,11 +465,30 @@ describe("ReservationsPage メニューの絞り込みの選択肢 (spec 012)", 
     expect(optionTexts()).toEqual(["全メニュー", "全身コース", "光フェイシャル", "ジェルネイル"]);
   });
 
+  // 無効のメニューは、選択肢に無い限り選べない。今選んでいる状態は、履歴の state から復元して作る。
+  const restoreFilter = (serviceId: string) => {
+    reservationState.locationState = {
+      reservationSearch: {
+        scope: "undefined:owner:",
+        value: {
+          from: "2026-10-18",
+          to: "2026-11-16",
+          keyword: "",
+          serviceId,
+          statusFilter: "__all__",
+          sortKey: "startAt",
+          sortDir: "desc",
+          viewMode: "history",
+        },
+      },
+    };
+  };
+
   it("無効のメニューで絞っているとき、そのメニューが「 (停止中)」付きで、サーバーの順の位置に出る。別の選びに変えると消える", () => {
     useMenuSettings();
+    restoreFilter("svc-y");
     render(<ReservationsPage />);
 
-    fireEvent.change(serviceFilter(), { target: { value: "svc-y" } });
     expect(optionTexts()).toEqual([
       "全メニュー",
       "全身コース",
@@ -480,19 +499,25 @@ describe("ReservationsPage メニューの絞り込みの選択肢 (spec 012)", 
 
     fireEvent.change(serviceFilter(), { target: { value: "svc-b" } });
     expect(optionTexts()).toEqual(["全メニュー", "全身コース", "光フェイシャル", "ジェルネイル"]);
+  });
 
-    fireEvent.change(serviceFilter(), { target: { value: "svc-x" } });
+  it("無効のメニューで絞っているとき、「全メニュー」へ戻しても、その無効のメニューは選択肢から消える", () => {
+    useMenuSettings();
+    restoreFilter("svc-x");
+    render(<ReservationsPage />);
     expect(optionTexts()).toContain("旧脱毛 (停止中)");
+
     fireEvent.change(serviceFilter(), { target: { value: "__all__" } });
+
     expect(optionTexts()).toEqual(["全メニュー", "全身コース", "光フェイシャル", "ジェルネイル"]);
   });
 
   it("選択中のメニューの Badge は、無効のメニューでも名前が出る (今の動き)", () => {
     useMenuSettings();
+    restoreFilter("svc-y");
     render(<ReservationsPage />);
 
-    fireEvent.change(serviceFilter(), { target: { value: "svc-y" } });
-
+    // 選択肢の「旧マッサージ (停止中)」とは別に、Badge が名前だけを出す。
     expect(screen.getByText("旧マッサージ")).toBeTruthy();
   });
 });
