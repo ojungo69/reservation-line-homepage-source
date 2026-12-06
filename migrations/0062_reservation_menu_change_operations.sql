@@ -26,6 +26,7 @@ CREATE TABLE reservation_menu_change_operations (
       AND before_version >= 1
       AND applied_version = before_version + 1
       AND applied_version <= 9007199254740991
+      -- json_valid() stops at a NUL in text too, so the stored JSON must have none to parse whole.
       AND CASE
         WHEN typeof(before_snapshot_json) = 'text' AND json_valid(before_snapshot_json)
           AND typeof(after_snapshot_json) = 'text' AND json_valid(after_snapshot_json)
@@ -33,6 +34,9 @@ CREATE TABLE reservation_menu_change_operations (
         THEN json_type(before_snapshot_json) = 'object'
           AND json_type(after_snapshot_json) = 'object'
           AND json_type(effects_json) = 'object'
+          AND instr(before_snapshot_json, char(0)) = 0
+          AND instr(after_snapshot_json, char(0)) = 0
+          AND instr(effects_json, char(0)) = 0
         ELSE 0
       END
     ) OR (status IN ('started', 'not_applied')

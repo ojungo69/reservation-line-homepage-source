@@ -16,7 +16,7 @@
 
 - **[P]**: 別のファイルを触り、終わっていない作業に依存しないので、同時に進められる
 - **[Story]**: 対応するユーザーストーリー（US1〜US5）
-- 「（非公開）」の付いた作業は、非公開リポジトリ（`~/reservation-line-homepage`）で行う。付いていない作業は公開 source（`~/reservation-line-homepage-source`）で行う。
+- 「（非公開）」の付いた作業は、非公開リポジトリで行う。付いていない作業は公開 source（このリポジトリ）で行う。
 
 ## Path Conventions
 
@@ -24,7 +24,7 @@
 - 管理画面: `admin-app/src/`。試験は同じフォルダの `*.test.ts(x)`。
 - node と npm は、同じコマンドの中で先に `nvm use 24` を実行する。
 - 非公開側の採用の手順の正本は、非公開の `docs/PUBLIC_SOURCE_OPERATIONS.md`。昇格は非公開の `docs/ENVIRONMENT.md` の「Deploy scope and production promotion」のコマンドの塊をそのまま使う。
-- レビューは `~/.claude/rules/code-review.md` のとおり（commit や PR の前は `review-changes` を ocr・codex・ponytail で、マージの前はすべてのレビューで）。
+- レビューは作業者のレビューの決まりのとおり（commit や PR の前は `review-changes` を ocr・codex・ponytail で、マージの前はすべてのレビューで）。
 
 ---
 
@@ -50,7 +50,7 @@
 - [X] T005 `/speckit-verify-tasks` を、実装の文脈を持たない新しいサブエージェントで、`specs/011-reservation-menu-change/tasks.md` の T002〜T004 に流す。指摘は 1 件ずつコードで確かめて直し、結果をこの作業の下に書いて PR-A に含める（憲法の流れ 4）
   - 2026-12-06（verify-tasks、新しいサブエージェント）: T002・T003・T004 とも VERIFIED、中身の無い印は無い。T002 は `0a9c2a6` に spec の 9 文書。T003 の 15 件は data-model.md §1 の列・CHECK・UNIQUE・連動の削除・索引・2 つの trigger を覆う。T004 の migration は §1 と、0061 から `kind`・`inverse_of_operation_id` を除いた形に一致（hash の CHECK と状態の CHECK は 0061 と同じ）。T003 の「migration の前に赤」は、試験と migration が同じ commit（`43af549`）に入ったので git では確かめられず、作業の記録が根拠。
 - [ ] T006 PR-A（`specs/011-reservation-menu-change/`、`migrations/0062_reservation_menu_change_operations.sql`、`test/migration-reservation-menu-change-operations.test.ts`）を出してマージする: `npm run test:unit`・`npm run test:worker`・`npm run typecheck`（`src/worker-configuration.d.ts` が無ければ先に `npm run cf:types`）・`npm run knip`・`npm run admin:build`・`git diff --check`（憲法 VI の型検査・試験・build・knip）→ `review-changes`（ocr・codex・ponytail）→ 公開の PR → CI と GitHub の CodeRabbit（`Finished` を確かめる）→ `review-changes`（すべてのレビュー）→ 指摘の対応 → `gh pr merge --squash --match-head-commit <SHA> --delete-branch`
-- [ ] T007 （非公開）PR-A のマージの後の公開 main を採用する（`docs/PUBLIC_SOURCE_OPERATIONS.md`）。同じ PR で、migration の関門を上げる: `.github/workflows/migrations-guard.yml` の `THRESHOLD` を `63` にして `0062` の説明の行を足し、`test/migrations-guard.test.ts` の受け入れる一覧に `0062_reservation_menu_change_operations.sql` を足し、拒む例を `0063_unreviewed.sql` にする（手本は `357cc44`、#787）。push の前に `node scripts/public-source.mjs verify <公開 source の checkout>`（CHK034）。同じ PR で、非公開の `docs/SPEC.md:170` の「成功済み予約の所要時間・ロックは後のメニュー変更で書き換えない」を、メニューの定義の変更（施術時間の変更・無効化）の話だと分かる文に直す（今の動きのまま。spec 011 と食い違わないように先に直す、憲法 II）
+- [ ] T007 （非公開）PR-A のマージの後の公開 main を採用する（`docs/PUBLIC_SOURCE_OPERATIONS.md`）。同じ PR で、migration の関門を上げる: `.github/workflows/migrations-guard.yml` の `THRESHOLD` を `63` にして `0062` の説明の行を足し、`test/migrations-guard.test.ts` の受け入れる一覧に `0062_reservation_menu_change_operations.sql` を足し、拒む例を `0063_unreviewed.sql` にする（手本は `0061` の採用）。push の前に `node scripts/public-source.mjs verify <公開 source の checkout>`（CHK034）。同じ PR で、非公開の `docs/SPEC.md:170` の「成功済み予約の所要時間・ロックは後のメニュー変更で書き換えない」を、メニューの定義の変更（施術時間の変更・無効化）の話だと分かる文に直す（今の動きのまま。spec 011 と食い違わないように先に直す、憲法 II）
 - [ ] T008 （非公開）採用の PR（`.public-source.json`、`.github/workflows/migrations-guard.yml`、`test/migrations-guard.test.ts`）の CI（Sonar の「Verify pinned public source and quality」を含む）とレビューを通し、マージする
 - [ ] T009 （非公開）`docs/ENVIRONMENT.md` の昇格の塊をそのまま使って昇格し、返った run ID を最後まで見届ける。staging と本番の配備の run の記録で、`0062` が当たったことと、Worker が前のままであることを確かめる（本番の DB と管理画面は開かない）
 

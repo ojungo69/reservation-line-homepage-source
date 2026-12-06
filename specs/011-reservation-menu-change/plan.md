@@ -59,7 +59,7 @@ Phase 1 の後の見直し: 設計（[data-model.md](data-model.md)、[contracts
 
 `migrations/0062_reservation_menu_change_operations.sql` で `reservation_menu_change_operations` を作る。列・CHECK・trigger は `0061` の `reservation_change_operations` と同じ形にし、`kind`・`inverse_of_operation_id` は持たない。冪等キーの長さの CHECK（128 字まで、NUL を含まない）を足す。前後のスナップショットはメニューの一覧と時刻（[data-model.md](data-model.md)）。試験は `test/migration-reservation-change-operations.test.ts` を手本に、新しいファイルで CHECK・trigger・外部キーの連動を確かめる。
 
-非公開側への採用では、`.github/workflows/migrations-guard.yml` の `THRESHOLD` を `63` にして `0062` の説明を足し、`test/migrations-guard.test.ts` の受け入れる一覧に `0062_reservation_menu_change_operations.sql` を足し、拒む例を `0063_unreviewed.sql` にする（`0061` の採用 #787 と同じ）。
+非公開側への採用では、`.github/workflows/migrations-guard.yml` の `THRESHOLD` を `63` にして `0062` の説明を足し、`test/migrations-guard.test.ts` の受け入れる一覧に `0062_reservation_menu_change_operations.sql` を足し、拒む例を `0063_unreviewed.sql` にする（`0061` の採用と同じ）。
 
 ### 2. サーバー（PR-B）
 
@@ -108,7 +108,7 @@ Phase 1 の後の見直し: 設計（[data-model.md](data-model.md)、[contracts
 3. 確認用環境で問題が無ければ、オーナーの確認を待たずに次へ進む（2026-12-06 の承認）。問題があれば、直す PR を新しく作り（試験・レビュー・CI）、採用し直してから staging で確かめ直す。
 4. PR-C（本番を開く: 切り替えの条件に `production` を足し、上の試験の本番の期待を true にする。権限の表の `/me` の行も直す）→ 採用 → staging → 本番へ昇格。本番では読むだけの確かめもしない（本番の管理画面は開かない）。確かめは試験と配備した SHA。確認用環境の画面は、この後にオーナーへ報告する。本番の予約は変えない。
 
-PR-A と PR-B は、公開 main へ別々にマージする（憲法 V）。PR-B は、PR-A の採用と本番への昇格（今の Worker のまま動くことの確かめ）が終わってから始める。
+PR-A と PR-B は、公開 main へ別々にマージする（憲法 V）。PR-B は、PR-A の採用と本番への昇格（今の Worker のまま動くことの確かめ）が終わるまで、公開 main へマージしない。実装と試験は、#124 と PR-A が公開 main に入った後の main から始めてよい（T010）。
 
 ## Project Structure
 

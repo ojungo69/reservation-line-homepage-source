@@ -16,7 +16,7 @@
 | `before_snapshot_json`, `after_snapshot_json` | `TEXT`。成功のときだけ JSON のオブジェクト（下の 3） |
 | `effects_json` | `TEXT`。成功のときだけ JSON のオブジェクト（下の 4） |
 
-- CHECK: `succeeded` のときだけ前後の版・前後の JSON・`effects_json` がそろい、`started`・`not_applied` ではすべて NULL（`0061:24–43` と同じ）。
+- CHECK: `succeeded` のときだけ前後の版・前後の JSON・`effects_json` がそろい、`started`・`not_applied` ではすべて NULL（`0061:24–43` と同じ）。JSON の 3 列は NUL を含まない（`json_valid()` も NUL で読むのを止めるので、NUL の後ろが残ると読み戻せない。`0061` には無い条件）。
 - 索引: `(reservation_id, status, applied_version)`。リマインダーの選び出し（research D7）が、予約・`status = 'succeeded'`・`applied_version` の範囲で数える。
 - trigger: `trg_reservation_menu_change_operations_finalized` は終端の行の更新を断る（`RAISE(ABORT, 'reservation_menu_change_operation_finalized')`）。`trg_reservation_menu_change_operations_identity_immutable` は ID・予約・操作者・鍵・hash・作成時刻の変更を断る（`RAISE(ABORT, 'reservation_menu_change_operation_identity_immutable')`）。名前は `0061` の `trg_reservation_change_operations_*` にそろえる。
 - 行が消えるのは、予約を削除したときの連動だけ（ADR 0001 の不変条件 4）。
