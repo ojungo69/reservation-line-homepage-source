@@ -100,7 +100,7 @@
 
 ### Tests for User Story 2
 
-- [ ] T012 [US2] `admin-app/src/pages/menu.test.tsx` に試験を足し、赤を確かめる（パネルは今の stub のまま。stub が `onCloseAutoFocus` と `onDeleted` の prop を受け取り、試験から呼べるようにしておく。さらに stub は、`service` が `null` になって消えるときに、受け取った `onCloseAutoFocus` を呼ぶ。Radix が閉じた後に呼ぶ道の代わりで、FR-006 の本当の道を通す）。この作業の試験は、すべて新しい振る舞いで、今のコードでは赤（checkbox も、`onCloseAutoFocus` を渡す仕組みも、今は無い）。
+- [X] T012 [US2] `admin-app/src/pages/menu.test.tsx` に試験を足し、赤を確かめる（パネルは今の stub のまま。stub が `onCloseAutoFocus` と `onDeleted` の prop を受け取り、試験から呼べるようにしておく。さらに stub は、`service` が `null` になって消えるときに、受け取った `onCloseAutoFocus` を呼ぶ。Radix が閉じた後に呼ぶ道の代わりで、FR-006 の本当の道を通す）。この作業の試験は、すべて新しい振る舞いで、今のコードでは赤（checkbox も、`onCloseAutoFocus` を渡す仕組みも、今は無い）。
   - 行を開いた後、`services` から行が消えて再描画されると（無効化・削除・読み込み直し）、パネルの stub が消え、stub が `onCloseAutoFocus` を呼び、`document.activeElement` が「無効のメニューも表示」の checkbox になる（FR-006）。
   - 消えた後に、その ID のメニューが戻っても（無効を出すなど）、パネルが勝手に開き直らない（R4-1）。
   - `onCloseAutoFocus` を呼ぶと、いつも `preventDefault` される。行き先は、開いた行が描画されていればその行、無ければ checkbox。`onDeleted` の後で「無効のメニューも表示」が選ばれていなければ、行が描画されたままでも checkbox（再取得が遅い場合）。選ばれていれば行（FR-008、US2 の 7・8）。
@@ -108,12 +108,15 @@
   - 選びを外して、開いている無効のメニューの行が消えるときは、パネルが閉じ、フォーカスは checkbox のまま（FR-007。画面の状態から導く守りの試験で、受け入れの場面ではない。モーダルの外の操作は実機では起きない。R4 の注意）。
   - フォーカスのある行が閉じた後に消えたとき、フォーカスが checkbox に行く（行の `ref` のコールバック。R4-4）。フォーカスが行に無いときは動かさない。同じ行の再描画（付け替え）では動かさない。
   - 今のコードで赤になる理由: 行が消えても `selectedServiceId` が残り、フォーカスを動かす仕組みも、checkbox も無い。
-- [ ] T013 [P] [US2] `admin-app/src/components/menu/service-detail-panel.test.tsx` に試験を足す。任意の prop `onCloseAutoFocus` を渡すと、パネルを閉じたときに `SheetContent` の閉じた後のフォーカスのイベントで呼ばれる（赤: 今は prop が無い）。`onDeleted` は、削除の成功で `onClose` の前に、その ID で呼ばれる（赤）。削除の確認のダイアログを取り消すと、フォーカスが削除のボタンへ戻る（赤: 今は `body` に落ちる。R4-5）。prop が無いときの閉じ方・削除の動きは今と同じ（前後とも緑）。
-- [ ] T014 [US2] `admin-app/src/pages/menu-focus.test.tsx` を新しく書く（本物の `ServiceDetailPanel` と `Sheet`。`@/hooks/use-services` の変更用のフックと `use-settings`・`use-stores`・`use-auth` はモックで、`services` の中身を変えて再描画する）。**最初に、jsdom と Radix で、閉じた後のフォーカスの返しがどう動くか**を確かめる試験（探り）を書いて、結果をこの作業の下に書く（`triggerRef` が null で `body` に落ちること、`onCloseAutoFocus` が呼ばれること）。jsdom は、既定では `animationName` を `none` と読み、Presence が閉じる動きを待たずにすぐ外すので、`getComputedStyle` の `animationName` を stub して、閉じる動きを待たせ、`animationend` を後から送って再現する（時期を試験で決める）。次を試験にする（赤: 今のコードでは、閉じた後に `body` に落ちる）。
+  - 2026-12-06: `admin-app/src/pages/menu.test.tsx` に 10 件を足した（パネルの stub が `onClose`・`onDeleted`・`onCloseAutoFocus` を受け取り、`service` が `null` になるときに受け取った `onCloseAutoFocus` を呼び、そのときの `defaultPrevented` を `closeEvents` に残す。stub に「stub-close」「stub-delete」のボタンを足した）。23 件中 7 件が今のコードで赤。赤の理由は、`onCloseAutoFocus` を渡していない（`closeEvents` が `[false]`）、読み込み直しで行が消えても無効の行を含む詳細パネルが残る・フォーカスが `body` に落ちる、で、例外や読み込みの失敗ではない。緑の 3 件（「無効のメニューも表示」を選んでいるときの無効化でパネルが開いたまま、フォーカスが行に無いときは動かさない、同じ行の再描画では動かさない）は、守りの試験。T019 で、動かす条件を一時的に外して赤になることを確かめる。
+- [X] T013 [P] [US2] `admin-app/src/components/menu/service-detail-panel.test.tsx` に試験を足す。任意の prop `onCloseAutoFocus` を渡すと、パネルを閉じたときに `SheetContent` の閉じた後のフォーカスのイベントで呼ばれる（赤: 今は prop が無い）。`onDeleted` は、削除の成功で `onClose` の前に、その ID で呼ばれる（赤）。削除の確認のダイアログを取り消すと、フォーカスが削除のボタンへ戻る（赤: 今は `body` に落ちる。R4-5）。prop が無いときの閉じ方・削除の動きは今と同じ（前後とも緑）。
+  - 2026-12-06: `service-detail-panel.test.tsx` に 5 件を足した（`onCloseAutoFocus` が閉じた後に呼ばれる、`onDeleted` が `onClose` の前に ID 付きで呼ばれる、`onDeleted` が無くても `onClose` だけが呼ばれる、削除の確認を取り消すとフォーカスが削除のボタンへ戻る、確認の文は T017）。赤は 3 件（`onCloseAutoFocus` が 0 回、`onDeleted` が呼ばれず `[ "onClose" ]` だけ、フォーカスが `body`）。`onDeleted` が無いときの動きは前後とも緑。prop が未実装なので、`npm run admin:typecheck` も、T015 まで型の誤りで赤（試験が `onCloseAutoFocus` と `onDeleted` を渡すため）。
+- [X] T014 [US2] `admin-app/src/pages/menu-focus.test.tsx` を新しく書く（本物の `ServiceDetailPanel` と `Sheet`。`@/hooks/use-services` の変更用のフックと `use-settings`・`use-stores`・`use-auth` はモックで、`services` の中身を変えて再描画する）。**最初に、jsdom と Radix で、閉じた後のフォーカスの返しがどう動くか**を確かめる試験（探り）を書いて、結果をこの作業の下に書く（`triggerRef` が null で `body` に落ちること、`onCloseAutoFocus` が呼ばれること）。jsdom は、既定では `animationName` を `none` と読み、Presence が閉じる動きを待たずにすぐ外すので、`getComputedStyle` の `animationName` を stub して、閉じる動きを待たせ、`animationend` を後から送って再現する（時期を試験で決める）。次を試験にする（赤: 今のコードでは、閉じた後に `body` に落ちる）。
   - パネルが開いている間に行を外す → パネルが閉じ、`document.activeElement` が checkbox（`waitFor`）。
   - 利用者が閉じ（Esc または閉じるボタン）、行が残るとき → フォーカスが開いた行へ戻る（新しい振る舞い。赤）。
   - 削除の成功（無効を出していない）: 行が消えるのが閉じる動きの前の場合と、`animationend` の後の場合の両方で、フォーカスが checkbox（SC-002）。無効を出しているときの削除は、フォーカスが行。
   - 再現できない順序があれば、どの層（`menu.test.tsx` の stub、確認用環境の確認）が代わりに確かめるかを、この作業の下に書く。
+  - 2026-12-06: `admin-app/src/pages/menu-focus.test.tsx` を新規作成（本物の `ServiceDetailPanel` と `Sheet`。`use-services` は外のストア（`useSyncExternalStore`）から読む形のモックで、`use-settings`・`use-stores`・`use-auth` もモック、`ServiceCreateDialog` は null の stub）。探り（今のコードで緑の 2 件）の結果: Radix Dialog の modal Content は、`triggerRef` が null のトリガーの無い Sheet では、`onCloseAutoFocus` が 1 回呼ばれ、何もしなければ `document.activeElement` は `body` に落ちる。`preventDefault()` して `focus()` すれば、その要素にフォーカスが残る。jsdom は `animationName` を `none` と読み、Presence が閉じる動きを待たずに外すので、`getComputedStyle` を spy で包み、`data-state="closed"` の要素にだけ `animationName` を `test-closing` と読ませた（ほかのプロパティは本物へ転送）。`animationend`（`animationName` 付きの `Event`）は試験が後から送る。外れた後に FocusScope が `setTimeout(0)` で返すので、送った後に `act` の中で macrotask を 1 つ待つ（外れる前に積んだ待ちでは足りず、最初は `onCloseAutoFocus` が 0 回だった）。確認のダイアログ（200ms）を先、パネル（300ms）を後に送る。6 件が今のコードで赤（フォーカスが `body`）。行が消えるのが閉じる動きの前の場合と後の場合の両方（削除の成功）を再現できた。再現できない順序は無い。
 
 
 ### Implementation for User Story 2
@@ -123,7 +126,8 @@
   1. `selectedService` を `visibleServices` から探し、`selectedServiceId` が見つからなくなったら（読み込み中を除く）`null` に戻す。
   2. 開いた行の要素を `ref` の Map で持ち、`ServiceDetailPanel` の `onCloseAutoFocus` で、いつも `event.preventDefault()` し、開いた行が描画されていて（`onDeleted` で削除が分かり、かつ「無効のメニューも表示」が選ばれていないときを除く）その行へ、そうでなければ checkbox へフォーカスする。`onDeleted` で削除した ID を `ref` に持つ。
   3. 各行の `ref` のコールバックで、行が外されたとき（`null`）に、フォーカスがその行にあったかを記録し、`queueMicrotask` の中で、要素が `isConnected` でなく、`document.activeElement` が `body` なら checkbox にフォーカスする（再描画での付け替えでは動かない）。必ず作る（2 は閉じる時点の行き先だけを決め、行が閉じた後に消える場合を拾えない）。
-- [ ] T017 [US2] `admin-app/src/components/menu/service-detail-panel.test.tsx` に、削除の確認の文の試験を足し、赤を確かめる（FR-013）。確認の文が、research.md R7 の文（`「{name}」を削除しますか？削除すると、お客様の予約画面とメニュー一覧（無効を表示していないとき）に出なくなります。これまでの予約の記録は残ります。将来の予約がある場合は削除できません。`）と完全に一致する。題名「メニューを削除」とボタン「削除する」は変わらない（前後とも緑）。今のコードで赤になる理由: 今の文は `「{name}」を削除しますか？将来の予約がある場合は削除できません。` だけ。
+- [X] T017 [US2] `admin-app/src/components/menu/service-detail-panel.test.tsx` に、削除の確認の文の試験を足し、赤を確かめる（FR-013）。確認の文が、research.md R7 の文（`「{name}」を削除しますか？削除すると、お客様の予約画面とメニュー一覧（無効を表示していないとき）に出なくなります。これまでの予約の記録は残ります。将来の予約がある場合は削除できません。`）と完全に一致する。題名「メニューを削除」とボタン「削除する」は変わらない（前後とも緑）。今のコードで赤になる理由: 今の文は `「{name}」を削除しますか？将来の予約がある場合は削除できません。` だけ。
+  - 2026-12-06: `service-detail-panel.test.tsx` の 5 件目として足した（`「脱毛｜全身」を削除しますか？削除すると、お客様の予約画面とメニュー一覧（無効を表示していないとき）に出なくなります。これまでの予約の記録は残ります。将来の予約がある場合は削除できません。` と完全に一致。題名「メニューを削除」とボタン「削除する」は今と同じ）。今のコードで赤（`Unable to find an element with the text`）。
 - [ ] T018 [US2] `service-detail-panel.tsx` の `PendingConfirmDialog` の `description`（約 585〜588 行）を、research.md R7 の文にする。削除ができる条件（将来の予約が無いこと）と、`handleDelete`・`handleToggleActive` は変えない
 - [ ] T019 [US2] T012・T013・T014・T017 が緑、`npm run admin:test -- src/pages/menu.test.tsx src/pages/menu-focus.test.tsx src/components/menu/service-detail-panel.test.tsx src/components/menu/service-detail-panel.category.test.tsx` と `npm run admin:typecheck` が通ることを確かめる。結果をこの作業の下に書く
 

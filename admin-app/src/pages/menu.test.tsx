@@ -1,4 +1,5 @@
-import { render, screen, within } from "@testing-library/react";
+import { useEffect, useRef } from "react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Service } from "@/types/api";
@@ -40,9 +41,50 @@ vi.mock("@/hooks/use-services", () => ({
 
 // 権限導出 (canManageMenus / canEditSelected) の検証が目的なので、
 // 子コンポーネントは受け取った props を可視化するだけの stub にする。
+// spec 012: stub は、service が null になって消えるときに、受け取った onCloseAutoFocus を呼ぶ
+// (Radix が閉じた後に呼ぶ道の代わり)。呼んだときの defaultPrevented は closeEvents に残す。
+const closeEvents: boolean[] = [];
+
 vi.mock("@/components/menu/service-detail-panel", () => ({
-  ServiceDetailPanel: ({ service, canEdit }: { service: Service | null; canEdit: boolean }) =>
-    service ? <div>panel:{service.id}:canEdit={String(canEdit)}</div> : null,
+  ServiceDetailPanel: ({
+    service,
+    canEdit,
+    onClose,
+    onDeleted,
+    onCloseAutoFocus,
+  }: {
+    service: Service | null;
+    canEdit: boolean;
+    onClose: () => void;
+    onDeleted?: (id: string) => void;
+    onCloseAutoFocus?: (event: Event) => void;
+  }) => {
+    const previous = useRef<Service | null>(null);
+    useEffect(() => {
+      if (previous.current && !service) {
+        const event = new Event("closeautofocus", { cancelable: true });
+        onCloseAutoFocus?.(event);
+        closeEvents.push(event.defaultPrevented);
+      }
+      previous.current = service;
+    }, [service, onCloseAutoFocus]);
+    if (!service) return null;
+    return (
+      <div>
+        <span>panel:{service.id}:canEdit={String(canEdit)}</span>
+        <button type="button" onClick={onClose}>stub-close</button>
+        <button
+          type="button"
+          onClick={() => {
+            onDeleted?.(service.id);
+            onClose();
+          }}
+        >
+          stub-delete
+        </button>
+      </div>
+    );
+  },
 }));
 
 vi.mock("@/components/menu/service-create-dialog", () => ({
@@ -69,6 +111,7 @@ beforeEach(() => {
   auth = { user: { role: "owner", storeId: null }, isPrivileged: true };
   services = [makeService("service-1", "store-1")];
   selectedStoreId = null;
+  closeEvents.length = 0;
 });
 
 describe("MenuPage 権限マトリクス", () => {
@@ -285,5 +328,159 @@ describe("MenuPage 無効のメニューの表示 (spec 012 US1)", () => {
       "テストフットケア｜基本の詳細を開く",
       "種類の無いメニューの詳細を開く",
     ]);
+  });
+});
+
+// spec 012 US2: 選んでいた行が消えたら、パネルを閉じてフォーカスを「無効のメニューも表示」へ渡す。
+// 行が残るなら開いた行へ戻す。パネルは stub (service が null になると onCloseAutoFocus を呼ぶ)。
+describe("MenuPage 閉じた後のフォーカス (spec 012 US2)", () => {
+  const active = (): Service[] => [
+    makeService("svc-a", "store-1", { name: "テスト脱毛｜全身" }),
+    makeService("svc-b", "store-1", { name: "テストフェイシャル｜光" }),
+    makeService("svc-d", "store-1", { name: "テストネイル｜旧", active: false }),
+  ];
+  const rowA = () => screen.getByRole("row", { name: "テスト脱毛｜全身の詳細を開く" });
+  const toggle = () => screen.getByRole("checkbox", { name: TOGGLE_NAME });
+
+  it("開いた行が読み込み直しで消えると、パネルが消え、onCloseAutoFocus が呼ばれ、フォーカスは checkbox に行く", async () => {
+    services = active();
+    const user = userEvent.setup();
+    const { rerender } = render(<MenuPage />);
+    await user.click(rowA());
+    expect(screen.getByText("panel:svc-a:canEdit=true")).toBeTruthy();
+
+    services = [{ ...services[0], active: false }, services[1], services[2]];
+    rerender(<MenuPage />);
+
+    expect(screen.queryByText(/^panel:/)).toBeNull();
+    expect(screen.queryByRole("row", { name: "テスト脱毛｜全身の詳細を開く" })).toBeNull();
+    expect(closeEvents).toEqual([true]);
+    expect(document.activeElement).toBe(toggle());
+  });
+
+  it("消えた後に同じ ID のメニューが戻っても、パネルは勝手に開き直らない", async () => {
+    services = active();
+    const user = userEvent.setup();
+    const { rerender } = render(<MenuPage />);
+    await user.click(rowA());
+    const original = services;
+
+    services = [{ ...original[0], active: false }, original[1], original[2]];
+    rerender(<MenuPage />);
+    expect(screen.queryByText(/^panel:/)).toBeNull();
+
+    services = original;
+    rerender(<MenuPage />);
+    expect(screen.queryByText(/^panel:/)).toBeNull();
+    expect(toggle()).toBeTruthy();
+  });
+
+  it("利用者が閉じて行が残るときは、フォーカスが開いた行へ戻る", async () => {
+    services = active();
+    const user = userEvent.setup();
+    render(<MenuPage />);
+    await user.click(rowA());
+
+    await user.click(screen.getByRole("button", { name: "stub-close" }));
+
+    expect(closeEvents).toEqual([true]);
+    expect(document.activeElement).toBe(rowA());
+  });
+
+  it("削除の成功の後、「無効のメニューも表示」が選ばれていなければ、再取得が遅くて行が残っていても checkbox へ移す", async () => {
+    services = active();
+    const user = userEvent.setup();
+    render(<MenuPage />);
+    await user.click(rowA());
+
+    await user.click(screen.getByRole("button", { name: "stub-delete" }));
+
+    expect(rowA()).toBeTruthy();
+    expect(closeEvents).toEqual([true]);
+    expect(document.activeElement).toBe(toggle());
+  });
+
+  it("削除の成功の後、「無効のメニューも表示」が選ばれていれば、フォーカスは行へ戻る", async () => {
+    services = active();
+    const user = userEvent.setup();
+    render(<MenuPage />);
+    await user.click(toggle());
+    await user.click(rowA());
+
+    await user.click(screen.getByRole("button", { name: "stub-delete" }));
+
+    expect(closeEvents).toEqual([true]);
+    expect(document.activeElement).toBe(rowA());
+  });
+
+  it("「無効のメニューも表示」が選ばれているときの無効化は、行が残り、パネルは開いたまま", async () => {
+    services = active();
+    const user = userEvent.setup();
+    const { rerender } = render(<MenuPage />);
+    await user.click(toggle());
+    await user.click(rowA());
+
+    services = [{ ...services[0], active: false }, services[1], services[2]];
+    rerender(<MenuPage />);
+
+    expect(screen.getByText("panel:svc-a:canEdit=true")).toBeTruthy();
+    expect(within(rowA()).getByText("無効")).toBeTruthy();
+    expect(closeEvents).toEqual([]);
+  });
+
+  it("選びを外して、開いている無効のメニューの行が消えるときは、パネルが閉じ、フォーカスは checkbox のまま (画面の状態から導く守り)", async () => {
+    services = active();
+    const user = userEvent.setup();
+    render(<MenuPage />);
+    await user.click(toggle());
+    await user.click(screen.getByRole("row", { name: "テストネイル｜旧の詳細を開く" }));
+    expect(screen.getByText("panel:svc-d:canEdit=true")).toBeTruthy();
+
+    await user.click(toggle());
+
+    expect(screen.queryByText(/^panel:/)).toBeNull();
+    expect(closeEvents).toEqual([true]);
+    expect(document.activeElement).toBe(toggle());
+  });
+
+  it("フォーカスのある行が、閉じた後に消えたとき、フォーカスは checkbox へ行く", async () => {
+    services = active();
+    const user = userEvent.setup();
+    const { rerender } = render(<MenuPage />);
+    await user.click(rowA());
+    await user.click(screen.getByRole("button", { name: "stub-close" }));
+    expect(document.activeElement).toBe(rowA());
+
+    services = [services[1], services[2]];
+    rerender(<MenuPage />);
+
+    await waitFor(() => expect(document.activeElement).toBe(toggle()));
+  });
+
+  it("フォーカスが行に無いときは、行が消えても動かさない", async () => {
+    services = active();
+    const { rerender } = render(<MenuPage />);
+    const rowB = screen.getByRole("row", { name: "テストフェイシャル｜光の詳細を開く" });
+    rowB.focus();
+    expect(toggle()).toBeTruthy();
+
+    services = [services[1], services[2]];
+    rerender(<MenuPage />);
+    await Promise.resolve();
+
+    expect(document.activeElement).toBe(rowB);
+  });
+
+  it("同じ行の再描画 (付け替え) では、フォーカスを動かさない", async () => {
+    services = active();
+    const { rerender } = render(<MenuPage />);
+    rowA().focus();
+    expect(toggle()).toBeTruthy();
+
+    services = [{ ...services[0], priceLabel: "¥1,000" }, services[1], services[2]];
+    rerender(<MenuPage />);
+    await Promise.resolve();
+
+    expect(document.activeElement).toBe(rowA());
   });
 });
