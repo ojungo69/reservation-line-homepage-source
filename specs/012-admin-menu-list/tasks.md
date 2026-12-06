@@ -147,13 +147,15 @@
 
 ### Tests for User Story 4
 
-- [ ] T020 [US4] `admin-app/src/pages/reservations.test.tsx` に試験を足し、赤を確かめる。設定のモックに、有効 3 件・無効 2 件のメニュー（並びの順を、設定の応答の順＝わざと名前順と違う順にして）を入れ、絞り込みを開く（FR-009・SC-006）。
+- [X] T020 [US4] `admin-app/src/pages/reservations.test.tsx` に試験を足し、赤を確かめる。設定のモックに、有効 3 件・無効 2 件のメニュー（並びの順を、設定の応答の順＝わざと名前順と違う順にして）を入れ、絞り込みを開く（FR-009・SC-006）。
   - 「全メニュー」と有効な 3 件だけが、サーバーの順のまま出る（名前順や ID 順に並べ替えない。FR-012）。
   - 無効のメニューで絞っているとき、そのメニューが「 (停止中)」付きで出る。別のメニューか「全メニュー」に変えると、消える。
   - 選択中のメニューの Badge（467 行付近）は、無効のメニューでも名前が出る（今の動きの固定。前後とも緑）。
   - 「 (停止中)」は、今のコードと同じ文字（半角の括弧で、名前の前に半角の空白が 1 つ）で確かめる（T022 は付け方を変えない）。
   - 今のコードで赤になる理由: 今は `settings.services` を全部出し、無効のメニューが常に選択肢に入る。
-- [ ] T021 [P] [US3] `admin-app/src/components/schedule/reservation-create-panel.test.tsx` に、作成パネルのメニューの選択が、設定の応答の順のまま（有効で店舗が同じメニューだけ）出る試験を足す。わざと名前順と違う順の `services` を渡す。今のコードで緑で、変更の後も緑（コードは変えない。`storeServices` は並べ替えない）。固定の試験なので、`storeServices` の絞り込みの `.filter` の後に `.sort(...)` を一時的に足して赤になることを見てから戻す。記録を作業の下に書く。カテゴリと組み合わせの候補（`prefixCandidates`・`categoryCandidates`）が入力の順のまま重複を除くことは、`admin-app/src/lib/service-pricing.test.ts` の既存の試験（「dedupes per store in appearance order」「出現順 dedup」。並べ替えると赤になる並びの fixture）がすでに固定しているので、足さない（このファイルは非公開側の overlay で、変えると採用の手間が増える）。
+  - 2026-12-06: `admin-app/src/pages/reservations.test.tsx` に 3 件を足した（`useSettings` のモックを `settingsState.data` から読む形にし、既定は今までどおり `undefined`。架空のメニュー 5 件〔有効 3・無効 2〕を、名前順にも ID 順にもならない順で渡す。絞り込みは、素の `select` に置き換えられた `Select` の `option` を読む）。22 件中 2 件が今のコードで赤（既定の選択肢が `[全メニュー, 全身コース, 旧脱毛 (停止中), …]` で、無効のメニューが常に入る。サーバーの順のまま出ていることも、同じ赤の中で確かめられた）。緑の 1 件（選択中のメニューの Badge は無効のメニューでも名前が出る）は、今の動きの固定。「 (停止中)」は半角の括弧で、名前の前に半角の空白が 1 つの文字を試験に直に書いた。
+- [X] T021 [P] [US3] `admin-app/src/components/schedule/reservation-create-panel.test.tsx` に、作成パネルのメニューの選択が、設定の応答の順のまま（有効で店舗が同じメニューだけ）出る試験を足す。わざと名前順と違う順の `services` を渡す。今のコードで緑で、変更の後も緑（コードは変えない。`storeServices` は並べ替えない）。固定の試験なので、`storeServices` の絞り込みの `.filter` の後に `.sort(...)` を一時的に足して赤になることを見てから戻す。記録を作業の下に書く。カテゴリと組み合わせの候補（`prefixCandidates`・`categoryCandidates`）が入力の順のまま重複を除くことは、`admin-app/src/lib/service-pricing.test.ts` の既存の試験（「dedupes per store in appearance order」「出現順 dedup」。並べ替えると赤になる並びの fixture）がすでに固定しているので、足さない（このファイルは非公開側の overlay で、変えると採用の手間が増える）。
+  - 2026-12-06: `admin-app/src/components/schedule/reservation-create-panel.test.tsx` に 1 件を足した（有効 3 件・無効 1 件・他店舗 1 件を、名前順にも ID 順にもならない順で渡し、チェックボックスが有効で店舗が同じ 3 件だけ、設定の応答の順のまま出る）。今のコードで緑（68 件すべて緑）。固定の試験なので、`storeServices` の `.filter` の後に `.sort((a, b) => a.name.localeCompare(b.name, "ja"))` を足すと赤（1 failed | 67 passed）、`.sort((a, b) => a.id.localeCompare(b.id))` を足しても赤（同じ）になることを確かめて、どちらも戻した（`git diff` に残っていない）。
 
 ### Implementation for User Story 4
 

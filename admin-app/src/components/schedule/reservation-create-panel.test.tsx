@@ -121,6 +121,39 @@ afterEach(() => {
 });
 
 describe("ReservationCreatePanel", () => {
+  // spec 012 US3: メニューの選択は、設定の応答 (サーバーの順) のまま出す。画面側で並べ替えない。
+  // 応答の順は、名前の順にも ID の順にもしていない。無効のメニューと他店舗のメニューは出ない。
+  it("メニューの選択は、有効で店舗が同じメニューだけを、設定の応答の順のまま出す", () => {
+    settingsState.current = {
+      ...settingsState.fixtures.soleResource,
+      services: [
+        { id: "service-c", storeId: "store-1", name: "ネイルメニュー", durationMinutes: 45, active: true },
+        { id: "service-x", storeId: "store-1", name: "停止メニュー", durationMinutes: 45, active: false },
+        { id: "service-a", storeId: "store-1", name: "脱毛メニュー", durationMinutes: 60, active: true },
+        { id: "service-s", storeId: "store-2", name: "渋谷メニュー", durationMinutes: 45, active: true },
+        { id: "service-b", storeId: "store-1", name: "フェイシャルメニュー", durationMinutes: 30, active: true },
+      ],
+    };
+    render(
+      <ReservationCreatePanel
+        open
+        onClose={vi.fn()}
+        defaultStoreId="store-1"
+        defaultResourceId="resource-1"
+        defaultDate={new Date("2026-07-24T00:00:00+09:00")}
+        defaultMinutes={600}
+      />,
+    );
+
+    const labels = screen
+      .getAllByRole("checkbox", { name: /メニュー/ })
+      .map((checkbox) => checkbox.closest("label")?.textContent ?? "");
+    expect(labels).toHaveLength(3);
+    expect(labels[0]).toContain("ネイルメニュー");
+    expect(labels[1]).toContain("脱毛メニュー");
+    expect(labels[2]).toContain("フェイシャルメニュー");
+  });
+
   it("1文字の名前で候補を選び、入力変更やクリア中に古い候補を選択させない", () => {
     vi.useFakeTimers();
     render(
