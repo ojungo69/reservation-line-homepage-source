@@ -1294,8 +1294,11 @@ const CONSOLE_METHODS = new Set(["log", "info", "warn", "error", "debug"]);
  * every binding of a name counts, in any order, in the function that declares the name and in the functions inside it
  * (an assignment binds where the name is declared, wherever it is written), and a name declared again inside does not
  * hide the outer one. So it can stop a log that is safe (a rename fixes that; a name a pattern takes out of a list or
- * object written in place reads the whole of it), and it misses a raw value that a function it calls returns; the
- * forms the tests below list are found.
+ * object written in place reads the whole of it; every String(...) and template in a console argument is read as an
+ * error's text), and it misses a raw value that a function it calls returns, one written into a field of an object that
+ * is logged later, one destructured out of an object literal, an error read with brackets (`err["message"]`), a caught
+ * error under a name that does not say error, and a console reached by another name; the forms the tests below list
+ * are found.
  */
 function rawErrorLogs(fileName: string, source: string): number[] {
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
