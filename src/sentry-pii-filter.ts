@@ -323,7 +323,9 @@ function scrubParam(param: string, toEnd?: () => void): string {
     bare(reading) ? setsSensitiveKey(reading) : holdsPiiOrKey(reading, false, toEnd)
   );
   const cleanValue = form(value) === value;
-  return `${form(param.slice(0, equals))}=${pair.length > 0 || !cleanValue ? "[REDACTED]" : value}`;
+  // A key escaped deeper than it is read goes, and its value with it, as a log hides the value of such a key.
+  const deepKey = escapedDeeper(param.slice(0, equals).replaceAll("+", " "));
+  return `${form(param.slice(0, equals))}=${pair.length > 0 || !cleanValue || deepKey ? "[REDACTED]" : value}`;
 }
 
 /**
@@ -383,7 +385,8 @@ function redactDecodedParts(scrubbed: string, toEnd?: () => void): string {
   // Four layers deep every segment is read, so `toEnd` hears each (the ones a key takes out too): a segment held there
   // or escaped deeper goes, and so does every one from a key found there.
   const deep = raw.map((segment) => scrubPart(segment, segment, toEnd));
-  const keyDeep = keyIn(LAYERS);
+  // A segment escaped deeper goes whole, and it is read to its end for a key, whose value runs on past "/".
+  const keyDeep = keyIn(Infinity);
   const end = keyDeep >= 0 && (keyAt < 0 || keyDeep < keyAt) ? keyDeep : kept.length;
   const shown = cleaned.slice(0, end).map((segment, index) => (deep[index] === "[REDACTED]" ? deep[index] : segment));
   const path = keepPath ? [...shown, ...(end < kept.length ? ["[REDACTED]"] : [])].join("/") : `${lead}[REDACTED]`;

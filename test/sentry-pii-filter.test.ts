@@ -1217,6 +1217,13 @@ describe("URL parts read once decoded", () => {
     expect(urlOf(url)).toBe(expected);
   });
 
+  it.each([
+    ["a path key found at the fifth layer, and what follows it", "https://e.com/p/access_token%252525253D/MK1/end"],
+    ["the value of a query key escaped too deep", "https://e.com/p?%25%2525252F%2525252561ccess_token=MK1"]
+  ])("takes out %s", (_name, url) => {
+    expect(urlOf(url)).not.toContain("MK1");
+  });
+
   it("keeps a URL part escaped four times that holds nothing", () => {
     const url = "https://e.com/p/MK1%25252541/r?a=MK2%25252541&b=2#MK3%25252541";
     expect(urlOf(url)).toBe(url);
