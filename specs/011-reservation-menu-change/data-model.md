@@ -102,7 +102,7 @@ type MenuChangeEffects = {
 | 切り替え | `isReservationMenuChangeEnabled`（commit は、同じ鍵の既存の行の扱いの後） | `feature_disabled` |
 | 版 | 今の版 = `expectedVersion`（状態より先に見る。`validateRescheduleProposal` と同じ） | `version_conflict`（今の版と状態を返す。チェックイン済みは `checked_in`） |
 | 状態 | `pending_approval` か `confirmed`（チェックイン済みを含む） | `invalid_transition` |
-| メニュー | 同じ店舗。新しく足すものは有効。施術の長さは 5 分の倍数で正。今付いているものは無効でも可（確認のときから無効だったものに限る。確認の後に無効にされたら、batch の前は照合値が変わって `preview_stale`、batch の中は `service_not_available`） | `service_not_available` |
+| メニュー | 同じ店舗。新しく足すものは有効。施術の長さは 5 分の倍数で正。今付いているものは無効でも可（確認のときから無効だったものに限る。確認の後に無効にされたら、ここでは通り、照合値が変わって `preview_stale`。新しく足すものは、ここで `service_not_available`。確かめと batch の間に無効にされたら、どちらも batch の中で `service_not_available`） | `service_not_available` |
 | 施術時間 | 235 分まで（写真の追加の吸収の後、片付けの 5 分を足す前） | `invalid_request` |
 | 変更の有無 | 並び（ID の順）が今と同じ | `no_change` |
 | 営業時間・休業 | 予約の長さが変わるときだけ。同じ日の 1 つの営業時間に収まり、休業に重ならない | `outside_business_hours` / `store_closed` |

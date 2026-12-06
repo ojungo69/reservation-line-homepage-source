@@ -45,7 +45,7 @@ type MenuChangePreviewResult = {
 };
 ```
 
-`previewFingerprint` は、契約の識別子・予約 ID・操作者・版・前後（メニューの ID と施術時間の並び、予約の長さ、開始・終了）・`lockPlan`・通知と Google の予定から作る。時刻や期限は入れない。
+`previewFingerprint` は、契約の識別子・予約 ID・操作者・版・前後（メニューの ID・施術時間・有効かどうかの並び、予約の長さ、開始・終了）・`lockPlan`・通知と Google の予定から作る。時刻や期限は入れない。
 
 確かめの順は [data-model.md](../data-model.md) の 7 の表の上から（認可 → 版 → 状態 → メニュー → …）。予約の長さが同じなら、営業時間・休業・重なり・外部ブロックは見ない。
 

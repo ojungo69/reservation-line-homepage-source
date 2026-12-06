@@ -21,7 +21,7 @@ nvm use 24 >/dev/null && (cd admin-app && npm test)
 4. 予約の長さが同じメニューへの変更: 枠は付け直さない（`lockPlan: "unchanged"`）、メニューの一覧と `service_id` だけが変わる。外部ブロックに重なっている今の予約でも `succeeded`（長さが同じなら外部ブロックを条件にしない）。
 5. 承認待ち: 状態と承認の期限が変わらず、枠は `pending` のまま期限を保つ。承認の期限が過ぎたが期限切れの処理の前の承認待ちも変えられ、期限は変わらない。
 6. チェックイン済みで開始を過ぎた予約: 変えられる。完了・キャンセルなどは `invalid_transition`。古い版で完了の予約に送ると、状態より先に版を見るので `version_conflict`。
-7. 確認の後に版が変わった: `version_conflict`。確認の後に新しく足すメニューが無効にされた: `service_not_available`（batch の中の確かめを含む）。無効になった今付いているメニューを残し、もう 1 件足す変更は通る。
+7. 確認の後に版が変わった: `version_conflict`。確認の後に新しく足すメニューが無効にされた: `service_not_available`（batch の中の確かめを含む）。確認の後に今付いている有効なメニューが無効にされた: `preview_stale`（確かめと batch の間なら `service_not_available`）。無効になった今付いているメニューを残し、もう 1 件足す変更は通る。
 8. 応答を落とした後の照合（`?mode=check`）: 保存済みなら replay、未保存なら `operation_not_applied` を確定し、その後の同じ鍵の commit は何も書かない。同じ鍵の送り直しは 1 回分だけ。
 9. 切り替え（`test/admin-reservation-menu-change-switch.test.ts`、`test/admin-calendar-v2-switch.test.ts` が手本）: `ENVIRONMENT=production` で `/me` の `menuChange` は false、preview は `feature_disabled`、commit も書かずに `feature_disabled`、照合は新しい行を書かない（行が無ければ `feature_disabled`、`started` の行があれば `idempotency_in_progress` で、行は `started` のまま）。`staging` と `local` では `menuChange` が true。`/me` の 2 つの返し方（`local` と通常）の両方を見る。
 10. リマインダー（`test/reservation-reminder-dispatch.test.ts` と送信の試験、research D7）:
