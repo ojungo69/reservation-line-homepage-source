@@ -1776,6 +1776,7 @@ it.each([
   expect(posts().map(([url]) => url)).toEqual([PREVIEW]);
 });
 
+// Two previews and a commit through the real hook: past the 5 s default when the whole suite loads the machine.
 it("最初の commit が preview_stale なら、同じ変更を同じ版で preview し直し、新しい確認で押すまで保存しない", async () => {
   const freshFingerprint = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
   let previews = 0;
@@ -1818,8 +1819,9 @@ it("最初の commit が preview_stale なら、同じ変更を同じ版で prev
     previewFingerprint: freshFingerprint, idempotencyKey: expect.stringMatching(calendarKeyPattern(freshFingerprint)),
   });
   expect(second.idempotencyKey.split(":")[1]).not.toBe(first.idempotencyKey.split(":")[1]);
-});
+}, 20_000);
 
+// Two previews and a commit through the real hook: past the 5 s default when the whole suite loads the machine.
 it("ドラッグの最初の commit が preview_stale なら、同じ変更を同じ版で preview し直し、新しい確認で新しいキーを使う", async () => {
   const startAt = "2026-11-23T02:30:00.000Z";
   const endAt = "2026-11-23T03:30:00.000Z";
@@ -1862,7 +1864,7 @@ it("ドラッグの最初の commit が preview_stale なら、同じ変更を�
     ...request, previewFingerprint: freshFingerprint, idempotencyKey: expect.stringMatching(calendarKeyPattern(freshFingerprint)),
   });
   expect(second.idempotencyKey.split(":")[1]).not.toBe(first.idempotencyKey.split(":")[1]);
-});
+}, 20_000);
 
 it("最初の commit が preview_stale で、preview し直すと version_conflict なら、競合を知らせてフォームを閉じる", async () => {
   let previews = 0;

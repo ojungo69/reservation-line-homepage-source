@@ -1,8 +1,9 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError } from "@/lib/api-client";
+import { useReservationMenuChange } from "@/hooks/use-reservation-menu-change";
+import { ApiError, ApiOutcomeUnknownError } from "@/lib/api-client";
 
 const mocks = vi.hoisted(() => ({
   action: { mutateAsync: vi.fn() },
@@ -29,7 +30,8 @@ vi.mock("@/hooks/use-reservations", () => ({
   useReservationAction: () => mocks.action,
 }));
 
-vi.mock("@tanstack/react-query", () => ({
+vi.mock("@tanstack/react-query", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-query")>()),
   useQueryClient: () => mocks.queryClient,
 }));
 
@@ -161,6 +163,49 @@ describe("PendingApprovalsCard", () => {
       expect(mocks.post).toHaveBeenCalledTimes(1);
       expect(dialog.getByText("成功 1 件 / 失敗 1 件")).toBeTruthy();
       expect(dialog.getByRole("listitem").textContent).toContain(`予約 花子 様: ${reason}`);
+    });
+    // After the card is gone its own copy of the held id is stale: only the app-wide key counts.
+    it("カードを閉じた後は、カードが最後に見た保留ではなく管理画面全体の鍵で決める", async () => {
+      const user = userEvent.setup();
+      let finishFirst: (() => void) | undefined;
+      mocks.post.mockImplementationOnce(() => new Promise((resolve) => {
+        finishFirst = () => resolve({ ok: true });
+      }));
+      const { rerender, unmount } = render(card());
+      await user.click(screen.getByRole("button", { name: "表示中の2件をまとめて承認" }));
+      await user.click(screen.getByRole("button", { name: "2 件を承認する" }));
+      rerender(card("A"));
+      unmount();
+      await act(async () => { finishFirst?.(); });
+      await waitFor(() => expect(mocks.post).toHaveBeenCalledWith("/api/admin/reservations/A/approve", expect.anything()));
+    });
+    it("カードを閉じた後に保留になった予約を一括承認から外す", async () => {
+      const user = userEvent.setup();
+      let finishFirst: (() => void) | undefined;
+      mocks.post.mockImplementationOnce(() => new Promise((resolve) => {
+        finishFirst = () => resolve({ ok: true });
+      }));
+      const { unmount } = render(card());
+      await user.click(screen.getByRole("button", { name: "表示中の2件をまとめて承認" }));
+      await user.click(screen.getByRole("button", { name: "2 件を承認する" }));
+      expect(mocks.post).toHaveBeenCalledExactlyOnceWith("/api/admin/reservations/B/approve", expect.objectContaining({ expectedVersion: 4 }));
+      unmount();
+
+      const { result, rerender } = renderHook(({ scope }) => useReservationMenuChange({ scope, enabled: true }), {
+        initialProps: { scope: "owner" },
+      });
+      mocks.post.mockResolvedValueOnce({
+        ok: true, contractVersion: "reservation-menu-change-v1", reservationId: "A", version: 3,
+        before: {}, after: {}, lockPlan: "unchanged", previewFingerprint: "0".repeat(64),
+      });
+      mocks.post.mockRejectedValueOnce(new ApiOutcomeUnknownError(new Error("lost")));
+      await act(async () => { await result.current?.change.preview({ id: "A", version: 3 }, ["svc"]); });
+      await act(async () => { result.current?.change.confirm(); });
+      expect(result.current?.change.state.kind).toBe("unknown");
+
+      await act(async () => { finishFirst?.(); });
+      rerender({ scope: "other" });
+      expect(mocks.post).not.toHaveBeenCalledWith("/api/admin/reservations/A/approve", expect.anything());
     });
   });
 

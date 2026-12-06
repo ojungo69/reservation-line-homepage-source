@@ -323,10 +323,12 @@ describe("admin reservation menu change commit", () => {
       await commit([COLOR]);
 
       expect(reservationRow()).toMatchObject({ status: "pending_approval", pending_expires_at: deadline, duration_minutes: 95, version: 4 });
-      expect(rows("SELECT COUNT(*) AS count, MIN(lock_status) AS status, MIN(expires_at) AS low, MAX(expires_at) AS high FROM slot_locks WHERE owner_id = ?", RESERVATION))
-        .toEqual([{ count: 19, status: "pending", low: deadline, high: deadline }]);
-      expect(rows("SELECT COUNT(*) AS count, MIN(lock_status) AS status, MIN(expires_at) AS low, MAX(expires_at) AS high FROM customer_time_locks WHERE owner_id = ?", RESERVATION))
-        .toEqual([{ count: 19, status: "pending", low: deadline, high: deadline }]);
+      for (const table of ["slot_locks", "customer_time_locks"]) {
+        expect(rows(`SELECT COUNT(*) AS count, COUNT(expires_at) AS deadlines FROM ${table} WHERE owner_id = ?`, RESERVATION))
+          .toEqual([{ count: 19, deadlines: 19 }]);
+        expect(rows(`SELECT lock_status, expires_at FROM ${table} WHERE owner_id = ?`, RESERVATION))
+          .toEqual(Array.from({ length: 19 }, () => ({ lock_status: "pending", expires_at: deadline })));
+      }
     });
 
     it("still saves after the deadline has passed but before the expiry job ran, leaving the deadline as read", async () => {
@@ -337,8 +339,12 @@ describe("admin reservation menu change commit", () => {
 
       expect(result).toMatchObject({ reservation: { status: "pending_approval", version: 4 } });
       expect(reservationRow()).toMatchObject({ status: "pending_approval", pending_expires_at: deadline, service_id: COLOR, duration_minutes: 95 });
-      expect(rows("SELECT MIN(lock_status) AS status, MIN(expires_at) AS low, MAX(expires_at) AS high FROM slot_locks WHERE owner_id = ?", RESERVATION))
-        .toEqual([{ status: "pending", low: deadline, high: deadline }]);
+      for (const table of ["slot_locks", "customer_time_locks"]) {
+        expect(rows(`SELECT COUNT(*) AS count, COUNT(expires_at) AS deadlines FROM ${table} WHERE owner_id = ?`, RESERVATION))
+          .toEqual([{ count: 19, deadlines: 19 }]);
+        expect(rows(`SELECT lock_status, expires_at FROM ${table} WHERE owner_id = ?`, RESERVATION))
+          .toEqual(Array.from({ length: 19 }, () => ({ lock_status: "pending", expires_at: deadline })));
+      }
     });
   });
 
@@ -364,9 +370,12 @@ describe("admin reservation menu change commit", () => {
     expect(rows("SELECT display_order FROM reservation_services WHERE reservation_id = ? ORDER BY display_order", RESERVATION))
       .toEqual(Array.from({ length: 12 }, (_, index) => ({ display_order: index })));
 
-    expect(batches.length).toBeGreaterThan(0);
+    // The save is one batch: a split would leave part of it committed if a later statement failed.
+    const saves = batches.filter((statements) =>
+      statements.some((statement) => /UPDATE reservations\b/.test((statement as unknown as { sql: string }).sql)));
+    expect(saves).toHaveLength(1);
     // Three statements per slot alone are 144, so a smaller number means the test is not looking at the save.
-    expect(Math.max(...batches.map((statements) => statements.length))).toBeGreaterThan(144);
+    expect(saves[0].length).toBeGreaterThan(144);
     for (const statements of batches) {
       expect(statements.length).toBeLessThanOrEqual(167);
       for (const statement of statements) {

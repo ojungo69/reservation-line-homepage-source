@@ -483,6 +483,26 @@ describe("useReservationMenuChange: an outcome not known", () => {
     expect(menuCalls("/commit")[1][1].idempotencyKey).not.toBe(firstKey);
   });
 
+  // The same key already in progress on the server: the first copy may still land, so the key stays (ADR 0001, as 008's table).
+  it("a first save answered idempotency_in_progress keeps the outcome unknown and checks with the same key", async () => {
+    api.post.mockImplementation(async (path: string) => {
+      if (path === PREVIEW_PATH) return previewResponse;
+      throw rejection(409, "idempotency_in_progress");
+    });
+    const harness = setup();
+    await previewIt(harness);
+    await confirmIt(harness);
+    await waitFor(() => expect(harness.state().kind).toBe("unknown"));
+    const body = menuCalls("/commit")[0][1];
+    expect(harness.state()).toMatchObject({ kind: "unknown", operation: { body } });
+    expect(harness.menu().change.busy).toBe(true);
+
+    api.post.mockImplementation(async () => commitResponse);
+    await checkIt(harness);
+    await waitFor(() => expect(menuCalls("?mode=check")).toHaveLength(1));
+    expect(menuCalls("?mode=check")[0][1]).toEqual(body);
+  });
+
   it.each([
     ["idempotency_in_progress", () => { throw rejection(409, "idempotency_in_progress"); }],
     ["feature_disabled", () => { throw rejection(404, "feature_disabled"); }],
@@ -648,8 +668,7 @@ describe("useReservationMenuChange: a failure after the save (T067)", () => {
   const readsReservations = (invalidate: { mock: { calls: unknown[][] } }) =>
     invalidate.mock.calls.some(([filter]) => JSON.stringify((filter as { queryKey?: unknown } | undefined)?.queryKey) === '["reservations"]');
   const nothingResentOrSentElsewhere = () => {
-    expect(menuCalls("/commit")).toHaveLength(1);
-    expect(menuCalls("?mode=check")).toHaveLength(0);
+    expect(sent().map(([path]) => path)).toEqual([PREVIEW_PATH, COMMIT_PATH]);
     for (const method of ["get", "put", "patch", "delete"] as const) expect(api[method]).not.toHaveBeenCalled();
   };
 

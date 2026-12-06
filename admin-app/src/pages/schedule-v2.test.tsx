@@ -1,6 +1,6 @@
 import { mocks } from "@/test-utils/hook-mocks";
 import { ReservationMenuChangeProvider } from "@/providers/reservation-menu-change-provider";
-import { StrictMode, useState } from "react";
+import { StrictMode, useState, type ComponentProps } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider, notifyManager } from "@tanstack/react-query";
@@ -30,6 +30,7 @@ const captured = vi.hoisted(() => ({
   detail: null as null | {
     reservationId: string | null;
     onClose: () => void;
+    onRebook?: ComponentProps<typeof import("@/components/schedule/reservation-detail-panel").ReservationDetailPanel>["onRebook"];
     onOpenChart?: (customerId: string, reservationId: string) => void;
     menuChange?: { disabled: boolean; change: unknown };
     layout?: string;
@@ -741,6 +742,16 @@ describe("ScheduleV2Page: メニュー変更の保存が済んでいない間（
     await waitFor(() => expect(menu().state.kind).toBe(outcome));
     return { view, shell };
   }
+
+  it.each(["committing", "unknown"] as const)("%s の間は詳細の次回予約から作成画面を開かない", async (outcome) => {
+    await holdMenuKey(outcome);
+    const user = userEvent.setup();
+    await user.click(await eventButton(/^佐藤 一郎、/));
+    expect(captured.detail?.reservationId).toBe("res-b");
+    expect(captured.detail?.onRebook).toBeDefined();
+    act(() => captured.detail?.onRebook?.({ customerName: "佐藤 一郎", serviceIds: ["svc"] }));
+    expect(screen.queryByRole("dialog", { name: "予約を追加" })).toBeNull();
+  });
 
   it("承認待ちのシートでメニュー変更が保留中の予約の承認を無効にする", async () => {
     const user = userEvent.setup();

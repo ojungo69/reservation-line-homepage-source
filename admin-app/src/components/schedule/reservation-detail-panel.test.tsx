@@ -1020,7 +1020,7 @@ describe("ReservationDetailPanel look", () => {
 describe("ReservationDetailPanel のメニューの変更", () => {
   const ENTRY = "メニューを変更";
   const menuChange = (disabled: boolean, state: { busy?: boolean; unknown?: { checking: boolean } | null; reservationId?: string } = {}) => {
-    const change = { busy: false, pending: false, unknown: null, notice: undefined, check: vi.fn(), close: vi.fn(), dismiss: vi.fn(), ...state };
+    const change = { busy: false, pending: false, unknown: null, notice: undefined, check: vi.fn(), close: vi.fn(), cancel: vi.fn(), dismiss: vi.fn(), ...state };
     return { disabled, change: change as never, check: change.check };
   };
   const panel = (prop?: { disabled: boolean; change: never }) => (
@@ -1063,6 +1063,32 @@ describe("ReservationDetailPanel のメニューの変更", () => {
     expect(screen.queryByRole("dialog", { name: "メニュー変更ダイアログ（試験用）" })).toBeNull();
     await user.click(screen.getByRole("button", { name: ENTRY }));
     expect(screen.getByRole("dialog", { name: "メニュー変更ダイアログ（試験用）" }).getAttribute("data-reservation")).toBe("reservation-1");
+  });
+
+  it.each(["completed", "cancelled_by_customer"])("開いた後で予約が %s になるとダイアログを閉じる", async (status) => {
+    const user = userEvent.setup();
+    reservation = { ...reservation, status: "confirmed" };
+    const prop = menuChange(false);
+    const { rerender } = render(panel(prop));
+    await user.click(screen.getByRole("button", { name: ENTRY }));
+
+    reservation = { ...reservation, status };
+    rerender(panel(prop));
+    expect(screen.queryByRole("dialog", { name: "メニュー変更ダイアログ（試験用）" })).toBeNull();
+  });
+
+  it.each(["disabled", "undefined"])("機能が %s になった後、再有効化しても未送信のダイアログを開かない", async (off) => {
+    const user = userEvent.setup();
+    reservation = { ...reservation, status: "confirmed" };
+    const prop = menuChange(false);
+    const { rerender } = render(panel(prop));
+    await user.click(screen.getByRole("button", { name: ENTRY }));
+
+    rerender(panel(off === "disabled" ? { ...prop, disabled: true } : undefined));
+    const dialog = screen.queryByRole("dialog", { name: "メニュー変更ダイアログ（試験用）" });
+    rerender(panel(prop));
+    expect(screen.queryByRole("dialog", { name: "メニュー変更ダイアログ（試験用）" })).toBeNull();
+    expect(dialog).toBeNull();
   });
 
   it("disabled が true で鍵が無ければ、入口を出さず、ほかの操作は今のまま", () => {
@@ -1127,9 +1153,9 @@ describe("ReservationDetailPanel のメニューの変更の排他", () => {
     sending: { busy: true, pending: true, unknown: null, reservationId: "reservation-1", phase: "committing" },
     unknown: { busy: true, pending: false, unknown: { checking: false }, reservationId: "reservation-1", phase: "idle" },
   } as const;
-  const menuProp = (state: keyof typeof heldKey, disabled = false) => ({
+  const menuProp = (state: keyof typeof heldKey, disabled = false, reservationId = "reservation-1") => ({
     disabled,
-    change: { notice: undefined, cancel: vi.fn(), check: vi.fn(), preview: vi.fn(), confirm: vi.fn(), ...heldKey[state] } as never,
+    change: { notice: undefined, cancel: vi.fn(), check: vi.fn(), preview: vi.fn(), confirm: vi.fn(), ...heldKey[state], reservationId } as never,
   });
   const timeChange = (state: { busy: boolean; pending: boolean; unknown: { checking: boolean } | null }, undoable?: unknown) => ({
     scope: "scope-1",
@@ -1158,6 +1184,24 @@ describe("ReservationDetailPanel のメニューの変更の排他", () => {
       render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} onOpenChart={vi.fn()} onRebook={vi.fn()} menuChange={menuProp(state, true)} />);
       expect(screen.getByRole<HTMLButtonElement>("button", { name: "カルテを開く" }).disabled).toBe(state === "sending");
       expect(screen.getByRole<HTMLButtonElement>("button", { name: "次回予約" }).disabled).toBe(true);
+    });
+
+    it("新しい予定表では、別の予約の鍵でも次回予約を押せない", () => {
+      reservation = { ...reservation, status: "completed" };
+      render(
+        <ReservationDetailPanel
+          reservationId="reservation-1"
+          onClose={vi.fn()}
+          onRebook={vi.fn()}
+          menuChange={menuProp(state, false, "reservation-2")}
+          calendarReschedule={timeChange({ busy: false, pending: false, unknown: null })}
+        />,
+      );
+      const button = screen.getByRole("button", {
+        name: "次回予約",
+        description: "保存の確認が終わるまで、次回予約は開けません。",
+      });
+      expect(button).toHaveProperty("disabled", true);
     });
 
     it("案内は止めているボタンだけを名指す", () => {

@@ -1,11 +1,12 @@
 import { use, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { api, ApiError, ApiOutcomeUnknownError } from "@/lib/api-client";
+import { setHeldMenuReservationId } from "@/lib/reservation-action-lock";
 import { actionErrorMessage } from "@/lib/error-messages";
 import { sha256Hex } from "../../../src/crypto-utils";
 
 const CONTRACT = "reservation-menu-change-v1";
-// A key is kept for the window the server keeps the operation to answer a check.
+// The client limits checks using elapsed time because wall-clock changes should not end the hold.
 const CHECK_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export type MenuChangeSnapshot = Readonly<{
@@ -152,8 +153,15 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
   const state = held.scope === scope ? held.state : IDLE;
   const disabled = !enabled || stoppedAt === meRevision();
 
+  useLayoutEffect(() => () => {
+    stateRef.current = IDLE;
+    token.current += 1;
+    setHeldMenuReservationId(undefined);
+  }, [scope]);
+
   const move = (next: MenuChangeState) => {
     stateRef.current = next;
+    setHeldMenuReservationId(next.kind === "committing" || next.kind === "unknown" ? next.operation.reservationId : undefined);
     setHeld({ scope: scopeRef.current, state: next });
   };
   const fail = (error: unknown, reservationId: string) => {
@@ -224,8 +232,9 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
       if (scopeRef.current !== scope || !holds(operation)) return;
       if (rejectionReason(error) === "operation_not_applied") {
         fail(error, operation.reservationId);
-      } else if (check || error instanceof ApiOutcomeUnknownError || (error instanceof ApiError && error.status >= 500)) {
-        // A write that may have landed is never retried or dropped; 5xx cannot say "not applied".
+      } else if (check || error instanceof ApiOutcomeUnknownError || (error instanceof ApiError && error.status >= 500)
+        || rejectionReason(error) === "idempotency_in_progress") {
+        // A write that may have landed is never retried or dropped; 5xx and a copy still in progress cannot say "not applied".
         if (stopsEntry(error)) setStoppedAt(meRevision());
         move({ kind: "unknown", operation, checking: false });
       } else {

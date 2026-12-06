@@ -849,15 +849,16 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
             state: { fromSchedule: true },
           });
         }}
-        onRebook={(info) =>
+        onRebook={(info) => {
+          if (menuBusy) return;
           setCreateDefaults({
             storeId: info.storeId ?? null,
             resourceId: info.resourceId ?? null,
             minutes: null,
             serviceIds: info.serviceIds,
             customer: { id: info.customerId ?? null, displayName: info.customerName, displayNameKana: info.customerKana, phone: info.phone },
-          })
-        }
+          });
+        }}
       />
       {createDefaults && (
         <ReservationCreatePanel

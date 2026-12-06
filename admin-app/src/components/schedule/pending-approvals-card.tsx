@@ -10,6 +10,7 @@ import { runBulkApprove, type BulkApproveResult } from "@/lib/bulk-approve";
 import { displayServiceName } from "@/lib/service-pricing";
 import {
   endBulkApprove,
+  getHeldMenuReservationId,
   isBulkApproveRunning,
   tryBeginBulkApprove,
 } from "@/lib/reservation-action-lock";
@@ -124,9 +125,11 @@ export function PendingApprovalsCard({
   const [bulkState, setBulkState] = useState<BulkState>(null);
   const [deadlineTick, setDeadlineTick] = useState(0);
   const latestData = useRef(data);
-  const latestHeldReservationId = useRef(heldReservationId);
+  // The card's own copy of the held id is current only while the card is on screen; afterwards the app-wide key decides.
+  const latestHeldReservationId = useRef<string | undefined>(heldReservationId);
   useLayoutEffect(() => {
     latestHeldReservationId.current = heldReservationId;
+    return () => { latestHeldReservationId.current = undefined; };
   }, [heldReservationId]);
 
   const pending = useMemo<PendingReservation[]>(() => {
@@ -250,7 +253,8 @@ export function PendingApprovalsCard({
           // 直列送信の待機中にも期限や承認待ち一覧が変わりうる。既知の承認不可は
           // POSTせず失敗一覧に出し、以後の予約は引き続き処理する。
           const snapshot = snapshotOf.get(id);
-          const unavailable = snapshot ? currentApprovalReason(snapshot, latestHeldReservationId.current, latestData.current) : "";
+          const heldId = getHeldMenuReservationId() ?? latestHeldReservationId.current;
+          const unavailable = snapshot ? currentApprovalReason(snapshot, heldId, latestData.current) : "";
           if (unavailable) throw new ApprovalUnavailableError(unavailable);
           return api.post(`/api/admin/reservations/${id}/approve`, {
             idempotencyKey: crypto.randomUUID(),
