@@ -929,7 +929,8 @@ export function ReservationDetailPanel({
                 reservation={menuTarget}
                 change={{
                   phase: menuChangeState.phase,
-                  preview: (serviceIds) => { void menuChangeState.preview(menuTarget, serviceIds); },
+                  // The copy only matches the id; the version is today's, so a choice after version_conflict is checked against the re-read one.
+                  preview: (serviceIds) => { void menuChangeState.preview({ id: menuTarget.id, version: reservation.version }, serviceIds); },
                   commit: menuChangeState.confirm,
                   confirmation: menuChangeState.confirmation,
                   notice: menuChangeState.notice,

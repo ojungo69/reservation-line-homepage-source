@@ -46,8 +46,20 @@ export type MenuChangeState =
   | { kind: "committing"; operation: Operation; preview: MenuChangePreview }
   // Outcome not known: the key stays with the hook until a check answers or the window ends.
   | { kind: "unknown"; operation: Operation; checking: boolean };
-// The wording the reschedule already shows for the same refusal.
-const VERSION_CONFLICT_MESSAGE = "他の操作で予約が更新されました。最新の予約をご確認ください。";
+// The refusals that are the menu change's own words; the rest read from the shared table (contract §5).
+const MENU_MESSAGES = new Map([
+  // The wording the reschedule already shows for the same refusal.
+  ["version_conflict", "他の操作で予約が更新されました。最新の予約をご確認ください。"],
+  ["slot_unavailable", "次の予約や予定と重なるため変更できません。"],
+  ["customer_time_conflict", "お客様のほかの予約と重なるため変更できません。"],
+  ["outside_business_hours", "営業時間を過ぎるため変更できません。"],
+  ["store_closed", "休業日にかかるため変更できません。"],
+  ["preview_stale", "メニューの内容が確認のあとで変わりました。もう一度確認してください。"],
+  ["operation_not_applied", "保存されていません。この変更はこの後も保存されません。"],
+]);
+// Choosing again would not get through: the dialog closes and the sentence shows in the detail.
+const ENDS_DIALOG = new Set(["invalid_transition", "not_found", "forbidden"]);
+const READS_RESERVATIONS = new Set(["version_conflict", "operation_not_applied", "invalid_transition", "not_found"]);
 const IDLE: MenuChangeState = { kind: "idle" };
 
 // What the detail reads of the hook (contract §5); the rest of the state belongs to the dialog.
@@ -139,12 +151,13 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
   const fail = (error: unknown) => {
     if (stopsEntry(error)) setStoppedAt(meRevision());
     const reason = rejectionReason(error);
-    // The dialog stays on the picker for these, so the staff choose again from what is current.
-    if (reason === "version_conflict") void queryClient?.invalidateQueries({ queryKey: ["reservations"] });
+    // The dialog stays on the picker for most of these, so the staff choose again from what is current.
+    if (reason && READS_RESERVATIONS.has(reason)) void queryClient?.invalidateQueries({ queryKey: ["reservations"] });
     if (reason === "service_not_available") void queryClient?.invalidateQueries({ queryKey: ["settings"] });
     if (reason === "no_change") return move({ kind: "idle", notice: { text: "変更がありません" } });
-    const text = reason === "version_conflict" ? VERSION_CONFLICT_MESSAGE : actionErrorMessage(error);
-    move({ kind: "idle", notice: { text, error: true } });
+    const text = (reason && MENU_MESSAGES.get(reason)) || actionErrorMessage(error);
+    // Without `error` the dialog ends and the detail shows the sentence.
+    move({ kind: "idle", notice: reason && ENDS_DIALOG.has(reason) ? { text } : { text, error: true } });
   };
 
   const preview = async (reservation: MenuChangeTarget, serviceIds: string[]) => {
@@ -199,9 +212,8 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
       if (scopeRef.current === scope) move({ kind: "idle", notice: { text: "メニューを変更しました" } });
     } catch (error) {
       if (scopeRef.current !== scope || !holds(operation)) return;
-      if (check && rejectionReason(error) === "operation_not_applied") {
-        void queryClient?.invalidateQueries({ queryKey: ["reservations"] });
-        move({ kind: "idle", notice: { text: "保存されていません。この変更はこの後も保存されません。", error: true } });
+      if (rejectionReason(error) === "operation_not_applied") {
+        fail(error);
       } else if (check || error instanceof ApiOutcomeUnknownError || (error instanceof ApiError && error.status >= 500)) {
         // A write that may have landed is never retried or dropped; 5xx cannot say "not applied".
         if (stopsEntry(error)) setStoppedAt(meRevision());
