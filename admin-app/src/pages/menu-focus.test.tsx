@@ -45,8 +45,11 @@ const storeSelection = vi.hoisted(() => {
 const updateService = vi.fn();
 const deleteService = vi.fn();
 
+// ログインの役割。既定は owner で、店舗スタッフの試験だけが入れ替える。
+const OWNER = { user: { role: "owner", storeId: null as string | null }, isPrivileged: true };
+const auth = vi.hoisted(() => ({ current: null as unknown }));
 vi.mock("@/hooks/use-auth", () => ({
-  useAuth: () => ({ user: { role: "owner", storeId: null }, isPrivileged: true }),
+  useAuth: () => auth.current,
 }));
 vi.mock("@/hooks/use-settings", () => ({
   useSettings: () => ({ isError: false, refetch: vi.fn() }),
@@ -157,6 +160,7 @@ const toggle = () => screen.getByRole("checkbox", { name: /^無効のメニュ�
 const rowA = () => screen.getByRole("row", { name: "テスト脱毛｜全身の詳細を開く" });
 
 beforeEach(() => {
+  auth.current = OWNER;
   menuStore.set(initial());
   storeSelection.set(null);
   updateService.mockReset();
@@ -340,6 +344,26 @@ describe("メニューの画面: 閉じる動きの間の表示と、読み上�
     expect(closing).not.toBeNull();
     expect(closing?.textContent).toContain("テスト脱毛｜全身");
     expect(closing?.querySelector(".animate-pulse")).toBeNull();
+
+    await finishClosing();
+    await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).toBeNull());
+  });
+
+  it("店舗スタッフでも、無効化で行が外れて閉じる動きの間、開いていたメニューの「編集」「無効化」「削除」を出し続ける", async () => {
+    auth.current = { user: { role: "staff", storeId: "store-1" }, isPrivileged: false };
+    updateService.mockImplementation((payload: { id: string; active: boolean }) => {
+      menuStore.set(current().map((service) => (service.id === payload.id ? { ...service, active: payload.active } : service)));
+    });
+    const user = userEvent.setup();
+    render(<MenuPage />);
+    await user.click(rowA());
+    await user.click(screen.getByRole("button", { name: "無効化" }));
+
+    // owner と同じく、閉じる間のパネルは開いていたメニューのまま見せる。ボタンだけ消えると中身が途中で変わる。
+    const closing = document.querySelector('[role="dialog"][data-state="closed"]');
+    expect(closing).not.toBeNull();
+    const names = Array.from(closing?.querySelectorAll("button") ?? []).map((button) => button.textContent);
+    expect(names).toEqual(expect.arrayContaining(["編集", "無効化", "削除"]));
 
     await finishClosing();
     await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).toBeNull());

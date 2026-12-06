@@ -88,9 +88,13 @@ export default function MenuPage() {
   // staff には自店舗の services / stores しか返さないため、ここは同じ境界の表示ゲート。
   const isStoreScopedStaff = user.role === "staff" && user.storeId !== null;
   const canManageMenus = isPrivileged || isStoreScopedStaff;
+  // The panel keeps showing the last menu while it closes (its lastServiceRef), so its buttons go by that menu too.
+  const lastSelectedRef = useRef(selectedService);
+  if (selectedService) lastSelectedRef.current = selectedService;
+  const openedService = selectedService ?? lastSelectedRef.current;
   const canEditSelected =
     isPrivileged ||
-    (isStoreScopedStaff && selectedService !== null && selectedService.storeId === user.storeId);
+    (isStoreScopedStaff && openedService !== null && openedService.storeId === user.storeId);
 
   let menuContent: ReactNode;
   if (isError && !settingsData) {
