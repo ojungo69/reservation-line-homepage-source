@@ -3444,6 +3444,10 @@ const MENU_CHANGE_PREVIEW_FAILURE_STATUS = {
   invalid_transition: 409,
   no_change: 409,
   service_not_available: 400,
+  outside_business_hours: 400,
+  store_closed: 400,
+  slot_unavailable: 409,
+  customer_time_conflict: 409,
 } as const;
 
 adminApiRoutes.post("/reservations/:id/menu-change/preview", async (c) => {
@@ -3485,8 +3489,6 @@ adminApiRoutes.post("/reservations/:id/menu-change/commit", async (c) => {
   if (!request.ok) return c.json(request, 400, ADMIN_PRIVATE_HEADERS);
 
   const featureEnabled = isReservationMenuChangeEnabled(c.env);
-  // shortcut: the read-only check (?mode=check) is T042; until then an enabled check must not run a real commit.
-  if (mode.check && featureEnabled) return c.json({ ok: false, reason: "invalid_request" }, 400, ADMIN_PRIVATE_HEADERS);
 
   const result = await commitAdminReservationMenuChange({
     db: gate.db,
@@ -3494,6 +3496,7 @@ adminApiRoutes.post("/reservations/:id/menu-change/commit", async (c) => {
     reservationId: c.req.param("id"),
     request: request.request,
     featureEnabled,
+    check: mode.check,
   });
   if (result.ok && !result.replayed) {
     scheduleQueueKicks(c, { google: true, line: false });

@@ -1,15 +1,25 @@
 import type { AdminUser } from "./access";
-import { calendarJobKey, changeWriteAuthorization, fetchAuthorizedRescheduleReservation } from "./reservation-reschedule";
+import {
+  ACTIVE_EXTERNAL_BLOCK_OVERLAP_SQL,
+  calendarJobKey,
+  changeWriteAuthorization,
+  fetchAuthorizedRescheduleReservation,
+  findPreviewConflict
+} from "./reservation-reschedule";
 import { addMinutes, isNonEmptyString, toIso } from "./reservation-time-utils";
 import { sha256Hex } from "./settings-common";
-import { adminWriteGuard } from "./write-authorization";
+import { adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
 import { errorText } from "../logging";
+import { ensureBusinessTime } from "../reservations/business-hours";
 import {
+  generateSlotTimes,
+  isBookingCatalogGuardError,
   RESERVATION_INTERVAL_MINUTES,
   resolveTotalTreatmentDuration,
   SLOT_LOCK_INTERVAL_MINUTES
 } from "../reservations/slot-times";
 import { buildLockRewriteStatements } from "../reservations/transitions";
+import { classifyReservationWriteError } from "../reservations/write-error";
 import { isObject } from "../routes/shared";
 import { captureBatchWriteFailure } from "../sentry-helpers";
 
@@ -113,13 +123,22 @@ type MenuChangeProposal = {
 type MenuChangePreviewResult = MenuChangeProposal | {
   ok: false;
   reason: "invalid_request" | "forbidden" | "not_found" | "feature_disabled" | "invalid_transition"
-    | "service_not_available" | "no_change";
+    | "service_not_available" | "no_change" | "outside_business_hours" | "store_closed"
+    | "slot_unavailable" | "customer_time_conflict";
 } | {
   ok: false;
   reason: "version_conflict";
   version: number;
   status: ReturnType<typeof answeredStatus>;
 };
+
+// The commit also keeps the chosen menus as read, for the batch's catalog check (research D13).
+type MenuChangeCheck = Exclude<MenuChangePreviewResult, { ok: true }> | {
+  ok: true;
+  proposal: MenuChangeProposal;
+  chosen: ServiceRow[];
+};
+type CheckedMenuChange = Extract<MenuChangeCheck, { ok: true }>;
 
 // The saved menu list in display order. A reservation made before the list existed has only service_id,
 // shown with today's name and length (data-model §3).
@@ -137,10 +156,11 @@ const readMenus = async (db: D1Database, reservationId: string): Promise<Menu[]>
   return legacy ? [legacy] : [];
 };
 
-// Preview and commit run the same checks in the same order: version, status, menus, length, change.
+// Preview and commit run the same checks in the same order: version, status, menus, length, change, then the hours
+// and overlaps of a new length.
 async function validateMenuChange(
   db: D1Database, admin: AdminUser, reservation: ReservationRow, request: MenuChangePreviewRequest
-): Promise<MenuChangePreviewResult> {
+): Promise<MenuChangeCheck> {
   const { expectedVersion, serviceIds } = request;
   const status = answeredStatus(reservation);
   if (reservation.version !== expectedVersion) {
@@ -193,6 +213,17 @@ async function validateMenuChange(
     // The same length leaves end_at as stored.
     endAt: lockPlan === "unchanged" ? before.endAt : toIso(addMinutes(startAt, occupancyMinutes)),
   };
+  // Only a new length is judged again; the stored range stands, even past closing or over a later block (research D6).
+  if (lockPlan === "rewrite") {
+    const endAt = new Date(after.endAt);
+    // Without serviceIds: the men's menu hours are not applied to a change of menus.
+    const businessTimeError = await ensureBusinessTime(db, reservation.store_id, reservation.timezone, startAt, endAt);
+    if (businessTimeError) return businessTimeError;
+    // The same slots the batch's lock rewrite inserts.
+    const slotTimes = generateSlotTimes(after.startAt, after.endAt, SLOT_LOCK_INTERVAL_MINUTES);
+    const conflict = await findPreviewConflict(db, reservation, slotTimes, startAt, endAt);
+    if (conflict) return { ok: false, reason: conflict };
+  }
   const notificationPlan = NOT_NOTIFIED;
   const calendarPlan = "enqueue_upsert";
   // Names are for display; the active flag is in so a menu turned off after the preview makes it stale (FR-009).
@@ -207,7 +238,7 @@ async function validateMenuChange(
     notificationPlan,
     calendarPlan,
   }));
-  return {
+  const proposal: MenuChangeProposal = {
     ok: true,
     contractVersion: MENU_CHANGE_CONTRACT,
     reservationId: reservation.id,
@@ -220,6 +251,7 @@ async function validateMenuChange(
     calendarPlan,
     previewFingerprint,
   };
+  return { ok: true, proposal, chosen };
 }
 
 export async function previewAdminReservationMenuChange(input: {
@@ -233,7 +265,8 @@ export async function previewAdminReservationMenuChange(input: {
   const target = await fetchAuthorizedRescheduleReservation(input.db, input.admin, input.reservationId, true);
   if (!target.ok) return target;
   if (!input.featureEnabled) return { ok: false, reason: "feature_disabled" };
-  return validateMenuChange(input.db, input.admin, target.reservation, input.request);
+  const checked = await validateMenuChange(input.db, input.admin, target.reservation, input.request);
+  return checked.ok ? checked.proposal : checked;
 }
 
 type MenuChangeOperation = {
@@ -251,7 +284,7 @@ type MenuChangeOperation = {
 
 type MenuChangeCommitResult = Exclude<MenuChangePreviewResult, { ok: true }> | {
   ok: false;
-  reason: "preview_stale" | "write_failed";
+  reason: "idempotency_conflict" | "idempotency_in_progress" | "operation_not_applied" | "preview_stale" | "write_failed";
 } | {
   ok: true;
   contractVersion: typeof MENU_CHANGE_CONTRACT;
@@ -271,6 +304,8 @@ type MenuChangeCommitInput = {
   reservationId: string;
   request: MenuChangeCommitRequest;
   featureEnabled: boolean;
+  // `?mode=check`: settle the key as saved or not applied; never write the change.
+  check: boolean;
 };
 type MenuChangeCommit = MenuChangeCommitInput & { requestHash: string };
 
@@ -289,30 +324,50 @@ const startedOperationCondition = (input: MenuChangeCommit, operationId: string)
   bindings: [operationId, input.reservationId, input.admin.id, input.request.idempotencyKey, input.requestHash],
 });
 
-// The claim re-checks the current actor and the reservation's store (research D15).
-const claimOperation = (input: MenuChangeCommit, reservation: ReservationRow, operationId: string) => {
+// Every operation-row write re-checks the current actor and the reservation's store: the claim's started row, and the
+// check's not_applied insert and update (research D15).
+const insertOperation = (
+  input: MenuChangeCommit, reservation: ReservationRow, operationId: string, status: "started" | "not_applied"
+) => {
   const authorization = changeWriteAuthorization(input.admin, reservation);
   const nowIso = toIso(new Date());
   return input.db.prepare(`
     INSERT INTO reservation_menu_change_operations (
       operation_id, reservation_id, actor_id, idempotency_key, request_hash, status, created_at, updated_at
-    ) SELECT ?, ?, ?, ?, ?, 'started', ?, ? WHERE ${authorization.sql}
+    ) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ${authorization.sql}
     ON CONFLICT (actor_id, idempotency_key) DO NOTHING
-  `).bind(operationId, reservation.id, input.admin.id, input.request.idempotencyKey, input.requestHash, nowIso, nowIso,
-    ...authorization.bindings).run();
+  `).bind(operationId, reservation.id, input.admin.id, input.request.idempotencyKey, input.requestHash, status,
+    nowIso, nowIso, ...authorization.bindings).run();
 };
 
+const setOperationNotApplied = (input: MenuChangeCommit, reservation: ReservationRow, operationId: string) => {
+  const authorization = changeWriteAuthorization(input.admin, reservation);
+  const started = startedOperationCondition(input, operationId);
+  return input.db.prepare(`
+    UPDATE reservation_menu_change_operations SET status = 'not_applied', updated_at = ?
+    WHERE ${started.sql} AND ${authorization.sql}
+  `).bind(toIso(new Date()), ...started.bindings, ...authorization.bindings).run();
+};
+
+// A saved change answers again only to an actor who may still see the reservation (contracts §3).
 const readMenuChangeSuccess = async (
-  input: MenuChangeCommit, operation: Extract<MenuChangeOperation, { status: "succeeded" }>
+  input: MenuChangeCommit, operation: Extract<MenuChangeOperation, { status: "succeeded" }>, replayed: boolean
 ): Promise<MenuChangeCommitResult> => {
   const target = await readCommitTarget(input);
   if (!target.ok) return target;
   const { reservation } = target;
-  const menus = await readMenus(input.db, reservation.id);
+  const effects = JSON.parse(operation.effects_json) as MenuChangeEffects;
+  const [menus, calendar] = await Promise.all([
+    readMenus(input.db, reservation.id),
+    input.db.prepare("SELECT status FROM calendar_sync_jobs WHERE id = ?")
+      .bind(effects.calendar.jobId).first<{ status: string }>(),
+  ]);
+  // The Google job's state as it is now; the operation row keeps only its ID (data-model §4).
+  if (calendar) effects.calendar.status = calendar.status;
   return {
     ok: true,
     contractVersion: MENU_CHANGE_CONTRACT,
-    replayed: false,
+    replayed,
     operationId: operation.operation_id,
     change: {
       beforeVersion: operation.before_version,
@@ -331,12 +386,70 @@ const readMenuChangeSuccess = async (
       occupancyMinutes: reservation.duration_minutes,
       serviceIds: menus.map((menu) => menu.serviceId),
     },
-    effects: JSON.parse(operation.effects_json) as MenuChangeEffects,
+    effects,
   };
 };
 
+// This actor's row for the key answers before the switch and every check (contracts §3 step 3). Undefined leaves the
+// request to go on: no row, or a started row that a check with the switch on is about to settle.
+const resolveOperation = async (
+  input: MenuChangeCommit, operation: MenuChangeOperation | null
+): Promise<MenuChangeCommitResult | undefined> => {
+  if (!operation) return undefined;
+  if (operation.reservation_id !== input.reservationId || operation.request_hash !== input.requestHash) {
+    return { ok: false, reason: "idempotency_conflict" };
+  }
+  if (operation.status === "succeeded") return readMenuChangeSuccess(input, operation, true);
+  if (operation.status === "started") {
+    // With the switch off even a check leaves a started row alone.
+    if (input.featureEnabled && input.check) return undefined;
+    return { ok: false, reason: "idempotency_in_progress" };
+  }
+  return { ok: false, reason: input.featureEnabled ? "operation_not_applied" : "feature_disabled" };
+};
+
+// A conditional operation-row write changed nothing: the actor's current right first, then the row as it now stands.
+const readAfterOperationWrite = async (input: MenuChangeCommit) => {
+  const authorized = await readCommitTarget(input);
+  if (!authorized.ok) return authorized;
+  return resolveOperation({ ...input, check: false }, await readOperation(input));
+};
+
+// The result check settles the key without any business check (ADR 0001 invariants 3 and 7): no row gets a not_applied
+// row, a started row turns not_applied, and a commit that won the race is replayed.
+const checkOperation = async (
+  input: MenuChangeCommit, reservation: ReservationRow, operation: MenuChangeOperation | null
+): Promise<MenuChangeCommitResult> => {
+  if (!operation) {
+    const inserted = await insertOperation(input, reservation, crypto.randomUUID(), "not_applied");
+    if (inserted.meta.changes === 1) return { ok: false, reason: "operation_not_applied" };
+
+    const authorized = await readCommitTarget(input);
+    if (!authorized.ok) return authorized;
+    operation = await readOperation(input);
+    const existing = await resolveOperation(input, operation);
+    if (existing) return existing;
+  }
+  // Still no row although the actor may write: the outcome stays unknown (008 contract §6).
+  if (operation?.status !== "started") return { ok: false, reason: "write_failed" };
+
+  const updated = await setOperationNotApplied(input, reservation, operation.operation_id);
+  if (updated.meta.changes === 1) return { ok: false, reason: "operation_not_applied" };
+  return await readAfterOperationWrite(input) ?? { ok: false, reason: "write_failed" };
+};
+
+// Our reservation UPDATE matched nothing, so the batch wrote nothing: the claimer settles its own row (ADR 0001
+// invariant 3). Unlike 008 it answers operation_not_applied even when another write moved the version (research D16).
+const finishUnappliedCommit = async (input: MenuChangeCommit, operationId: string): Promise<MenuChangeCommitResult> => {
+  const target = await readCommitTarget(input);
+  if (!target.ok) return target;
+  const updated = await setOperationNotApplied(input, target.reservation, operationId);
+  if (updated.meta.changes === 1) return { ok: false, reason: "operation_not_applied" };
+  return await readAfterOperationWrite(input) ?? { ok: false, reason: "write_failed" };
+};
+
 const buildMenuChangeStatements = (
-  input: MenuChangeCommit, reservation: ReservationRow, proposal: MenuChangeProposal, operationId: string
+  input: MenuChangeCommit, reservation: ReservationRow, { proposal, chosen }: CheckedMenuChange, operationId: string
 ) => {
   const { db, admin, request } = input;
   const { before, after } = proposal;
@@ -362,6 +475,7 @@ const buildMenuChangeStatements = (
   };
 
   // The length columns stay out of SET when the length holds: the closure trigger fires on the column, not the value.
+  // Likewise only a new length must clear the external blocks; one over the kept range never stops it (research D6).
   const updateReservation = db.prepare(`
     UPDATE reservations
     SET service_id = ?, ${rewrite ? "duration_minutes = ?, end_at = ?," : ""}
@@ -369,9 +483,11 @@ const buildMenuChangeStatements = (
     WHERE id = ? AND store_id = ? AND status = ? AND version = ? AND resource_id = ? AND customer_id = ?
       AND line_identity_id IS ? AND pending_expires_at IS ?
       AND EXISTS (SELECT 1 FROM reservation_menu_change_operations WHERE ${started.sql})
+      ${rewrite ? `AND NOT EXISTS (${ACTIVE_EXTERNAL_BLOCK_OVERLAP_SQL})` : ""}
   `).bind(after.services[0].serviceId, ...(rewrite ? [after.occupancyMinutes, after.endAt] : []), updatedBy, nowIso,
     reservation.id, reservation.store_id, reservation.status, request.expectedVersion, reservation.resource_id,
-    reservation.customer_id, reservation.line_identity_id, reservation.pending_expires_at, ...started.bindings);
+    reservation.customer_id, reservation.line_identity_id, reservation.pending_expires_at, ...started.bindings,
+    ...(rewrite ? [reservation.store_id, reservation.resource_id, after.endAt, after.startAt] : []));
 
   const mark = db.prepare(`
     INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id, metadata_json)
@@ -410,6 +526,20 @@ const buildMenuChangeStatements = (
     `).bind(reservation.id, menu.serviceId, order, menu.name, menu.durationMinutes, ...applied.bindings)),
   ];
 
+  // A menu turned off or changed between the checks and this batch rolls it all back through the scope CHECK, as
+  // bookingCatalogGuard does (research D13). Each menu must still read as checked: a new one was active, a kept one
+  // may stay off only if it already was. Seats are not looked at: the change keeps the seat.
+  const catalogGuard = db.prepare(`
+    INSERT INTO idempotency_keys (id, scope, idempotency_key, status, expires_at)
+    SELECT ?, 'menu_change_catalog_unavailable', 'menu_change_catalog_guard', 'started', ?
+    WHERE ${applied.sql} AND (
+      SELECT COUNT(*) FROM services
+      WHERE (${chosen.map(() => "(id = ? AND duration_minutes = ? AND active = ?)").join(" OR ")}) AND store_id = ?
+    ) <> ?
+  `).bind(crypto.randomUUID(), nowIso, ...applied.bindings,
+    ...chosen.flatMap((service) => [service.id, service.duration_minutes, service.active]),
+    reservation.store_id, chosen.length);
+
   const calendarJob = db.prepare(`
     INSERT INTO calendar_sync_jobs (id, dedupe_key, owner_type, owner_id, google_action, status, available_at)
     SELECT ?, ?, 'reservation', ?, 'upsert', 'queued', ? WHERE ${applied.sql}
@@ -435,18 +565,31 @@ const buildMenuChangeStatements = (
   `).bind(admin.id, nextVersion, ...markedBindings, ...menuCountBindings, operationId, nextVersion,
     reservation.id, updatedBy);
 
-  return [adminWriteGuard(db, admin), updateReservation, mark, ...locks, ...menus, calendarJob, succeedOperation, restoreActor];
+  return [
+    adminWriteGuard(db, admin), updateReservation, mark, ...locks, ...menus, catalogGuard, calendarJob,
+    succeedOperation, restoreActor,
+  ];
 };
 
 async function applyMenuChange(
-  input: MenuChangeCommit, reservation: ReservationRow, proposal: MenuChangeProposal, operationId: string
+  input: MenuChangeCommit, reservation: ReservationRow, checked: CheckedMenuChange, operationId: string
 ): Promise<MenuChangeCommitResult> {
   let applied: number | undefined;
   try {
-    const results = await input.db.batch(buildMenuChangeStatements(input, reservation, proposal, operationId));
+    const results = await input.db.batch(buildMenuChangeStatements(input, reservation, checked, operationId));
     // The reservation UPDATE follows the authorization guard and precedes the audit mark.
     applied = results[1]?.meta.changes;
   } catch (error) {
+    // Refusals the batch itself proved, after rolling everything back: the actor's lost right, the catalog check, a
+    // lock another booking took, a closure over the new range. The operation row stays started, as in 008.
+    if (await adminWriteWasRevoked(input.db, input.admin, error)) return { ok: false, reason: "forbidden" };
+    if (isBookingCatalogGuardError(error)) return { ok: false, reason: "service_not_available" };
+    const message = error instanceof Error ? error.message : String(error);
+    if (/UNIQUE constraint failed: (?:slot_locks|customer_time_locks)\./.test(message) ||
+      /(?:^|:\s)store_closed(?:$|:\s)/.test(message)) {
+      const reason = classifyReservationWriteError(error);
+      if (reason) return { ok: false, reason };
+    }
     console.error("reservation menu change batch failed", {
       reservationId: reservation.id,
       operationId,
@@ -458,10 +601,13 @@ async function applyMenuChange(
     });
     return { ok: false, reason: "write_failed" };
   }
+  if (applied === 0) return finishUnappliedCommit(input, operationId);
   if (applied !== 1) return { ok: false, reason: "write_failed" };
 
   const operation = await readOperation(input);
-  return operation?.status === "succeeded" ? readMenuChangeSuccess(input, operation) : { ok: false, reason: "write_failed" };
+  return operation?.status === "succeeded"
+    ? readMenuChangeSuccess(input, operation, false)
+    : { ok: false, reason: "write_failed" };
 }
 
 export async function commitAdminReservationMenuChange(input: MenuChangeCommitInput): Promise<MenuChangeCommitResult> {
@@ -480,16 +626,31 @@ export async function commitAdminReservationMenuChange(input: MenuChangeCommitIn
   };
   const target = await readCommitTarget(commit);
   if (!target.ok) return target;
+  // Rows written before the switch went off still answer by their own state (contracts §1).
+  const prior = await readOperation(commit);
+  const existing = await resolveOperation(commit, prior);
+  if (existing) return existing;
   if (!input.featureEnabled) return { ok: false, reason: "feature_disabled" };
+  const fingerprintHash = await sha256Hex(request.previewFingerprint);
+  if (!request.idempotencyKey.endsWith(`:${fingerprintHash}`)) return { ok: false, reason: "idempotency_conflict" };
+  if (input.check) return checkOperation(commit, target.reservation, prior);
+  return commitNewMenuChange(commit, target.reservation);
+}
 
-  const { reservation } = target;
-  const proposal = await validateMenuChange(input.db, input.admin, reservation, request);
-  if (!proposal.ok) return proposal;
-  if (proposal.previewFingerprint !== request.previewFingerprint) return { ok: false, reason: "preview_stale" };
+async function commitNewMenuChange(commit: MenuChangeCommit, reservation: ReservationRow): Promise<MenuChangeCommitResult> {
+  const { db, admin, request } = commit;
+  const checked = await validateMenuChange(db, admin, reservation, request);
+  if (!checked.ok) {
+    // Our own earlier send may be what moved the version on: a saved one is replayed (contracts §3 step 4).
+    if (checked.reason === "version_conflict") return await resolveOperation(commit, await readOperation(commit)) ?? checked;
+    return checked;
+  }
+  if (checked.proposal.previewFingerprint !== request.previewFingerprint) return { ok: false, reason: "preview_stale" };
   if (request.expectedVersion === Number.MAX_SAFE_INTEGER) return { ok: false, reason: "write_failed" };
 
   const operationId = crypto.randomUUID();
-  const claim = await claimOperation(commit, reservation, operationId);
-  if (claim.meta.changes !== 1) return { ok: false, reason: "write_failed" };
-  return applyMenuChange(commit, reservation, proposal, operationId);
+  const claim = await insertOperation(commit, reservation, operationId, "started");
+  // Nothing claimed and no row of ours: the actor or the store check refused the write (contracts §3 step 5).
+  if (claim.meta.changes !== 1) return await readAfterOperationWrite(commit) ?? { ok: false, reason: "forbidden" };
+  return applyMenuChange(commit, reservation, checked, operationId);
 }

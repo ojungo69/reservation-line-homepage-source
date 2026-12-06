@@ -350,6 +350,8 @@ export function ReservationDetailPanel({
   menuTargetRef.current = menuTarget;
   const menuChangeRef = useRef(menuChangeState);
   menuChangeRef.current = menuChangeState;
+  const menuDisabledRef = useRef(menuChange?.disabled);
+  menuDisabledRef.current = menuChange?.disabled;
   // The dialog ends with what it started: a saved change, a refusal or a result not known is the detail's to show.
   const menuWorking = useRef(false);
   const menuPhase = menuChangeState?.phase;
@@ -358,7 +360,8 @@ export function ReservationDetailPanel({
       menuWorking.current = true;
     } else if (menuWorking.current) {
       menuWorking.current = false;
-      setMenuTarget(null);
+      // A refusal stays in the dialog so the staff can choose again; a stopped entry has nothing to choose.
+      if (menuDisabledRef.current || !menuChangeRef.current?.notice?.error) setMenuTarget(null);
     }
   }, [menuPhase]);
   // 変更を戻す pressed here and not over yet: like a form, it gives focus back when it ends.
@@ -929,6 +932,7 @@ export function ReservationDetailPanel({
                   preview: (serviceIds) => { void menuChangeState.preview(menuTarget, serviceIds); },
                   commit: menuChangeState.confirm,
                   confirmation: menuChangeState.confirmation,
+                  notice: menuChangeState.notice,
                 }}
                 onClose={() => {
                   menuChangeState.cancel();

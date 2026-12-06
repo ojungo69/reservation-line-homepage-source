@@ -612,6 +612,36 @@ describe("reservation reminder dispatch after a menu change", () => {
     expect(reminderKeys(d1, "res_other")).toEqual([revisionKey("res_other", 1)]);
   });
 
+  it("reads the earlier revisions' jobs through the dedupe_key index, never by scanning notification_jobs", async () => {
+    seedReservation(d1, { id: MENU_RESERVATION_ID, storeId: STORE_ID, version: 1 });
+    const statements: Array<{ sql: string; values: unknown[] }> = [];
+    const prepare = d1.prepare.bind(d1);
+    const spy = vi.spyOn(d1, "prepare").mockImplementation((sql) => {
+      const statement = prepare(sql);
+      return {
+        bind: (...values: unknown[]) => {
+          statements.push({ sql, values });
+          return statement.bind(...values);
+        }
+      } as unknown as D1PreparedStatement;
+    });
+
+    expect((await run()).enqueued).toBe(1);
+    spy.mockRestore();
+
+    // The candidate SELECT and the INSERT that checks it again.
+    expect(statements.map(({ sql }) => sql.trim().split(/\s+/, 1)[0])).toEqual(["SELECT", "INSERT"]);
+    for (const { sql, values } of statements) {
+      const plan = (d1.sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(values as Array<string | number>)) as Array<{
+        detail: string;
+      }>).map((row) => row.detail);
+      // Reservations without a succeeded menu change are told apart by the menu-change index first.
+      expect(plan).toContainEqual(expect.stringMatching(/^SEARCH menu_change USING COVERING INDEX /));
+      expect(plan).toContainEqual(expect.stringMatching(/^SEARCH earlier USING INDEX \S+ \(dedupe_key>\? AND dedupe_key<\?\)$/));
+      expect(plan.filter((detail) => /^SCAN (TABLE )?(notification_jobs|nj|earlier)\b/.test(detail))).toEqual([]);
+    }
+  });
+
   describe("a change that lands between selecting the reservation and registering its job", () => {
     it("registers one job for the version read at registration, not the one selected", async () => {
       seedReservation(d1, { id: MENU_RESERVATION_ID, storeId: STORE_ID, version: 1 });

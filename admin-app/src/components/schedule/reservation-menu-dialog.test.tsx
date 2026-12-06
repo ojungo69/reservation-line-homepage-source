@@ -442,6 +442,8 @@ function expectNothingElseWasWritten() {
 
 describe("ReservationMenuDialog: refusals (T037)", () => {
   beforeEach(() => {
+    // sentPaths() and the put/patch/delete checks read calls, so drop the ones earlier tests made.
+    for (const method of [api.post, api.put, api.patch, api.delete]) method.mockClear();
     api.post.mockImplementation(async (path: string) => {
       if (path === PREVIEW_PATH) return previewResponse;
       throw new Error(`unexpected POST ${path}`);

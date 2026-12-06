@@ -1,10 +1,12 @@
-import { use, useRef, useState } from "react";
+import { use, useEffect, useEffectEvent, useRef, useState } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { api, ApiError, ApiOutcomeUnknownError } from "@/lib/api-client";
 import { actionErrorMessage } from "@/lib/error-messages";
 import { sha256Hex } from "../../../src/crypto-utils";
 
 const CONTRACT = "reservation-menu-change-v1";
+// A key is kept for the window the server keeps the operation to answer a check.
+const CHECK_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export type MenuChangeSnapshot = Readonly<{
   services: ReadonlyArray<{ serviceId: string; name: string; durationMinutes: number }>;
@@ -42,8 +44,10 @@ export type MenuChangeState =
   }
   // The preview stays so the dialog keeps showing what is being saved.
   | { kind: "committing"; operation: Operation; preview: MenuChangePreview }
-  // Outcome not known: the key stays with the hook until T045 adds the check.
-  | { kind: "unknown"; operation: Operation };
+  // Outcome not known: the key stays with the hook until a check answers or the window ends.
+  | { kind: "unknown"; operation: Operation; checking: boolean };
+// The wording the reschedule already shows for the same refusal.
+const VERSION_CONFLICT_MESSAGE = "他の操作で予約が更新されました。最新の予約をご確認ください。";
 const IDLE: MenuChangeState = { kind: "idle" };
 
 // What the detail reads of the hook (contract §5); the rest of the state belongs to the dialog.
@@ -60,13 +64,17 @@ export type ReservationMenuChange = Readonly<{
   confirmation?: Readonly<{ before: MenuChangeSnapshot; after: MenuChangeSnapshot }>;
   unknown: Readonly<{ checking: boolean }> | null;
   notice?: Notice;
-  // Absent until the result check exists (T045): the detail shows 確認する only with it.
+  // Only while an outcome is not known: the detail shows 確認する with it.
   check?: () => void;
 }>;
 
 // A checked-in reservation reaches the detail as `confirmed`, so this is the whole rule.
 export function canChangeReservationMenu(status: string) {
   return status === "pending_approval" || status === "confirmed";
+}
+
+function checkTimeLeft(operation: Operation) {
+  return CHECK_WINDOW_MS - (performance.now() - operation.sentAt);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -118,6 +126,8 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
     scopeRef.current = scope;
     stateRef.current = IDLE;
     token.current += 1;
+    // Drops the held state for good: it must not come back when the scope returns.
+    setHeld({ scope, state: IDLE });
   }
   const state = held.scope === scope ? held.state : IDLE;
   const disabled = !enabled || stoppedAt === meRevision();
@@ -128,7 +138,13 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
   };
   const fail = (error: unknown) => {
     if (stopsEntry(error)) setStoppedAt(meRevision());
-    move({ kind: "idle", notice: { text: actionErrorMessage(error), error: true } });
+    const reason = rejectionReason(error);
+    // The dialog stays on the picker for these, so the staff choose again from what is current.
+    if (reason === "version_conflict") void queryClient?.invalidateQueries({ queryKey: ["reservations"] });
+    if (reason === "service_not_available") void queryClient?.invalidateQueries({ queryKey: ["settings"] });
+    if (reason === "no_change") return move({ kind: "idle", notice: { text: "変更がありません" } });
+    const text = reason === "version_conflict" ? VERSION_CONFLICT_MESSAGE : actionErrorMessage(error);
+    move({ kind: "idle", notice: { text, error: true } });
   };
 
   const preview = async (reservation: MenuChangeTarget, serviceIds: string[]) => {
@@ -165,22 +181,71 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
       },
     };
     move({ kind: "committing", operation, preview: shown });
-    api.post<unknown>(path(reservation.id, "commit"), operation.body).then((response) => {
+    void send(operation, false);
+  };
+
+  // The same key and body again; the server answers from the saved operation (contracts §3).
+  const send = async (operation: Operation, check: boolean) => {
+    const target = path(operation.reservationId, "commit");
+    try {
+      const response = await api.post<unknown>(check ? `${target}?mode=check` : target, operation.body);
       if (!isRecord(response) || response.ok !== true || response.contractVersion !== CONTRACT) {
-        throw new Error("Invalid menu change commit response");
+        throw new ApiOutcomeUnknownError(new Error("Invalid menu change commit response"));
       }
+      // A check that is not a replay says nothing about the first send.
+      if (check && response.replayed !== true) throw new ApiOutcomeUnknownError(new Error("Check was not a replay"));
       void queryClient?.invalidateQueries({ queryKey: ["reservations"] });
       void queryClient?.invalidateQueries({ queryKey: ["customers"] });
       if (scopeRef.current === scope) move({ kind: "idle", notice: { text: "メニューを変更しました" } });
-    }, (error: unknown) => {
-      if (scopeRef.current !== scope) return;
-      // A write that may have landed is never retried or dropped; 5xx cannot say "not applied".
-      if (error instanceof ApiOutcomeUnknownError || (error instanceof ApiError && error.status >= 500)) {
-        move({ kind: "unknown", operation });
+    } catch (error) {
+      if (scopeRef.current !== scope || !holds(operation)) return;
+      if (check && rejectionReason(error) === "operation_not_applied") {
+        void queryClient?.invalidateQueries({ queryKey: ["reservations"] });
+        move({ kind: "idle", notice: { text: "保存されていません。この変更はこの後も保存されません。", error: true } });
+      } else if (check || error instanceof ApiOutcomeUnknownError || (error instanceof ApiError && error.status >= 500)) {
+        // A write that may have landed is never retried or dropped; 5xx cannot say "not applied".
+        if (stopsEntry(error)) setStoppedAt(meRevision());
+        move({ kind: "unknown", operation, checking: false });
       } else {
         fail(error);
       }
-    });
+    }
+  };
+  const holds = (operation: Operation) => {
+    const current = stateRef.current;
+    return (current.kind === "committing" || current.kind === "unknown") && current.operation === operation;
+  };
+
+  const expire = (operation: Operation) => {
+    if (scopeRef.current !== scope || !holds(operation)) return;
+    void queryClient?.invalidateQueries({ queryKey: ["reservations"] });
+    move({ kind: "idle", notice: { text: "保存結果の確認期限が過ぎました。最新の予約情報をご確認ください。" } });
+  };
+  const expireFromTimer = useEffectEvent(expire);
+  const heldOperation = state.kind === "unknown" ? state.operation : undefined;
+  useEffect(() => {
+    if (!heldOperation) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const checkDeadline = () => {
+      clearTimeout(timer);
+      const remaining = checkTimeLeft(heldOperation);
+      if (remaining <= 0) expireFromTimer(heldOperation);
+      else timer = setTimeout(checkDeadline, remaining);
+    };
+    checkDeadline();
+    document.addEventListener("visibilitychange", checkDeadline);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", checkDeadline);
+    };
+  }, [heldOperation]);
+
+  const check = () => {
+    const current = stateRef.current;
+    if (current.kind !== "unknown" || current.checking) return;
+    if (checkTimeLeft(current.operation) <= 0) return expire(current.operation);
+    move({ ...current, checking: true });
+    void send(current.operation, true);
   };
 
   const cancel = () => {
@@ -198,8 +263,9 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
     pending: state.kind === "committing",
     phase: state.kind === "unknown" ? "idle" : state.kind,
     confirmation: state.kind === "confirming" || state.kind === "committing" ? state.preview : undefined,
-    unknown: state.kind === "unknown" ? { checking: false } : null,
+    unknown: state.kind === "unknown" ? { checking: state.checking } : null,
     notice: state.kind === "idle" ? state.notice : undefined,
+    check: state.kind === "unknown" ? check : undefined,
   };
   return { disabled, change };
 }
