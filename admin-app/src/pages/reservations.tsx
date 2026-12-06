@@ -31,7 +31,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -58,7 +60,7 @@ import {
   type ReservationSearchFilter,
 } from "@/hooks/use-reservation-search";
 import { useReservationAction } from "@/hooks/use-reservations";
-import type { ReservationSearchItem, ReservationSearchResponse } from "@/types/api";
+import type { ReservationSearchItem, ReservationSearchResponse, Service } from "@/types/api";
 import {
   statusLabel,
   statusColor,
@@ -67,12 +69,20 @@ import {
 } from "@/lib/timeline";
 import { errorMessage } from "@/lib/error-messages";
 import { ApiError } from "@/lib/api-client";
-import { displayServiceName } from "@/lib/service-pricing";
+import { displayServiceName, groupMenusByStore } from "@/lib/service-pricing";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import {
   collectPendingMutationIds,
   RESERVATION_ACTION_MUTATION_KEY,
 } from "@/lib/pending-mutation-ids";
+
+function renderServiceOption(service: Service) {
+  return (
+    <SelectItem key={service.id} value={service.id}>
+      {displayServiceName(service.name)}{!service.active ? " (停止中)" : ""}
+    </SelectItem>
+  );
+}
 
 const MAX_SEARCH_DAYS = 92;
 
@@ -169,6 +179,8 @@ export default function ReservationsPage() {
   // 店舗スタッフと、店舗を選んでいるオーナーでは、表示する店舗が 1 つに決まる。
   const showStore = storeId === null;
   const [serviceId, setServiceId] = useState(restored?.serviceId ?? ALL_SENTINEL);
+  const serviceOptions = settings?.services.filter((service) => service.active || service.id === serviceId) ?? [];
+  const storeMenuGroups = settings ? groupMenusByStore(serviceOptions, settings.stores) : null;
   const [statusFilter, setStatusFilter] = useState(restored?.statusFilter ?? ALL_SENTINEL);
   const [keyword, setKeyword] = useState(restored?.keyword ?? "");
   const [debouncedKeyword, setDebouncedKeyword] = useDebouncedValue(keyword);
@@ -426,14 +438,14 @@ export default function ReservationsPage() {
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value={ALL_SENTINEL}>全メニュー</SelectItem>
-                          {/* 有効なメニューと、今選んでいる無効のメニューだけ (サーバーの順のまま。spec 012 FR-009)。 */}
-                          {settings.services
-                            .filter((service) => service.active || service.id === serviceId)
-                            .map((service) => (
-                              <SelectItem key={service.id} value={service.id}>
-                                {displayServiceName(service.name)}{!service.active ? " (停止中)" : ""}
-                              </SelectItem>
-                            ))}
+                          {storeMenuGroups && storeMenuGroups.length > 1
+                            ? storeMenuGroups.map(({ storeId, storeName, items }) => (
+                                <SelectGroup key={storeId}>
+                                  <SelectLabel>{storeName}</SelectLabel>
+                                  {items.map(renderServiceOption)}
+                                </SelectGroup>
+                              ))
+                            : serviceOptions.map(renderServiceOption)}
                         </SelectContent>
                       </Select>
                     </div>

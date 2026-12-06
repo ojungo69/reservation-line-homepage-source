@@ -1,6 +1,6 @@
 import { ReservationMenuChangeProvider } from "@/providers/reservation-menu-change-provider";
 import { act, fireEvent, render as renderWithTestingLibrary, screen, within } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { Children, isValidElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import ReservationsPage from "./reservations";
 import { useReservationSearch } from "@/hooks/use-reservation-search";
@@ -117,15 +117,27 @@ vi.mock("@/hooks/use-reservation-search", () => ({
 }));
 
 // Radix の Select は閉じていると選択肢が DOM に無いため、選択肢を読める素の option に置き換える。
-vi.mock("@/components/ui/select", () => ({
-  Select: ({ value, onValueChange, children }: { value: string; onValueChange: (v: string) => void; children: ReactNode }) => (
-    <select value={value} onChange={(event) => onValueChange(event.target.value)}>{children}</select>
-  ),
-  SelectTrigger: () => null,
-  SelectValue: () => null,
-  SelectContent: ({ children }: { children: ReactNode }) => <>{children}</>,
-  SelectItem: ({ value, children }: { value: string; children: ReactNode }) => <option value={value}>{children}</option>,
-}));
+vi.mock("@/components/ui/select", () => {
+  function SelectLabel() { return null; }
+
+  return {
+    Select: ({ value, onValueChange, children }: { value: string; onValueChange: (v: string) => void; children: ReactNode }) => (
+      <select value={value} onChange={(event) => onValueChange(event.target.value)}>{children}</select>
+    ),
+    SelectTrigger: () => null,
+    SelectValue: () => null,
+    SelectContent: ({ children }: { children: ReactNode }) => <>{children}</>,
+    SelectItem: ({ value, children }: { value: string; children: ReactNode }) => <option value={value}>{children}</option>,
+    SelectLabel,
+    SelectGroup: ({ children }: { children: ReactNode }) => {
+      const [label, ...options] = Children.toArray(children);
+      const text = isValidElement<{ children: string }>(label) && label.type === SelectLabel
+        ? label.props.children
+        : undefined;
+      return <optgroup label={text}>{text === undefined ? children : options}</optgroup>;
+    },
+  };
+});
 
 vi.mock("@/hooks/use-reservations", () => ({
   useReservationAction: () => ({
@@ -652,6 +664,60 @@ describe("ReservationsPage メニューの絞り込みの選択肢 (spec 012)", 
 
     // 選択肢の「旧マッサージ (停止中)」とは別に、Badge が名前だけを出す。
     expect(screen.getByText("旧マッサージ")).toBeTruthy();
+  });
+
+  const firstStore = { id: "store-1", name: "案内｜店舗A" };
+  const secondStore = { id: "store-2", name: "店舗B" };
+  const filterServices = [
+    menuService("first-shared", "脱毛｜共通コース", true),
+    { ...menuService("second-shared", "脱毛｜共通コース", true), storeId: "store-2" },
+    menuService("first-next", "ネイル｜追加コース", true),
+    { ...menuService("second-old", "フェイシャル｜旧コース", false), storeId: "store-2" },
+    menuService("first-old", "別の停止メニュー", false),
+  ];
+  function useStoreMenuSettings(stores = [secondStore, firstStore], services = filterServices) {
+    settingsState.data = { ok: true, settings: { stores, services } };
+  }
+
+  it("全メニューの後に登場順で店舗をまとめ、同名の項目はそれぞれの ID で絞る", () => {
+    useStoreMenuSettings();
+    render(<ReservationsPage />);
+
+    const select = serviceFilter();
+    const first = within(select).getByRole("group", { name: "案内｜店舗A" });
+    const second = within(select).getByRole("group", { name: "店舗B" });
+    expect([...select.children]).toEqual([within(select).getByRole("option", { name: "全メニュー" }), first, second]);
+    expect(within(first).getAllByRole("option").map((option) => option.textContent)).toEqual(["共通コース", "追加コース"]);
+    expect(within(second).getAllByRole("option").map((option) => option.textContent)).toEqual(["共通コース"]);
+    expect(within(select).queryByRole("option", { name: "案内｜店舗A" })).toBeNull();
+    for (const [group, id] of [[first, "first-shared"], [second, "second-shared"]] as const) {
+      const option = within(group).getByRole("option", { name: "共通コース" }) as HTMLOptionElement;
+      fireEvent.change(select, { target: { value: option.value } });
+      expect(vi.mocked(useReservationSearch).mock.lastCall?.[0]?.serviceId).toBe(id);
+    }
+  });
+
+  it("選択肢が 1 店舗のときは平らな一覧を表示する", () => {
+    useStoreMenuSettings([secondStore, firstStore], [filterServices[0], filterServices[2], filterServices[3]]);
+    render(<ReservationsPage />);
+    expect(within(serviceFilter()).queryAllByRole("group")).toHaveLength(0);
+    expect(optionTexts()).toEqual(["全メニュー", "共通コース", "追加コース"]);
+  });
+
+  it("選択中の停止メニューだけをその店舗のグループに表示する", () => {
+    useStoreMenuSettings([secondStore, firstStore], [filterServices[0], filterServices[3], filterServices[4]]);
+    restoreFilter("second-old");
+    render(<ReservationsPage />);
+    const second = within(serviceFilter()).getByRole("group", { name: "店舗B" });
+    expect(within(second).getByRole("option", { name: "旧コース (停止中)" })).toHaveProperty("selected", true);
+    expect(optionTexts()).toEqual(["全メニュー", "共通コース", "旧コース (停止中)"]);
+  });
+
+  it("設定にない店舗のメニューがあれば選択肢をすべて平らに表示する", () => {
+    useStoreMenuSettings([firstStore]);
+    render(<ReservationsPage />);
+    expect(within(serviceFilter()).queryAllByRole("group")).toHaveLength(0);
+    expect(optionTexts()).toEqual(["全メニュー", "共通コース", "共通コース", "追加コース"]);
   });
 });
 

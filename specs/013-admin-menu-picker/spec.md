@@ -8,7 +8,7 @@
 
 **Input**: User description: 管理画面からメニューを選択するときに選びにくいので、そこも改善してほしい（オーナー、2026-12-06）。今の選択は、店舗のメニューを 1 本の平らな一覧に並べ、高さ 192px の内側のスクロール枠に入れている。スマホでは幅 343px ほどの小さな枠の中で、種類（脱毛・フェイシャルなど）の見分けが付かないまま、数十件を上下にスクロールして探す。お客様の予約画面は、メニューを種類ごとにまとめて見出しを付けている。管理画面の選択も、同じ分け方でまとめて選びやすくする。
 
-**依存**: この機能は、公開 source の specs/011-reservation-menu-change（PR-B は公開 #127。共通の選択部品 `ServicePicker`、作成パネルとメニュー変更のダイアログ）と、公開 source の specs/012-admin-menu-list（公開 #128。管理画面の設定の応答の並びを予約画面と同じにし、無効のメニューを予約一覧の絞り込みから隠す）が公開 main に入った後に実装する。文書はそれより前に書いてよい。実装の最初の作業は、この枝をその main に載せ直すこと（tasks.md の T001）。この spec（公開 source の specs/013-admin-menu-picker）は、非公開リポジトリの specs/013-actions-external-monitor と番号が重なる（憲法 III: specs/ の番号はリポジトリごとに独立）ので、ほかの spec や PR を指すときは、必ずリポジトリ名とディレクトリ名（公開の PR は「公開 #127」の形）で書く。
+**依存**: この機能は、公開 source の specs/011-reservation-menu-change（PR-B は公開 #127。共通の選択部品 `ServicePicker`、作成パネルとメニュー変更のダイアログ）と、公開 source の specs/012-admin-menu-list（公開 #128。管理画面の設定の応答の並びを予約画面と同じにし、無効のメニューを予約一覧の絞り込みから隠す）が公開 main に入った後に実装する。文書はそれより前に書いてよい。実装の基点は、その main の `aaf86f0`（tasks.md の T001）。この spec（公開 source の specs/013-admin-menu-picker）は、非公開リポジトリの specs/013-actions-external-monitor と番号が重なる（憲法 III: specs/ の番号はリポジトリごとに独立）ので、ほかの spec や PR を指すときは、必ずリポジトリ名とディレクトリ名（公開の PR は「公開 #127」の形）で書く。
 
 ## Clarifications
 

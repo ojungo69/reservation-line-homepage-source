@@ -1,6 +1,6 @@
 # Contract: 選択部品と、グループ分けの部品
 
-対象: `admin-app/src/components/schedule/service-picker.tsx`（公開 #127 が作る `ServicePicker`。公開 source の specs/011-reservation-menu-change の PR-B）、`admin-app/src/lib/service-pricing.ts`（グループ分けの部品）、`admin-app/src/components/ui/select.tsx`（`SelectLabel`）、予約一覧の絞り込み。実装の基点で、公開 #127・公開 #128（公開 source の specs/012-admin-menu-list）の内容と合うかを確かめ直す。
+対象: `admin-app/src/components/schedule/service-picker.tsx`（公開 #127 が追加した `ServicePicker`。公開 source の specs/011-reservation-menu-change の PR-B）、`admin-app/src/lib/service-pricing.ts`（グループ分けの部品）、`admin-app/src/components/ui/select.tsx`（`SelectLabel`）、予約一覧の絞り込み。実装の基点 `aaf86f0` で、公開 #127・#128 の内容と合うことを確認済み（tasks.md の T001）。
 
 ## 1. 部品（`service-pricing.ts`）
 

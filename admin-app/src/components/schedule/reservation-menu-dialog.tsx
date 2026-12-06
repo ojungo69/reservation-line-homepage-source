@@ -77,7 +77,7 @@ function MenuForm({
   const attached = new Set(reservation.serviceIds ?? [reservation.serviceId]);
   const services: ServiceChoice[] = (settings?.services ?? [])
     .filter((s) => s.storeId === reservation.storeId && (s.active || attached.has(s.id)))
-    .map((s) => ({ id: s.id, name: s.name, durationMinutes: s.durationMinutes, inactive: !s.active }));
+    .map((s) => ({ id: s.id, name: s.name, durationMinutes: s.durationMinutes, inactive: !s.active, mensMenu: s.mensMenu }));
   const missingAttached = Boolean(settings && [...attached].some((id) => !services.some((s) => s.id === id)));
   useEffect(() => {
     // A fresh read (cancelling one in flight): a read started before the menu was attached would miss it again.
@@ -140,6 +140,7 @@ function MenuForm({
         )
       ) : (
         <ServicePicker
+          grouped
           storeId={reservation.storeId}
           services={services}
           selectedIds={selectedIds}

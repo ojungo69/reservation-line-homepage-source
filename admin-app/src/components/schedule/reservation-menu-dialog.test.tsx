@@ -673,3 +673,37 @@ describe("ReservationMenuDialog: refusals (T037)", () => {
     expectNothingElseWasWritten();
   });
 });
+
+it("種類の中で使われていない項目を外し、確認と確定で同じ ID を送る", async () => {
+  const original = settingsState.services;
+  settingsState.services = original.map((service) => {
+    if (service.id === "svc-old") return { ...service, name: "ネイル｜旧メニュー" };
+    if (service.id === "svc-color") return { ...service, mensMenu: true };
+    return service;
+  });
+  api.post.mockClear();
+  api.post.mockImplementation(async (requestPath: string) => {
+    if (requestPath === PREVIEW_PATH) return previewResponse;
+    if (requestPath === COMMIT_PATH) return { ok: true, contractVersion: previewResponse.contractVersion };
+    throw new Error(`Unexpected POST: ${requestPath}`);
+  });
+  try {
+    const user = userEvent.setup();
+    renderLive();
+    const group = screen.getByRole("group", { name: "ネイル" });
+    const old = within(group).getByRole("checkbox", { name: /ネイル｜旧メニュー \(30分\)/ });
+    expect(old).toHaveProperty("checked", true);
+    expect(within(group).getByText(INACTIVE_NOTICE)).toBeTruthy();
+    const men = screen.getByRole("group", { name: "メンズ" });
+    await user.click(old);
+    expect(old).toHaveProperty("disabled", true);
+    await user.click(old);
+    expect(screen.queryByRole("checkbox", { name: /ネイル｜旧メニュー/, checked: true })).toBeNull();
+    await user.click(within(men).getByRole("checkbox", { name: "メンズ｜カラー (90分)" }));
+    await toCommit(user);
+    expect(api.post).toHaveBeenNthCalledWith(1, PREVIEW_PATH, expect.objectContaining({ serviceIds: ["svc-cut", "svc-color"] }));
+    expect(api.post).toHaveBeenNthCalledWith(2, COMMIT_PATH, expect.objectContaining({ serviceIds: ["svc-cut", "svc-color"] }));
+  } finally {
+    settingsState.services = original;
+  }
+});

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import { ServicePicker, type ServiceChoice } from "./service-picker";
 
@@ -213,5 +213,175 @@ describe("ServicePicker 今付いている無効のメニュー", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: /旧メニュー/ }));
 
     expect(onToggle).toHaveBeenCalledWith("svc-old");
+  });
+});
+
+const groupedServices = [
+  { id: "hair", name: "脱毛｜A", durationMinutes: 60 },
+  { id: "face", name: "フェイシャル｜A", durationMinutes: 60 },
+  { id: "plain", name: "X", durationMinutes: 60 },
+  { id: "other", name: "その他｜X", durationMinutes: 60 },
+  { id: "men", name: "A", mensMenu: true, durationMinutes: 60 },
+  { id: "hair-empty", name: "脱毛｜", durationMinutes: 60 },
+  { id: "men-prefixed", name: "脱毛｜Z", mensMenu: true, durationMinutes: 60 },
+];
+
+const menuFieldset = () => screen.getByRole("group", { name: "メニュー（複数選択可）" });
+const menuFrame = () => menuFieldset().querySelector(".overflow-y-auto") as HTMLElement;
+const visibleNames = (group: HTMLElement) =>
+  within(group).getAllByRole("checkbox").map((box) => {
+    const name = box.parentElement?.querySelector(":scope > span")?.cloneNode(true) as HTMLElement;
+    name.querySelector(".sr-only")?.remove();
+    return name.textContent;
+  });
+
+describe("ServicePicker のグループ表示", () => {
+  it.each([undefined, false, true])("1 種類の項目は平らなまま全名を表示する (grouped=%s)", (grouped) => {
+    render(<ServicePicker {...baseProps} grouped={grouped} services={[groupedServices[0], groupedServices[5]]} />);
+    expect(within(menuFrame()).queryAllByRole("group")).toHaveLength(0);
+    expect(menuFrame().querySelector(".sr-only")).toBeNull();
+    expect(Array.from(menuFrame().children, (item) => item.tagName)).toEqual(["LABEL", "LABEL"]);
+    expect(visibleNames(menuFrame())).toEqual(["脱毛｜A (60分)", "脱毛｜ (60分)"]);
+    expect(screen.getByRole("checkbox", { name: "脱毛｜A (60分)" })).toBeTruthy();
+  });
+
+  it("grouped を省略すると異なる種類と印が混在しても平らな DOM のまま", () => {
+    render(<ServicePicker {...baseProps} services={groupedServices} />);
+    expect(within(menuFrame()).queryAllByRole("group")).toHaveLength(0);
+    expect(menuFrame().querySelector("p, .sr-only")).toBeNull();
+    expect(visibleNames(menuFrame())).toEqual([
+      "脱毛｜A (60分)", "フェイシャル｜A (60分)", "X (60分)", "その他｜X (60分)",
+      "A (60分)", "脱毛｜ (60分)", "脱毛｜Z (60分)",
+    ]);
+  });
+
+  it("脱毛・フェイシャル・その他の 3 種類に見出しを出す", () => {
+    render(<ServicePicker {...baseProps} grouped services={groupedServices.slice(0, 4)} />);
+    const frame = within(menuFrame());
+    expect(frame.getAllByRole("group")).toEqual([
+      frame.getByRole("group", { name: "脱毛" }),
+      frame.getByRole("group", { name: "フェイシャル" }),
+      frame.getByRole("group", { name: "その他" }),
+    ]);
+  });
+
+  it("登場順の見出しとグループの中の順を保ち、同じ本体の名前を区別する", () => {
+    const onToggle = vi.fn();
+    const props = { ...baseProps, grouped: true, services: groupedServices, idPrefix: "test-picker", onToggle };
+    const { rerender } = render(<ServicePicker {...props} />);
+    const assertGroups = () => {
+      const groups = within(menuFrame()).getAllByRole("group");
+      expect(groups).toHaveLength(4);
+      expect(groups.map(visibleNames)).toEqual([
+        ["A (60分)", "脱毛｜ (60分)"],
+        ["A (60分)"],
+        ["X (60分)", "その他｜X (60分)"],
+        ["A (60分)", "Z (60分)"],
+      ]);
+      const names = ["脱毛", "フェイシャル", "その他", "メンズ"];
+      groups.forEach((group, index) => {
+        const id = `test-picker-group-${index}`;
+        const heading = document.getElementById(id);
+        expect(within(menuFrame()).getByRole("group", { name: names[index] })).toBe(group);
+        expect(group.getAttribute("aria-labelledby")).toBe(id);
+        expect(group.firstElementChild).toBe(heading);
+        expect(heading?.tagName).toBe("P");
+        expect(heading?.className.split(" ")).toEqual(expect.arrayContaining(["text-muted-foreground", "text-xs"]));
+      });
+      expect(within(menuFrame()).queryAllByRole("heading")).toHaveLength(0);
+      expect(groups[2].querySelector(".sr-only")).toBeNull();
+      for (const name of ["脱毛｜A", "フェイシャル｜A", "メンズ｜A", "メンズ｜Z", "X", "その他｜X"]) {
+        expect(screen.getByRole("checkbox", { name: `${name} (60分)` })).toBeTruthy();
+      }
+    };
+    assertGroups();
+    fireEvent.click(screen.getByRole("checkbox", { name: "メンズ｜A (60分)" }));
+    expect(onToggle).toHaveBeenCalledWith("men");
+    rerender(<ServicePicker {...props} selectedIds={["men"]} totalMinutes={60} />);
+    assertGroups();
+    expect(screen.getByRole("checkbox", { name: "メンズ｜A (60分)" })).toHaveProperty("checked", true);
+  });
+
+  it("同じグループの名前が衝突するときは両方の全名を表示する", () => {
+    render(<ServicePicker {...baseProps} grouped services={[
+      ...groupedServices,
+      { id: "men-a", name: "メンズ｜A", durationMinutes: 60 },
+      { id: "hair-a", name: "脱毛 ｜A", durationMinutes: 60 },
+    ]} />);
+    const men = screen.getByRole("group", { name: "メンズ" });
+    const hair = screen.getByRole("group", { name: "脱毛" });
+    expect(visibleNames(men)).toEqual(["A (60分)", "Z (60分)", "メンズ｜A (60分)"]);
+    expect(visibleNames(hair)).toEqual(["脱毛｜A (60分)", "脱毛｜ (60分)", "脱毛 ｜A (60分)"]);
+    for (const name of ["A", "メンズ｜A", "脱毛｜A", "脱毛 ｜A"]) {
+      const box = screen.getByRole("checkbox", { name: `${name} (60分)` });
+      expect(box.closest("label")?.querySelector(".sr-only")).toBeNull();
+    }
+    expect(within(men).getByRole("checkbox", { name: "メンズ｜Z (60分)" })).toBeTruthy();
+  });
+
+  // The screen and the accessible name collapse inner spaces, so names that differ only there collide too.
+  it("前置きを除いた名前が中の空白だけ違うときも、衝突として両方の全名を表示する", () => {
+    render(<ServicePicker {...baseProps} grouped services={[
+      { id: "face", name: "フェイシャル｜X", durationMinutes: 30 },
+      { id: "spaced-1", name: "脱毛｜部分 B", durationMinutes: 60 },
+      { id: "spaced-2", name: "脱毛｜部分  B", durationMinutes: 60 },
+    ]} />);
+    const hair = screen.getByRole("group", { name: "脱毛" });
+    expect(within(hair).getAllByRole("checkbox").map((box) => box.closest("label")?.querySelector(".sr-only"))).toEqual([null, null]);
+  });
+
+  it("使われていない項目だけの種類も登場順に出し、注意つきで外せる", () => {
+    const onToggle = vi.fn();
+    render(<ServicePicker {...baseProps} grouped services={[
+      { id: "old", name: "ネイル｜A", durationMinutes: 30, inactive: true },
+      groupedServices[0],
+    ]} selectedIds={["old"]} totalMinutes={30} onToggle={onToggle} />);
+    const groups = within(menuFrame()).getAllByRole("group");
+    expect(groups[0]).toBe(screen.getByRole("group", { name: "ネイル" }));
+    expect(groups[1]).toBe(screen.getByRole("group", { name: "脱毛" }));
+    const group = screen.getByRole("group", { name: "ネイル" });
+    const box = within(group).getByRole("checkbox", { name: /ネイル｜A \(30分\)/ });
+    const notice = within(group).getByText("使われていないメニューです。外すと選び直せません");
+    expect(box.closest("label")?.contains(notice)).toBe(true);
+    expect(box).toHaveProperty("checked", true);
+    fireEvent.click(box);
+    expect(onToggle).toHaveBeenCalledWith("old");
+  });
+
+  it.each([
+    ["", "店舗を選択してください"],
+    ["store-1", "選択できるメニューがありません"],
+  ])("空の一覧でも利用不可の案内を説明に結び付ける (%s)", (storeId, message) => {
+    render(<ServicePicker {...baseProps} grouped storeId={storeId} services={[]} unavailableNotice="選べないメニューを外しました" />);
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(within(menuFieldset()).queryAllByRole("group")).toHaveLength(0);
+    expect(describedBy(menuFieldset())).toEqual(["rcp-service-unavailable"]);
+    expect(screen.getByRole("status")).toHaveProperty("id", "rcp-service-unavailable");
+  });
+});
+
+describe("ServicePicker の枠と案内", () => {
+  it.each([
+    [undefined, "max-h-48", "max-h-[60dvh]"],
+    [true, "max-h-[60dvh]", "max-h-48"],
+  ])("高さを切り替えても案内は枠のすぐ下にある (grouped=%s)", (grouped, height, otherHeight) => {
+    const props = { ...baseProps, grouped, idPrefix: "frame-test", unavailableNotice: "選べないメニューを外しました" };
+    const { rerender } = render(<ServicePicker {...props} selectedIds={["svc-cut"]} totalMinutes={60} />);
+    function expectNotices(ids: string[]) {
+      expect(describedBy(menuFieldset())).toEqual(ids);
+      let previous = menuFrame().nextElementSibling;
+      for (const id of ids) {
+        expect(previous).toBe(document.getElementById(id));
+        expect(previous).toHaveProperty("tagName", "P");
+        previous = previous?.nextElementSibling ?? null;
+      }
+    }
+    expectNotices(["frame-test-summary", "frame-test-limit-hint", "frame-test-unavailable"]);
+    expect(screen.getByRole("status")).toHaveProperty("id", "frame-test-unavailable");
+    rerender(<ServicePicker {...props} selectedIds={["svc-cut", "svc-long"]} totalMinutes={260} overLimit />);
+    expectNotices(["frame-test-summary", "frame-test-over-limit", "frame-test-unavailable"]);
+    expect(screen.getByRole("alert")).toHaveProperty("id", "frame-test-over-limit");
+    expect([...menuFrame().classList]).toEqual(expect.arrayContaining([height, "overflow-y-auto"]));
+    expect([...menuFrame().classList]).not.toContain(otherHeight);
   });
 });

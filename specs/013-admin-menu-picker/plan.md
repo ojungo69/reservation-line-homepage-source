@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/013-admin-menu-picker/spec.md`
 
-基点: 文書は公開 main の `f946b90`（2026-12-07）の上にある。実装の基点は、公開 source の specs/011-reservation-menu-change（PR-B は公開 #127。`ServicePicker`）が入った後の公開 main。公開 source の specs/012-admin-menu-list（公開 #128。設定の応答の並びと絞り込みの規則）はマージ済み。コードの引用（行番号）は、公開 #127 の head と公開 #128 の内容に基づく（head は動くので SHA は書かない）。実装の最初の作業で、引用が基点と合うかを確かめ直す（tasks.md の T001）。この spec（公開 source の specs/013-admin-menu-picker）は、非公開の specs/013-actions-external-monitor と番号が重なるので、ほかの spec・PR は、リポジトリ名とディレクトリ名で書く。
+基点: 文書は公開 main の `f946b90`（2026-12-07）の上にある。実装の基点は、公開 #127・#128・#131 が入った公開 main の `aaf86f0`。引用はこの基点で確認済み（tasks.md の T001）。この spec（公開 source の specs/013-admin-menu-picker）は、非公開の specs/013-actions-external-monitor と番号が重なるので、ほかの spec・PR は、リポジトリ名とディレクトリ名で書く。
 
 ## Summary
 
@@ -64,7 +64,7 @@ Phase 1 の後の見直し: 設計（[contracts/picker-component.md](contracts/p
 - `groupMenus(items)`: サーバーの並びを保ち、最初の登場順のグループの並び `{ group, items }[]` を返す。
 - `groupMenusByStore(services, stores)`: 予約一覧の絞り込み用。店舗は `services` での最初の登場順（`stores` の順ではない。`stores` は店舗名の順で返り、サーバーのメニューの並びは店舗の ID の昇順なので、公開 source の specs/012-admin-menu-list が決めた今の並びを保つため）、店舗名は `stores` から引く、`stores` に無い店舗のメニューが 1 件でもあれば `null`（起きない場合の保険。呼び出し側は平らな一覧にする）。メニューを 1 件も持たない店舗は出さない。
 
-### 2. 選択部品（`service-picker.tsx`、公開 #127 が作る）
+### 2. 選択部品（`service-picker.tsx`、公開 #127 が追加した）
 
 [contracts/picker-component.md](contracts/picker-component.md) のとおり。
 
@@ -108,7 +108,7 @@ specs/013-admin-menu-picker/
 ```text
 admin-app/src/lib/service-pricing.ts                       # menuGroupOf・nameWithoutCategory・groupMenus・groupMenusByStore
 admin-app/src/lib/service-pricing.test.ts                  # 予約画面の規則から導いた場合の表、並び、店舗のグループ
-admin-app/src/components/schedule/service-picker.tsx       # grouped の prop、グループ・見出し・高い枠（公開 #127 が作る）
+admin-app/src/components/schedule/service-picker.tsx       # grouped の prop、グループ・見出し・高い枠（公開 #127 が追加した）
 admin-app/src/components/schedule/service-picker.test.tsx
 admin-app/src/components/schedule/reservation-create-panel.tsx        # grouped を渡す 1 行
 admin-app/src/components/schedule/reservation-create-panel.test.tsx   # 印が部品に届くこと

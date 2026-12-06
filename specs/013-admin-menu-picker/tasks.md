@@ -26,7 +26,8 @@
 
 ## Phase 1: Setup（公開）
 
-- [ ] T001 この枝（`013-admin-menu-picker`）を、公開 #127 と公開 #128 が入った後の公開 main に載せ直す（`git fetch origin && git rebase origin/main`。先に両方がマージ済みかを `gh pr view 127 --json state`・`gh pr view 128 --json state` で確かめ、どちらかが入っていなければ、ここで止めて報告する）。載せ直した後、基点の SHA を記録し、次の引用が今のコードと合うことを確かめる。合わなければ、spec.md・plan.md・contracts/picker-component.md を先に直す。
+- [X] T001 この枝（`013-admin-menu-picker`）を、公開 #127 と公開 #128 が入った後の公開 main に載せ直す（`git fetch origin && git rebase origin/main`。先に両方がマージ済みかを `gh pr view 127 --json state`・`gh pr view 128 --json state` で確かめ、どちらかが入っていなければ、ここで止めて報告する）。載せ直した後、基点の SHA を記録し、次の引用が今のコードと合うことを確かめる。合わなければ、spec.md・plan.md・contracts/picker-component.md を先に直す。
+  - 2026-12-07: 基点は公開 main の `aaf86f0`。公開 #127・#128 はマージ済み。選択部品、呼び出し 2 か所、設定の型と絞り込み、既存の部品と試験の入力を確認した。spec・plan・契約の基点の記述を更新した。
   - `admin-app/src/components/schedule/service-picker.tsx` が存在し、`max-h-48 overflow-y-auto` の平らな一覧と、`ServiceChoice`（`inactive?`）を持つ。
   - `reservation-create-panel.tsx` の `storeServices` と、`reservation-menu-dialog.tsx` の `ServiceChoice` の組み立てが、`ServicePicker` に渡している。
   - `ServicePicker` を使うのが、作成パネルとダイアログ（と `service-picker.test.tsx`）だけであること（`git grep -n ServicePicker -- admin-app/src`）。ほかにあれば、その呼び出しが `grouped` を渡すかを、spec.md の FR-010・plan.md の設計の概要の 3・契約の 3 に先に書く（渡さなければ今と同じ出力）。
@@ -34,7 +35,8 @@
   - `admin-app/src/pages/reservations.tsx` の絞り込みが、`service.active || service.id === serviceId` で選択肢を絞り、`SelectItem` を平らに並べている。
   - `admin-app/src/lib/service-pricing.ts` に `categoryOfName`・`bodyOfName`・`displayServiceName` がある。`components/ui/select.tsx` に `SelectGroup` があり、`SelectLabel` が無い。
   - 既存の試験（`service-picker.test.tsx`・`reservation-create-panel.test.tsx`・`reservation-menu-dialog.test.tsx`・`admin-app/src/pages/schedule.test.tsx`。最後は本物の `ReservationCreatePanel` を描画する）のメニュー名に「｜」が無く、どの service の fixture も `mensMenu: true` を、印の無い service と混ぜて持たないこと（作成パネルは `Service.mensMenu` をそのまま渡すので、混ざると 2 グループになる。公開 #127 の head は動くので、載せ直した後に確かめる）、1 グループになること（2026-12-07 に公開 #127 の枝で確かめた。載せ直した後にも確かめる。あれば、期待値が変わる理由を PR の本文に書く）。
-- [ ] T002 載せ直した枝で、`npm run admin:test` と `npm run test:unit` を一度通し、もともと落ちる試験が無いことを記録する（以後の赤が、この変更で書いた試験か、この変更が壊したものだけになるように）。時間の試験が負荷で落ちたら、単独で流し直して、結果をここに書く。
+- [X] T002 載せ直した枝で、`npm run admin:test` と `npm run test:unit` を一度通し、もともと落ちる試験が無いことを記録する（以後の赤が、この変更で書いた試験か、この変更が壊したものだけになるように）。時間の試験が負荷で落ちたら、単独で流し直して、結果をここに書く。
+  - 2026-12-07: 変更前に管理画面は 123 ファイル・2,292 件が成功。ルート単体は 205 ファイル・5,402 件が成功、既存の 1 件はスキップ。
 
 ---
 
@@ -46,18 +48,23 @@
 
 ### Tests
 
-- [ ] T003 [P] `admin-app/src/lib/service-pricing.test.ts` に、`menuGroupOf`・`nameWithoutCategory`・`groupMenus`・`groupMenusByStore` の試験を足し、赤を確かめる。期待する赤: 4 つの export が無い（`is not a function`）。
+- [X] T003 [P] `admin-app/src/lib/service-pricing.test.ts` に、`menuGroupOf`・`nameWithoutCategory`・`groupMenus`・`groupMenusByStore` の試験を足し、赤を確かめる。期待する赤: 4 つの export が無い（`is not a function`）。
+  - 2026-12-07: 既存 31 件は成功。追加した 19 件は、4 つの関数が未定義で「is not a function」になった。
   - `menuGroupOf`（予約画面の規則から導いた場合。予約画面の試験にも同じ場合があるのは、メンズの印があり前置きが無い・前置きなし・最初の登場順の 3 つだけ。research.md R7）: 印があり名前に前置きが無い → `"メンズ"`、印があり別の種類の前置き（「脱毛｜…」）→ `"メンズ"`、「脱毛 ｜…」（区切りの前に空白）と「脱毛｜…」→ どちらも `"脱毛"`、前置きなし → `"その他"`、先頭が「｜」→ `"その他"`、区切りの前が空白だけ → `"その他"`、名前に「｜」が 2 つ → 最初の前だけが種類、「その他｜X」→ `"その他"`（種類名がたまたま「その他」で、前置きの無い名前と同じグループ）。
   - `nameWithoutCategory`: 種類あり → 後ろの前後の空白を除いた名前、種類なし → 全名、後ろが空（「脱毛｜」「脱毛｜  」）→ 全名、先頭が「｜」→ 全名、残りの「｜」は残る。
   - `groupMenus`: 最初の登場順（印のある項目が途中にあっても、その位置で「メンズ」が現れる）、グループの中は入力の順、入力を変更しない、空は空、全部が 1 グループなら長さ 1。
   - `groupMenusByStore`: 店舗は `services` での最初の登場順（`stores` の順と違う入力でも登場順になる。店舗名は `stores` から引く）、店舗の中は入力の順、メニューの無い店舗は出ない、`stores` に無い店舗のメニューが 1 件でもあれば `null`、空は空。
-- [ ] T004 [P] `admin-app/src/components/ui/select.test.tsx`（新しいファイル。無ければ作る）に、`SelectLabel` の試験を足し、赤を確かめる。期待する赤: `SelectLabel` が export されていない。`Select` を開いて、`SelectGroup` の中の `SelectLabel` の文字が出ること、`role="group"` の名前になること、`role="option"` に数えられないこと（選べない）、`SelectItem` の見た目のクラスが変わらないこと。ラベルが選ばれないこと: ラベルの前後に `SelectItem` を置き、フォーカスが最初の `option` にある状態で ArrowDown を押すと、ラベルを飛ばして次の `option` に移ること。先頭の文字の入力（typeahead）で、ラベルの先頭の文字（どの `option` の先頭とも違う文字にする）を入力してもフォーカスがラベルに移らず、同じ先頭文字の `option` がある文字では、その `option` に移ること（`data-highlighted` で確かめる）。jsdom に無い `hasPointerCapture`・`releasePointerCapture`・`scrollIntoView` の代わりは、この試験のファイルの中で定義する（`external-block-create-dialog.test.tsx` と同じ）。共通の `admin-app/vitest.setup.ts` に足さない（`QUALITY_FILES` に入っており、公開 PR のマージで非公開の Sonar と Deploy が止まる。非公開の `AGENTS.md`、`scripts/public-source.mjs`）。ラベルが選べないことの保証は、本物の Radix を使うこの試験が受け持つ（T020 の素の `<select>` の mock は保証しない）。
+- [X] T004 [P] `admin-app/src/components/ui/select.test.tsx`（新しいファイル。無ければ作る）に、`SelectLabel` の試験を足し、赤を確かめる。期待する赤: `SelectLabel` が export されていない。`Select` を開いて、`SelectGroup` の中の `SelectLabel` の文字が出ること、`role="group"` の名前になること、`role="option"` に数えられないこと（選べない）、`SelectItem` の見た目のクラスが変わらないこと。ラベルが選ばれないこと: ラベルの前後に `SelectItem` を置き、フォーカスが最初の `option` にある状態で ArrowDown を押すと、ラベルを飛ばして次の `option` に移ること。先頭の文字の入力（typeahead）で、ラベルの先頭の文字（どの `option` の先頭とも違う文字にする）を入力してもフォーカスがラベルに移らず、同じ先頭文字の `option` がある文字では、その `option` に移ること（`data-highlighted` で確かめる）。jsdom に無い `hasPointerCapture`・`releasePointerCapture`・`scrollIntoView` の代わりは、この試験のファイルの中で定義する（`external-block-create-dialog.test.tsx` と同じ）。共通の `admin-app/vitest.setup.ts` に足さない（`QUALITY_FILES` に入っており、公開 PR のマージで非公開の Sonar と Deploy が止まる。非公開の `AGENTS.md`、`scripts/public-source.mjs`）。ラベルが選べないことの保証は、本物の Radix を使うこの試験が受け持つ（T020 の素の `<select>` の mock は保証しない）。
+  - 2026-12-07: 本物の Radix を使う追加 2 件は、SelectLabel が未 export で要素の型が undefined になった。
 
 ### Implementation
 
-- [ ] T005 `admin-app/src/lib/service-pricing.ts` に、`menuGroupOf`・`nameWithoutCategory`・`groupMenus`・`groupMenusByStore` を足す（`categoryOfName`・`bodyOfName` の隣。契約の 1）。固定の文字列は `"メンズ"`・`"その他"` だけ（research.md R9）。既存の export は変えない。`menuGroupOf` に、予約画面の `serviceCategory`（`public/app.js`。メンズの印を先に見る）と同じ規則で、変えるときは両方を直すことを書く 1 行のコメントを足す（既存の `categoryOfName` のコメントは、`comboCategoryOf` との同期だけを書いており、メンズの印の規則を名指さないため）。
-- [ ] T006 [P] `admin-app/src/components/ui/select.tsx` に `SelectLabel` を足して export する（契約の 5。追加の export だけ）。
-- [ ] T007 T003・T004 が緑、既存の `service-pricing.test.ts` と `npm run admin:test` の影響する範囲が緑のままであることを確かめる。
+- [X] T005 `admin-app/src/lib/service-pricing.ts` に、`menuGroupOf`・`nameWithoutCategory`・`groupMenus`・`groupMenusByStore` を足す（`categoryOfName`・`bodyOfName` の隣。契約の 1）。固定の文字列は `"メンズ"`・`"その他"` だけ（research.md R9）。既存の export は変えない。`menuGroupOf` に、予約画面の `serviceCategory`（`public/app.js`。メンズの印を先に見る）と同じ規則で、変えるときは両方を直すことを書く 1 行のコメントを足す（既存の `categoryOfName` のコメントは、`comboCategoryOf` との同期だけを書いており、メンズの印の規則を名指さないため）。
+  - 2026-12-07: 既存の名前の分解を使い、種類と店舗の登場順を保つ 4 つの関数を追加した。追加 19 件が成功。
+- [X] T006 [P] `admin-app/src/components/ui/select.tsx` に `SelectLabel` を足して export する（契約の 5。追加の export だけ）。
+  - 2026-12-07: Radix の Label を包む SelectLabel を追加した。追加 2 件が成功し、矢印と先頭文字でラベルを選ばないことを確認した。
+- [X] T007 T003・T004 が緑、既存の `service-pricing.test.ts` と `npm run admin:test` の影響する範囲が緑のままであることを確かめる。
+  - 2026-12-07: 部品の対象 2 ファイルは 49 件、管理画面全体は 124 ファイル・2,313 件が成功。
 
 **Checkpoint**: 部品が緑。`review-changes`（`"mode": "workspace"`、`"reviewers": ["ocr", "codex", "ponytail"]`）を通し、指摘を 1 件ずつコードで確かめて直してから、ここで 1 回 commit する。
 
@@ -71,7 +78,8 @@
 
 ### Tests for User Story 1
 
-- [ ] T008 [US1] `admin-app/src/components/schedule/service-picker.test.tsx` に試験を足し、赤を確かめる。新しい表示の試験は `grouped` を渡す。期待する赤: `grouped` を渡しても、見出しも `role="group"` も無い（平らな一覧）。今の部品の固定（1 グループの構造と名前、要約・上限の案内・超過の警告・利用不可の案内・`idPrefix`・使われていないメニュー、`grouped` を渡さない出力）は、基点でも緑。
+- [X] T008 [US1] `admin-app/src/components/schedule/service-picker.test.tsx` に試験を足し、赤を確かめる。新しい表示の試験は `grouped` を渡す。期待する赤: `grouped` を渡しても、見出しも `role="group"` も無い（平らな一覧）。今の部品の固定（1 グループの構造と名前、要約・上限の案内・超過の警告・利用不可の案内・`idPrefix`・使われていないメニュー、`grouped` を渡さない出力）は、基点でも緑。
+  - 2026-12-07: 追加の 3 件は、種類の見出しと group が無く失敗。平らな一覧と全名を固定する試験は基点でも成功。
   - `grouped` を渡さない: 「｜」のある 2 種類以上の名前と、印のある項目を混ぜても、見出しも `role="group"` も画面に出ない接頭辞も無く、今と同じ平らな一覧・全名（FR-010。枠の `max-h-48` は T017 で見る）。
   - 3 種類（脱毛・フェイシャル・その他）の項目: 見出しが 3 つ（`{idPrefix}-group-0`〜`2`）、順は最初の登場順、各グループの中は入力の順、各項目は前置きを除いた名前と「(N分)」。各グループは `role="group"` で、名前が見出しの文字（`within(frame).queryAllByRole("group")` の長さが 3）。
   - 印のある項目（名前に前置きなし）: 「メンズ」のグループに入る。前置きが別の種類の項目でも、印があれば「メンズ」。
@@ -84,16 +92,20 @@
   - 同じグループの中の衝突: 印のある「A」と印の無い「メンズ｜A」を、ほかの種類のグループもある同じ一覧に置く。2 つのチェックボックスが、名前でそれぞれ 1 つに決まる（全名の「A (60分)」と「メンズ｜A (60分)」。画面に出ない接頭辞は付かない）。「脱毛｜A」と「脱毛 ｜A」も同じ（「脱毛｜A (60分)」と「脱毛 ｜A (60分)」が、それぞれ 1 つに決まる）。衝突の無い項目は、前置きを除いた名前と接頭辞のまま。
   - 名前が「その他｜X」のメニューと、前置きの無い「X」: 同じ「その他」のグループに入り、見える名前も読み上げの名前も全名（「その他｜X (N分)」「X (N分)」）で、画面に出ない接頭辞が無く、名前で区別できる。
   - 既存の試験（要約・上限の案内・超過の警告・利用不可の案内・`idPrefix`・使われていないメニュー）は、期待値を変えずに緑のまま（`grouped` を渡さないため）。
-- [ ] T009 [P] [US1] `admin-app/src/components/schedule/reservation-create-panel.test.tsx` に試験を足し、赤を確かめる。期待する赤: 基点では見出しが無い（T010 の後も、作成パネルが `grouped` を渡す T011 までは平らなまま）。印のあるメニュー（名前に前置きなし）を含む 2 種類以上の設定でパネルを開くと、「メンズ」と他の種類の見出しが出る（`Service` の印が部品に届くことの固定）。印のあるメニューを選んで確定すると、`createReservation` に渡る `serviceIds` が、今と同じ列（選んだ順）。店舗を切り替えると、新しい店舗のグループが出て、選択は今どおり捨てられる。
+- [X] T009 [P] [US1] `admin-app/src/components/schedule/reservation-create-panel.test.tsx` に試験を足し、赤を確かめる。期待する赤: 基点では見出しが無い（T010 の後も、作成パネルが `grouped` を渡す T011 までは平らなまま）。印のあるメニュー（名前に前置きなし）を含む 2 種類以上の設定でパネルを開くと、「メンズ」と他の種類の見出しが出る（`Service` の印が部品に届くことの固定）。印のあるメニューを選んで確定すると、`createReservation` に渡る `serviceIds` が、今と同じ列（選んだ順）。店舗を切り替えると、新しい店舗のグループが出て、選択は今どおり捨てられる。
+  - 2026-12-07: 追加の 2 件は、作成パネルに「メンズ」と切り替え後の「ネイル」の group が無く失敗。
 
 ### Implementation for User Story 1
 
-- [ ] T010 [US1] `admin-app/src/components/schedule/service-picker.tsx` に、任意の prop `grouped` と、`ServiceChoice` の任意の `mensMenu` と、グループの描画を足す（契約の 2「出力の DOM」）。`grouped` が無ければ、今と同じ出力のまま。`grouped` のとき、`groupMenus` の結果で、次の 2 通りに分ける（枠の高さは T018）。
+- [X] T010 [US1] `admin-app/src/components/schedule/service-picker.tsx` に、任意の prop `grouped` と、`ServiceChoice` の任意の `mensMenu` と、グループの描画を足す（契約の 2「出力の DOM」）。`grouped` が無ければ、今と同じ出力のまま。`grouped` のとき、`groupMenus` の結果で、次の 2 通りに分ける（枠の高さは T018）。
+  - 2026-12-07: 見出しと名前付きの group を追加した。単一種類と既定の DOM、名前の衝突、停止メニューを含む対象 10 件が成功。
   - グループが 1 つのとき: 包みも見出しも無い、今と同じ平らな DOM。名前は全名。
   - グループが 2 つ以上のとき: 「その他」を含むすべてのグループに、`<div role="group" aria-labelledby>` と見出しの `<p id>`（クラスは契約のとおり。heading にしない。T008 は、その他を含む 3 つの見出しを期待する）。「その他」のグループの項目は、前置きを除かず全名で、画面に出ない接頭辞も付けない。それ以外のグループの項目は、見える名前を `nameWithoutCategory` にし、前置きを除いた項目と `mensMenu` の項目には、画面に出ない `<span className="sr-only">{グループ名}｜</span>` を名前の先頭に置く（契約の 2）。ただし、同じグループの中で `nameWithoutCategory` の結果が同じになる項目が 2 つ以上あるときは、その項目をどれも全名で出し、接頭辞を付けない。
   - 使われていないメニューの注意の文と、無効化の規則は、変えない。
-- [ ] T011 [US1] `reservation-create-panel.tsx` の `<ServicePicker>` に `grouped` を渡す 1 行を足す。`Service`（`mensMenu: boolean` を必ず持つ。`admin-app/src/types/api.ts`）の `storeServices` をそのまま `services` に渡しているので、印は `ServiceChoice` の任意の `mensMenu` で部品に届く。型が通らないときだけ、`mensMenu` を渡す 1 行も足す。T009 が緑になることが、その確認。差分の `reservation-create-panel.tsx` は、この 1 行（多くて 2 行）だけ。
-- [ ] T012 [US1] T008・T009 が緑、`reservation-create-panel.test.tsx`・`service-picker.test.tsx`・`schedule*.test.tsx` の既存の試験が緑のままであることを確かめる。
+- [X] T011 [US1] `reservation-create-panel.tsx` の `<ServicePicker>` に `grouped` を渡す 1 行を足す。`Service`（`mensMenu: boolean` を必ず持つ。`admin-app/src/types/api.ts`）の `storeServices` をそのまま `services` に渡しているので、印は `ServiceChoice` の任意の `mensMenu` で部品に届く。型が通らないときだけ、`mensMenu` を渡す 1 行も足す。T009 が緑になることが、その確認。差分の `reservation-create-panel.tsx` は、この 1 行（多くて 2 行）だけ。
+  - 2026-12-07: 作成パネルは grouped の 1 行だけを追加した。印の伝達、選択順の ID、店舗の切り替えを確認する追加 2 件が成功。
+- [X] T012 [US1] T008・T009 が緑、`reservation-create-panel.test.tsx`・`service-picker.test.tsx`・`schedule*.test.tsx` の既存の試験が緑のままであることを確かめる。
+  - 2026-12-07: 作成パネル・予定表 2 ファイルの合計 398 件と、選択部品の対象 24 件が成功。高さは T018 で変更するため、この確認の対象から外した。
 
 **Checkpoint**: 作成パネルの種類ごとの選択が緑。
 
@@ -107,13 +119,17 @@
 
 ### Tests for User Story 2
 
-- [ ] T013 [US2] `admin-app/src/components/schedule/service-picker.test.tsx` に、使われていないメニューの位置の試験を足し、赤を確かめる（T008 と同じ回に、T010 の前に書く。T010 の後に書くと、見出しが既にあって赤にならない）。期待する赤: 見出しが無いので、グループの中という前提が成り立たない。`grouped` を渡し、2 種類以上の項目のうち、1 つが `inactive`: そのメニューの種類のグループの中（見出しの下）に、今と同じ注意の文つきで、`label` の中にある。グループの順は、`inactive` の有無で変わらない。使われていないメニューだけの種類のグループが、見出しつきで出る。外すと `onToggle` に ID が渡る（今と同じ）。
-- [ ] T014 [P] [US2] `admin-app/src/components/schedule/reservation-menu-dialog.test.tsx` に試験を足し、赤を確かめる（T008 と同じ回に、T010 の前に書く）。期待する赤: 基点では見出しが無い。T010 の後も、ダイアログが `grouped` と `mensMenu` を渡す T015 までは、見出しが出ず、設定に含めた印のあるメニュー（名前に前置きなし）も「メンズ」に入らない。2 種類以上の設定と、使われていないメニューが付いた予約でダイアログを開く。見出しが出て、使われていないメニューが、その種類のグループの中に、チェックされた状態と注意の文つきで出る。外すと確認の段階へ進めて、もう一度選べない（今の振る舞いの固定）。確認で送る `serviceIds` が今と同じ列。
+- [X] T013 [US2] `admin-app/src/components/schedule/service-picker.test.tsx` に、使われていないメニューの位置の試験を足し、赤を確かめる（T008 と同じ回に、T010 の前に書く。T010 の後に書くと、見出しが既にあって赤にならない）。期待する赤: 見出しが無いので、グループの中という前提が成り立たない。`grouped` を渡し、2 種類以上の項目のうち、1 つが `inactive`: そのメニューの種類のグループの中（見出しの下）に、今と同じ注意の文つきで、`label` の中にある。グループの順は、`inactive` の有無で変わらない。使われていないメニューだけの種類のグループが、見出しつきで出る。外すと `onToggle` に ID が渡る（今と同じ）。
+  - 2026-12-07: 追加の 1 件は、停止メニューを含む種類の group が無く失敗。
+- [X] T014 [P] [US2] `admin-app/src/components/schedule/reservation-menu-dialog.test.tsx` に試験を足し、赤を確かめる（T008 と同じ回に、T010 の前に書く）。期待する赤: 基点では見出しが無い。T010 の後も、ダイアログが `grouped` と `mensMenu` を渡す T015 までは、見出しが出ず、設定に含めた印のあるメニュー（名前に前置きなし）も「メンズ」に入らない。2 種類以上の設定と、使われていないメニューが付いた予約でダイアログを開く。見出しが出て、使われていないメニューが、その種類のグループの中に、チェックされた状態と注意の文つきで出る。外すと確認の段階へ進めて、もう一度選べない（今の振る舞いの固定）。確認で送る `serviceIds` が今と同じ列。
+  - 2026-12-07: 追加の 1 件は、変更ダイアログに停止メニューを含む「ネイル」の group が無く失敗。
 
 ### Implementation for User Story 2
 
-- [ ] T015 [US2] `admin-app/src/components/schedule/reservation-menu-dialog.tsx` の `<ServicePicker>` に `grouped` を渡し、`ServiceChoice` の組み立てに `mensMenu: s.mensMenu` を足す（入口は、公開 source の specs/011-reservation-menu-change の切り替えの後ろのまま）。ダイアログの `max-h-[calc(100dvh-2rem)] overflow-y-auto` は変えない。
-- [ ] T016 [US2] T013・T014 が緑、`reservation-menu-dialog.test.tsx` の既存の試験が期待値を変えずに緑のままであることを確かめる。
+- [X] T015 [US2] `admin-app/src/components/schedule/reservation-menu-dialog.tsx` の `<ServicePicker>` に `grouped` を渡し、`ServiceChoice` の組み立てに `mensMenu: s.mensMenu` を足す（入口は、公開 source の specs/011-reservation-menu-change の切り替えの後ろのまま）。ダイアログの `max-h-[calc(100dvh-2rem)] overflow-y-auto` は変えない。
+  - 2026-12-07: ダイアログから grouped と mensMenu を渡した。停止項目を選び直せず、確認と確定で同じ ID が送られる追加試験が成功。
+- [X] T016 [US2] T013・T014 が緑、`reservation-menu-dialog.test.tsx` の既存の試験が期待値を変えずに緑のままであることを確かめる。
+  - 2026-12-07: 選択部品で停止項目の位置の試験が成功。ダイアログは既存の期待値のまま全 37 件が成功。
 
 **Checkpoint**: ダイアログの選択が緑。
 
@@ -127,14 +143,17 @@
 
 ### Tests for User Story 3
 
-- [ ] T017 [US3] `admin-app/src/components/schedule/service-picker.test.tsx` に試験を足し、赤を確かめる（T008 と同じ回に、T010 の前に書く。実装は T018）。期待する赤: `grouped` を渡しても、枠が `max-h-48` のまま。
+- [X] T017 [US3] `admin-app/src/components/schedule/service-picker.test.tsx` に試験を足し、赤を確かめる（T008 と同じ回に、T010 の前に書く。実装は T018）。期待する赤: `grouped` を渡しても、枠が `max-h-48` のまま。
+  - 2026-12-07: 高い枠を期待する 1 件は、枠が max-h-48 のままで失敗。枠の後ろの案内と既定の高さの試験は成功。
   - `grouped` のとき、一覧の枠のクラスに `max-h-[60dvh]` と `overflow-y-auto` があり、`max-h-48` が無い。`grouped` が無いとき、今と同じ `max-h-48` と `overflow-y-auto`。
   - `grouped` の有無に依らず、要約（`{idPrefix}-summary`）、上限の案内（`{idPrefix}-limit-hint`）、超過の警告（`{idPrefix}-over-limit`、`role="alert"`）、利用不可の案内（`{idPrefix}-unavailable`、`role="status"`）が、条件が真のとき、枠の外（枠の後ろ、`fieldset` の中）にある。`fieldset` の `aria-describedby` は今と同じ ID の並び。
 
 ### Implementation for User Story 3
 
-- [ ] T018 [US3] `admin-app/src/components/schedule/service-picker.tsx` で、`grouped` のとき、一覧の枠の `max-h-48` を `max-h-[60dvh]` に替える（`overflow-y-auto` は残す。契約の 2）。`grouped` が無ければ今のまま。要約などの 4 つの `<p>` は動かさない。見出しは貼り付けない。生の色を使わない（`test/design-tokens-parity.test.ts`）。
-- [ ] T019 [US3] T017 が緑、`service-picker.test.tsx`・`reservation-create-panel.test.tsx`・`reservation-menu-dialog.test.tsx` の既存の試験が緑のままであることを確かめる。
+- [X] T018 [US3] `admin-app/src/components/schedule/service-picker.tsx` で、`grouped` のとき、一覧の枠の `max-h-48` を `max-h-[60dvh]` に替える（`overflow-y-auto` は残す。契約の 2）。`grouped` が無ければ今のまま。要約などの 4 つの `<p>` は動かさない。見出しは貼り付けない。生の色を使わない（`test/design-tokens-parity.test.ts`）。
+  - 2026-12-07: grouped のときだけ枠を max-h-[60dvh] にした。案内の位置・ID・役割を含む T017 の 2 件が成功。
+- [X] T019 [US3] T017 が緑、`service-picker.test.tsx`・`reservation-create-panel.test.tsx`・`reservation-menu-dialog.test.tsx` の既存の試験が緑のままであることを確かめる。
+  - 2026-12-07: 選択部品・作成パネル・変更ダイアログは 3 ファイル・133 件が成功。既存の期待値はそのまま。
 
 **Checkpoint**: 構造が緑。配置（P1〜P3）は、マージの前に手元の build で測る（T035）。
 
@@ -148,7 +167,8 @@
 
 ### Tests for User Story 4
 
-- [ ] T020 [US4] `admin-app/src/pages/reservations.test.tsx` に試験を足し、赤を確かめる。期待する赤: 店舗のラベルが無く、平らな一覧のまま。
+- [X] T020 [US4] `admin-app/src/pages/reservations.test.tsx` に試験を足し、赤を確かめる。期待する赤: 店舗のラベルが無く、平らな一覧のまま。
+  - 2026-12-07: 店舗の group を期待する 2 件は、選択肢が平らなままで失敗。1 店舗・店舗が設定に無い場合を含む 34 件は成功。
   - 2 店舗（同じ名前のメニューが両方にある）: 絞り込みを開くと、「全メニュー」の後に、メニューの並び（`settings.services`）での店舗の最初の登場順で、店舗名のラベル（`settings.stores` から引く）と、その下にその店舗のメニューがサーバーの並びで出る。`settings.stores` の並びが店舗の登場順と違うデータでも、登場順になる（今の並びを変えない）。ラベルは `option` に数えられない（選べない）。同じ名前のメニューを、2 店舗から別々に選ぶと、それぞれのメニュー ID で絞り込まれる（`useReservationSearch`（`@/hooks/use-reservation-search`）の最後の呼び出しの引数の `serviceId` で確かめる。絞り込みの値は URL ではなく履歴の state に残る）。
   - 1 店舗だけ（店舗スタッフ、または 1 店舗の構成）: ラベルが出ず、選択肢は今と同じ。
   - 今選んでいる無効のメニュー: その店舗のグループの中に「 (停止中)」つきで出る。選択肢の範囲（有効、または選択中の無効）は変わらない。
@@ -158,8 +178,10 @@
 
 ### Implementation for User Story 4
 
-- [ ] T021 [US4] `admin-app/src/pages/reservations.tsx` の絞り込みを直す（契約の 4）。選択肢を `groupMenusByStore` に通し、結果が店舗 2 つ以上のとき `SelectGroup`・`SelectLabel`・`SelectItem`、それ以外（1 つ、または `null`）は今と同じ平らな `SelectItem`。項目の文言、`value`、「全メニュー」の先頭の項目、`settings.services.length > 0` の条件は変えない。
-- [ ] T022 [US4] T020 が緑、`reservations.test.tsx` の既存の試験が緑のままであることを確かめる。
+- [X] T021 [US4] `admin-app/src/pages/reservations.tsx` の絞り込みを直す（契約の 4）。選択肢を `groupMenusByStore` に通し、結果が店舗 2 つ以上のとき `SelectGroup`・`SelectLabel`・`SelectItem`、それ以外（1 つ、または `null`）は今と同じ平らな `SelectItem`。項目の文言、`value`、「全メニュー」の先頭の項目、`settings.services.length > 0` の条件は変えない。
+  - 2026-12-07: 選択肢が 2 店舗以上のときだけ店舗名のラベルを出した。2 店舗の同名メニューと選択中の停止メニューの追加試験が成功。
+- [X] T022 [US4] T020 が緑、`reservations.test.tsx` の既存の試験が緑のままであることを確かめる。
+  - 2026-12-07: 予約一覧の試験は全 36 件が成功。1 店舗と不明な店舗のときの平らな一覧、既存の停止中の表示も成功。
 
 **Checkpoint**: 絞り込みが緑。
 
@@ -167,10 +189,13 @@
 
 ## Phase 7: Polish & 公開の PR（公開）
 
-- [ ] T023 公開の `ci.yml`（L38〜51）の確認を通す: `npm ci --ignore-scripts`（ルートと `--prefix admin-app`）、`npm run cf:types`、`npm run typecheck`、`npm run knip`、`npm run test:unit -- --coverage`、`npm run test:worker`、`node --test .github/scripts/*.test.mjs`、`npm run admin:typecheck`、`npm run admin:build`、`npm run coverage:admin`、`npm run cf:check`、`npm run audit:root`、`npm run audit:admin`。あわせて `npm run admin:test`、`git diff --check`。次の点を見る: `npm run test:unit`（`test/design-tokens-parity.test.ts` を含む。管理画面の source の生の色・chromatic の utility・色に見える裸の文字列の走査が、許可リストを変えずに通ること）。build の出力を commit しない。時間の試験が負荷で落ちたら、単独で流し直して、結果をここに書く。
-- [ ] T024 [P] 範囲を確かめる（FR-013）: `git diff --name-only origin/main` に `src/`・`migrations/`・`public/`・`test/`（色の試験の許可リストを含む）と、メニュー一覧の画面（`admin-app/src/pages/menu.tsx`、`admin-app/src/components/menu/`。FR-013）が入っていないこと。入っていたら、理由を書く（理由がなければ戻す）。あわせて、`QUALITY_FILES` と `TOOLCHAIN_QUALITY_FILES`（非公開の `scripts/public-source.mjs`。`admin-app/vitest.setup.ts`、`vitest.config.ts`、`knip.jsonc`、`tsconfig` 類、`.gitignore`、CI と Sonar の workflow、`.npmrc` など）が差分に無いこと（あれば、公開 PR のマージで非公開の Sonar と Deploy が止まる。非公開の `AGENTS.md`）。
+- [X] T023 公開の `ci.yml`（L38〜51）の確認を通す: `npm ci --ignore-scripts`（ルートと `--prefix admin-app`）、`npm run cf:types`、`npm run typecheck`、`npm run knip`、`npm run test:unit -- --coverage`、`npm run test:worker`、`node --test .github/scripts/*.test.mjs`、`npm run admin:typecheck`、`npm run admin:build`、`npm run coverage:admin`、`npm run cf:check`、`npm run audit:root`、`npm run audit:admin`。あわせて `npm run admin:test`、`git diff --check`。次の点を見る: `npm run test:unit`（`test/design-tokens-parity.test.ts` を含む。管理画面の source の生の色・chromatic の utility・色に見える裸の文字列の走査が、許可リストを変えずに通ること）。build の出力を commit しない。時間の試験が負荷で落ちたら、単独で流し直して、結果をここに書く。
+  - 2026-12-07: CI と同じ確認がすべて成功。ルート単体は通常・カバレッジ付きとも 205 ファイル・5,402 件が成功、1 件スキップ。Worker は 5 ファイル・35 件、GitHub のスクリプトは 78 件。管理画面は通常・カバレッジ付きとも 124 ファイル・2,332 件が成功。行カバレッジはルート 94.18%、管理画面 91.89%。型生成と管理画面のビルド出力は一時ディレクトリに置き、そこにあるアセットで dry-run を通した。両方の依存監査で高・重大は 0 件。
+- [X] T024 [P] 範囲を確かめる（FR-013）: `git diff --name-only origin/main` に `src/`・`migrations/`・`public/`・`test/`（色の試験の許可リストを含む）と、メニュー一覧の画面（`admin-app/src/pages/menu.tsx`、`admin-app/src/components/menu/`。FR-013）が入っていないこと。入っていたら、理由を書く（理由がなければ戻す）。あわせて、`QUALITY_FILES` と `TOOLCHAIN_QUALITY_FILES`（非公開の `scripts/public-source.mjs`。`admin-app/vitest.setup.ts`、`vitest.config.ts`、`knip.jsonc`、`tsconfig` 類、`.gitignore`、CI と Sonar の workflow、`.npmrc` など）が差分に無いこと（あれば、公開 PR のマージで非公開の Sonar と Deploy が止まる。非公開の `AGENTS.md`）。
+  - 2026-12-07: origin/main との差分と未追跡の試験を確認した。管理画面の対象 12 ファイルと spec 013 の文書に収まり、サーバー、公開画面、メニュー一覧、品質設定、依存関係のファイルに差分は無い。git diff --check が成功。
 - [ ] T035 マージの前に、手元の build で配置を測り、spec.md の SC-003 の P1〜P3 を受け入れの条件として確かめる（手順は quickstart.md の 4、測り方は research.md R3）。`npm run admin:build` の出力を、開発用の seed（`seeds/dev.sql`。架空のデータ）で開き、chrome-devtools の `emulate` で幅 343px・高さ 670px にする。手元の mode（`ENVIRONMENT=local`）は、`/api/admin/me` 以外の管理の API に、Cloudflare Access の身元が無いと 403 を返すので、手元の管理者の身元が要る。リポジトリにある方法（文書・スクリプト・設定）を探して使い、コードは直さない。見つからなければ、止めて報告する。店舗は、有効なメニューが最も多い店舗（46 件・6 グループ）と 28 件の店舗。作成パネルとメニュー変更のダイアログ（手元は、公開 source の specs/011-reservation-menu-change の切り替えがオン。その店舗の `pending_approval` か `confirmed` の予約で開く。seed に無ければ、手元の D1 にだけ作る）で、(1) P1・P2・P3 の数、(2) 作成パネルとダイアログの横のあふれ（`scrollWidth` と `clientWidth`。SC-004）、(3) 複数店舗の絞り込み（US4。owner で予約一覧を開き、店舗のラベルがメニューの並びでの最初の登場順に出て、選べず（ArrowDown と先頭の文字の入力で飛ばされる）、同じ名前のメニューが店舗ごとに分かれ、幅 343px で横にあふれない）を控える。P1〜P3 のどれかを満たさなければ、マージせず、公開の PR の中で直して測り直す（直し方が設計を変えるなら、先に spec・plan・契約を直す）。P3 が 8 行に届かないときは、まず見出しの余白か行の間を詰める（research.md R3 の「見出しの高さ」）。結果は日付つきで PR の本文と、ここに書く（店舗名は書かない）。この作業は T025・T026 の前に行う（T026 の後は head を動かさない）。
-- [ ] T025 `review-changes` を、`"mode": "range", "from": "origin/main", "to": "HEAD"`、`"reviewers": ["ocr", "codex", "ponytail"]` で実行する。指摘は 1 件ずつコードで確かめて直す（`code-review.md`）。
+- [X] T025 `review-changes` を、`"mode": "range", "from": "origin/main", "to": "HEAD"`、`"reviewers": ["ocr", "codex", "ponytail"]` で実行する。指摘は 1 件ずつコードで確かめて直す（`code-review.md`）。
+  - 2026-12-07: `review-changes`（OCR・Codex・ponytail）を作業ツリーに流した。確かな指摘 2 件（低）を直した: (1) 前置きを除いた名前の衝突の判定が、中の空白だけ違う名前（「部分 B」と「部分  B」）を別とみなし、画面と読み上げでは同じに見える 2 件に前置きの無い名前を出した。判定だけ空白をまとめて比べる（`service-picker.test.tsx` の「前置きを除いた名前が中の空白だけ違うときも、衝突として両方の全名を表示する」。前は赤）。(2) 見出しの長い半角の英数字が折り返さず、枠の中で横にはみ出した。見出しに `wrap-anywhere` を付けた（`grouped` が無いときの項目の印は変えない）。採らなかったもの: 絞り込みの一覧（Radix の `Select`）が長い店舗名で広がりうる点（不確か。項目の名前でも前からある。店舗名は短い）、ponytail の 3 件（誤り: 計算は小さく、`menuGroupOf` は試験が使い、空白の扱いの分岐は試験が求める）。
 - [ ] T026 マージの前に、`/speckit-converge` で、計画に書いたのにまだ作っていない作業を確かめ、新しい実装の文脈を持たないセッションで `/speckit-verify-tasks`（対象は公開 source の `specs/013-admin-menu-picker`）を実行する。指摘は 1 件ずつコードで確かめて直し、report をこの PR に含める（commit する）。この後に head を動かす作業は、T036 の指摘の修正だけにする。
 - [ ] T027 PR を開く（本文は `mattpocock-skills:pr`。公開 source の specs/013-admin-menu-picker と、公開 #127・公開 #128 への依存、非公開側の作業が残ることを書く）。T026 の report を含む head で開く。マージは T036 で、公開 source の specs/011-reservation-menu-change の PR-B2 と PR-C の採用と昇格の後に行う（T028 の止める条件）。CodeRabbit が head をレビューしているかを確かめ、していなければ手で始める。
 - [ ] T036 T026・T027 の後に、PR の head（T026 の report を含む）で、`review-changes` をすべてのレビューで実行し、CI とボットのレビューを待って、指摘を 1 件ずつコードで確かめて直す。直して head が動いたら、動いた head でレビューをやり直す。レビューした head とマージする head を同じにする。マージの方法は、過去の PR と同じものを `--match-head-commit` つきで指定する。マージは、公開 source の specs/011-reservation-menu-change の PR-B2 と PR-C が非公開側に採用され、昇格まで済んでから行う（T028 の止める条件。済んでいなければ待つ）。待つ間に main が進んで枝を載せ直したら、載せ直しが選択部品・作成パネル・メニュー変更のダイアログ（`service-picker.tsx`・`reservation-create-panel.tsx`・`reservation-menu-dialog.tsx` とその試験）に触れていれば、T035 の測定・T025 の関門・T026 の report をやり直してから、ここに戻る。このマージが、公開の PR の最後の作業。
