@@ -429,7 +429,7 @@ const recoverLinkBatchFailure = async (
   const msg = error instanceof Error ? error.message : String(error);
   // UNIQUE(provider, channel_id, line_user_id) → 競合（同時紐付け）。
   if (msg.toUpperCase().includes("UNIQUE")) return { ok: false, error: "already_linked" };
-  console.error("linkLineFriend batch failed", { error: errorText(msg) });
+  console.error("linkLineFriend batch failed", { error: errorText(error) });
   return { ok: false, error: "write_failed" };
 };
 

@@ -226,7 +226,7 @@ async function handleClosureUpdateBatchError(
   }
   console.error("updateAdminClosure batch failed", {
     closureId,
-    error: errorText(message)
+    error: errorText(error)
   });
   return { ok: false, error: "write_failed" };
 }

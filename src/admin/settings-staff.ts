@@ -1,6 +1,7 @@
 import { adminWriteGuard, adminWriteSnapshot, adminWriteWasRevoked } from "./write-authorization";
 import type { AdminUser } from "./access";
 import { errorText } from "../logging";
+import { readErrorMessage } from "../outbound-timeout";
 import {
   buildCreateContext,
   expiredSettingsIdempotencyStatement,
@@ -630,7 +631,7 @@ async function handleStaffDeleteBatchError(
   }
   console.error("softDeleteAdminStaff batch failed", {
     staffId: input.staffId,
-    error: errorText(error)
+    error: errorText(readErrorMessage(error))
   });
   return { ok: false, error: "write_failed" };
 }

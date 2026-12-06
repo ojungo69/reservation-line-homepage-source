@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript-ast";
 import { errorText, logGoogleEvent, sanitize, sanitizeValue } from "../src/logging";
+import { readErrorMessage } from "../src/outbound-timeout";
 import {
   isSensitiveContextKey,
   normalizeForPii,
@@ -1245,8 +1246,15 @@ describe("errorText", () => {
     expect(errorText(new Error("send failed for alice@example.com"))).toBe("send failed for [REDACTED]");
   });
 
-  it("reads the message of a plain object, as a serialized D1 error carries one", () => {
-    expect(errorText({ message: "retry 090-1234-5678" })).toBe("retry [REDACTED]");
+  it("reads a plain object as the console calls did, and its message only when asked", () => {
+    expect(errorText({ message: "retry 090-1234-5678" })).toBe("[object Object]");
+    expect(errorText(readErrorMessage({ message: "retry 090-1234-5678" }))).toBe("retry [REDACTED]");
+  });
+
+  it("hides a message that is not a string after making it one", () => {
+    const error = new Error("boom");
+    (error as unknown as { message: unknown }).message = { toString: () => "alice@example.com" };
+    expect(errorText(error)).toBe("[REDACTED]");
   });
 
   it("keeps a message with nothing to hide, and reads anything else as a string", () => {
@@ -1259,15 +1267,25 @@ describe("errorText", () => {
 
   it("never throws, as a logged failure must not become a thrown one", () => {
     expect(errorText(Object.create(null))).toBe("[unreadable error]");
-    expect(errorText({ message: Object.create(null) })).toBe("[unreadable error]");
+    const error = new Error("boom");
+    Object.defineProperty(error, "message", { get: () => { throw new Error("unreadable"); } });
+    expect(errorText(error)).toBe("[unreadable error]");
   });
 });
 
-// Fields of a logged object that carry an error's text.
-const ERROR_FIELDS = new Set(["error", "message", "reason", "reasons", "cause", "stack"]);
+// A logged field or value whose name ends in a word for an error's text ("error", "err", "errorMessage",
+// "failure_reason", …), not one that only counts or mentions one ("messageCount", "deferred").
+const ERROR_WORDS = new Set(["e", "err", "error", "errors", "message", "messages", "reason", "reasons", "cause",
+  "stack", "detail", "details"]);
+const isErrorName = (name: string | undefined): boolean =>
+  name !== undefined && ERROR_WORDS.has(name.replace(/([a-z\d])([A-Z])/g, "$1 $2").split(/[\s_-]+/).at(-1)!.toLowerCase());
 const CONSOLE_METHODS = new Set(["log", "info", "warn", "error", "debug"]);
 
-/** Lines where a console call in `source` logs an error's text without errorText (see errorText in logging.ts). */
+/**
+ * Lines where a console call in `source` logs an error's text without errorText (see errorText in logging.ts). It reads
+ * the arguments of console calls only: a value built in a variable before the call is found by the field or the name
+ * it is logged under.
+ */
 function rawErrorLogs(fileName: string, source: string): number[] {
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
   const lines: number[] = [];
@@ -1276,10 +1294,43 @@ function rawErrorLogs(fileName: string, source: string): number[] {
   };
   const calls = (node: ts.Node, name: string): node is ts.CallExpression =>
     ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name;
+  // What each name in the file is first set to, so a message kept in a variable is found where it is logged.
+  const declared = new Map<string, ts.Expression[]>();
+  const collect = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      declared.set(node.name.text, [...(declared.get(node.name.text) ?? []), node.initializer]);
+    }
+    ts.forEachChild(node, collect);
+  };
+  collect(file);
+  // Whether an expression holds an error's text not made by errorText, through the variables it reads.
+  const holdsRawText = (node: ts.Node, seen: Set<string>): boolean => {
+    if (calls(node, "errorText")) return false;
+    if (ts.isPropertyAccessExpression(node) && ["message", "stack"].includes(node.name.text)) return true;
+    if (calls(node, "readErrorMessage")) return true;
+    if ((calls(node, "String") || ts.isTemplateExpression(node)) && containsErrorName(node)) return true;
+    if (ts.isIdentifier(node) && !seen.has(node.text) && !isNamePosition(node)) {
+      seen.add(node.text);
+      if ((declared.get(node.text) ?? []).some((value) => holdsRawText(value, seen))) return true;
+    }
+    return ts.forEachChild(node, (child) => holdsRawText(child, seen) || undefined) ?? false;
+  };
+  const containsErrorName = (node: ts.Node): boolean =>
+    (ts.isIdentifier(node) && isErrorName(node.text)) ||
+    (ts.forEachChild(node, (child) => containsErrorName(child) || undefined) ?? false);
+  const isNamePosition = (node: ts.Identifier): boolean =>
+    (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) ||
+    (ts.isPropertyAssignment(node.parent) && node.parent.name === node);
+  const named = (node: ts.Node): string | undefined => {
+    if (ts.isIdentifier(node) || ts.isStringLiteral(node)) return node.text;
+    if (ts.isPropertyAccessExpression(node)) return node.name.text;
+    return undefined;
+  };
   // A field passes when errorText makes it, when it is a list errorText makes, or when it is a literal.
   const passes = (value: ts.Expression): boolean => {
     if (calls(value, "errorText") || ts.isStringLiteral(value) || ts.isNumericLiteral(value)) return true;
-    if (ts.isNoSubstitutionTemplateLiteral(value)) return true;
+    if (ts.isNoSubstitutionTemplateLiteral(value) || value.kind === ts.SyntaxKind.TrueKeyword) return true;
+    if (value.kind === ts.SyntaxKind.FalseKeyword || value.kind === ts.SyntaxKind.NullKeyword) return true;
     if (!ts.isCallExpression(value) || !ts.isPropertyAccessExpression(value.expression)) return false;
     const [each] = value.arguments;
     return value.expression.name.text === "map" && each !== undefined && ts.isArrowFunction(each) &&
@@ -1287,18 +1338,26 @@ function rawErrorLogs(fileName: string, source: string): number[] {
   };
   const check = (node: ts.Node): void => {
     if (calls(node, "errorText")) return;
+    if (ts.isIdentifier(node) && !isNamePosition(node) && holdsRawText(node, new Set())) mark(node);
     if (ts.isPropertyAccessExpression(node) && ["message", "stack"].includes(node.name.text)) mark(node);
     else if (calls(node, "String") || calls(node, "readErrorMessage") || ts.isTemplateExpression(node)) mark(node);
-    else if (ts.isShorthandPropertyAssignment(node) && ERROR_FIELDS.has(node.name.text)) mark(node);
-    else if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && ERROR_FIELDS.has(node.name.text) &&
-      !passes(node.initializer)) mark(node);
+    else if (ts.isShorthandPropertyAssignment(node) && isErrorName(node.name.text)) mark(node);
+    else if (ts.isSpreadAssignment(node) && isErrorName(named(node.expression))) mark(node);
+    else if (ts.isPropertyAssignment(node) && isErrorName(named(node.name)) && !passes(node.initializer)) {
+      mark(node);
+    }
     ts.forEachChild(node, check);
   };
   const visit = (node: ts.Node): void => {
     const callee = ts.isCallExpression(node) ? node.expression : undefined;
     if (callee && ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) &&
       callee.expression.text === "console" && CONSOLE_METHODS.has(callee.name.text)) {
-      (node as ts.CallExpression).arguments.forEach(check);
+      for (const argument of (node as ts.CallExpression).arguments) {
+        // A value logged on its own (an error, its reason) is its text, read by the console as it is.
+        const name = named(argument);
+        if (!ts.isStringLiteral(argument) && isErrorName(name)) mark(argument);
+        check(argument);
+      }
     }
     ts.forEachChild(node, visit);
   };
@@ -1330,9 +1389,16 @@ describe("console calls in src", () => {
       "console.warn(`kick failed: ${error}`);",
       'console.error("x", { detail: e.stack });',
       'console.error("x", String(cause));',
-      'console.error("x", { error });'
+      'console.error("x", { error });',
+      'console.error("x", error);',
+      "console.error(err);",
+      'console.error("x", { err: e, "error": cause.message });',
+      'console.warn("x", { detail: reason, ...error });',
+      "const text = err.message;",
+      'console.error("x", text);',
+      'console.error("x", { note: text });'
     ].join("\n");
-    expect(rawErrorLogs("bad.ts", source)).toEqual([1, 3, 4, 5, 6, 7]);
+    expect(rawErrorLogs("bad.ts", source)).toEqual([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14]);
   });
 
   it("let errorText, nested calls in it, lists it makes and literals through", () => {
@@ -1341,7 +1407,12 @@ describe("console calls in src", () => {
       'console.error("x", { error: errorText(describe(cause(e.message))) });',
       'console.error("x", { reasons: failed.map((r) => errorText(r.reason)) });',
       'console.warn("x", { reason: "insufficient-role", count: 3 });',
-      'console.log("a ) b", { id });'
+      'console.log("a ) b", { id });',
+      'console.info("x", { errorCount: 3, enqueued, ok: true, previous: null, messageCount: list.length, deferred });',
+      'console.warn("x", { claimedAfterRollback: claimed, message_count: batch.messages.length });',
+      'console.log(JSON.stringify(payload));',
+      "const safe = errorText(err);",
+      'console.error("x", safe, { note: safe });'
     ].join("\n");
     expect(rawErrorLogs("good.ts", source)).toEqual([]);
   });

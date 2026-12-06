@@ -79,7 +79,6 @@ import {
   redactPushEndpoints,
   SERVICE_IDENTIFIER_KEY_PATTERN
 } from "./pii-normalize";
-import { readErrorMessage } from "./outbound-timeout";
 
 // Every "Bearer" starts a token, one at the end of the token before it too: normalising turns a full-width
 // separator such as "／" into a token character, so "Bearer a／Bearer b" reads as one token followed by "b".
@@ -549,11 +548,16 @@ export function sanitizeValue(key: string, value: unknown, toEnd?: () => void): 
 
 /**
  * An error's message for a log line, with secrets and PII hidden as in a Sentry event's exception: a console call is
- * not passed through the log pass on its own.
+ * not passed through the log pass on its own. It reads what the console calls logged before, an Error's message and
+ * anything else as String() reads it ("[object Object]" for a plain object), so no more of an error shows than did;
+ * pass readErrorMessage(error) to log a plain object's message. Like every logged string, it is cut at
+ * MAX_STRING_LENGTH.
  */
 export function errorText(error: unknown): string {
   try {
-    return String(sanitizeValue("error_message", readErrorMessage(error)));
+    // Made a string first: a message that is an object would otherwise keep its own toString past the log pass.
+    const text = error instanceof Error ? String(error.message) : String(error);
+    return String(sanitizeValue("error_message", text));
   } catch {
     // A message that cannot be read as a string (no prototype, a throwing getter) must not turn a logged failure
     // into a thrown one.
