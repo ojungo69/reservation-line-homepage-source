@@ -381,6 +381,8 @@ describe("admin reservation menu change commit", () => {
     "audit_logs", "notification_jobs", "calendar_sync_jobs",
   ].map((table) => [table, db.sqlite.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()]));
 
+  const operations = () => db.sqlite.prepare("SELECT * FROM reservation_menu_change_operations ORDER BY rowid").all();
+
   // Holds the save between the checks and the batch: the one place a change can still slip in (research D13).
   const holdNextBatch = () => {
     const batch = db.batch.bind(db);
@@ -398,6 +400,12 @@ describe("admin reservation menu change commit", () => {
   const expectRefusal = async (response: Response, status: number, body: Record<string, unknown>) => {
     expect(response.status).toBe(status);
     await expect(response.json()).resolves.toMatchObject({ ok: false, ...body });
+  };
+
+  // A batch the save lost rolls back everything it wrote, and the claim made before it stays exactly as it was.
+  const expectClaimUntouched = (claimed: ReturnType<typeof operations> | undefined) => {
+    expect(claimed).toEqual([expect.objectContaining({ status: "started", reservation_id: RESERVATION })]);
+    expect(operations()).toEqual(claimed);
   };
 
   const setActive = (serviceId: string, active: 0 | 1) =>
@@ -483,14 +491,17 @@ describe("admin reservation menu change commit", () => {
     ] as const)("rolls the whole batch back with service_not_available when %s is turned off between the checks and the batch", async (_label, serviceIds, turnedOff) => {
       seedReservation();
       let before: ReturnType<typeof domainState> | undefined;
+      let claimed: ReturnType<typeof operations> | undefined;
 
       const response = await commitWhileHeld([...serviceIds], () => {
         setActive(turnedOff, 0);
         before = domainState();
+        claimed = operations();
       });
 
       await expectRefusal(response, 400, { reason: "service_not_available" });
       expect(domainState()).toEqual(before);
+      expectClaimUntouched(claimed);
       expect(reservationRow()).toMatchObject({ service_id: CUT, duration_minutes: 65, version: 3 });
     });
 
@@ -514,20 +525,24 @@ describe("admin reservation menu change commit", () => {
     ])("rolls the whole batch back with %s when another booking takes a new slot between the checks and the batch", async (reason, _table, insert) => {
       seedReservation();
       let before: ReturnType<typeof domainState> | undefined;
+      let claimed: ReturnType<typeof operations> | undefined;
 
       const response = await commitWhileHeld([COLOR], () => {
         db.sqlite.exec(insert);
         before = domainState();
+        claimed = operations();
       });
 
       await expectRefusal(response, 409, { reason });
       expect(domainState()).toEqual(before);
+      expectClaimUntouched(claimed);
       expect(reservationRow()).toMatchObject({ service_id: CUT, duration_minutes: 65, version: 3 });
     });
 
     it("rolls the whole batch back with store_closed when a closure covers the new end between the checks and the batch", async () => {
       seedReservation();
       let before: ReturnType<typeof domainState> | undefined;
+      let claimed: ReturnType<typeof operations> | undefined;
 
       // After the old end (02:05Z), so the closure insert itself is allowed while the reservation exists.
       const response = await commitWhileHeld([COLOR], () => {
@@ -536,10 +551,12 @@ describe("admin reservation menu change commit", () => {
           VALUES ('menu-commit-closure', 'kyoto', '2026-12-21T02:20:00.000Z', '2026-12-21T03:00:00.000Z', 'admin')
         `);
         before = domainState();
+        claimed = operations();
       });
 
       await expectRefusal(response, 400, { reason: "store_closed" });
       expect(domainState()).toEqual(before);
+      expectClaimUntouched(claimed);
       expect(reservationRow()).toMatchObject({ service_id: CUT, duration_minutes: 65, version: 3 });
     });
 
