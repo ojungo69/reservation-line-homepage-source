@@ -1645,6 +1645,21 @@ describe("ReservationDetailPanel の「メニューを変更」の入口の止�
       expect(screen.getByText(HINT)).toBeTruthy();
     });
 
+    // FormHint keeps its status region mounted, so the text arrives as a change and the button can point at it.
+    it("理由の領域は常に置き、止まっているあいだだけ入口がそれを指す", () => {
+      // The detail is a dialog in a portal, so look in the document.
+      const hint = () => document.querySelector("#detail-menu-busy-reason");
+      const { unmount } = open();
+      expect(hint()?.getAttribute("role")).toBe("status");
+      expect(hint()?.textContent).toBe("");
+      expect(entry().getAttribute("aria-describedby")).toBeNull();
+      unmount();
+
+      open(undefined, menu({ busy: true, pending: true, phase: "committing", reservationId: "reservation-other" }));
+      expect(hint()?.textContent).toBe(HINT);
+      expect(entry().getAttribute("aria-describedby")).toBe("detail-menu-busy-reason");
+    });
+
     it("この予約自身の保存なら、理由の文は出さない", () => {
       open(undefined, menu({ busy: true, unknown: { checking: false }, reservationId: "reservation-1" }));
       expect(screen.queryByText(HINT)).toBeNull();

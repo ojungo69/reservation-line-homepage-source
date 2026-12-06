@@ -901,6 +901,7 @@ export function ReservationDetailPanel({
                   size="sm"
                   variant="outline"
                   disabled={isActioning || menuChangeUnavailable}
+                  aria-describedby={menuBusyElsewhere ? "detail-menu-busy-reason" : undefined}
                   onKeyDown={ignoreHeldEnter}
                   onClick={(event) => {
                     openForm(event.currentTarget);
@@ -911,7 +912,7 @@ export function ReservationDetailPanel({
                   メニューを変更
                 </Button>
               )}
-              {menuBusyElsewhere && <div className="basis-full"><FormHint id="detail-menu-busy-reason" reason="他の予約の保存の確認が終わるまで、変更はできません。" /></div>}
+              {menuChange && <div className="basis-full"><FormHint id="detail-menu-busy-reason" reason={menuBusyElsewhere ? "他の予約の保存の確認が終わるまで、変更はできません。" : null} /></div>}
               {/* Here as well as over the grid, so a notice closed or gone does not take it away (INT-09-15). */}
               {undoable && (undoReason
                 // Not twice: just after the Undo was turned down, its notice above says the same.
