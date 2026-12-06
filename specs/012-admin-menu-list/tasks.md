@@ -68,7 +68,7 @@
 
 ### Tests for User Story 1
 
-- [ ] T009 [US1] `admin-app/src/pages/menu.test.tsx` に試験を足し、赤を確かめる（`useServiceList` のモックの `services` を使う。今の試験の枠組みのまま）。
+- [X] T009 [US1] `admin-app/src/pages/menu.test.tsx` に試験を足し、赤を確かめる（`useServiceList` のモックの `services` を使う。今の試験の枠組みのまま）。
   - 既定: 有効 3 件・無効 2 件で、有効の 3 件の名前だけが出て、無効は出ない。「無効のメニューも表示（2件）」の checkbox があり、選ばれていない（FR-001・FR-002）。
   - 選ぶと、無効の 2 件も出て、「無効」の印が付く。有効の 3 件の位置は変わらない。もう一度選ぶと隠れる（FR-002・FR-004）。
   - 件数 0 でも、checkbox は出ていて、押せる（`disabled` でない。「（0件）」。FR-002）。
@@ -79,6 +79,7 @@
   - 全店舗（`selectedStoreId` が `null`）では、件数が全店舗の無効の数になり、店舗を選ぶとその店舗の数になる（US1 の 4・FR-002）。
   - 隠す条件は有効かどうかだけ: ネイル・フットケアなどの種類の有効なメニューも、既定の一覧に出る（Edge Cases の「オーナーが残すメニュー」）。
   - 今のコードで赤になる理由: 今は `serviceList` を全部出し、checkbox が無い。既存の権限の試験（`MenuPage 権限マトリクス`）は、有効なメニューだけを使うので、前後とも緑。
+  - 2026-12-06: `admin-app/src/pages/menu.test.tsx` に 9 件を足した（`useStores` と `useServiceList` のモックを、店舗の選びと店舗での絞り込みを再現する形にした。架空のメニュー名）。9 件中 7 件が今のコードで赤（13 件中 7 件が赤、6 件が緑＝既存 4 件と、下の 2 件）。赤の理由は、既定で無効の行も並ぶこと（`rowLabels` の列が 5 件）と、「無効のメニューも表示」の checkbox・空の状態の文・`role="status"` が無いこと（`Unable to find an accessible element with the role "checkbox"`）で、例外や読み込みの失敗ではない。今のコードで緑になる 2 件（メンズの印、ネイル・フットケアなどの有効なメニューが既定の一覧に出ること）は、守りの試験。T011 で、隠す条件を一時的に変えて赤になることを確かめる。
 
 ### Implementation for User Story 1
 
