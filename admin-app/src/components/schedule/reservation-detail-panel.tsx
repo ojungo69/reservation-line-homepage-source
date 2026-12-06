@@ -120,6 +120,21 @@ export function CalendarRescheduleFeedback({
   );
 }
 
+const MENU_UNKNOWN_TEXT = "保存できたか確認できていません";
+
+// The detail's paragraphs are not read out; this region is. Mounted with the panel and outside its sheet (which hides
+// the rest of the page from assistive tech except live regions), so what arrives in it is announced. Errors keep their alert.
+function MenuChangeAnnouncement({ change, reservationId }: Readonly<{ change: ReservationMenuChange; reservationId: string | null }>) {
+  // As the detail's own copy: not said over another booking's detail.
+  const mine = reservationId === null || change.reservationId === reservationId;
+  const saved = mine && change.notice && !change.notice.error ? change.notice.text : undefined;
+  return (
+    <div role="status" aria-live="polite" data-menu-change-announcement="" className="sr-only">
+      {saved ?? (mine && change.unknown ? MENU_UNKNOWN_TEXT : null)}
+    </div>
+  );
+}
+
 // `reservationId`: the booking on show; what the hook holds belongs to the one it was made on. Without it (no booking read), all of it shows.
 // `hideNotice`: the dialog is open and shows the notice itself, so it is not said twice.
 function MenuChangeFeedback({ change, reservationId, hideNotice }: Readonly<{ change: ReservationMenuChange; reservationId?: string; hideNotice?: boolean }>) {
@@ -132,7 +147,7 @@ function MenuChangeFeedback({ change, reservationId, hideNotice }: Readonly<{ ch
       {notice && (notice.error
         ? <p role="alert" className="text-destructive">{notice.text}</p>
         : <p className="font-medium">{notice.text}</p>)}
-      {unknown && <p>保存できたか確認できていません</p>}
+      {unknown && <p>{MENU_UNKNOWN_TEXT}</p>}
       {unknown && change.check && (
         <Button size="sm" variant="outline" onClick={change.check} disabled={unknown.checking}>
           {unknown.checking ? "確認中…" : "確認する"}
@@ -614,6 +629,7 @@ export function ReservationDetailPanel({
 
   return (
     <>
+      {menuChangeState && <MenuChangeAnnouncement change={menuChangeState} reservationId={reservationId} />}
       <DetailFrame
         layout={layout}
         anchor={anchor}

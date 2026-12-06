@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReservationDetail } from "@/types/api";
 import type { CalendarReschedule } from "@/hooks/use-calendar-reschedule";
-import { api, ApiError } from "@/lib/api-client";
+import { api, ApiError, ApiOutcomeUnknownError } from "@/lib/api-client";
 import { useReservationMenuChange } from "@/hooks/use-reservation-menu-change";
 import { statusColor } from "@/lib/timeline";
 import { createQueryWrapper, createTestQueryClient } from "@/test-utils/query-client";
@@ -94,6 +94,10 @@ vi.mock("./reservation-menu-dialog", () => ({
 }));
 
 import { ReservationDetailPanel } from "./reservation-detail-panel";
+
+// The announcement region (data-menu-change-announcement) repeats these words for assistive tech; the tests that use
+// this are about what the detail shows.
+const shown = (text: string) => screen.queryAllByText(text).filter((node) => !node.closest("[data-menu-change-announcement]"));
 
 beforeEach(() => {
   runAction.mockReset();
@@ -1073,7 +1077,7 @@ describe("ReservationDetailPanel のメニューの変更", () => {
     const { check, ...prop } = menuChange(true, { unknown: { checking: false }, reservationId: "reservation-1" } as never);
     render(panel(prop));
     expect(screen.queryByRole("button", { name: ENTRY })).toBeNull();
-    expect(screen.getByText("保存できたか確認できていません")).toBeTruthy();
+    expect(shown("保存できたか確認できていません")).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "確認する" }));
     expect(check).toHaveBeenCalledTimes(1);
   });
@@ -1170,17 +1174,17 @@ describe("ReservationDetailPanel のメニューの変更の排他", () => {
       reservation = { ...reservation, status: "confirmed" };
       const prop = menuProp(state, true);
       const { rerender } = render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} menuChange={prop} />);
-      expect(screen.queryByText("保存できたか確認できていません") !== null).toBe(state === "unknown");
+      expect(shown("保存できたか確認できていません").length > 0).toBe(state === "unknown");
       reservation = { ...reservation, id: "reservation-2" };
       rerender(<ReservationDetailPanel reservationId="reservation-2" onClose={() => {}} menuChange={prop} />);
       expect((prop.change as { cancel: ReturnType<typeof vi.fn> }).cancel).not.toHaveBeenCalled();
-      expect(screen.queryByText("保存できたか確認できていません")).toBeNull();
+      expect(shown("保存できたか確認できていません")).toHaveLength(0);
       expect(screen.queryByRole("button", { name: "確認する" })).toBeNull();
       expect(screen.getByRole<HTMLButtonElement>("button", { name: "完了" }).disabled).toBe(true);
 
       reservation = { ...reservation, id: "reservation-1" };
       rerender(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} menuChange={prop} />);
-      expect(screen.queryByText("保存できたか確認できていません") !== null).toBe(state === "unknown");
+      expect(shown("保存できたか確認できていません").length > 0).toBe(state === "unknown");
     });
   });
 
@@ -1191,10 +1195,14 @@ describe("ReservationDetailPanel のメニューの変更の排他", () => {
       change: { busy: false, pending: false, unknown: null, phase: "idle", reservationId: "reservation-1", notice: { text: "メニューを変更しました", reservationId: "reservation-1" }, cancel: vi.fn() } as never,
     };
     const { rerender } = render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} menuChange={prop} />);
-    expect(screen.getByText("メニューを変更しました")).toBeTruthy();
+    expect(shown("メニューを変更しました")).toHaveLength(1);
+    const region = document.querySelector("[data-menu-change-announcement]")!;
+    expect(region.textContent).toBe("メニューを変更しました");
     reservation = { ...reservation, id: "reservation-2" };
     rerender(<ReservationDetailPanel reservationId="reservation-2" onClose={() => {}} menuChange={prop} />);
-    expect(screen.queryByText("メニューを変更しました")).toBeNull();
+    expect(shown("メニューを変更しました")).toHaveLength(0);
+    // The announcement is not said over another booking's detail either.
+    expect(region.textContent).toBe("");
   });
 
   describe("閉じる", () => {
@@ -1424,8 +1432,42 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
     if (stage === "commit") await press(user, "変更する（試験用）");
 
     await waitFor(() => expect(dialog()).toBeNull());
-    expect(screen.getByText("変更がありません").getAttribute("role")).toBeNull();
+    expect(shown("変更がありません")[0].getAttribute("role")).toBeNull();
     expect(screen.getByRole("button", { name: ENTRY })).toBeTruthy();
+  });
+
+  // PR-B review: a plain paragraph is not read out. The one region is there before the detail opens and outside it
+  // (the sheet hides everything but the live regions from assistive tech), so what arrives in it is announced.
+  const announcement = () => document.querySelector<HTMLElement>("[data-menu-change-announcement]");
+  it.each([
+    ["成功", undefined, "メニューを変更しました"],
+    ["結果不明", () => { throw new ApiOutcomeUnknownError(new Error("lost")); }, "保存できたか確認できていません"],
+  ])("%s の文は、最初からある role=status の領域に出して読み上げる", async (_name, commit, text) => {
+    const user = userEvent.setup();
+    answer({ commit });
+    renderLive();
+    const region = announcement()!;
+    expect(region.getAttribute("role")).toBe("status");
+    expect(region.getAttribute("aria-live")).toBe("polite");
+    expect(region.textContent).toBe("");
+
+    await toCommit(user);
+
+    await waitFor(() => expect(dialog()).toBeNull());
+    expect(announcement()).toBe(region);
+    expect(region.textContent).toBe(text);
+    // The open detail hides the rest of the page from assistive tech; the region must not be in what it hides.
+    expect(region.closest("[aria-hidden='true']")).toBeNull();
+  });
+
+  it("失敗の文は領域に重ねず、詳細の role=alert のままにする", async () => {
+    const user = userEvent.setup();
+    answer({ commit: refuse(refusal(403, "forbidden")) });
+    renderLive();
+    await toCommit(user);
+    await waitFor(() => expect(dialog()).toBeNull());
+    expect(announcement()!.textContent).toBe("");
+    expect(screen.getByText("権限がありません").getAttribute("role")).toBe("alert");
   });
 
   it("成功したら、ダイアログを閉じて「メニューを変更しました」を詳細に出す", async () => {
@@ -1434,7 +1476,7 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
     await toCommit(user);
 
     await waitFor(() => expect(dialog()).toBeNull());
-    expect(screen.getByText("メニューを変更しました").getAttribute("role")).toBeNull();
+    expect(shown("メニューを変更しました")[0].getAttribute("role")).toBeNull();
     expect(screen.getByRole("button", { name: ENTRY })).toBeTruthy();
   });
 
@@ -1496,11 +1538,11 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
     renderLive();
     await toCommit(user);
     await waitFor(() => expect(dialog()).toBeNull());
-    expect(screen.getByText("メニューを変更しました")).toBeTruthy();
+    expect(shown("メニューを変更しました")).toHaveLength(1);
 
     await open(user);
 
-    expect(screen.queryByText("メニューを変更しました")).toBeNull();
+    expect(shown("メニューを変更しました")).toHaveLength(0);
   });
 
   // A9: the save closes the dialog while the booking is read again, and 「メニューを変更」 is off until that ends.
@@ -1624,14 +1666,14 @@ describe("ReservationDetailPanel の「メニューを変更」の入口の止�
     it.each(["pending", "failed"] as const)("%s: 別の予約の「結果不明」と「確認する」は出さない", (read) => {
       detailRead = read;
       open(undefined, menu({ busy: true, unknown: { checking: false }, reservationId: "reservation-other" }));
-      expect(screen.queryByText(UNKNOWN)).toBeNull();
+      expect(shown(UNKNOWN)).toHaveLength(0);
       expect(screen.queryByRole("button", { name: "確認する" })).toBeNull();
     });
 
     it.each(["pending", "failed"] as const)("%s: 開いている予約自身の「結果不明」は出す", (read) => {
       detailRead = read;
       open(undefined, menu({ busy: true, unknown: { checking: false }, reservationId: "reservation-1" }));
-      expect(screen.getByText(UNKNOWN)).toBeTruthy();
+      expect(shown(UNKNOWN)).toHaveLength(1);
       expect(screen.getByRole("button", { name: "確認する" })).toBeTruthy();
     });
   });
