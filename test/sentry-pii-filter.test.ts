@@ -1213,6 +1213,10 @@ describe("URL parts read once decoded", () => {
     expect(urlOf(url)).toBe(url);
   });
 
+  it("takes out only the segment escaped deeper, though a number could run into it from the segment before", () => {
+    expect(urlOf("https://e.com/v2/2start%2525252541/details")).toBe("https://e.com/v2/[REDACTED]/details");
+  });
+
   it.each([
     ["a key escaped four times", [["%25252561ccess_token", "MK1"]]],
     ["a key escaped five times", [["%2525252561ccess_token", "MK1"]]],

@@ -292,12 +292,16 @@ function edgeOnNumber(part: string, end = false): boolean {
 }
 
 /**
- * A URL part, or "[REDACTED]" when a reading of it holds PII or sets a sensitive key (see readingsOf), or it is escaped
- * deeper than it is read. Every reading is read, so `toEnd` hears of each that hides a value with no raw end.
+ * Whether a reading of a URL part holds PII or sets a sensitive key (see readingsOf). Every reading is read, so `toEnd`
+ * hears of each that hides a value with no raw end.
  */
+function heldIn(part: string, text = part, toEnd?: () => void): boolean {
+  return readingsOf(part, text).filter((reading) => holdsPiiOrKey(reading, false, toEnd)).length > 0;
+}
+
+/** A URL part, or "[REDACTED]" when it is held (see heldIn) or escaped deeper than it is read. */
 function scrubPart(part: string, text = part, toEnd?: () => void): string {
-  const held = readingsOf(part, text).filter((reading) => holdsPiiOrKey(reading, false, toEnd));
-  return held.length > 0 || escapedDeeper(text) ? "[REDACTED]" : part;
+  return heldIn(part, text, toEnd) || escapedDeeper(text) ? "[REDACTED]" : part;
 }
 
 /**
@@ -368,7 +372,8 @@ function redactDecodedParts(scrubbed: string, toEnd?: () => void): string {
   // It is read with the labels too, which can end a number that a segment put back would make too long to be one.
   const wholes = new Set([reread.join("/"), segments].map((text) => text + (keyAt < 0 ? dropped : "")));
   const lead = pathname.startsWith("/") ? "/" : "";
-  const keepPath = [...wholes].filter((whole) => scrubPart(whole, whole, toEnd) !== whole).length === 0;
+  // The whole path is read for a number that runs over a slash: a segment escaped too deep has gone on its own.
+  const keepPath = [...wholes].filter((whole) => heldIn(whole, whole, toEnd)).length === 0;
   const path = keepPath ? segments : `${lead}[REDACTED]`;
   const host = url.slice(from, start);
   let result = url.slice(0, from) + scrubPart(host, host, toEnd) + path;
