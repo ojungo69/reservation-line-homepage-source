@@ -182,15 +182,15 @@ function ConfirmationTable({ before, after }: Readonly<{ before: MenuChangeSnaps
     <table className="w-full text-sm">
       <thead>
         <tr className="text-left text-xs text-muted-foreground">
-          <th scope="col" className="py-1 pr-2 font-medium">項目</th>
-          <th scope="col" className="py-1 pr-2 font-medium">変更前</th>
-          <th scope="col" className="py-1 font-medium">変更後</th>
+          <th scope="col" className="py-1 pr-2 font-medium whitespace-nowrap">項目</th>
+          <th scope="col" className="py-1 pr-2 font-medium whitespace-nowrap">変更前</th>
+          <th scope="col" className="py-1 font-medium whitespace-nowrap">変更後</th>
         </tr>
       </thead>
       <tbody>
         {rows.map(([label, from, to]) => (
           <tr key={label} className="border-t align-top">
-            <th scope="row" className="py-1 pr-2 text-left font-medium text-muted-foreground">{label}</th>
+            <th scope="row" className="py-1 pr-2 text-left font-medium text-muted-foreground whitespace-nowrap">{label}</th>
             <td className="py-1 pr-2">{from}</td>
             <td className="py-1">{to}</td>
           </tr>
