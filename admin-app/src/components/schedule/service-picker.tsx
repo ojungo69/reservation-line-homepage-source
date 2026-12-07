@@ -60,7 +60,7 @@ export function ServicePicker({
           disabled={disabled}
           onChange={() => onToggle(service.id)}
         />
-        <span>{prefix && <span className="sr-only">{prefix}｜</span>}{name} ({service.durationMinutes}分)</span>
+        <span className={cn(grouped && "min-w-0 wrap-anywhere")}>{prefix && <span className="sr-only">{prefix}｜</span>}{name} ({service.durationMinutes}分)</span>
         {service.inactive && (
           <span className="text-xs text-muted-foreground">使われていないメニューです。外すと選び直せません</span>
         )}
@@ -69,14 +69,20 @@ export function ServicePicker({
   }
 
   function renderNamedItems(group: string, items: ServiceChoice[]) {
-    const names = items.map((service) => nameWithoutCategory(service.name));
-    // The screen and the accessible name collapse inner spaces, so the collision check does too.
+    // The screen and the accessible name collapse inner spaces, so the collision checks do too.
     const shown = (name: string) => name.replace(/\s+/g, " ");
-    const counts = new Map<string, number>();
-    for (const name of names) counts.set(shown(name), (counts.get(shown(name)) ?? 0) + 1);
+    const collides = (names: string[]) => {
+      const counts = new Map<string, number>();
+      for (const name of names) counts.set(shown(name), (counts.get(shown(name)) ?? 0) + 1);
+      return names.map((name) => (counts.get(shown(name)) ?? 0) > 1);
+    };
+    const names = items.map((service) => nameWithoutCategory(service.name));
+    const full = collides(names);
+    // A full name brought back can equal another item's shortened name: then the whole group shows full names.
+    const allFull = collides(items.map((service, index) => (full[index] ? service.name : names[index]))).some(Boolean);
     return items.map((service, index) => {
+      if (allFull || full[index]) return renderItem(service);
       const name = names[index];
-      if ((counts.get(shown(name)) ?? 0) > 1) return renderItem(service);
       const prefix = name !== service.name || service.mensMenu ? group : undefined;
       return renderItem(service, name, prefix);
     });

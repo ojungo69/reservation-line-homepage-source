@@ -328,6 +328,36 @@ describe("ServicePicker のグループ表示", () => {
     ]} />);
     const hair = screen.getByRole("group", { name: "脱毛" });
     expect(within(hair).getAllByRole("checkbox").map((box) => box.closest("label")?.querySelector(".sr-only"))).toEqual([null, null]);
+    expect(visibleNames(hair)).toEqual(["脱毛｜部分 B (60分)", "脱毛｜部分  B (60分)"]);
+    expect(within(hair).getAllByRole("checkbox", { name: "脱毛｜部分 B (60分)" })).toHaveLength(2);
+  });
+
+  // A full name brought back by a collision can equal another item's shortened name: then the group shows only full names.
+  it("全名に戻した名前が、ほかの項目の前置きを除いた名前と同じになるときは、そのグループを全名で表示する", () => {
+    render(<ServicePicker {...baseProps} grouped services={[
+      { id: "face", name: "フェイシャル｜X", durationMinutes: 30 },
+      { id: "a-1", name: "脱毛｜A", durationMinutes: 60 },
+      { id: "a-2", name: "脱毛 ｜A", durationMinutes: 60 },
+      { id: "nested", name: "脱毛｜脱毛｜A", durationMinutes: 60 },
+    ]} />);
+    const hair = screen.getByRole("group", { name: "脱毛" });
+    expect(visibleNames(hair)).toEqual(["脱毛｜A (60分)", "脱毛 ｜A (60分)", "脱毛｜脱毛｜A (60分)"]);
+    expect(hair.querySelector(".sr-only")).toBeNull();
+    expect(visibleNames(screen.getByRole("group", { name: "フェイシャル" }))).toEqual(["X (30分)"]);
+  });
+
+  it.each([
+    [true, ["min-w-0", "wrap-anywhere"]],
+    [undefined, []],
+  ])("grouped=%s のとき、名前の要素のクラスは %j（長い英数字の名前も枠の中で折り返す。grouped が無ければ今と同じ）", (grouped, classes) => {
+    render(<ServicePicker {...baseProps} grouped={grouped} services={[
+      { id: "face", name: "フェイシャル｜X", durationMinutes: 30 },
+      { id: "long", name: `脱毛｜${"A".repeat(100)}`, durationMinutes: 60 },
+    ]} />);
+    for (const box of within(menuFrame()).getAllByRole("checkbox")) {
+      const name = box.parentElement?.querySelector(":scope > span") as HTMLElement;
+      expect(name.className.split(" ").filter(Boolean)).toEqual(classes);
+    }
   });
 
   it("使われていない項目だけの種類も登場順に出し、注意つきで外せる", () => {
