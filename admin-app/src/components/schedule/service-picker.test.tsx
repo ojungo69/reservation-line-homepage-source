@@ -361,6 +361,24 @@ describe("ServicePicker のグループ表示", () => {
     expect(within(screen.getByRole("group", { name: "その他" })).getByRole("checkbox", { name: "Z (60分)" })).toBeTruthy();
   });
 
+  // The group in the read name must not make it equal another item's read name: today the two are told apart.
+  it("グループを全名で出すとき、グループ名を足した読み上げの名前がほかの項目と同じになるなら、どちらも全名だけで読む", () => {
+    render(<ServicePicker {...baseProps} grouped services={[
+      { id: "men-hair-z", name: "脱毛｜Z", mensMenu: true, durationMinutes: 60 },
+      { id: "men-named-hair-z", name: "メンズ｜脱毛｜Z", durationMinutes: 60 },
+      { id: "men-a-1", name: "メンズ｜A", durationMinutes: 60 },
+      { id: "men-a-2", name: "メンズ ｜A", durationMinutes: 60 },
+      { id: "men-nested", name: "メンズ｜メンズ｜A", durationMinutes: 60 },
+      { id: "men-y", name: "Y", mensMenu: true, durationMinutes: 60 },
+      { id: "plain-x", name: "X", durationMinutes: 60 },
+    ]} />);
+    const men = screen.getByRole("group", { name: "メンズ" });
+    expect(visibleNames(men)).toEqual(["脱毛｜Z (60分)", "メンズ｜脱毛｜Z (60分)", "メンズ｜A (60分)", "メンズ ｜A (60分)", "メンズ｜メンズ｜A (60分)", "Y (60分)"]);
+    expect(within(men).getAllByRole("checkbox", { name: "メンズ｜脱毛｜Z (60分)" })).toHaveLength(1);
+    expect(within(men).getByRole("checkbox", { name: "脱毛｜Z (60分)" })).toBeTruthy();
+    expect(within(men).getByRole("checkbox", { name: "メンズ｜Y (60分)" })).toBeTruthy();
+  });
+
   it.each([
     [true, ["min-w-0", "wrap-anywhere"]],
     [undefined, []],

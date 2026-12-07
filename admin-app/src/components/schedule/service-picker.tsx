@@ -80,10 +80,14 @@ export function ServicePicker({
     const full = collides(names);
     // A full name brought back can equal another item's shortened name: then the whole group shows full names.
     const allFull = collides(items.map((service, index) => (full[index] ? service.name : names[index]))).some(Boolean);
+    if (allFull) {
+      // A men's menu whose full name lacks the group gets it in the read name, unless that read name equals another's.
+      const prefixes = items.map((service, index) => (full[index] || categoryOfName(service.name) === group ? undefined : group));
+      const clash = collides(items.map((service, index) => (prefixes[index] ? `${group}｜${service.name}` : service.name)));
+      return items.map((service, index) => renderItem(service, service.name, clash[index] ? undefined : prefixes[index]));
+    }
     return items.map((service, index) => {
       if (full[index]) return renderItem(service);
-      // The full name is shown; a men's menu without a category still needs the group in its read name.
-      if (allFull) return renderItem(service, service.name, categoryOfName(service.name) === group ? undefined : group);
       const name = names[index];
       const prefix = name !== service.name || service.mensMenu ? group : undefined;
       return renderItem(service, name, prefix);
