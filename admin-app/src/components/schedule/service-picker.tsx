@@ -1,4 +1,4 @@
-import { groupMenus, nameWithoutCategory } from "@/lib/service-pricing";
+import { categoryOfName, groupMenus, nameWithoutCategory } from "@/lib/service-pricing";
 import { cn } from "@/lib/utils";
 import {
   MAX_ADMIN_TOTAL_SERVICE_DURATION_MINUTES,
@@ -81,7 +81,9 @@ export function ServicePicker({
     // A full name brought back can equal another item's shortened name: then the whole group shows full names.
     const allFull = collides(items.map((service, index) => (full[index] ? service.name : names[index]))).some(Boolean);
     return items.map((service, index) => {
-      if (allFull || full[index]) return renderItem(service);
+      if (full[index]) return renderItem(service);
+      // The full name is shown; a men's menu without a category still needs the group in its read name.
+      if (allFull) return renderItem(service, service.name, categoryOfName(service.name) === group ? undefined : group);
       const name = names[index];
       const prefix = name !== service.name || service.mensMenu ? group : undefined;
       return renderItem(service, name, prefix);

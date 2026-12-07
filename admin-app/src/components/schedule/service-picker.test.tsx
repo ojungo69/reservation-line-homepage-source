@@ -346,6 +346,21 @@ describe("ServicePicker のグループ表示", () => {
     expect(visibleNames(screen.getByRole("group", { name: "フェイシャル" }))).toEqual(["X (30分)"]);
   });
 
+  // Full names for the whole group still keep the group in the read name of a menu whose full name lacks it.
+  it("グループを全名で出すときも、名前に種類の無い男性メニューは、読み上げの名前に「メンズ｜」を残す", () => {
+    render(<ServicePicker {...baseProps} grouped services={[
+      { id: "men-z", name: "Z", mensMenu: true, durationMinutes: 60 },
+      { id: "men-a-1", name: "メンズ｜A", durationMinutes: 60 },
+      { id: "men-a-2", name: "メンズ ｜A", durationMinutes: 60 },
+      { id: "men-nested", name: "メンズ｜メンズ｜A", durationMinutes: 60 },
+      { id: "plain-z", name: "Z", durationMinutes: 60 },
+    ]} />);
+    const men = screen.getByRole("group", { name: "メンズ" });
+    expect(visibleNames(men)).toEqual(["Z (60分)", "メンズ｜A (60分)", "メンズ ｜A (60分)", "メンズ｜メンズ｜A (60分)"]);
+    expect(within(men).getByRole("checkbox", { name: "メンズ｜Z (60分)" })).toBeTruthy();
+    expect(within(screen.getByRole("group", { name: "その他" })).getByRole("checkbox", { name: "Z (60分)" })).toBeTruthy();
+  });
+
   it.each([
     [true, ["min-w-0", "wrap-anywhere"]],
     [undefined, []],
