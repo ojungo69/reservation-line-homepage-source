@@ -1054,3 +1054,47 @@ describe("ReservationCreatePanel の同じ電話番号のお知らせ", () => {
     expect(phoneMatchState.calls).toContain(otherPhone);
   });
 });
+
+describe("ReservationCreatePanel の種類ごとのメニュー", () => {
+  function useGroupedSettings() {
+    const settings = settingsState.fixtures.twoStores;
+    const [first, second, third] = settings.services;
+    const services = [
+      { ...first, name: "脱毛｜A" },
+      { ...second, mensMenu: true },
+      { ...third, name: "ネイル｜B" },
+      { ...third, id: "service-4", name: "フェイシャル｜C" },
+    ];
+    const stores = [{ ...settings.stores[0], name: "店舗A" }, { ...settings.stores[1], name: "店舗B" }];
+    settingsState.current = { ...settings, stores, services };
+  }
+
+  it("印のある項目をメンズにまとめ、選択順で ID を送る", async () => {
+    useGroupedSettings();
+    const user = userEvent.setup();
+    renderPanel({ defaultServiceIds: [] });
+    const men = screen.getByRole("group", { name: "メンズ" });
+    const hair = screen.getByRole("group", { name: "脱毛" });
+    await user.click(within(men).getByRole("checkbox", { name: "メンズ｜追加メニュー (30分)" }));
+    await user.click(within(hair).getByRole("checkbox", { name: "脱毛｜A (60分)" }));
+    expect(screen.getByText("選択中 2件・施術 合計90分")).toBeTruthy();
+    await submitAndConfirm(user);
+    expect(createReservation).toHaveBeenCalledWith(
+      expect.objectContaining({ serviceIds: ["service-2", "service-1"] }),
+      expect.anything(),
+    );
+  });
+
+  it("店舗を切り替えると選択を外し、新しい店舗のグループを表示する", async () => {
+    useGroupedSettings();
+    const user = userEvent.setup();
+    renderPanel();
+    expect(screen.getByRole("checkbox", { name: "脱毛｜A (60分)" })).toHaveProperty("checked", true);
+    await selectByKeyboard(user, "店舗", "店舗B");
+    expect(screen.queryByRole("group", { name: "脱毛" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "メンズ" })).toBeNull();
+    expect(screen.getByRole("group", { name: "ネイル" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "フェイシャル" })).toBeTruthy();
+    expect(screen.queryAllByRole("checkbox", { checked: true })).toHaveLength(0);
+  });
+});

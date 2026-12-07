@@ -80,6 +80,43 @@ export const categoryOfName = (name: string): string | null => {
 export const bodyOfName = (name: string): string =>
   categoryOfName(name) === null ? name : name.slice(name.indexOf("｜") + 1);
 
+type MenuName = { name: string; mensMenu?: boolean };
+
+// Keep the mensMenu precedence in sync with serviceCategory in public/app.js.
+export const menuGroupOf = ({ name, mensMenu }: MenuName): string =>
+  mensMenu ? "メンズ" : categoryOfName(name) ?? "その他";
+
+export const nameWithoutCategory = (name: string): string =>
+  categoryOfName(name) === null ? name : bodyOfName(name).trim() || name;
+
+export function groupMenus<T extends MenuName>(items: readonly T[]) {
+  const groups = new Map<string, { group: string; items: T[] }>();
+  for (const item of items) {
+    const group = menuGroupOf(item);
+    const existing = groups.get(group);
+    if (existing) existing.items.push(item);
+    else groups.set(group, { group, items: [item] });
+  }
+  return [...groups.values()];
+}
+
+export function groupMenusByStore<T extends { storeId: string }>(
+  services: readonly T[],
+  stores: readonly { id: string; name: string }[],
+) {
+  const storeNames = new Map(stores.map(({ id, name }) => [id, name]));
+  const groups = new Map<string, { storeId: string; storeName: string; items: T[] }>();
+  for (const service of services) {
+    const { storeId } = service;
+    const storeName = storeNames.get(storeId);
+    if (storeName === undefined) return null;
+    const existing = groups.get(storeId);
+    if (existing) existing.items.push(service);
+    else groups.set(storeId, { storeId, storeName, items: [service] });
+  }
+  return [...groups.values()];
+}
+
 export const composeServiceName = (category: string, body: string): string => {
   const trimmedCategory = category.trim();
   const trimmedBody = body.trim();

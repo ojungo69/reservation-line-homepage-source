@@ -824,6 +824,7 @@ export function ReservationCreatePanel({
             )}
 
             <ServicePicker
+              grouped
               storeId={target.storeId}
               services={storeServices}
               selectedIds={serviceIds}
