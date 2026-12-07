@@ -305,7 +305,8 @@
   - 2026-12-07: 実装の文脈を持たない新しいエージェントで `/speckit-converge` を流した（PR-C の後の公開 main `88800ac`）。FR-001〜FR-021・SC-001〜SC-006・plan の触る所・T001〜T073 を照らし、抜けは無く、tasks.md は変えなかった。SC-001（手で測る 1 分）と非公開側の作業は、T055・T061・T062・T065 に残る。
 - [X] T064 新しいセッションで、`specs/011-reservation-menu-change/tasks.md` の全体に `/speckit-verify-tasks` を流し、`[X]` の作業が実装と試験で裏付けられていることを確かめる（`.specify/extensions.yml` の任意の hook）
   - 2026-12-07: 実装の文脈を持たない新しいエージェント 13 体が、`/speckit-verify-tasks <約 10 件> --scope all` を読むだけで流した（`[X]` の 122 件、公開 main `88800ac` とこの記録の PR の文）。VERIFIED 105、PARTIAL（記録）5、WEAK 12（T001・T005〜T009・T029・T050・T054〜T056・T059。手作業の記録か非公開側の作業で、公開の木からは確かめられない）、NOT_FOUND 0。PARTIAL（記録）の 5 件は、別の新しいエージェントが反証を試みた。4 件（T012・T025・T084・T091）は後の作業で変わった記録で、1 件（T026）は前向きの注記が無かったので足した（T012・T025 にも同じ注記を足した）。report は `verify-tasks-report.md` を置き換えた。
-- [ ] T065 （非公開）自動メモリ（spec 011 の進み具合）と作業の記録を更新し、spec が終わったら `CLAUDE.md` の Active feature を次の spec に合わせる
+- [X] T065 （非公開）自動メモリ（spec 011 の進み具合）と作業の記録を更新し、spec が終わったら `CLAUDE.md` の Active feature を次の spec に合わせる
+  - 2026-12-07: 非公開の `CLAUDE.md` の Active feature から、この spec を外した（オーナーの画面の操作の後の確かめまで済んだ。T062）。この spec の進み具合を書いた自動メモリは無かった（進み具合の正本はこの tasks.md）。
 
 ---
 
