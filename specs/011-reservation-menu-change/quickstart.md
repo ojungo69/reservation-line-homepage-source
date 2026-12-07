@@ -23,7 +23,7 @@ nvm use 24 >/dev/null && (cd admin-app && npm test)
 6. チェックイン済みで開始を過ぎた予約: 変えられる。完了・キャンセルなどは `invalid_transition`。古い版で完了の予約に送ると、状態より先に版を見るので `version_conflict`。
 7. 確認の後に版が変わった: `version_conflict`。確認の後に新しく足すメニューが無効にされた: `service_not_available`（batch の中の確かめを含む）。確認の後に今付いている有効なメニューが無効にされた: `preview_stale`（確かめと batch の間なら `service_not_available`）。無効になった今付いているメニューを残し、もう 1 件足す変更は通る。
 8. 応答を落とした後の照合（`?mode=check`）: 保存済みなら replay、未保存なら `operation_not_applied` を確定し、その後の同じ鍵の commit は何も書かない。同じ鍵の送り直しは 1 回分だけ。
-9. 切り替え（`test/admin-reservation-menu-change-switch.test.ts`、`test/admin-calendar-v2-switch.test.ts` が手本）: `ENVIRONMENT=production` で `/me` の `menuChange` は false、preview は `feature_disabled`、commit も書かずに `feature_disabled`、照合は新しい行を書かない（行が無ければ `feature_disabled`、`started` の行があれば `idempotency_in_progress` で、行は `started` のまま）。`staging` と `local` では `menuChange` が true。`/me` の 2 つの返し方（`local` と通常）の両方を見る。
+9. 切り替えは `test/admin-reservation-menu-change-switch.test.ts` で確かめる。`production`・`staging`・`local` では `/me` の `menuChange` が true になり、`/me` の 2 つの返し方（`local` と通常）を通る。`production` の preview は 200 で確認結果を返し、commit は変更を保存する。`ENVIRONMENT` が未設定なら `menuChange` は false になり、preview と操作行のない commit・照合は書き込まずに `feature_disabled` を返す。既存行の replay・`idempotency_conflict`・`idempotency_in_progress` も書き込みなしで確かめる。`started` の行は照合しても `started` のまま。
 10. リマインダー（`test/reservation-reminder-dispatch.test.ts` と送信の試験、research D7）:
     - 届いたリマインダーがある確定の予約のメニューを変える: 新しい仕事を作らない。続けて開始時刻を変えると、今どおり作る。
     - queued・retryable・processing のリマインダーがある予約のメニューを変える: 新しい仕事を作らず、その仕事が古いとして閉じられずに送られる（retryable で前の送信が届いていれば、送り直しは 409 で「届いた」になる）。
@@ -59,10 +59,10 @@ nvm use 24 >/dev/null && (cd admin-app && npm test)
 5. コンソールのエラーが無いことを確かめる。
 6. 画面のスクリーンショットをオーナーへの報告に付ける（お客様の個人情報が写らない架空の予約だけ）。
 
-## 3. 本番（PR-B の昇格の後、PR-C の前）
+## 3. 本番の配備の確認
 
-本番の管理画面は開かない。本番でオフであることは、1 の 9 の試験（`ENVIRONMENT=production`）と、配備した SHA が試験を通した SHA と同じことで確かめる。本番の配備の smoke の試験は `/me` を読めないので、証拠にしない。本番の予約は変えない。
+PR-C の昇格後は、1 の 9 の試験（`ENVIRONMENT=production`）が通った SHA と配備した SHA が同じことを確かめる。本番の配備の smoke の試験は `/me` を読めない。本番の管理画面は開かず、予約は変えない。
 
 ## 4. 本番を開いた後（PR-C の昇格の後）
 
-確認用環境で問題が無かった後に、オーナーの確認を待たずに開く（2026-12-06 のオーナーの承認）。エージェントは本番の画面を開かず、本番の予約を変えない。確かめは、1 の 9 の試験の本番の期待を true に変えたものと、配備した SHA。確認用環境の画面は、この後にオーナーへ報告する。オーナーが本番の画面で確かめたら、結果を tasks.md に記録する。
+オーナーの承認（2026-12-06）に沿って確認用環境で確かめ、PR-C（2026-12-07）で本番の切り替えをオンにした。昇格後に確認用環境の画面をオーナーへ報告する。オーナーが本番の画面で確かめたら、結果を tasks.md に記録する。

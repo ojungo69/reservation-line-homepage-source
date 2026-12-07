@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -125,12 +125,6 @@ export function PendingApprovalsCard({
   const [bulkState, setBulkState] = useState<BulkState>(null);
   const [deadlineTick, setDeadlineTick] = useState(0);
   const latestData = useRef(data);
-  // The card's own copy of the held id is current only while the card is on screen; afterwards the app-wide key decides.
-  const latestHeldReservationId = useRef<string | undefined>(heldReservationId);
-  useLayoutEffect(() => {
-    latestHeldReservationId.current = heldReservationId;
-    return () => { latestHeldReservationId.current = undefined; };
-  }, [heldReservationId]);
 
   const pending = useMemo<PendingReservation[]>(() => {
     const list = data?.ok ? data.reservations : [];
@@ -253,8 +247,8 @@ export function PendingApprovalsCard({
           // 直列送信の待機中にも期限や承認待ち一覧が変わりうる。既知の承認不可は
           // POSTせず失敗一覧に出し、以後の予約は引き続き処理する。
           const snapshot = snapshotOf.get(id);
-          const heldId = getHeldMenuReservationId() ?? latestHeldReservationId.current;
-          const unavailable = snapshot ? currentApprovalReason(snapshot, heldId, latestData.current) : "";
+          // The app-wide key, not the card's prop: the run goes on after the card unmounts.
+          const unavailable = snapshot ? currentApprovalReason(snapshot, getHeldMenuReservationId(), latestData.current) : "";
           if (unavailable) throw new ApprovalUnavailableError(unavailable);
           return api.post(`/api/admin/reservations/${id}/approve`, {
             idempotencyKey: crypto.randomUUID(),

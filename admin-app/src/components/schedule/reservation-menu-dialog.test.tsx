@@ -370,6 +370,15 @@ describe("ReservationMenuDialog: the confirmation", () => {
     expect(tableRow("終了").textContent).toMatch(/11:35.*12:35/);
   });
 
+  // The row names are short words: breaking one in the middle (「予約の長/さ」) on a narrow screen reads badly.
+  it("keeps each row name and column name on one line", () => {
+    renderDialog("confirming");
+    const table = within(screen.getByRole("table"));
+    for (const header of [...table.getAllByRole("rowheader"), ...table.getAllByRole("columnheader")]) {
+      expect(header.className.split(" ")).toContain("whitespace-nowrap");
+    }
+  });
+
   it("says the customer is not told", () => {
     renderDialog("confirming");
 

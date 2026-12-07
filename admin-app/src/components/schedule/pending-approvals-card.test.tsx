@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useReservationMenuChange } from "@/hooks/use-reservation-menu-change";
 import { ApiError, ApiOutcomeUnknownError } from "@/lib/api-client";
+import { setHeldMenuReservationId } from "@/lib/reservation-action-lock";
 
 const mocks = vi.hoisted(() => ({
   action: { mutateAsync: vi.fn() },
@@ -80,11 +81,16 @@ afterEach(() => vi.restoreAllMocks());
 describe("PendingApprovalsCard", () => {
   describe("メニュー変更の保留中", () => {
     const reason = "メニューの変更を保存できたか確認するまで、承認・却下はできません。";
-    const card = (heldReservationId?: string) => (
-      <MemoryRouter>
-        <PendingApprovalsCard selectedStoreId="store-1" onSelect={() => {}} heldReservationId={heldReservationId} />
-      </MemoryRouter>
-    );
+    // In the app both come from the one menu-change hook: the prop for the buttons, the app-wide key for a running bulk approval.
+    const card = (heldReservationId?: string) => {
+      setHeldMenuReservationId(heldReservationId);
+      return (
+        <MemoryRouter>
+          <PendingApprovalsCard selectedStoreId="store-1" onSelect={() => {}} heldReservationId={heldReservationId} />
+        </MemoryRouter>
+      );
+    };
+    afterEach(() => setHeldMenuReservationId(undefined));
 
     beforeEach(() => {
       mocks.reservations = [
@@ -164,8 +170,23 @@ describe("PendingApprovalsCard", () => {
       expect(dialog.getByText("成功 1 件 / 失敗 1 件")).toBeTruthy();
       expect(dialog.getByRole("listitem").textContent).toContain(`予約 花子 様: ${reason}`);
     });
-    // After the card is gone its own copy of the held id is stale: only the app-wide key counts.
-    it("カードを閉じた後は、カードが最後に見た保留ではなく管理画面全体の鍵で決める", async () => {
+    // Released while the card still shows the hold (before it renders again): the run must not wait for the card.
+    it("カードが保留を出したままでも、管理画面全体の鍵が解けた予約は一括承認で送る", async () => {
+      const user = userEvent.setup();
+      let finishFirst: (() => void) | undefined;
+      mocks.post.mockImplementationOnce(() => new Promise((resolve) => {
+        finishFirst = () => resolve({ ok: true });
+      }));
+      const { rerender } = render(card());
+      await user.click(screen.getByRole("button", { name: "表示中の2件をまとめて承認" }));
+      await user.click(screen.getByRole("button", { name: "2 件を承認する" }));
+      rerender(card("A"));
+      setHeldMenuReservationId(undefined);
+      await act(async () => { finishFirst?.(); });
+      await waitFor(() => expect(mocks.post).toHaveBeenCalledWith("/api/admin/reservations/A/approve", expect.anything()));
+    });
+    // The run reads the app-wide key, never what the card last showed: a key released after the card is gone frees the approval.
+    it("カードを閉じた後に鍵が解けた予約は、カードが最後に見た保留にかかわらず一括承認で送る", async () => {
       const user = userEvent.setup();
       let finishFirst: (() => void) | undefined;
       mocks.post.mockImplementationOnce(() => new Promise((resolve) => {
@@ -176,6 +197,7 @@ describe("PendingApprovalsCard", () => {
       await user.click(screen.getByRole("button", { name: "2 件を承認する" }));
       rerender(card("A"));
       unmount();
+      setHeldMenuReservationId(undefined);
       await act(async () => { finishFirst?.(); });
       await waitFor(() => expect(mocks.post).toHaveBeenCalledWith("/api/admin/reservations/A/approve", expect.anything()));
     });

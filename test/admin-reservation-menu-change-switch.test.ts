@@ -11,9 +11,9 @@ import {
 } from "./helpers/admin-access";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
-// The menu change (specs/011) is decided by ENVIRONMENT alone, with no variable
-// to forget in production: only staging and local turn it on. Production must
-// answer feature_disabled and write nothing (FR-018, SC-006).
+// The menu change (specs/011) is decided by ENVIRONMENT alone, with no variable to
+// forget: production (since PR-C, FR-018), staging and local turn it on. Any other
+// value answers feature_disabled and writes nothing (SC-006).
 
 const TEAM_DOMAIN = "https://team.example.cloudflareaccess.com";
 const ACCESS_AUD = "admin-menu-change-switch-aud";
@@ -24,9 +24,9 @@ const RESERVATION_ID = "menu-switch-reservation";
 const CUSTOMER_ID = "menu-switch-customer";
 const SERVICE_IDS = ["service_kyoto_default_60"];
 const FINGERPRINT = "a".repeat(64);
-const idempotencyKey = (uuid: string) =>
-  `menu-v1:${uuid}:${createHash("sha256").update(FINGERPRINT).digest("hex")}`;
-const NEW_KEY = idempotencyKey("11111111-2222-4333-8444-555555555555");
+const idempotencyKey = (fingerprint: string) =>
+  `menu-v1:11111111-2222-4333-8444-555555555555:${createHash("sha256").update(fingerprint).digest("hex")}`;
+const NEW_KEY = idempotencyKey(FINGERPRINT);
 const signingKey = createAccessSigningKey("menu-switch-key");
 
 const expectFailure = async (response: Response, status: number, reason: string) => {
@@ -38,7 +38,7 @@ describe("isReservationMenuChangeEnabled", () => {
   it.each([
     ["staging", true],
     ["local", true],
-    ["production", false],
+    ["production", true],
     [undefined, false],
     ["Staging", false],
     ["prod", false],
@@ -118,7 +118,7 @@ describe("menu change switch on the admin API", () => {
   describe("GET /api/admin/me", () => {
     it.each([
       ["staging", true],
-      ["production", false],
+      ["production", true],
       [undefined, false],
       ["prod", false],
     ])("ENVIRONMENT=%s answers menuChange %s", async (environment, expected) => {
@@ -134,10 +134,10 @@ describe("menu change switch on the admin API", () => {
     });
   });
 
-  describe("in production", () => {
+  describe("when the switch is off", () => {
     it("preview answers feature_disabled after authorization and writes nothing", async () => {
       const before = domainState();
-      await expectFailure(await postPreview("production"), 404, "feature_disabled");
+      await expectFailure(await postPreview(undefined), 404, "feature_disabled");
       expect(domainState()).toEqual(before);
     });
 
@@ -148,33 +148,33 @@ describe("menu change switch on the admin API", () => {
     });
 
     it("preview without a login is refused before the switch is read", async () => {
-      const response = await postPreview("production", previewBody, null);
+      const response = await postPreview(undefined, previewBody, null);
       expect([401, 403]).toContain(response.status);
       expect(await response.json()).not.toMatchObject({ reason: "feature_disabled" });
     });
 
     it("commit with a new key answers feature_disabled and writes nothing", async () => {
       const before = domainState();
-      await expectFailure(await postCommit("production"), 404, "feature_disabled");
+      await expectFailure(await postCommit(undefined), 404, "feature_disabled");
       expect(domainState()).toEqual(before);
       expect(before).toMatchObject({ reservation_menu_change_operations: [], audit_logs: [], reservations: [{ version: 3 }] });
     });
 
     it("commit with ?mode=check and no row answers feature_disabled and writes no row", async () => {
       const before = domainState();
-      await expectFailure(await postCommit("production", commitBody, "?mode=check"), 404, "feature_disabled");
+      await expectFailure(await postCommit(undefined, commitBody, "?mode=check"), 404, "feature_disabled");
       expect(domainState()).toEqual(before);
     });
 
     it("commit with a malformed body is refused for its shape, not hidden behind the switch", async () => {
       const before = domainState();
-      await expectFailure(await postCommit("production", { ...commitBody, endAt: "2099-06-01T03:00:00.000Z" }), 400, "invalid_request");
+      await expectFailure(await postCommit(undefined, { ...commitBody, endAt: "2099-06-01T03:00:00.000Z" }), 400, "invalid_request");
       expect(domainState()).toEqual(before);
     });
   });
 
   // Rows written before the switch went off still answer by their own state (contracts §1, data-model §6).
-  describe("in production with an existing row for the same key", () => {
+  describe("when the switch is off and a row exists for the same key", () => {
     // sha256 of the commit's request (contract, reservation, expectedVersion 3, menus, fingerprint), written out as a literal.
     const REQUEST_HASH = "010c7ec37b880f2a385e0eea8e8ed71f335a4b633b2ebc57bd1876e2192b8e2c";
     const OTHER_HASH = "0bad8a3fbb19d03de87510694ba4b3aa5a9a221ce4b714614f9d134736797ba5";
@@ -216,7 +216,7 @@ describe("menu change switch on the admin API", () => {
     it.each(["", "?mode=check"])("a succeeded row is replayed (%s)", async (query) => {
       insertOperation("succeeded");
       const before = domainState();
-      const response = await postCommit("production", commitBody, query);
+      const response = await postCommit(undefined, commitBody, query);
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({
         ok: true,
@@ -232,7 +232,7 @@ describe("menu change switch on the admin API", () => {
     it.each(["", "?mode=check"])("a started row answers idempotency_in_progress and stays started (%s)", async (query) => {
       insertOperation("started");
       const before = domainState();
-      await expectFailure(await postCommit("production", commitBody, query), 409, "idempotency_in_progress");
+      await expectFailure(await postCommit(undefined, commitBody, query), 409, "idempotency_in_progress");
       expect(operationStatus()).toBe("started");
       expect(domainState()).toEqual(before);
     });
@@ -240,7 +240,7 @@ describe("menu change switch on the admin API", () => {
     it.each(["", "?mode=check"])("a not_applied row answers feature_disabled (%s)", async (query) => {
       insertOperation("not_applied");
       const before = domainState();
-      await expectFailure(await postCommit("production", commitBody, query), 404, "feature_disabled");
+      await expectFailure(await postCommit(undefined, commitBody, query), 404, "feature_disabled");
       expect(operationStatus()).toBe("not_applied");
       expect(domainState()).toEqual(before);
     });
@@ -248,7 +248,7 @@ describe("menu change switch on the admin API", () => {
     it.each(["", "?mode=check"])("a row with another request hash answers idempotency_conflict (%s)", async (query) => {
       insertOperation("succeeded", OTHER_HASH);
       const before = domainState();
-      await expectFailure(await postCommit("production", commitBody, query), 409, "idempotency_conflict");
+      await expectFailure(await postCommit(undefined, commitBody, query), 409, "idempotency_conflict");
       expect(domainState()).toEqual(before);
     });
   });
@@ -256,6 +256,30 @@ describe("menu change switch on the admin API", () => {
   describe("in staging", () => {
     it("is not closed by the switch", async () => {
       await expectFailure(await postPreview("staging"), 409, "no_change");
+    });
+  });
+
+  describe("in production", () => {
+    it("previews and saves a menu change", async () => {
+      const serviceId = "service_kyoto_menu_switch_55";
+      // Keep the original slot length after the five-minute cleanup.
+      db.sqlite.prepare(
+        "INSERT INTO services (id, store_id, name, duration_minutes) VALUES (?, 'kyoto', 'Menu Switch 55', 55)"
+      ).run(serviceId);
+      const body = { ...previewBody, serviceIds: [serviceId] };
+      const preview = await postPreview("production", body);
+      const result = await preview.json() as { previewFingerprint: string };
+      expect(preview.status, JSON.stringify(result)).toBe(200);
+      expect(result).toMatchObject({ ok: true, after: { services: [{ serviceId }] } });
+
+      const response = await postCommit("production", {
+        ...body,
+        previewFingerprint: result.previewFingerprint,
+        idempotencyKey: idempotencyKey(result.previewFingerprint),
+      });
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({ ok: true, replayed: false });
+      expect(domainState()).toMatchObject({ reservations: [{ version: 4 }], reservation_services: [{ service_id: serviceId }] });
     });
   });
 });
