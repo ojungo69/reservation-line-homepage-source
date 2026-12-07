@@ -25,6 +25,8 @@ const reservationState = vi.hoisted(() => ({
   rejectReason: "",
   locationState: null as unknown,
   rows: null as unknown[] | null,
+  // What each closed select is asked to show in place of the picked option's own text.
+  selectValues: [] as ReactNode[],
 }));
 
 const reservations = [
@@ -124,8 +126,11 @@ vi.mock("@/components/ui/select", () => {
     Select: ({ value, onValueChange, children }: { value: string; onValueChange: (v: string) => void; children: ReactNode }) => (
       <select value={value} onChange={(event) => onValueChange(event.target.value)}>{children}</select>
     ),
-    SelectTrigger: () => null,
-    SelectValue: () => null,
+    SelectTrigger: ({ children }: { children: ReactNode }) => <>{children}</>,
+    SelectValue: ({ children }: { children?: ReactNode }) => {
+      if (children !== undefined) reservationState.selectValues.push(children);
+      return null;
+    },
     SelectContent: ({ children }: { children: ReactNode }) => <>{children}</>,
     SelectItem: ({ value, children }: { value: string; children: ReactNode }) => <option value={value}>{children}</option>,
     SelectLabel,
@@ -210,6 +215,7 @@ afterEach(() => {
   reservationState.rejectReason = "";
   reservationState.locationState = null;
   reservationState.rows = null;
+  reservationState.selectValues = [];
   settingsState.data = undefined;
   detailChange = undefined;
   detailClose = undefined;
@@ -697,11 +703,31 @@ describe("ReservationsPage メニューの絞り込みの選択肢 (spec 012)", 
     }
   });
 
-  it("選択肢が 1 店舗のときは平らな一覧を表示する", () => {
+  // Same-named menus of different stores must stay apart after one is picked, in the chip and the closed select.
+  it("店舗ごとにまとめた絞り込みでメニューを選ぶと、条件の表示と閉じた選択欄に店舗名を先に添える", () => {
+    useStoreMenuSettings();
+    render(<ReservationsPage />);
+    const select = serviceFilter();
+    const second = within(select).getByRole("group", { name: "店舗B" });
+    fireEvent.change(select, { target: { value: (within(second).getByRole("option", { name: "共通コース" }) as HTMLOptionElement).value } });
+    const applied = screen.getByRole("group", { name: "適用中の検索条件" });
+    // A long store name with no spaces must still wrap inside the 343px frame.
+    for (const text of ["全店舗", "店舗Bの共通コース"]) {
+      expect(within(applied).getByText(text).className.split(" ")).toEqual(expect.arrayContaining(["max-w-full", "wrap-anywhere"]));
+    }
+    expect(reservationState.selectValues.at(-1)).toBe("店舗Bの共通コース");
+  });
+
+  it("選択肢が 1 店舗のときは平らな一覧を表示し、選んだ後も店舗名を添えない", () => {
     useStoreMenuSettings([secondStore, firstStore], [filterServices[0], filterServices[2], filterServices[3]]);
     render(<ReservationsPage />);
-    expect(within(serviceFilter()).queryAllByRole("group")).toHaveLength(0);
+    const select = serviceFilter();
+    expect(within(select).queryAllByRole("group")).toHaveLength(0);
     expect(optionTexts()).toEqual(["全メニュー", "共通コース", "追加コース"]);
+    fireEvent.change(select, { target: { value: (within(select).getByRole("option", { name: "共通コース" }) as HTMLOptionElement).value } });
+    const applied = screen.getByRole("group", { name: "適用中の検索条件" });
+    expect(within(applied).getByText("共通コース")).toBeTruthy();
+    expect(reservationState.selectValues.at(-1)).toBe("共通コース");
   });
 
   it("選択中の停止メニューだけをその店舗のグループに表示する", () => {

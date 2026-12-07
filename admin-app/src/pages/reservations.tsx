@@ -76,10 +76,14 @@ import {
   RESERVATION_ACTION_MUTATION_KEY,
 } from "@/lib/pending-mutation-ids";
 
+function serviceOptionText(service: Service) {
+  return `${displayServiceName(service.name)}${!service.active ? " (停止中)" : ""}`;
+}
+
 function renderServiceOption(service: Service) {
   return (
     <SelectItem key={service.id} value={service.id}>
-      {displayServiceName(service.name)}{!service.active ? " (停止中)" : ""}
+      {serviceOptionText(service)}
     </SelectItem>
   );
 }
@@ -181,6 +185,11 @@ export default function ReservationsPage() {
   const [serviceId, setServiceId] = useState(restored?.serviceId ?? ALL_SENTINEL);
   const serviceOptions = settings?.services.filter((service) => service.active || service.id === serviceId) ?? [];
   const storeMenuGroups = settings ? groupMenusByStore(serviceOptions, settings.stores) : null;
+  const groupedMenus = storeMenuGroups && storeMenuGroups.length > 1 ? storeMenuGroups : null;
+  // Same-named menus of different stores stay apart after one is picked. The store comes first, so a clamped line keeps it.
+  const selectedService = settings?.services.find((service) => service.id === serviceId);
+  const selectedStoreName = groupedMenus?.find((group) => group.storeId === selectedService?.storeId)?.storeName;
+  const selectedStorePrefix = selectedStoreName ? `${selectedStoreName}の` : "";
   const [statusFilter, setStatusFilter] = useState(restored?.statusFilter ?? ALL_SENTINEL);
   const [keyword, setKeyword] = useState(restored?.keyword ?? "");
   const [debouncedKeyword, setDebouncedKeyword] = useDebouncedValue(keyword);
@@ -434,13 +443,15 @@ export default function ReservationsPage() {
                       <Label htmlFor="filter-service">メニュー</Label>
                       <Select value={serviceId} onValueChange={setServiceId}>
                         <SelectTrigger id="filter-service" className="w-full">
-                          <SelectValue placeholder="全メニュー" />
+                          <SelectValue placeholder="全メニュー">
+                            {selectedService ? `${selectedStorePrefix}${serviceOptionText(selectedService)}` : undefined}
+                          </SelectValue>
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value={ALL_SENTINEL}>全メニュー</SelectItem>
-                          {storeMenuGroups && storeMenuGroups.length > 1
-                            ? storeMenuGroups.map(({ storeId, storeName, items }) => (
-                                <SelectGroup key={storeId}>
+                          {groupedMenus
+                            ? groupedMenus.map(({ storeId: groupStoreId, storeName, items }) => (
+                                <SelectGroup key={groupStoreId}>
                                   <SelectLabel>{storeName}</SelectLabel>
                                   {items.map(renderServiceOption)}
                                 </SelectGroup>
@@ -478,13 +489,13 @@ export default function ReservationsPage() {
           <Badge variant="secondary">
             {viewMode === "pending" ? "予約日の指定なし・承認期限順" : `${from || "開始日未指定"} 〜 ${to || "終了日未指定"}`}
           </Badge>
-          <Badge variant="outline">
+          <Badge variant="outline" className="max-w-full wrap-anywhere">
             {storeId ? settings?.stores.find((store) => store.id === storeId)?.name ?? "選択中の店舗" : "全店舗"}
           </Badge>
           {keyword.trim() && <Badge variant="outline">検索: {keyword.trim()}</Badge>}
           {viewMode !== "pending" && serviceId !== ALL_SENTINEL && (
-            <Badge variant="outline">
-              {displayServiceName(settings?.services.find((service) => service.id === serviceId)?.name ?? "選択中のメニュー")}
+            <Badge variant="outline" className="max-w-full wrap-anywhere">
+              {selectedStorePrefix}{displayServiceName(selectedService?.name ?? "選択中のメニュー")}
             </Badge>
           )}
           {viewMode !== "pending" && statusFilter !== ALL_SENTINEL && (
