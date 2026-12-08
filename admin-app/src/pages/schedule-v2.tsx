@@ -674,6 +674,17 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   const dayHeader = <DayHeader scrollbarPx={layout.scrollbarPx}>{month ? <MonthWeekdays /> : strip(headerAt)}</DayHeader>;
   const candidate = direct.candidate;
   const confirmation = calendarChange.confirmation;
+  // Each confirmation gets its own AlertDialog instance so a new one (e.g. after preview_stale)
+  // mounts fresh and focuses キャンセル even if React batches open=false->true or the prior
+  // dialog is still in its closing animation (Presence unmountSuspended). The key stays while
+  // closing so a normal close keeps its exit transition.
+  const [confirmationDialog, setConfirmationDialog] = useState<{ of: typeof confirmation; key: number }>({
+    of: undefined,
+    key: 0,
+  });
+  if (confirmation && confirmation !== confirmationDialog.of) {
+    setConfirmationDialog({ of: confirmation, key: confirmationDialog.key + 1 });
+  }
   const feedbackShown = candidate === null && detailId === null && Boolean(dragError || calendarChange.notice ||
     rescheduleUnavailableAt === meRevision() || (calendarChange.pending && !confirmation) || menuBusy);
   // A key held with no detail open (carried in from another page too) says why the grid and its create buttons wait.
@@ -877,6 +888,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
       {/* Opaque: over a detail and its form, the blur DESIGN.md §3 allows is taken. A held Enter
           that opened it from a form repeats on its キャンセル, and must not close it (INT-12-14). */}
       <PendingConfirmDialog
+        key={confirmationDialog.key}
         open={confirmation !== undefined}
         pending={calendarChange.pending}
         title={confirmation?.undo ? "変更を戻す" : "予約の変更を確認"}

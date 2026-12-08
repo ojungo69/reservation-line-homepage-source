@@ -1798,8 +1798,7 @@ it("最初の commit が preview_stale なら、同じ変更を同じ版で prev
   const confirm = screen.getByRole("alertdialog", { name: "予約の変更を確認" });
   expect(within(confirm).getByText("開始日時の変更をお客様へLINEでお知らせします。")).toBeTruthy();
   // A new confirmation: it opens on キャンセル, and only a new press saves (INT-09-10).
-  // Under CI coverage the focus move took 1.1-1.2s twice (PR #98, #110), past waitFor's 1s default.
-  await waitFor(() => expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "キャンセル" })), { timeout: 5000 });
+  await waitFor(() => expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "キャンセル" })));
   expect(screen.queryByRole("alert")).toBeNull();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
   expect(JSON.parse(String(posts()[2][1]?.body))).toEqual({
@@ -1865,6 +1864,42 @@ it("ドラッグの最初の commit が preview_stale なら、同じ変更を�
   });
   expect(second.idempotencyKey.split(":")[1]).not.toBe(first.idempotencyKey.split(":")[1]);
 }, 20_000);
+
+it("前の確認が閉じるアニメーションの途中で preview_stale の新しい確認が開いても、キャンセルにフォーカスを移す", async () => {
+  const originalGetComputedStyle = window.getComputedStyle.bind(window);
+  vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
+    const real = originalGetComputedStyle(element, pseudo);
+    if (!(element instanceof Element) || !element.hasAttribute("data-state")) return real;
+    return new Proxy(real, {
+      get(target, property) {
+        if (property === "animationName") return element.getAttribute("data-state") === "closed" ? "dialog-exit" : "none";
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  });
+  let previews = 0;
+  previewResponse = () => Response.json(++previews === 1 ? previewMove : {
+    ...previewMove, previewFingerprint: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  });
+  let finishCommit: (() => void) | undefined;
+  commitResponse = () => new Promise<Response>((resolve) => {
+    finishCommit = () => resolve(Response.json({ ok: false, reason: "preview_stale" }, { status: 409 }));
+  });
+  renderSchedule();
+  await openStartTimeForm();
+  saveStartTime();
+  const firstConfirm = await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+  fireEvent.click(within(firstConfirm).getByRole("button", { name: "変更を保存" }));
+  await waitFor(() => expect(finishCommit).toBeTypeOf("function"));
+  // While the commit is in flight, the browser's focus fixup drops focus off the disabled button onto <body>.
+  await waitFor(() => expect(document.activeElement).toBe(document.body));
+  await act(async () => finishCommit?.());
+
+  expect(await screen.findByText("保存の前に予約の条件が変わりました。新しい内容を確かめてから、もう一度保存してください。")).toBeTruthy();
+  const confirm = screen.getByRole("alertdialog", { name: "予約の変更を確認" });
+  await waitFor(() => expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "キャンセル" })));
+});
 
 it("最初の commit が preview_stale で、preview し直すと version_conflict なら、競合を知らせてフォームを閉じる", async () => {
   let previews = 0;
