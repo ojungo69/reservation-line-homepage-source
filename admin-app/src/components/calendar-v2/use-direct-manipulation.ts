@@ -1,9 +1,9 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import type { CalendarRescheduleIntent, Reservation } from "@/types/api";
 import { canChangeReservationTime } from "@/hooks/use-calendar-reschedule";
-import type { ColumnState } from "./body";
+import { isRangeBookable, type ColumnState } from "./body";
 import type { CalendarColumn } from "./columns";
-import { CLEANING_MINUTES, DAY_MINUTES, spansOverlap, type Span } from "./geometry";
+import { CLEANING_MINUTES, DAY_MINUTES, type Span } from "./geometry";
 
 const STEP_MINUTES = 5;
 const MINUTE_MS = 60_000;
@@ -126,10 +126,7 @@ export function useDirectManipulation({
     const { column, span } = drop.candidate;
     if (span.start === span.end) return;
     const state = states.find((entry) => entry.column.key === column.key);
-    if (!state?.rangeResources.length ||
-        [...state.closed, ...state.closures.map((closure) => closure.span)].some((band) => spansOverlap(span, band)) ||
-        !state.rangeResources.some((id) => state.items.every((item) =>
-          id !== (item.kind === "block" ? item.block.resourceId : item.reservation.resourceId) || !spansOverlap(item.span, span)))) {
+    if (!state || !isRangeBookable(state, span)) {
       onInvalid("選択した範囲を予約できません。空いている時間帯をお選びください。");
       return;
     }
@@ -147,6 +144,7 @@ export function useDirectManipulation({
     let canceledId: number | null = null;
     let suppressClick = false;
     let clickTimer: ReturnType<typeof setTimeout> | undefined;
+    let suppressedDrag: { id: number; x: number; y: number; threshold: number; moved: boolean } | null = null;
 
     const stopScroll = () => {
       cancelAnimationFrame(scrollFrame);
@@ -154,6 +152,7 @@ export function useDirectManipulation({
       frameTime = 0;
     };
     const stop = () => {
+      suppressedDrag = null;
       const gesture = active.current;
       if (!gesture) return;
       active.current = null;
@@ -171,6 +170,7 @@ export function useDirectManipulation({
       clickTimer = setTimeout(() => { suppressClick = false; }, CLICK_GRACE_MS);
     };
     const cancel = () => {
+      suppressedDrag = null;
       if (!active.current) return;
       canceledId = active.current.id;
       blockClick();
@@ -228,11 +228,27 @@ export function useDirectManipulation({
     };
     const onDown = (event: PointerEvent) => {
       suppressClick = false;
+      suppressedDrag = null;
       if (event.pointerId === canceledId) canceledId = null;
       ignoreDown.current = null;
-      if (!active.current || event.pointerId === active.current.id) return;
-      ignoreDown.current = event;
-      cancel();
+      if (active.current) {
+        if (event.pointerId === active.current.id) return;
+        ignoreDown.current = event;
+        cancel();
+        return;
+      }
+      if (event.isPrimary && event.button === 0 && event.target instanceof Element) {
+        const target = event.target.closest<HTMLElement>("[data-slot-minutes], [data-calendar-booking]");
+        if (target && scroller.contains(target)) {
+          suppressedDrag = {
+            id: event.pointerId,
+            x: event.clientX,
+            y: event.clientY,
+            threshold: event.pointerType === "touch" ? TOUCH_THRESHOLD_PX : MOUSE_THRESHOLD_PX,
+            moved: false,
+          };
+        }
+      }
     };
     const startDrag = (gesture: Gesture, distance: number, ending: boolean) => {
       const threshold = gesture.touch ? TOUCH_THRESHOLD_PX : MOUSE_THRESHOLD_PX;
@@ -243,7 +259,16 @@ export function useDirectManipulation({
     };
     const onMove = (event: PointerEvent, ending = false) => {
       const gesture = active.current;
-      if (event.pointerId !== gesture?.id) return;
+      if (!gesture) {
+        if (suppressedDrag && event.pointerId === suppressedDrag.id) {
+          if (Math.hypot(event.clientX - suppressedDrag.x, event.clientY - suppressedDrag.y) >= suppressedDrag.threshold) {
+            suppressedDrag.moved = true;
+          }
+        }
+        return;
+      }
+      suppressedDrag = null;
+      if (event.pointerId !== gesture.id) return;
       const { clientX: x, clientY: y } = event;
       if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) {
         cancel();
@@ -269,7 +294,14 @@ export function useDirectManipulation({
       const drop = onMove(event, true);
       if (event.pointerId === canceledId) {
         canceledId = null;
+        suppressedDrag = null;
         blockClick();
+        return;
+      }
+      if (!active.current && suppressedDrag && event.pointerId === suppressedDrag.id) {
+        const moved = suppressedDrag.moved || Math.hypot(event.clientX - suppressedDrag.x, event.clientY - suppressedDrag.y) >= suppressedDrag.threshold;
+        suppressedDrag = null;
+        if (moved) blockClick();
         return;
       }
       const gesture = active.current;
@@ -282,6 +314,7 @@ export function useDirectManipulation({
       }
     };
     const onCancel = (event: PointerEvent) => {
+      if (event.pointerId === suppressedDrag?.id) suppressedDrag = null;
       if (event.pointerId === active.current?.id) cancel();
     };
     // A touch is first captured to the pressed element, often the icon inside a handle.

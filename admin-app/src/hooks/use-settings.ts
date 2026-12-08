@@ -1,16 +1,19 @@
-import { useQuery } from "@tanstack/react-query";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api-client";
+import { trackSettingsFetch } from "@/lib/calendar-switch-state";
 import type { SettingsResponse } from "@/types/api";
 
-const settingsQuery = {
-  queryKey: ["settings"],
-  queryFn: () => api.get<SettingsResponse>("/api/admin/settings"),
+const settingsQueryOptions = (queryClient: QueryClient) => ({
+  queryKey: ["settings"] as const,
+  queryFn: ({ signal }: { signal?: AbortSignal }) =>
+    trackSettingsFetch(queryClient, () => api.get<SettingsResponse>("/api/admin/settings", { signal }), signal),
   staleTime: 5 * 60_000,
-} as const;
+});
 
 export function useSettings({ live = false }: { live?: boolean } = {}) {
+  const queryClient = useQueryClient();
   return useQuery({
-    ...settingsQuery,
+    ...settingsQueryOptions(queryClient),
     ...(live ? {
       staleTime: 30_000,
       refetchInterval: 30_000,
@@ -25,5 +28,6 @@ export function useSettings({ live = false }: { live?: boolean } = {}) {
 // こと — queryKey / URL を各フックで書き直してキャッシュを分岐させない。
 // schedule の live は observer 単位の頻度だけを変え、同じ cache を共有する。
 export function useSettingsSelect<T>(select: (data: SettingsResponse) => T) {
-  return useQuery({ ...settingsQuery, select });
+  const queryClient = useQueryClient();
+  return useQuery({ ...settingsQueryOptions(queryClient), select });
 }

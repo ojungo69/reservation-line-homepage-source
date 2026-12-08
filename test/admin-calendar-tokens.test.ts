@@ -94,7 +94,10 @@ const OPAQUE_PAIRS: Array<[string, string, number]> = [
   ["cal-alert", "cal-detail", TEXT],
   ["cal-outline", "cal-outer", UI],
   ["cal-outline", "cal-surface", UI],
-  ["cal-outline", "cal-detail", UI]
+  ["cal-outline", "cal-detail", UI],
+  // T017 CommandItem selected outline (--color-ring = ink) on popover/accent fills
+  ["ink", "paper-elevated", UI],
+  ["ink", "fill-subtle", UI]
 ];
 
 // Everything that can scroll beneath the floating glass.

@@ -709,4 +709,27 @@ describe("AppShellV2 のページの差し込み口", () => {
     await user.click(within(panel).getByRole("button", { name: "ページの作成ボタン" }));
     await waitFor(() => expect(drawer()).toBeNull());
   });
+
+  it("paletteOpen でページ移動パレットの開閉状態を共有する", async () => {
+    function PaletteStatePage() {
+      const shell = useShellV2();
+      return (
+        <>
+          <OwnBarPage />
+          <span data-testid="palette-open">{String(shell?.paletteOpen)}</span>
+        </>
+      );
+    }
+    const user = userEvent.setup();
+    renderOwnBar(<PaletteStatePage />);
+    expect(screen.getByTestId("palette-open").textContent).toBe("false");
+
+    await user.keyboard("{Meta>}k{/Meta}");
+    expect(palette()).not.toBeNull();
+    expect(screen.getByTestId("palette-open").textContent).toBe("true");
+
+    await user.click(within(palette() as HTMLElement).getByRole("button", { name: "閉じる" }));
+    expect(palette()).toBeNull();
+    expect(screen.getByTestId("palette-open").textContent).toBe("false");
+  });
 });

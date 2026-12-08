@@ -157,6 +157,7 @@ export default function AppShellV2() {
       showMenuButton: !docked,
       menuButtonRef: barMenuRef,
       menuOpen: drawerOpen,
+      paletteOpen,
       openMenu: () => setDrawerOpen(true),
       closeMenu: () => setDrawerOpen(false),
       sidebarSlots: { top: slotTop, end: slotEnd },
@@ -167,7 +168,7 @@ export default function AppShellV2() {
         paletteBlocked.current = blocked;
       },
     }),
-    [docked, drawerOpen, slotTop, slotEnd],
+    [docked, drawerOpen, paletteOpen, slotTop, slotEnd],
   );
 
   return (

@@ -29,12 +29,12 @@ describe("admin reservation reschedule preview", () => {
   let ownerToken: string;
 
   const postPreview = (body: unknown, {
-    token = ownerToken, reservationId = RESERVATION_ID, bindings = {},
-  }: { token?: string | null; reservationId?: string; bindings?: Record<string, unknown> } = {}) => createApp().request(
+    token = ownerToken, reservationId = RESERVATION_ID, bindings = {}, headers = {},
+  }: { token?: string | null; reservationId?: string; bindings?: Record<string, unknown>; headers?: Record<string, string> } = {}) => createApp().request(
     `/api/admin/reservations/${reservationId}/reschedule/preview`,
     {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...(token ? { "Cf-Access-Jwt-Assertion": token } : {}) },
+      headers: { "Content-Type": "application/json", ...(token ? { "Cf-Access-Jwt-Assertion": token } : {}), ...headers },
       body: JSON.stringify(body),
     },
     {
@@ -374,7 +374,8 @@ describe("admin reservation reschedule preview", () => {
 
   it.each([
     ["staging", "false"],
-    ["production", "true"],
+    ["production", "false"],
+    [undefined, "true"],
   ])("API-25 gates %s with flag %s only after authorization", async (environment, flag) => {
     const bindings = { ENVIRONMENT: environment, ADMIN_CALENDAR_V2_ENABLED: flag };
     const token = seedActor("preview-staff", "staff", "staff_owner_osaka");
@@ -385,6 +386,56 @@ describe("admin reservation reschedule preview", () => {
       await postPreview({ contractVersion: CONTRACT_VERSION, expectedVersion: 2, intent: MOVE }, { bindings }),
       404, "feature_disabled",
     );
+  });
+
+  it("allows production preview by default when ADMIN_CALENDAR_V2_ENABLED is unset", async () => {
+    const response = await preview(MOVE, {
+      bindings: { ENVIRONMENT: "production", ADMIN_CALENDAR_V2_ENABLED: undefined },
+    });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ ok: true, reservationId: RESERVATION_ID });
+  });
+
+  it("gates direct preview when ADMIN_CALENDAR_V2_DIRECT_MANIPULATION_ENABLED is false after authz, while allowing forms", async () => {
+    const bindings = {
+      ENVIRONMENT: "production",
+      ADMIN_CALENDAR_V2_DIRECT_MANIPULATION_ENABLED: "false",
+    };
+    const staffToken = seedActor("direct-staff", "staff", "staff_owner_osaka");
+    await expectFailure(
+      await preview(MOVE, { bindings, token: null, headers: { "X-Calendar-Interaction": "direct" } }),
+      403,
+      "admin_auth_failed",
+    );
+    await expectFailure(
+      await preview(MOVE, { bindings, token: staffToken, headers: { "X-Calendar-Interaction": "direct" } }),
+      403,
+      "forbidden",
+    );
+    await expectFailure(
+      await preview(MOVE, { bindings, reservationId: "missing", headers: { "X-Calendar-Interaction": "direct" } }),
+      404,
+      "not_found",
+    );
+    await expectFailure(
+      await preview(MOVE, { bindings, headers: { "X-Calendar-Interaction": "direct" } }),
+      404,
+      "direct_manipulation_disabled",
+    );
+    await expectFailure(
+      await preview(MOVE, { bindings }),
+      404,
+      "direct_manipulation_disabled",
+    );
+    await expectFailure(
+      await preview(MOVE, { bindings, headers: { "X-Calendar-Interaction": "bogus" } }),
+      400,
+      "invalid_request",
+    );
+
+    const formPreview = await preview(MOVE, { bindings, headers: { "X-Calendar-Interaction": "form" } });
+    expect(formPreview.status).toBe(200);
+    await expect(formPreview.json()).resolves.toMatchObject({ ok: true, reservationId: RESERVATION_ID });
   });
 
   it("uses env.DB for the version check when a D1 read session is available", async () => {

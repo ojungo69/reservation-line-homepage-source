@@ -179,10 +179,28 @@ export function CalendarColumnView({
         : document.querySelector<HTMLElement>(`[data-calendar-column="${column.key}"] [data-slot-minutes="${nearest}"]`);
     target?.focus();
   }, [slots, column.key]);
+  const columnRef = useRef<HTMLDivElement>(null);
+  const focusedHandle = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const lost = focusedHandle.current;
+    if (lost === null || (direct && selectedId === lost)) return;
+    if (
+      (document.activeElement && document.activeElement !== document.body) ||
+      document.querySelector('[role="dialog"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"])')
+    ) {
+      focusedHandle.current = null;
+      return;
+    }
+    focusedHandle.current = null;
+    const booking = [...(columnRef.current?.querySelectorAll<HTMLElement>("[data-calendar-booking]") ?? [])].find(
+      (element) => element.dataset.calendarBooking === lost,
+    );
+    (booking ?? document.querySelector<HTMLElement>("[data-calendar-period-heading]"))?.focus();
+  }, [direct, selectedId]);
   const placed = layoutLanes(items.map((item) => ({ item, ...drawnSpan(item.span, minEventMinutes) })));
   const candidate = direct?.candidate?.column.key === column.key ? direct.candidate : null;
   return (
-    <div data-calendar-column={column.key} className="relative min-w-0 flex-1 border-l border-cal-grid" style={{ height: dayPx }}>
+    <div ref={columnRef} data-calendar-column={column.key} className="relative min-w-0 flex-1 border-l border-cal-grid" style={{ height: dayPx }}>
       {tint && <div aria-hidden="true" className="absolute inset-0 bg-cal-selected/20" />}
       {closed.map((range) => (
         <div
@@ -322,6 +340,15 @@ export function CalendarColumnView({
               <fieldset
                 aria-label="選択した予約の操作"
                 data-calendar-selection=""
+                onFocusCapture={() => { focusedHandle.current = shown.id; }}
+                onBlurCapture={() => {
+                  const id = shown.id;
+                  setTimeout(() => {
+                    if (focusedHandle.current === id && !document.activeElement?.closest("[data-calendar-selection]")) {
+                      focusedHandle.current = null;
+                    }
+                  }, 0);
+                }}
                 className={cn("absolute right-0.5 z-30 flex w-max min-w-0 divide-cal-grid rounded-lg border border-cal-outline bg-cal-surface shadow-sm",
                   stacked ? "flex-col divide-y" : "divide-x")}
                 style={{ top: Math.min(top + height + 2, dayPx - HANDLE_PX * (stacked ? 3 : 1) - 2) }}

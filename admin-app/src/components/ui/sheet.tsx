@@ -64,7 +64,7 @@ function SheetContent({
             momentum-scroll freeze/flicker) — the glass panel stays fixed and
             scrolling happens on this filter-free inner wrapper. */}
         <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
-        <SheetPrimitive.Close className="absolute right-2 top-2 flex size-11 items-center justify-center rounded-sm opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none data-[state=open]:bg-secondary">
+        <SheetPrimitive.Close className="absolute right-2 top-2 flex size-11 items-center justify-center rounded-sm opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-hidden focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none data-[state=open]:bg-secondary">
           <X className="size-4" />
           <span className="sr-only">閉じる</span>
         </SheetPrimitive.Close>
