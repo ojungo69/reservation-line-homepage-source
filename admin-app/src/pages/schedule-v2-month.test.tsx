@@ -31,6 +31,7 @@ vi.mock("@/hooks/use-auth", () => ({
     isPrivileged: auth.privileged,
     user: { role: auth.privileged ? "owner" : "staff", email: "owner@example.invalid", storeId: null },
     calendarV2: true,
+    calendarV2DirectManipulation: true,
   }),
 }));
 vi.mock("@/hooks/use-stores", () => ({
@@ -118,6 +119,7 @@ function respond(url: string) {
   if (parsed.pathname === "/api/admin/settings") {
     return Promise.resolve({
       ok: true,
+      calendarV2DirectManipulation: true,
       settings: {
         stores: STORES,
         resources: [{ id: "r1", storeId: "s1", name: "席", resourceType: "chair", active: true }],
@@ -180,7 +182,7 @@ const fakeShell = (): ShellV2 & { sidebarSlots: { top: HTMLElement; end: HTMLEle
     return element;
   };
   return {
-    showMenuButton: true, menuButtonRef: { current: null }, menuOpen: false, openMenu: vi.fn(), closeMenu: vi.fn(),
+    showMenuButton: true, menuButtonRef: { current: null }, menuOpen: false, paletteOpen: false, openMenu: vi.fn(), closeMenu: vi.fn(),
     sidebarSlots: { top: slot(), end: slot() }, openPalette: vi.fn(), setOwnTopBar: vi.fn(), setPaletteBlocked: vi.fn(),
   };
 };

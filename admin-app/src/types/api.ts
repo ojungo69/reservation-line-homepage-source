@@ -173,6 +173,7 @@ export type StaffMember = {
 
 export type SettingsResponse = {
   ok: true;
+  calendarV2DirectManipulation?: boolean;
   settings: {
     stores: Store[];
     resources: Resource[];

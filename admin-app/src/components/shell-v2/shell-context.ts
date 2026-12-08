@@ -9,6 +9,7 @@ export type ShellV2 = Readonly<{
   showMenuButton: boolean;
   menuButtonRef: Ref<HTMLButtonElement>;
   menuOpen: boolean;
+  paletteOpen: boolean;
   openMenu: () => void;
   // One modal at a time (DESIGN.md §3): what the drawer opens closes it first.
   closeMenu: () => void;

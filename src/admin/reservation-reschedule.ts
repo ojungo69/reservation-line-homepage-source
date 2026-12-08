@@ -432,7 +432,7 @@ type AdminReschedulePreviewResult = {
   previewFingerprint: string;
 } | {
   ok: false;
-  reason: "invalid_request" | "forbidden" | "not_found" | "feature_disabled" | "invalid_transition"
+  reason: "invalid_request" | "forbidden" | "not_found" | "feature_disabled" | "direct_manipulation_disabled" | "invalid_transition"
     | "undo_not_available" | "invalid_time" | "no_change" | "outside_business_hours" | "store_closed"
     | "slot_unavailable" | "customer_time_conflict";
 } | {
@@ -530,11 +530,14 @@ export async function previewAdminRescheduleReservation(input: {
   reservationId: string;
   request: AdminReschedulePreviewRequest;
   featureEnabled: boolean;
+  direct?: boolean;
+  directManipulationEnabled?: boolean;
 }): Promise<AdminReschedulePreviewResult> {
   if (!isNonEmptyString(input.reservationId, 128)) return { ok: false, reason: "invalid_request" };
   const target = await fetchAuthorizedRescheduleReservation(input.db, input.admin, input.reservationId, true);
   if (!target.ok) return target;
   if (!input.featureEnabled) return { ok: false, reason: "feature_disabled" };
+  if (input.direct !== false && input.directManipulationEnabled === false) return { ok: false, reason: "direct_manipulation_disabled" };
   return validateRescheduleProposal(input.db, input.admin, target.reservation, input.request);
 }
 
@@ -955,6 +958,8 @@ type RescheduleCommitInput = {
   reservationId: string;
   request: AdminRescheduleCommitRequest;
   featureEnabled: boolean;
+  direct?: boolean;
+  directManipulationEnabled?: boolean;
   check: boolean;
 };
 type RescheduleCommit = RescheduleCommitInput & { requestHash: string };
@@ -1250,6 +1255,7 @@ export async function commitAdminRescheduleReservation(input: RescheduleCommitIn
   const existing = await resolveChangeOperation(commit, prior);
   if (existing) return existing;
   if (!input.featureEnabled) return { ok: false, reason: "feature_disabled" };
+  if (!commit.check && input.direct !== false && input.directManipulationEnabled === false) return { ok: false, reason: "direct_manipulation_disabled" };
   const fingerprintHash = await sha256Hex(request.previewFingerprint);
   if (!request.idempotencyKey.endsWith(`:${fingerprintHash}`)) return { ok: false, reason: "idempotency_conflict" };
   if (commit.check) return checkChangeOperation(commit, target.reservation, prior);

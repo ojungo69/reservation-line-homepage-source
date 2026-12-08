@@ -16,7 +16,7 @@ import { MENU_ITEM_FOCUS, PRESSABLE } from "./pressable";
  * user who can see two or more stores gets the menu. The trigger is told apart
  * by its text and icon, never by an outline (DESIGN.md §3).
  */
-export function StoreSwitchV2() {
+export function StoreSwitchV2({ onOpenChange }: Readonly<{ onOpenChange?: (open: boolean) => void }> = {}) {
   const { stores, selectedStoreId, selectStore, isStoreFixed } = useStores();
   const selected = stores.find((store) => store.id === selectedStoreId);
   // One accessible store reads as that store, not 全店舗 (DESIGN.md §5). Staff are
@@ -34,7 +34,7 @@ export function StoreSwitchV2() {
   }
 
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
         <button
           type="button"

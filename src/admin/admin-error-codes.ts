@@ -47,6 +47,7 @@ export const ADMIN_API_FAILURE_CODES = [
   "customer_blocked",
   "customer_not_found",
   "customer_time_conflict",
+  "direct_manipulation_disabled",
   "email_in_use",
   "feature_disabled",
   "forbidden",

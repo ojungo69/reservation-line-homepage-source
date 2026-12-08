@@ -71,7 +71,8 @@ export type ApiErrorCode =
   | "invalid_phone"
   | "rate_limited"
   | "conflict"
-  | "bulk_in_progress";
+  | "bulk_in_progress"
+  | "direct_manipulation_disabled";
 
 /**
  * オブジェクトリテラルは `satisfies` で `ApiErrorCode` の subset であることを強制し、
@@ -142,6 +143,7 @@ const ERROR_MESSAGES = {
   rate_limited: "操作が集中しています。少し時間をおいて再度お試しください",
   conflict: "他の操作と競合しました。少し時間をおいて再度お試しください",
   bulk_in_progress: "一括承認を実行中です。完了までお待ちください",
+  direct_manipulation_disabled: "現在、ドラッグでの変更は停止しています。予約詳細のフォームから変更してください。",
 } satisfies Partial<Record<ApiErrorCode, string>>;
 
 /**

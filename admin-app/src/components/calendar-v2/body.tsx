@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import type { ExternalBlock, SettingsResponse } from "@/types/api";
 import { CalendarColumnView, type CalendarItem, type ClosureBand } from "./column";
 import { activeResourceIds, type CalendarColumn } from "./columns";
-import { clipToDay, closedRanges, openSlotMinutes, SLOT_MINUTES, type Span } from "./geometry";
+import { clipToDay, closedRanges, openSlotMinutes, SLOT_MINUTES, spansOverlap, type Span } from "./geometry";
 import { dayLabel, dayOfMonth, weekdayOf } from "./labels";
 import type { DayData } from "./use-calendar-days";
 import type { CalendarDirectManipulation } from "./use-direct-manipulation";
@@ -134,6 +134,13 @@ function dayStatus(day: DayData | undefined): string {
   if (!day || day.loading) return "読み込み中";
   if (day.failed.length > 0) return "読み込み失敗";
   return day.capped ? "上限到達" : "";
+}
+
+export function isRangeBookable(state: ColumnState, span: Span): boolean {
+  return state.rangeResources.length > 0 &&
+    ![...state.closed, ...state.closures.map((closure) => closure.span)].some((band) => spansOverlap(span, band)) &&
+    state.rangeResources.some((id) => state.items.every((item) =>
+      id !== (item.kind === "block" ? item.block.resourceId : item.reservation.resourceId) || !spansOverlap(item.span, span)));
 }
 
 /** The columns of the grid, each with its bookings, closed times and slots. */

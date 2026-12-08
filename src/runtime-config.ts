@@ -42,13 +42,28 @@ export function isWorkflowEnabled(
   return env.WORKFLOW_ENABLED === "true";
 }
 
-// The redesigned admin calendar (specs/008). Only staging and a developer's
-// machine can turn it on: a deploy that keeps earlier vars (wrangler --keep-vars)
-// could leave "true" behind in production.
+// The redesigned admin calendar (specs/008): enabled in production unless
+// explicitly set to "false" (or malformed); staging and local still require "true".
 export function isAdminCalendarV2Enabled(
   env: Partial<Pick<WorkerBindings, "ENVIRONMENT" | "ADMIN_CALENDAR_V2_ENABLED">>
 ): boolean {
+  if (env.ENVIRONMENT === "production") {
+    return env.ADMIN_CALENDAR_V2_ENABLED === undefined || env.ADMIN_CALENDAR_V2_ENABLED === "true";
+  }
   return (env.ENVIRONMENT === "staging" || env.ENVIRONMENT === "local") && env.ADMIN_CALENDAR_V2_ENABLED === "true";
+}
+
+// Direct-manipulation kill switch (specs/008 T020): stops drag/resize/range-select
+// while keeping V2 UI and versioned form commit active. Requires V2 enabled and
+// not explicitly set to "false" (or malformed).
+export function isAdminCalendarV2DirectManipulationEnabled(
+  env: Partial<Pick<WorkerBindings, "ENVIRONMENT" | "ADMIN_CALENDAR_V2_ENABLED" | "ADMIN_CALENDAR_V2_DIRECT_MANIPULATION_ENABLED">>
+): boolean {
+  return (
+    isAdminCalendarV2Enabled(env) &&
+    (env.ADMIN_CALENDAR_V2_DIRECT_MANIPULATION_ENABLED === undefined ||
+      env.ADMIN_CALENDAR_V2_DIRECT_MANIPULATION_ENABLED === "true")
+  );
 }
 
 // Reservation menu change (specs/011): on in production, staging and local since PR-C.

@@ -34,7 +34,7 @@ import {
   statusForAdminDeleteCustomerVisitResult,
   statusForAdminCreateCustomerResult
 } from "./shared";
-import { isAdminCalendarV2Enabled, isReservationMenuChangeEnabled, isWorkflowEnabled } from "../runtime-config";
+import { isAdminCalendarV2DirectManipulationEnabled, isAdminCalendarV2Enabled, isReservationMenuChangeEnabled, isWorkflowEnabled } from "../runtime-config";
 import { countAdminReservationsByDay } from "../admin/reservation-month-counts";
 import { authenticateAdmin } from "../admin/access";
 import { adminWriteGuard, adminWriteWasRevoked } from "../admin/write-authorization";
@@ -292,6 +292,7 @@ adminApiRoutes.get("/me", async (c) => {
       admin: { email: "dev@local", role: "owner" as const, staffMemberId: null, storeId: null },
       vapidPublicKey: adminPushPublicKey(c.env),
       calendarV2: isAdminCalendarV2Enabled(c.env),
+      calendarV2DirectManipulation: isAdminCalendarV2DirectManipulationEnabled(c.env),
       menuChange: isReservationMenuChangeEnabled(c.env),
     }, 200, ADMIN_PRIVATE_HEADERS);
   }
@@ -320,6 +321,7 @@ adminApiRoutes.get("/me", async (c) => {
     // Describes the deployment, like the key above: the SPA picks the new or the
     // current calendar from it.
     calendarV2: isAdminCalendarV2Enabled(c.env),
+    calendarV2DirectManipulation: isAdminCalendarV2DirectManipulationEnabled(c.env),
     menuChange: isReservationMenuChangeEnabled(c.env),
   }, 200, ADMIN_PRIVATE_HEADERS);
 });
@@ -498,6 +500,12 @@ const parseAdminReschedulePreviewIntent = (intent: Record<string, unknown>): Adm
 
 const CALENDAR_IDEMPOTENCY_KEY = /^calendar-v1:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}:[0-9a-f]{64}$/;
 const PREVIEW_FINGERPRINT = /^[0-9a-f]{64}$/;
+
+const parseCalendarInteractionHeader = (value: string | undefined): { ok: true; direct: boolean } | { ok: false } => {
+  if (value === "form") return { ok: true, direct: false };
+  if (value === undefined || value === "direct") return { ok: true, direct: true };
+  return { ok: false };
+};
 
 const parseAdminRescheduleCommitRequest = (body: unknown):
   | { ok: true; request: AdminRescheduleCommitRequest }
@@ -2959,6 +2967,7 @@ adminApiRoutes.get("/settings", async (c) => {
       sid ? arr.filter((item) => item.storeId === sid) : arr;
     return c.json({
       ok: true,
+      calendarV2DirectManipulation: isAdminCalendarV2DirectManipulationEnabled(c.env),
       settings: {
         stores: sid ? result.settings.stores.filter((s: { id: string }) => s.id === sid) : result.settings.stores,
         resources: byStore(result.settings.resources),
@@ -2972,7 +2981,10 @@ adminApiRoutes.get("/settings", async (c) => {
   const result = await getAdminSettingsSnapshot({
     db: gate.db
   });
-  return c.json(result, 200, ADMIN_PRIVATE_HEADERS);
+  return c.json({
+    ...result,
+    calendarV2DirectManipulation: isAdminCalendarV2DirectManipulationEnabled(c.env),
+  }, 200, ADMIN_PRIVATE_HEADERS);
 });
 
 // 18. GET /audit-logs
@@ -3370,6 +3382,7 @@ const RESCHEDULE_PREVIEW_FAILURE_STATUS = {
   forbidden: 403,
   not_found: 404,
   feature_disabled: 404,
+  direct_manipulation_disabled: 404,
   version_conflict: 409,
   invalid_transition: 409,
   undo_not_available: 409,
@@ -3384,6 +3397,8 @@ const RESCHEDULE_PREVIEW_FAILURE_STATUS = {
 adminApiRoutes.post("/reservations/:id/reschedule/preview", async (c) => {
   const gate = await authenticateAdminWithDb(c, ADMIN_PRIVATE_HEADERS);
   if (!gate.ok) return gate.response;
+  const interaction = parseCalendarInteractionHeader(c.req.header("X-Calendar-Interaction"));
+  if (!interaction.ok) return c.json({ ok: false, reason: "invalid_request" }, 400, ADMIN_PRIVATE_HEADERS);
   const parsed = await parseJsonBody(c, ADMIN_PRIVATE_HEADERS);
   if (!parsed.ok) return parsed.response;
   const request = parseAdminReschedulePreviewRequest(parsed.body);
@@ -3395,6 +3410,8 @@ adminApiRoutes.post("/reservations/:id/reschedule/preview", async (c) => {
     reservationId: c.req.param("id"),
     request: request.request,
     featureEnabled: isAdminCalendarV2Enabled(c.env),
+    direct: interaction.direct,
+    directManipulationEnabled: isAdminCalendarV2DirectManipulationEnabled(c.env),
   });
   return c.json(result, result.ok ? 200 : RESCHEDULE_PREVIEW_FAILURE_STATUS[result.reason], ADMIN_PRIVATE_HEADERS);
 });
@@ -3411,6 +3428,8 @@ const RESCHEDULE_COMMIT_FAILURE_STATUS = {
 adminApiRoutes.post("/reservations/:id/reschedule/commit", async (c) => {
   const gate = await authenticateAdminWithDb(c, ADMIN_PRIVATE_HEADERS);
   if (!gate.ok) return gate.response;
+  const interaction = parseCalendarInteractionHeader(c.req.header("X-Calendar-Interaction"));
+  if (!interaction.ok) return c.json({ ok: false, reason: "invalid_request" }, 400, ADMIN_PRIVATE_HEADERS);
   const modes = c.req.queries("mode") ?? [];
   if (modes.length > 0 && (modes.length !== 1 || modes[0] !== "check")) {
     return c.json({ ok: false, reason: "invalid_request" }, 400, ADMIN_PRIVATE_HEADERS);
@@ -3426,6 +3445,8 @@ adminApiRoutes.post("/reservations/:id/reschedule/commit", async (c) => {
     reservationId: c.req.param("id"),
     request: request.request,
     featureEnabled: isAdminCalendarV2Enabled(c.env),
+    direct: interaction.direct,
+    directManipulationEnabled: isAdminCalendarV2DirectManipulationEnabled(c.env),
     check: modes[0] === "check",
   });
   if (result.ok && !result.replayed) {

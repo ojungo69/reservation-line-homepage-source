@@ -18,7 +18,7 @@ import { DOCKED_QUERY } from "@/hooks/use-media-query";
 import { addDays, formatJstDate } from "@/lib/timeline";
 import type { ExternalBlock, Reservation } from "@/types/api";
 
-const auth = vi.hoisted(() => ({ privileged: true, email: "owner@example.invalid", menuChange: undefined as boolean | undefined }));
+const auth = vi.hoisted(() => ({ privileged: true, email: "owner@example.invalid", menuChange: undefined as boolean | undefined, directManipulation: true }));
 const storeState = vi.hoisted(() => ({
   selected: "s1" as string | null,
   stores: [] as Array<{ id: string; name: string }>,
@@ -45,6 +45,7 @@ vi.mock("@/hooks/use-auth", () => ({
     isPrivileged: auth.privileged,
     user: { role: auth.privileged ? "owner" : "staff", email: auth.email, storeId: null },
     calendarV2: true,
+    calendarV2DirectManipulation: auth.directManipulation,
     menuChange: auth.menuChange,
   }),
 }));
@@ -194,7 +195,7 @@ function respond(url: string) {
     return Promise.resolve({ ok: true, externalBlocks: blocksByDay[day] ?? [], truncated: truncatedBlockDays.has(day) });
   }
   if (parsed.pathname === "/api/admin/settings") {
-    return settingsFail ? Promise.reject(new Error("network")) : Promise.resolve({ ok: true, settings: settings() });
+    return settingsFail ? Promise.reject(new Error("network")) : Promise.resolve({ ok: true, calendarV2DirectManipulation: true, settings: settings() });
   }
   if (parsed.pathname === "/api/admin/reservations/pending") {
     return Promise.resolve({
@@ -307,6 +308,7 @@ const fakeShell = (): ShellV2 & {
     showMenuButton: true,
     menuButtonRef: { current: null },
     menuOpen: false,
+    paletteOpen: false,
     openMenu: vi.fn(),
     closeMenu: vi.fn(),
     sidebarSlots: { top: sidebarSlot(), end: sidebarSlot() },

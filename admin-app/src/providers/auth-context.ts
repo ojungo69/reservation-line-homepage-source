@@ -26,6 +26,11 @@ export type AuthContextValue = {
    * Like vapidPublicKey it describes the deployment; absent means off.
    */
   calendarV2?: boolean;
+  /**
+   * The server allows drag/resize/range-select direct manipulation on the V2 calendar
+   * (specs/008 T020). Like calendarV2 it describes the deployment; absent means off.
+   */
+  calendarV2DirectManipulation?: boolean;
   /** The server allows changing a reservation's menus (specs/011). Describes the deployment; absent means off. */
   menuChange?: boolean;
 };
