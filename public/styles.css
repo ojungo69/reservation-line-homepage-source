@@ -180,6 +180,7 @@ body {
 /* No bottom rule: .shell shrink-wraps this panel, so a border drew a short
    stray line above the card. */
 .brand-panel {
+  max-width: 100%;
   padding: 1.5rem 1.25rem 1.25rem;
 }
 /* Logo lockup: the J badge pairs with exactly the two brand text lines
