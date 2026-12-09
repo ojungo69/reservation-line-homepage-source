@@ -96,7 +96,7 @@ type ValidateBusinessTimeInput = {
   timezone: string;
   startAt: Date;
   endAt: Date;
-  serviceIds?: readonly string[];
+  hasMensMenu: boolean;
 };
 
 /**
@@ -112,16 +112,6 @@ const validateBusinessTime = async (
   const endParts = getStoreLocalParts(input.endAt, input.timezone);
   if (startParts.weekday === undefined || startParts.dateKey !== endParts.dateKey) {
     return "outside_business_hours";
-  }
-
-  let hasMensMenu = false;
-  if (input.serviceIds?.length) {
-    const placeholders = input.serviceIds.map(() => "?").join(", ");
-    const services = await input.db
-      .prepare(`SELECT mens_menu FROM services WHERE id IN (${placeholders})`)
-      .bind(...input.serviceIds)
-      .all<{ mens_menu: number }>();
-    hasMensMenu = (services.results ?? []).some((service) => service.mens_menu === 1);
   }
 
   const businessHours = await input.db
@@ -141,7 +131,7 @@ const validateBusinessTime = async (
   const narrowedHours = narrowHoursForMensMenu(
     input.storeId,
     startParts.weekday,
-    hasMensMenu,
+    input.hasMensMenu,
     businessHours.results ?? []
   );
   if (!narrowedHours.some(
@@ -177,8 +167,8 @@ export const ensureBusinessTime = async (
   timezone: string,
   startAt: Date,
   endAt: Date,
-  serviceIds?: readonly string[]
+  hasMensMenu = false
 ): Promise<{ ok: false; reason: BusinessTimeFailure } | undefined> => {
-  const failure = await validateBusinessTime({ db, storeId, timezone, startAt, endAt, serviceIds });
+  const failure = await validateBusinessTime({ db, storeId, timezone, startAt, endAt, hasMensMenu });
   return failure ? { ok: false, reason: failure } : undefined;
 };

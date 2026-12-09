@@ -4,6 +4,7 @@ import { isActorTypeBatchError, isAdminPrivileged, storeExists, sha256Hex, trimA
 import { escapeLikePattern, exceedsLikePatternBudget, isAcceptedPhoneForWrite, normalizePhone } from "./shared";
 import { fetchLineFollowerIds, fetchLineProfile } from "../line/friends-api";
 import { errorText } from "../logging";
+import { withOutboundTimeout } from "../outbound-timeout";
 
 // U + 32 hex（LINE user id）。紐付け対象を厳格に検証する。
 export const LINE_USER_ID_RE = /^U[0-9a-f]{32}$/;
@@ -14,6 +15,8 @@ export const LINE_USER_ID_RE = /^U[0-9a-f]{32}$/;
 const FOLLOWER_IDS_PAGE_LIMIT = 1000; // 基本1ページで全件
 const MAX_FOLLOWER_PAGES_PER_SYNC = 5; // 安全弁（最大 5000 id）
 const MAX_PROFILE_FETCH_PER_SYNC = 50; // 残りは再押下で続行（resumable）
+const PROFILE_FETCH_CONCURRENCY = 5;
+const PROFILE_FETCH_TIMEOUT_MS = 5_000;
 const LIST_PAGE_SIZE = 50;
 // 1ページ最大1000件の followers/ids を1回の db.batch に積むと、batch 全体の
 // 30秒/リクエストサイズ上限に近づく。Cloudflare の大量書込みチャンク化推奨に従い
@@ -127,8 +130,8 @@ const importLineFollowerIds = async (
   }
 };
 
-// 2) profile_status='pending' を最大 N 件だけ取得（再押下で続行）。fetch は逐次、
-//    UPDATE 文をまとめて返し、呼び出し側が最後に1回 db.batch で適用（D1 subrequest 削減）。
+// 2) profile_status='pending' を最大 N 件だけ取得（再押下で続行）。
+// 各グループの前に権限を確認し、プロフィール取得の同時接続数を制限する。
 const fetchPendingProfileUpdates = async (
   input: SyncLineFriendsInput,
   nowIso: string
@@ -144,39 +147,34 @@ const fetchPendingProfileUpdates = async (
 
   const updates: D1PreparedStatement[] = [];
   let failed = 0; // この回の一時失敗件数（401/403/429/5xx）。UI で運用者に警告する。
-  for (const r of pending.results ?? []) {
+  const fetcher = withOutboundTimeout(input.fetcher ?? fetch.bind(globalThis), PROFILE_FETCH_TIMEOUT_MS);
+  const rows = pending.results ?? [];
+  for (let i = 0; i < rows.length; i += PROFILE_FETCH_CONCURRENCY) {
     await assertAdminWriteCurrent(input.db, input.admin);
-    let profile;
-    try {
-      profile = await fetchLineProfile({ token: input.token, lineUserId: r.line_user_id, fetcher: input.fetcher });
-    } catch (error) {
-      // 401/403/429/5xx → pending のまま（次回再試行）。失敗件数を集計。
-      failed++;
-      console.error("syncLineFriendDirectory: profile fetch failed", {
-        error: errorText(error)
-      });
-      continue;
-    }
-    if (profile.ok) {
-      updates.push(
-        input.db
-          .prepare(
-            `UPDATE line_friend_directory
-             SET display_name = ?, picture_url = ?, profile_status = 'fetched', profile_fetched_at = ?
-             WHERE channel_id = ? AND line_user_id = ?`
-          )
-          .bind(profile.displayName, profile.pictureUrl, nowIso, input.channelId, r.line_user_id)
-      );
-    } else {
-      updates.push(
-        input.db
-          .prepare(
-            `UPDATE line_friend_directory
-             SET profile_status = 'unavailable', profile_fetched_at = ?
-             WHERE channel_id = ? AND line_user_id = ?`
-          )
-          .bind(nowIso, input.channelId, r.line_user_id)
-      );
+    const profiles = await Promise.all(rows.slice(i, i + PROFILE_FETCH_CONCURRENCY).map(async ({ line_user_id: lineUserId }) => {
+      try {
+        return { lineUserId, profile: await fetchLineProfile({ token: input.token, lineUserId, fetcher }) };
+      } catch (error) {
+        console.error("syncLineFriendDirectory: profile fetch failed", { error: errorText(error) });
+        return { lineUserId, profile: null };
+      }
+    }));
+    for (const { lineUserId, profile } of profiles) {
+      if (!profile) {
+        failed++;
+      } else if (profile.ok) {
+        updates.push(input.db.prepare(`
+          UPDATE line_friend_directory
+          SET display_name = ?, picture_url = ?, profile_status = 'fetched', profile_fetched_at = ?
+          WHERE channel_id = ? AND line_user_id = ? AND profile_status = 'pending'
+        `).bind(profile.displayName, profile.pictureUrl, nowIso, input.channelId, lineUserId));
+      } else {
+        updates.push(input.db.prepare(`
+          UPDATE line_friend_directory
+          SET profile_status = 'unavailable', profile_fetched_at = ?
+          WHERE channel_id = ? AND line_user_id = ? AND profile_status = 'pending'
+        `).bind(nowIso, input.channelId, lineUserId));
+      }
     }
   }
   return { updates, failed };

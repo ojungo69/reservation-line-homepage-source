@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createApp } from "../src/app";
+import * as adminPush from "../src/notifications/admin-push";
 import { createMigratedSqliteD1 } from "./helpers/sqlite-d1";
 
 // The LINE ID token check compares exp with the real clock, so the tokens expire far
@@ -953,7 +954,7 @@ describe("reservation worker API", () => {
     }
   });
 
-  it("kicks Google and LINE queues after successful public reservation creation", async () => {
+  it("kicks Google and LINE queues only for a new public reservation, including admin push", async () => {
     // Freeze only Date (keep real timers for async queue flow) so the hard-coded
     // 2026-06-01 slot stays in the future regardless of wall-clock run date.
     vi.useFakeTimers({ now: new Date("2026-05-09T00:00:00.000Z"), toFake: ["Date"] });
@@ -962,24 +963,21 @@ describe("reservation worker API", () => {
     const googleQueue = createQueueMock();
     const lineQueue = createQueueMock();
     const { executionCtx, waitUntilPromises } = createExecutionContextMock();
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(Response.json({ success: true, hostname: "reservation.test", action: "reservation-submit" }))
-      .mockResolvedValueOnce(
-        Response.json({
-          sub: "line_user_1",
-          aud: "line_channel_id",
-          exp: LINE_TOKEN_EXP,
-          iat: 1_700_000_000,
-          nonce: "nonce_1"
-        })
-      )
-      .mockResolvedValueOnce(Response.json({ userId: "line_user_1" }))
-      .mockResolvedValueOnce(Response.json({ friendFlag: true }));
+    const notify = vi.spyOn(adminPush, "notifyAdminPush");
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("siteverify")) return Response.json({ success: true, hostname: "reservation.test", action: "reservation-submit" });
+      if (url.includes("/verify")) {
+        return Response.json({ sub: "line_user_1", aud: "line_channel_id", exp: LINE_TOKEN_EXP, iat: 1_700_000_000, nonce: "nonce_1" });
+      }
+      if (url.includes("/v2/profile")) return Response.json({ userId: "line_user_1" });
+      if (url.includes("/friendship/")) return Response.json({ friendFlag: true });
+      throw new Error("Unexpected outbound request");
+    });
     vi.stubGlobal("fetch", fetchMock);
 
     try {
-      const response = await app.fetch(
+      const submit = () => app.fetch(
         new Request("https://reservation.test/api/public/reservations", {
           method: "POST",
           body: JSON.stringify({
@@ -1020,11 +1018,21 @@ describe("reservation worker API", () => {
         executionCtx
       );
 
+      const response = await submit();
       expect(response.status).toBe(201);
       await Promise.all(waitUntilPromises);
       expect(googleQueue.send).toHaveBeenCalledWith({ type: "google_sync_job_available" });
       expect(lineQueue.send).toHaveBeenCalledWith({ type: "line_notification_job_available" });
+
+      const replay = await submit();
+      expect(replay.status).toBe(200);
+      await expect(replay.json()).resolves.toMatchObject({ ok: true, replayed: true });
+      await Promise.all(waitUntilPromises);
+      expect(notify).toHaveBeenCalledOnce();
+      expect(googleQueue.send).toHaveBeenCalledOnce();
+      expect(lineQueue.send).toHaveBeenCalledOnce();
     } finally {
+      notify.mockRestore();
       d1.sqlite.close();
     }
   });

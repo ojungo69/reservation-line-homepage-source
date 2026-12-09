@@ -506,6 +506,12 @@ describe("sanitize", () => {
       expect(sanitizeValue("ａccess_token", "abcSECRET")).toBe("[REDACTED]");
     });
 
+    it("redacts a sensitive multiline array inside JSON stringified twice", () => {
+      const input = JSON.stringify({ payload: '{"address":[\n"Sensitive fixture"],"ok":true}' });
+      const expected = JSON.stringify({ payload: '{"[REDACTED]":"[REDACTED]","ok":true}' });
+      expect(sanitizeValue("error_message", input)).toBe(expected);
+    });
+
     it("redacts a sensitive key in JSON that was stringified twice", () => {
       // The value is a string escaped inside a JSON string: it ends at the quote behind as many backslashes,
       // so the comma inside it does not end it.

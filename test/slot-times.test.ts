@@ -87,7 +87,8 @@ describe("collectBookingServices", () => {
     expect(result).toEqual({
       ok: true,
       services: [{ id: UPPER, name: UPPER, durationMinutes: 55 }],
-      durationMinutes: 60
+      durationMinutes: 60,
+      hasMensMenu: false
     });
   });
 
@@ -124,7 +125,8 @@ describe("collectBookingServices", () => {
         { id: FULL, name: FULL, durationMinutes: 55 },
         { id: PHOTO, name: PHOTO, durationMinutes: 5 }
       ],
-      durationMinutes: 60
+      durationMinutes: 60,
+      hasMensMenu: false
     });
   });
 
@@ -184,7 +186,8 @@ describe("buildBookingContext", () => {
         serviceId: UPPER,
         serviceIds: [UPPER],
         services: [{ id: UPPER, name: UPPER, durationMinutes: 55 }],
-        durationMinutes: 60
+        durationMinutes: 60,
+        hasMensMenu: false
       }
     });
   });

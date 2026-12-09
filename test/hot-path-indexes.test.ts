@@ -1,0 +1,33 @@
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { hotPathMigrations, hotPathPlans, migrationStatements } from "./helpers/hot-path-indexes";
+
+describe("hot-path migration on a seeded SQLite database", () => {
+  let db: DatabaseSync;
+  beforeAll(() => {
+    db = new DatabaseSync(":memory:");
+    const migrations = Object.entries(hotPathMigrations).sort(([a], [b]) => a.localeCompare(b));
+    const hotPath = migrations.findIndex(([name]) => name.endsWith("0063_hot_path_indexes.sql"));
+    if (hotPath === -1) throw new Error("Missing hot-path migration");
+    for (const [, migration] of migrations.slice(0, hotPath)) {
+      for (const statement of migrationStatements(migration)) db.exec(statement);
+    }
+    db.exec(readFileSync("seeds/dev.sql", "utf8"));
+    const [, migration] = migrations[hotPath];
+    const indexes = migrationStatements(migration);
+    expect(indexes).toHaveLength(11);
+    for (const statement of indexes) expect(statement).toMatch(/^CREATE INDEX IF NOT EXISTS\b/i);
+    db.exec(migration);
+    db.exec(migration);
+  });
+
+  afterAll(() => db?.close());
+
+  it.each(hotPathPlans)("$name uses its intended index", ({ sql, bindings, indexes, sorts }) => {
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...bindings)
+      .map(({ detail }) => detail).join("\n");
+    for (const index of indexes) expect(plan).toContain(index);
+    if (!sorts) expect(plan).not.toContain("USE TEMP B-TREE");
+  });
+});

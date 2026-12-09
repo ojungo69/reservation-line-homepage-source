@@ -1,4 +1,4 @@
-import { withOutboundTimeout } from "../outbound-timeout";
+import { cancelUnreadBody, withOutboundTimeout } from "../outbound-timeout";
 
 export type TurnstileResult =
   | {
@@ -74,6 +74,7 @@ export async function verifyTurnstileToken(
   }
 
   if (!response.ok) {
+    await cancelUnreadBody(response);
     return {
       ok: false,
       reason: "turnstile_failed",

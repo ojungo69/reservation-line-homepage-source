@@ -2,7 +2,7 @@ import type { WorkerBindings } from "../bindings";
 import type { LineRateLimiter } from "./rate-limiter-do";
 import type { DailyOpsPayload, DailyOpsStats } from "../notifications/daily-ops-summary";
 import { safeCaptureException } from "../sentry-helpers";
-import { withOutboundTimeout } from "../outbound-timeout";
+import { cancelUnreadBody, withOutboundTimeout } from "../outbound-timeout";
 import { trackEvent } from "../analytics/metrics";
 import { JST_OFFSET_MS } from "../time-utils";
 import {
@@ -65,7 +65,7 @@ type LineNotificationJobRow = {
   // Step 3 (drift alert) — reservation-non-dependent rows have null here.
   reservation_id: string | null;
   attempts: number;
-  line_user_id: string;
+  line_user_id: string | null;
   store_name: string | null;
   store_timezone: string | null;
   start_at: string | null;
@@ -1078,6 +1078,9 @@ const isLineNotificationStillEligible = async (
   }
 };
 
+const LINE_RECIPIENT_MISSING = "line-recipient-missing";
+const LINE_HTTP_BAD_REQUEST = "line-http-400";
+
 const markJobFailure = async (
   db: D1Database,
   row: LineNotificationJobRow,
@@ -1087,11 +1090,15 @@ const markJobFailure = async (
   quotaReservation?: { key?: string; token?: string }
 ): Promise<"failed" | "skipped"> => {
   const nextAttempts = claim.attempts;
-  const status = reason === LINE_MONTHLY_QUOTA_EXHAUSTED || nextAttempts >= MAX_ATTEMPTS ? "dead" : "retryable";
+  const terminal = reason === LINE_MONTHLY_QUOTA_EXHAUSTED ||
+    reason === LINE_RECIPIENT_MISSING || reason === LINE_HTTP_BAD_REQUEST;
+  const status = terminal || nextAttempts >= MAX_ATTEMPTS ? "dead" : "retryable";
   const availableAt = status === "dead" ? toIso(nowMs) : toIso(nowMs + RETRY_DELAY_MS);
 
   const results = await db.batch([
-    ...(quotaReservation?.key && quotaReservation.token && (reason.startsWith("line-http-") || reason === LINE_MONTHLY_QUOTA_EXHAUSTED)
+    ...(quotaReservation?.key && quotaReservation.token && (
+      reason.startsWith("line-http-") || reason === LINE_MONTHLY_QUOTA_EXHAUSTED || reason === LINE_RECIPIENT_MISSING
+    )
       ? [db.prepare(`DELETE FROM idempotency_keys
           WHERE id = ? AND scope = 'line_notification' AND idempotency_key = ?
             AND EXISTS (${lineNotificationClaimExistsSql})`)
@@ -1282,7 +1289,7 @@ export const buildLineMessages = (
 };
 
 const sendLinePush = async (
-  row: LineNotificationJobRow,
+  row: LineNotificationJobRow & { line_user_id: string },
   accessToken: string,
   fetcher: typeof fetch,
   messages: LineMessage[]
@@ -1312,7 +1319,7 @@ const sendLinePush = async (
     const acceptedRequestId = response.headers.get("x-line-accepted-request-id");
     // Drop the unread body so the runtime can release the connection cleanly
     // (Workers warns about unconsumed response bodies). Best-effort.
-    await response.body?.cancel().catch(() => {});
+    await cancelUnreadBody(response);
     return {
       ok: true as const,
       providerMessageId: acceptedRequestId ? `accepted:${acceptedRequestId}` : null
@@ -1320,11 +1327,14 @@ const sendLinePush = async (
   }
 
   if (!response.ok) {
-    // 429 also covers per-second rate limits. Only LINE's documented monthly
-    // quota response is terminal; never persist the provider's raw body.
-    const error = response.status === 429
-      ? await response.json().catch(() => null) as { message?: unknown } | null
-      : null;
+    // Distinguish the terminal monthly quota response from a per-second 429.
+    // Other HTTP errors do not need the provider's raw body.
+    let error: { message?: unknown } | null = null;
+    if (response.status === 429) {
+      error = await response.json<{ message?: unknown }>().catch(() => null);
+    } else {
+      await cancelUnreadBody(response);
+    }
     return {
       ok: false as const,
       reason: error?.message === "You have reached your monthly limit."
@@ -1430,14 +1440,15 @@ const reserveLineQuotaSlot = async (
   if (status?.limit === null || !status) return { outcome: "reserved" };
   const cap = Math.min(status.softCap, status.limit);
   const optional = LINE_OPTIONAL_TEMPLATES.has(row.template_key);
-  const prefix = `line-quota:${jstYearMonth(nowMs)}:`;
-  const key = `${prefix}${row.job_id}`;
+  const monthKey = `line-quota:${jstYearMonth(nowMs)}`;
+  const key = `${monthKey}:${row.job_id}`;
   const token = crypto.randomUUID();
   const jst = new Date(nowMs + JST_OFFSET_MS);
   const expiresAt = toIso(Date.UTC(jst.getUTCFullYear(), jst.getUTCMonth() + 1, 1) - JST_OFFSET_MS);
   // The insert and budget predicate share one D1 write transaction. Started
   // reservations cover other handlers' in-flight sends until their success log
   // replaces the reservation in the same batch. Unknown delivery keeps its slot.
+  // ';' immediately follows ':' in the key's binary ordering.
   const reserved = await db.prepare(`
     INSERT INTO idempotency_keys
       (id, scope, idempotency_key, status, target_type, target_id, expires_at, updated_at)
@@ -1450,13 +1461,13 @@ const reserveLineQuotaSlot = async (
                   WHERE datetime(created_at) >= datetime(?))
              + (SELECT COUNT(*) FROM idempotency_keys
                   WHERE scope = 'line_notification' AND target_type = 'line_notification_quota'
-                    AND idempotency_key LIKE ? AND status = 'started') < ?)
+                    AND idempotency_key >= ? AND idempotency_key < ? AND status = 'started') < ?)
     ON CONFLICT(scope, idempotency_key) DO UPDATE SET
       expires_at = excluded.expires_at, updated_at = excluded.updated_at
     WHERE idempotency_keys.status = 'started'
   `).bind(token, key, row.job_id, expiresAt, toIso(nowMs),
     ...lineNotificationClaimBindings(row, claim), optional ? 1 : 0, key,
-    status.used, status.asOf, `${prefix}%`, cap).run();
+    status.used, status.asOf, `${monthKey}:`, `${monthKey};`, cap).run();
   if (hasChangedRows(reserved)) return { outcome: "reserved", key, token };
   // A slot occupied only by an in-flight send may become free on failure.
   // Keep the waiting job queued instead of permanently suppressing it.
@@ -1607,7 +1618,7 @@ const withCustomerNotificationPartition = async (
 };
 
 const attemptLinePush = async (
-  row: LineNotificationJobRow,
+  row: LineNotificationJobRow & { line_user_id: string },
   env: LineNotificationEnv,
   fetcher: typeof fetch,
   messageText: string
@@ -1655,7 +1666,8 @@ const captureDeadLinePushFailure = (
   claim: LineNotificationJobClaim,
   failed: boolean
 ): void => {
-  if (!failed || claim.attempts < MAX_ATTEMPTS || "alreadyCaptured" in push || push.reason === LINE_MONTHLY_QUOTA_EXHAUSTED) {
+  if (!failed || "alreadyCaptured" in push || push.reason === LINE_MONTHLY_QUOTA_EXHAUSTED ||
+    (push.reason !== LINE_HTTP_BAD_REQUEST && claim.attempts < MAX_ATTEMPTS)) {
     return;
   }
   safeCaptureException(new Error(`line push failed permanently: ${push.reason}`), {
@@ -1863,6 +1875,11 @@ const dispatchPreparedLineNotification = async (
     return "skipped";
   }
 
+  const recipient = sendGate.row.line_user_id;
+  if (!recipient) {
+    return markJobFailure(input.db, input.row, LINE_RECIPIENT_MISSING, input.claim, input.now(), quotaReservation);
+  }
+
   if (input.row.recipient_type === "customer") {
     try { messageText = await buildLineMessageText(input.db, sendGate.row); }
     catch (error) {
@@ -1873,7 +1890,7 @@ const dispatchPreparedLineNotification = async (
       return markJobFailure(input.db, input.row, "line-render-failed", input.claim, input.now());
     }
   }
-  const push = await attemptLinePush(sendGate.row, input.env, input.fetcher, messageText);
+  const push = await attemptLinePush({ ...sendGate.row, line_user_id: recipient }, input.env, input.fetcher, messageText);
   if (!push.ok) {
     const outcome = await markJobFailure(input.db, input.row, push.reason, input.claim, input.startedAtMs, quotaReservation);
     captureDeadLinePushFailure(push, input.row, input.claim, outcome === "failed");
@@ -1904,6 +1921,10 @@ const processClaimedLineNotificationJob = async (input: ClaimedLineNotificationI
 
   if (input.stopForMonthlyQuota && !isOwnerEmailJob(input.row)) {
     return markJobFailure(input.db, input.row, LINE_MONTHLY_QUOTA_EXHAUSTED, input.claim, eligibilityMs);
+  }
+
+  if (!input.row.line_user_id) {
+    return markJobFailure(input.db, input.row, LINE_RECIPIENT_MISSING, input.claim, eligibilityMs);
   }
 
   // Step 3 — buildLineMessageText is now async (drift_alert renderer does a
@@ -2151,7 +2172,7 @@ export async function processDueLineNotificationJobs(input: {
     const stopForMonthlyQuota = exhaustedQuotaMonth !== null &&
       exhaustedQuotaMonth === jstYearMonth(now()) &&
       !LINE_SHARED_CHANNEL_ENVIRONMENTS.has(input.env.ENVIRONMENT ?? "");
-    const lineJobs = stopForMonthlyQuota ? [] : chunkJobs.filter((job) => !isOwnerEmailJob(job.row));
+    const lineJobs = stopForMonthlyQuota ? [] : chunkJobs.filter(({ row }) => row.line_user_id && !isOwnerEmailJob(row));
     const acquired =
       lineJobs.length === 0 || (await acquireLineRateBudget(input.env, lineJobs.length, sleep));
     if (!acquired) {
@@ -2171,12 +2192,10 @@ export async function processDueLineNotificationJobs(input: {
       safeCaptureException(new Error("LINE rate budget exhausted after retries"), {
         tags: { component: "line_rate_limiter_do", action: "budget_exhausted" }
       });
-      // The email jobs in this chunk hold valid claims and need no budget, so
-      // dispatch them instead of rolling the whole chunk back. The sweep still
-      // ends after this chunk (see `lineBudgetExhausted` below) — retrying the
-      // acquire on every remaining chunk would just burn DO round-trips.
+      // Jobs that cannot issue a LINE request still hold valid claims and
+      // can finish without the budget. Stop acquiring after this chunk.
       lineBudgetExhausted = true;
-      chunkJobs = chunkJobs.filter((job) => isOwnerEmailJob(job.row));
+      chunkJobs = chunkJobs.filter((job) => !lineJobs.includes(job));
       if (chunkJobs.length === 0) {
         break;
       }

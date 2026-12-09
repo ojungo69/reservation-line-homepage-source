@@ -7,16 +7,22 @@ export async function getCached<T>(
   ttlSeconds = DEFAULT_TTL_SECONDS
 ): Promise<T> {
   if (kv) {
-    const cached = (await kv.get(key, "json")) as T | null;
-    if (cached !== null) {
-      return cached;
+    try {
+      const cached = (await kv.get(key, "json")) as T | null;
+      if (cached !== null) return cached;
+    } catch {
+      console.warn("KV cache read failed");
     }
   }
 
   const fresh = await fetcher();
 
   if (kv && fresh !== null && fresh !== undefined) {
-    await kv.put(key, JSON.stringify(fresh), { expirationTtl: ttlSeconds });
+    try {
+      await kv.put(key, JSON.stringify(fresh), { expirationTtl: ttlSeconds });
+    } catch {
+      console.warn("KV cache write failed");
+    }
   }
 
   return fresh;

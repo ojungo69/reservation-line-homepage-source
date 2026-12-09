@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { authenticateAdmin } from "../src/admin/access";
+import { authenticateAdmin, resolveHumanAdmin } from "../src/admin/access";
 import { createAccessJwksFetchMock, createAccessJwtFixture } from "./helpers/admin-access";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
@@ -225,5 +225,98 @@ describe("authenticateAdmin: human path regression", () => {
       ok: true,
       admin: { id: "admin_human_1", email: HUMAN_EMAIL, role: "owner", staff_member_id: null, store_id: null }
     });
+  });
+});
+
+describe("human admin last-seen", () => {
+  const principal = { email: HUMAN_EMAIL, sub: HUMAN_ACCESS_SUBJECT };
+  const nowIso = "2026-08-01T10:00:00.000Z";
+
+  it.each([
+    [null, nowIso],
+    ["2026-08-01 09:55:00", nowIso],
+    ["2026-08-01 09:55:01", "2026-08-01 09:55:01"],
+    ["invalid timestamp", nowIso]
+  ])("refreshes last-seen only when needed (%s)", async (lastSeen, expectedLastSeen) => {
+    const db = createMigratedSqliteD1();
+    try {
+      insertHumanAdmin(db);
+      db.sqlite.prepare("UPDATE admin_users SET last_seen_at = ?").run(lastSeen);
+      await expect(resolveHumanAdmin(db as unknown as D1Database, principal, nowIso)).resolves.toMatchObject({ ok: true });
+      expect(db.sqlite.prepare("SELECT last_seen_at FROM admin_users").get()).toEqual({ last_seen_at: expectedLastSeen });
+    } finally {
+      db.sqlite.close();
+    }
+  });
+
+  it("does not overwrite a timestamp refreshed by another request since the read", async () => {
+    const db = createMigratedSqliteD1();
+    try {
+      insertHumanAdmin(db);
+      const newer = "2026-08-01T10:00:01.000Z";
+      const prepare = db.prepare.bind(db);
+      vi.spyOn(db, "prepare").mockImplementation((sql) => {
+        if (sql.includes("UPDATE admin_users")) {
+          db.sqlite.prepare("UPDATE admin_users SET last_seen_at = ?, updated_at = ?").run(newer, newer);
+        }
+        return prepare(sql);
+      });
+      await expect(resolveHumanAdmin(db as unknown as D1Database, principal, nowIso)).resolves.toMatchObject({ ok: true });
+      expect(db.sqlite.prepare("SELECT last_seen_at, updated_at FROM admin_users").get())
+        .toEqual({ last_seen_at: newer, updated_at: newer });
+    } finally {
+      db.sqlite.close();
+    }
+  });
+
+  it("authenticates a bound admin during a D1 export write lock", async () => {
+    const db = createMigratedSqliteD1();
+    try {
+      insertHumanAdmin(db);
+      const prepare = db.prepare.bind(db);
+      vi.spyOn(db, "prepare").mockImplementation((sql) => {
+        if (sql.includes("UPDATE admin_users")) throw new Error("Currently processing a long-running export");
+        return prepare(sql);
+      });
+      await expect(resolveHumanAdmin(db as unknown as D1Database, principal, nowIso)).resolves.toMatchObject({
+        ok: true, admin: { id: "admin_human_1" }
+      });
+    } finally {
+      db.sqlite.close();
+    }
+  });
+});
+
+describe("Access JWKS request bounds", () => {
+  it.each(["AbortError", "TimeoutError"])("fails closed when JWKS is aborted (%s)", async (name) => {
+    const db = createMigratedSqliteD1();
+    const { token } = humanFixture();
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
+      throw new DOMException("JWKS request aborted", name);
+    });
+    try {
+      await expect(authenticateAdmin({
+        token, env: baseEnv(db), fetcher: fetcher as typeof fetch
+      })).resolves.toMatchObject({ ok: false });
+      expect(timeout).toHaveBeenCalledWith(5_000);
+      expect(fetcher).toHaveBeenCalledWith(`${TEAM_DOMAIN}/cdn-cgi/access/certs`, { signal: expect.any(AbortSignal) });
+    } finally {
+      timeout.mockRestore();
+      db.sqlite.close();
+    }
+  });
+
+  it("cancels unread JWKS error bodies", async () => {
+    const db = createMigratedSqliteD1();
+    const { token } = humanFixture();
+    const cancel = vi.fn();
+    const fetcher = (async () => new Response(new ReadableStream({ cancel }), { status: 503 })) as typeof fetch;
+    try {
+      await expect(authenticateAdmin({ token, env: baseEnv(db), fetcher })).resolves.toMatchObject({ ok: false });
+      expect(cancel).toHaveBeenCalledOnce();
+    } finally {
+      db.sqlite.close();
+    }
   });
 });

@@ -343,11 +343,10 @@ const verifyLineReservationAccess = async (
     };
   }
 
-  const accessTokenUser = await verifyLineAccessTokenUser(
-    request.lineAccessToken,
-    lineResult.payload.sub,
-    fetcher
-  );
+  const [accessTokenUser, friendship] = await Promise.all([
+    verifyLineAccessTokenUser(request.lineAccessToken, lineResult.payload.sub, fetcher),
+    verifyLineFriendship(request.lineAccessToken, fetcher)
+  ]);
   if (!accessTokenUser.ok) {
     return {
       ok: false,
@@ -358,7 +357,6 @@ const verifyLineReservationAccess = async (
     };
   }
 
-  const friendship = await verifyLineFriendship(request.lineAccessToken, fetcher);
   if (!friendship.ok) {
     return {
       ok: false,

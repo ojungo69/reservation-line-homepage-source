@@ -1,7 +1,7 @@
 import { defaultGoogleCalendarAccessTokenProvider } from "./service-account";
 import { fetchStoreCalendars, type StoreCalendarRow } from "./store-calendars";
 import { logGoogleEvent } from "../logging";
-import { defaultOutboundFetcher } from "../outbound-timeout";
+import { cancelUnreadBody, defaultOutboundFetcher } from "../outbound-timeout";
 import { safeCaptureException } from "../sentry-helpers";
 import { sha256Hex } from "../crypto-utils";
 import { mapConcurrent } from "../concurrency";
@@ -243,6 +243,7 @@ const createWatchChannel = async (input: {
   }
 
   if (!response.ok) {
+    await cancelUnreadBody(response);
     return {
       ok: false as const,
       reason: `google-watch-http-${response.status}`
@@ -316,6 +317,7 @@ const stopWatchChannel = async (input: {
     // 'renewing' row). Google expires the un-stopped channel on its TTL.
     return false;
   }
+  await cancelUnreadBody(response);
   return response.ok || response.status === 404;
 };
 

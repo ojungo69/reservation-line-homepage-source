@@ -35,6 +35,7 @@ export const d1SessionMiddleware = (): MiddlewareHandler => {
 
     const session = db.withSession(bookmark);
     c.set("readDb", session);
+    c.set("hasD1Bookmark", bookmark !== "first-primary" && bookmark !== "first-unconstrained");
     await next();
 
     const newBookmark = session.getBookmark();

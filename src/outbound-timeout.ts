@@ -138,3 +138,12 @@ export const withOutboundTimeout = (
 
 // One identity per isolate lets fetcher-scoped credential caches survive later dispatches.
 export const defaultOutboundFetcher: typeof fetch = withOutboundTimeout((input, init) => globalThis.fetch(input, init));
+
+/** Releases a connection whose response body the caller does not need. */
+export const cancelUnreadBody = async (response: Response): Promise<void> => {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // Abort and transport errors may have already closed the stream.
+  }
+};

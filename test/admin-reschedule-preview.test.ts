@@ -449,7 +449,7 @@ describe("admin reservation reschedule preview", () => {
 
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toEqual({ ok: false, reason: "version_conflict", version: 3, status: "confirmed" });
-    expect(withSession).toHaveBeenCalledOnce();
+    expect(withSession).not.toHaveBeenCalled();
     expect(replicaPrepare).not.toHaveBeenCalled();
   });
 
