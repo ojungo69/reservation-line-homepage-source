@@ -1340,16 +1340,17 @@ const showRecognizedSummary = (rc) => {
 
 // No phone on file, or "情報を変更": show & enable inputs, pre-fill name/kana,
 // clear phone. Overwrite with registered values so stale pre-login input loses.
-const showEditableContact = (rc) => {
+const showEditableContact = (rc, { preserveInputs = false } = {}) => {
   if (elements.recognizedContact) elements.recognizedContact.hidden = true;
   if (elements.contactFields) elements.contactFields.hidden = false;
   setContactFieldsDisabled(false);
+  if (preserveInputs) return;
   if (elements.displayName) elements.displayName.value = rc.displayName ?? "";
   if (elements.displayNameKana) elements.displayNameKana.value = rc.displayNameKana ?? "";
   if (elements.phone) elements.phone.value = "";
 };
 
-const applyRecognizedCustomer = () => {
+const applyRecognizedCustomer = ({ preserveInputs = false } = {}) => {
   const rc = state.recognizedCustomer;
   if (!rc) {
     clearRecognizedCustomer();
@@ -1358,7 +1359,7 @@ const applyRecognizedCustomer = () => {
   if (rc.phoneMasked && !state.contactOverride) {
     showRecognizedSummary(rc);
   } else {
-    showEditableContact(rc);
+    showEditableContact(rc, { preserveInputs });
   }
   updateSubmitState();
 };
@@ -1476,18 +1477,52 @@ const renderSlots = () => {
   updateSubmitState();
 };
 
+const PUBLIC_FETCH_TIMEOUT_MS = 15_000;
+const PUBLIC_SUBMIT_TIMEOUT_MS = 30_000;
+
 const fetchJson = async (url, init) => {
-  const headers = init?.headers ? { Accept: "application/json", ...init.headers } : { Accept: "application/json" };
-  const response = await fetch(url, {
-    ...init,
-    headers
-  });
-  const contentType = response.headers.get("content-type") ?? "";
-  const body = contentType.includes("application/json") ? await response.json() : { ok: false };
-  return {
-    response,
-    body
-  };
+  const { timeoutMs = PUBLIC_FETCH_TIMEOUT_MS, signal: externalSignal, ...fetchInit } = init ?? {};
+  const headers = fetchInit.headers ? { Accept: "application/json", ...fetchInit.headers } : { Accept: "application/json" };
+  const timeoutController = new AbortController();
+  let timedOut = false;
+  let onExternalAbort;
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      timeoutController.abort(externalSignal.reason);
+    } else {
+      onExternalAbort = () => timeoutController.abort(externalSignal.reason);
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+  const timer = timeoutMs > 0
+    ? globalThis.setTimeout(() => {
+      timedOut = true;
+      timeoutController.abort(new Error("request_timeout"));
+    }, timeoutMs)
+    : null;
+  try {
+    const response = await fetch(url, {
+      ...fetchInit,
+      headers,
+      signal: timeoutController.signal
+    });
+    const contentType = response.headers.get("content-type") ?? "";
+    const body = contentType.includes("application/json") ? await response.json() : { ok: false };
+    return {
+      response,
+      body
+    };
+  } catch (error) {
+    if (timedOut) {
+      throw new Error("request_timeout");
+    }
+    throw error;
+  } finally {
+    if (timer !== null) globalThis.clearTimeout(timer);
+    if (externalSignal && onExternalAbort) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
 };
 
 const registerPublicWebMcp = () => {
@@ -2281,7 +2316,10 @@ const lineGateReasonMessage = (reason) => {
 // and the load-time auto-verify (non-interactive). The interactive path additionally
 // advances the step UI + status; the auto path only records state and morphs the button
 // to "本人確認済み", leaving the customer on slot selection until they choose to continue.
-const applyVerifiedGate = (tokens, body, { interactive }) => {
+const applyVerifiedGate = (tokens, body, { interactive, preserveContactOverride = false }) => {
+  const previousLineUserId = state.lineContext?.lineUserId;
+  const samePrincipal = Boolean(previousLineUserId && body.lineUserId && previousLineUserId === body.lineUserId);
+  const preserveInputs = preserveContactOverride && samePrincipal && state.contactOverride && Boolean(body.customer);
   state.lineContext = {
     idToken: tokens.idToken,
     nonce: tokens.nonce,
@@ -2289,11 +2327,18 @@ const applyVerifiedGate = (tokens, body, { interactive }) => {
     lineUserId: body.lineUserId
   };
   state.recognizedCustomer = body.customer ?? null;
-  state.contactOverride = false;
+  if (!preserveInputs) {
+    if (state.contactOverride) {
+      if (elements.displayName) elements.displayName.value = "";
+      if (elements.displayNameKana) elements.displayNameKana.value = "";
+      if (elements.phone) elements.phone.value = "";
+    }
+    state.contactOverride = false;
+  }
   setLineState("本人確認が完了しました", "success");
   setLineVerifiedButton(true);
   elements.friendship.disabled = true;
-  applyRecognizedCustomer();
+  applyRecognizedCustomer({ preserveInputs });
   // The fresh gate body is authoritative for the upcoming list, so set it AFTER
   // applyRecognizedCustomer: its customer-null path (clearRecognizedCustomer) wipes
   // state.upcomingReservations as stale PII, which would silently drop the at-cap
@@ -2335,7 +2380,7 @@ const applyVerifiedGate = (tokens, body, { interactive }) => {
 // failure UI — the manual button stays in place so the customer gets feedback if they opt
 // to verify. No in-flight guard is needed: a successful auto-verify disables the button,
 // and a benign concurrent manual click just re-runs the same idempotent flow.
-const verifyLineGate = async ({ interactive = true } = {}) => {
+const verifyLineGate = async ({ interactive = true, preserveContactOverride = false } = {}) => {
   const tokens = await getLineTokens({ allowRedirect: interactive });
   if (!tokens) {
     return;
@@ -2355,7 +2400,7 @@ const verifyLineGate = async ({ interactive = true } = {}) => {
   });
 
   if (response.ok && body.allowed) {
-    applyVerifiedGate(tokens, body, { interactive });
+    applyVerifiedGate(tokens, body, { interactive, preserveContactOverride });
     return;
   }
 
@@ -2708,7 +2753,8 @@ const actuallySubmitReservation = async () => {
     ({ response, body } = await fetchJson("/api/public/reservations", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(requestBody)
+      body: JSON.stringify(requestBody),
+      timeoutMs: PUBLIC_SUBMIT_TIMEOUT_MS
     }));
   } catch {
     state.reservationSubmitting = false;
@@ -2750,7 +2796,7 @@ const actuallySubmitReservation = async () => {
     // error — the relevant problem is the unacknowledged duplicate, not LINE login.
     showIdentityStep();
     loadOptions()
-      .then(() => verifyLineGate())
+      .then(() => verifyLineGate({ preserveContactOverride: true }))
       .catch(() => {
         setStatus(reasonMessage(reason), "danger");
       });
@@ -2777,6 +2823,9 @@ const startTurnstileRender = async () => {
     if (!rendered) {
       state.turnstileUnavailable = true;
       turnstileStatus.textContent = "セキュリティ確認の準備ができていないため、現在お申し込みいただけません。お手数ですが店舗へお問い合わせください。";
+      if (elements.confirmPanel && !elements.confirmPanel.hidden) {
+        closeConfirmPanel();
+      }
       if (retryHadFocus && (document.activeElement === turnstileRetry || document.activeElement === document.body)) {
         focusRegion(turnstileStatus);
       }
@@ -2799,6 +2848,9 @@ const startTurnstileRender = async () => {
     const message = "セキュリティ確認を読み込めませんでした。再試行してください。解決しない場合は、ページを再読み込みしてください。";
     turnstileStatus.textContent = message;
     turnstileRetry.hidden = false;
+    if (elements.confirmPanel && !elements.confirmPanel.hidden) {
+      closeConfirmPanel();
+    }
   } finally {
     state.turnstileLoading = false;
     turnstileRetry.disabled = false;
@@ -2904,7 +2956,7 @@ document.addEventListener("visibilitychange", () => {
       // error), otherwise the form stays a stricter gate than the database.
       renderDuplicateWarning();
       updateSubmitState();
-      return verifyLineGate({ interactive: false });
+      return verifyLineGate({ interactive: false, preserveContactOverride: true });
     })
     .catch(() => {});
 });
@@ -2923,6 +2975,7 @@ document.addEventListener("click", (event) => {
   if (!within) closeServicesPopover();
 });
 document.addEventListener("keydown", (event) => {
+  if (event.isComposing || event.keyCode === 229) return;
   if (event.key === "Escape" && elements.servicesPopover && !elements.servicesPopover.hidden) {
     closeServicesPopover({ returnFocus: true });
   }
@@ -2951,7 +3004,7 @@ for (const input of [elements.displayName, elements.phone]) {
 }
 elements.form.addEventListener("submit", (event) => {
   event.preventDefault();
-  if (!state.lineContext || !state.selectedSlot) {
+  if (!state.lineContext || !state.selectedSlot || state.reservationSubmitting) {
     updateSubmitState();
     return;
   }
@@ -2974,6 +3027,10 @@ elements.form.addEventListener("submit", (event) => {
     );
   }
   if (!elements.form.reportValidity()) {
+    return;
+  }
+  if (state.turnstileUnavailable || (!state.turnstileToken && !state.turnstileLoading)) {
+    updateSubmitState();
     return;
   }
   showConfirmPanel();

@@ -7,7 +7,7 @@ import type { RecurringPreviewRequest, RecurringPreviewResponse, RecurringCommit
 export function useRecurringPreview() {
   return useMutation({
     mutationFn: (req: RecurringPreviewRequest) =>
-      api.post<RecurringPreviewResponse>("/api/admin/recurring/preview", req),
+      api.post<RecurringPreviewResponse>("/api/admin/recurring/preview", req, { read: true }),
     onError: (err) => showErrorToast(err, "プレビューの取得に失敗しました"),
   });
 }

@@ -28,10 +28,11 @@ export function useCustomerList(
 ) {
   return useQuery({
     queryKey: ["customers", "list", offset, archivedOnly, storeId],
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const storeParam = storeId ? `&store=${encodeURIComponent(storeId)}` : "";
       return api.get<CustomerListResponse>(
         `/api/admin/customers?mode=list&offset=${offset}${archivedOnly ? "&view=archived" : ""}${storeParam}`,
+        { signal },
       );
     },
     staleTime: 30_000,
@@ -54,10 +55,11 @@ export function useCustomerList(
 export function useCustomerSearch(query: string, storeId: string | null = null) {
   return useQuery({
     queryKey: ["customers", "search", query, storeId],
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const storeParam = storeId ? `&store=${encodeURIComponent(storeId)}` : "";
       return api.get<CustomerSearchResponse>(
         `/api/admin/customers?q=${encodeURIComponent(query)}${storeParam}`,
+        { signal },
       );
     },
     enabled: query.trim().length > 0 && !isShortPhoneQuery(query),
@@ -89,8 +91,8 @@ export function useMergeCandidates() {
   const { isPrivileged } = useAuth();
   return useQuery({
     queryKey: ["customers", "merge-candidates"],
-    queryFn: () =>
-      api.get<MergeCandidatesResponse>("/api/admin/customers/merge-candidates"),
+    queryFn: ({ signal }) =>
+      api.get<MergeCandidatesResponse>("/api/admin/customers/merge-candidates", { signal }),
     enabled: isPrivileged,
     staleTime: 30_000,
   });
@@ -99,8 +101,8 @@ export function useMergeCandidates() {
 export function useCustomerDetail(customerId: string | null) {
   return useQuery({
     queryKey: ["customers", "detail", customerId],
-    queryFn: () =>
-      api.get<CustomerDetailResponse>(`/api/admin/customers/${customerId}`),
+    queryFn: ({ signal }) =>
+      api.get<CustomerDetailResponse>(`/api/admin/customers/${customerId}`, { signal }),
     enabled: !!customerId,
     staleTime: 15_000,
   });
@@ -231,6 +233,7 @@ export function useCustomerMerge() {
       ),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["customers"] });
+      qc.invalidateQueries({ queryKey: ["reservations"] });
       toast.success("顧客を統合しました");
     },
     onError: (err) => showErrorToast(err, "顧客の統合に失敗しました"),

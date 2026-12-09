@@ -1473,7 +1473,7 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
     await open(user);
     await press(user, "確認（試験用）");
     expect((await within(dialog()!).findByRole("alert")).textContent).toBe("他の操作で予約が更新されました。最新の予約をご確認ください。");
-    expect(sent()[0]).toEqual([PREVIEW_PATH, { contractVersion: CONTRACT, expectedVersion: 1, serviceIds: ["service-1"] }]);
+    expect(sent()[0]).toEqual([PREVIEW_PATH, { contractVersion: CONTRACT, expectedVersion: 1, serviceIds: ["service-1"] }, { read: true }]);
 
     // The reservations are read again: the detail now has version 2, and the dialog is still open on the booking it opened on.
     reservation = { ...reservation, version: 2 };
@@ -1481,7 +1481,7 @@ describe("ReservationDetailPanel のメニューの変更ダイアログ（実�
     await press(user, "確認（試験用）");
 
     await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
-    expect(sent()[1]).toEqual([PREVIEW_PATH, { contractVersion: CONTRACT, expectedVersion: 2, serviceIds: ["service-1"] }]);
+    expect(sent()[1]).toEqual([PREVIEW_PATH, { contractVersion: CONTRACT, expectedVersion: 2, serviceIds: ["service-1"] }, { read: true }]);
     await user.click(await screen.findByRole("button", { name: "変更する（試験用）" }));
     await waitFor(() => expect(post).toHaveBeenCalledTimes(3));
     expect(sent()[2][0]).toBe(COMMIT_PATH);

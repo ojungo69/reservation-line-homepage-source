@@ -157,7 +157,7 @@ const mutationCases = [
       "/api/admin/customers/customer-1/merge",
       { targetId: "customer-2" },
     ],
-    invalidates: [["customers"]],
+    invalidates: [["customers"], ["reservations"]],
     success: "顧客を統合しました",
     error: "顧客の統合に失敗しました",
   },
@@ -312,6 +312,7 @@ describe("customer queries", () => {
     expect(result.current.data).toBe(response);
     expect(mocks.api.get).toHaveBeenCalledWith(
       "/api/admin/customers?mode=list&offset=20&view=archived&store=store%2F%E6%9D%B1%E4%BA%AC",
+      { signal: expect.any(AbortSignal) },
     );
     expect(
       client.getQueryCache().find({
@@ -342,8 +343,8 @@ describe("customer queries", () => {
       expect(search.result.current.isSuccess).toBe(true),
     );
     expect(mocks.api.get.mock.calls).toEqual([
-      ["/api/admin/customers?mode=list&offset=0"],
-      ["/api/admin/customers?q=ab"],
+      ["/api/admin/customers?mode=list&offset=0", { signal: expect.any(AbortSignal) }],
+      ["/api/admin/customers?q=ab", { signal: expect.any(AbortSignal) }],
     ]);
     expect(
       listClient.getQueryCache().find({
@@ -407,6 +408,7 @@ describe("customer queries", () => {
     await waitFor(() => expect(result.current.data).toBe(response));
     expect(mocks.api.get).toHaveBeenCalledWith(
       "/api/admin/customers?q=%E5%B1%B1%20%E7%94%B0&store=store%2F1",
+      { signal: expect.any(AbortSignal) },
     );
     expect(
       client.getQueryCache().find({
@@ -426,6 +428,7 @@ describe("customer queries", () => {
     await waitFor(() => expect(result.current.data).toBe(response));
     expect(mocks.api.get).toHaveBeenCalledWith(
       `/api/admin/customers?q=${encodeURIComponent(query)}`,
+      { signal: expect.any(AbortSignal) },
     );
   });
 
@@ -441,7 +444,7 @@ describe("customer queries", () => {
     mocks.api.get.mockResolvedValue({ ok: true, customers: [] });
     const { result } = renderHook(() => useCustomerSearch(query), { wrapper: createWrapper(createClient()) });
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(mocks.api.get).toHaveBeenCalledWith(`/api/admin/customers?q=${encodeURIComponent(query)}`);
+    expect(mocks.api.get).toHaveBeenCalledWith(`/api/admin/customers?q=${encodeURIComponent(query)}`, { signal: expect.any(AbortSignal) });
   });
   it("fetches merge candidates only for privileged users", async () => {
     const staffClient = createClient();
@@ -463,6 +466,7 @@ describe("customer queries", () => {
     await waitFor(() => expect(result.current.data).toBe(response));
     expect(mocks.api.get).toHaveBeenCalledWith(
       "/api/admin/customers/merge-candidates",
+      { signal: expect.any(AbortSignal) },
     );
     expect(
       ownerClient.getQueryCache().find({
@@ -493,6 +497,7 @@ describe("customer queries", () => {
     await waitFor(() => expect(result.current.data).toBe(response));
     expect(mocks.api.get).toHaveBeenCalledWith(
       "/api/admin/customers/customer-1",
+      { signal: expect.any(AbortSignal) },
     );
     expect(
       client.getQueryCache().find({

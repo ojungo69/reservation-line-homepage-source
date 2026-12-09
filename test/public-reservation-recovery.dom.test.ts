@@ -410,4 +410,12 @@ describe("U8: another booking after success", () => {
     expect(q("pending-recovery").hidden).toBe(false);
     expect(q("line-login").textContent).toContain("本人確認済み");
   });
+
+  it("keeps Step 3 closed on form submit when turnstile is unavailable", async () => {
+    await setup({ siteKey: "", securityLoaded: false });
+    await prepareIdentity();
+    await vi.waitFor(() => expect(q("turnstile-status").textContent).toContain("セキュリティ確認の準備ができていないため"));
+    submitForm();
+    expect(q("confirm-panel").hidden).toBe(true);
+  });
 });

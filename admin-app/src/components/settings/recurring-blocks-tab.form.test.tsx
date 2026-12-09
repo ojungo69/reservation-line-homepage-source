@@ -93,9 +93,13 @@ describe("RecurringBlocksTab: 枠の数による出し分け", () => {
       rrule: "FREQ=WEEKLY;BYDAY=MO",
       durationMinutes: 60,
     })));
-    expect(api.post).toHaveBeenCalledWith("/api/admin/recurring/preview", expect.objectContaining({
-      resourceId: "resource-1",
-    }));
+    expect(api.post).toHaveBeenCalledWith(
+      "/api/admin/recurring/preview",
+      expect.objectContaining({
+        resourceId: "resource-1",
+      }),
+      { read: true },
+    );
   });
 
   it("枠が 0 なら案内を出し、プレビューできない", async () => {

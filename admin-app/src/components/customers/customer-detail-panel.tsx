@@ -553,7 +553,8 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
   }, [isArchived]);
 
   const onEscape = useEffectEvent((event: KeyboardEvent) => {
-    if (event.key !== "Escape" || event.defaultPrevented || !customerId ||
+    if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.repeat ||
+        event.defaultPrevented || !customerId ||
         document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
     if (hasUnsavedDraft()) setDiscardDraftNext("close"); else onClose();
   });

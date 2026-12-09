@@ -701,7 +701,7 @@ it("種類の中で使われていない項目を外し、確認と確定で同�
     expect(screen.queryByRole("checkbox", { name: /ネイル｜旧メニュー/, checked: true })).toBeNull();
     await user.click(within(men).getByRole("checkbox", { name: "メンズ｜カラー (90分)" }));
     await toCommit(user);
-    expect(api.post).toHaveBeenNthCalledWith(1, PREVIEW_PATH, expect.objectContaining({ serviceIds: ["svc-cut", "svc-color"] }));
+    expect(api.post).toHaveBeenNthCalledWith(1, PREVIEW_PATH, expect.objectContaining({ serviceIds: ["svc-cut", "svc-color"] }), { read: true });
     expect(api.post).toHaveBeenNthCalledWith(2, COMMIT_PATH, expect.objectContaining({ serviceIds: ["svc-cut", "svc-color"] }));
   } finally {
     settingsState.services = original;

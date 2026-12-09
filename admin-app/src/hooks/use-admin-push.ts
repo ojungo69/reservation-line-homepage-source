@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api-client";
 import { showErrorToast } from "@/lib/error-messages";
 import { useAuth } from "@/hooks/use-auth";
+import { loginScope } from "@/providers/auth-context";
 import type {
   AdminPushSubscribeRequest,
   AdminPushTestResponse,
@@ -12,6 +13,7 @@ import type {
 } from "@/types/api";
 
 const SW_PATH = "/admin/sw.js";
+const SW_STARTUP_TIMEOUT_MS = 10_000;
 
 /**
  * The VAPID public key travels as base64url text but `pushManager.subscribe`
@@ -82,36 +84,79 @@ const isIOS = () =>
  * Memoized per page load so the notifications page and the app shell, which both
  * want this, produce one request between them rather than one each.
  */
-let reconciliation: Promise<string | null> | null = null;
+type ScopedReconciliation = {
+  scopeKey: string;
+  promise: Promise<string | null>;
+};
 
-const reconcileSubscription = (vapidPublicKey: string): Promise<string | null> => {
-  reconciliation ??= (async () => {
-    const registration = await navigator.serviceWorker.getRegistration(SW_PATH);
-    const existing = await registration?.pushManager.getSubscription();
-    if (!existing) return null;
-    const json = existing.toJSON();
-    if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) return null;
-    // A subscription made against a retired VAPID key can never be delivered
-    // to. Report it as "not subscribed" so the button comes back and a fresh
-    // subscribe replaces it.
-    if (!matchesServerKey(existing, vapidPublicKey)) return null;
-    await api.post<MutationOkResponse>("/api/admin/notifications/push/subscriptions", {
-      endpoint: json.endpoint,
-      p256dh: json.keys.p256dh,
-      auth: json.keys.auth,
+let reconciliation: ScopedReconciliation | null = null;
+let reconciliationQueue: Promise<unknown> = Promise.resolve();
+let activePushScopeKey: string | null = null;
+
+const reconciliationScopeKey = (
+  user: Parameters<typeof loginScope>[0],
+  vapidPublicKey: string,
+) => `${loginScope(user)}|${vapidPublicKey}`;
+
+const setConfirmedReconciliation = (scopeKey: string, endpoint: string | null) => {
+  if (activePushScopeKey !== null && activePushScopeKey !== scopeKey) return;
+  if (reconciliation && reconciliation.scopeKey !== scopeKey) return;
+  reconciliation = { scopeKey, promise: Promise.resolve(endpoint) };
+};
+
+const enqueuePushWrite = <T,>(task: () => Promise<T>): Promise<T> => {
+  const next = reconciliationQueue.catch(() => undefined).then(task);
+  reconciliationQueue = next.catch(() => undefined);
+  return next;
+};
+
+const reconcileSubscription = (
+  scopeKey: string,
+  vapidPublicKey: string,
+): Promise<string | null> => {
+  activePushScopeKey = scopeKey;
+  if (!reconciliation || reconciliation.scopeKey !== scopeKey) {
+    const entry: ScopedReconciliation = {
+      scopeKey,
+      promise: Promise.resolve(null),
+    };
+    entry.promise = enqueuePushWrite(async () => {
+      if (reconciliation !== entry) {
+        return null;
+      }
+      const registration = await navigator.serviceWorker.getRegistration(SW_PATH);
+      const existing = await registration?.pushManager.getSubscription();
+      if (!existing) return null;
+      const json = existing.toJSON();
+      if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) return null;
+      // A subscription made against a retired VAPID key can never be delivered
+      // to. Report it as "not subscribed" so the button comes back and a fresh
+      // subscribe replaces it.
+      if (!matchesServerKey(existing, vapidPublicKey)) return null;
+      if (reconciliation !== entry) {
+        return null;
+      }
+      await api.post<MutationOkResponse>("/api/admin/notifications/push/subscriptions", {
+        endpoint: json.endpoint,
+        p256dh: json.keys.p256dh,
+        auth: json.keys.auth,
+      });
+      return json.endpoint;
+    }).catch((error: unknown) => {
+      // 一時的な通信失敗を保持すると、再マウントしても同期を再試行できません。
+      if (reconciliation === entry) reconciliation = null;
+      throw error;
     });
-    return json.endpoint;
-  })().catch((error: unknown) => {
-    // 一時的な通信失敗を保持すると、再マウントしても同期を再試行できません。
-    reconciliation = null;
-    throw error;
-  });
-  return reconciliation;
+    reconciliation = entry;
+  }
+  return reconciliation.promise;
 };
 
 /** Test seam: the memo above is per page load, which a test process is not. */
 export const resetAdminPushReconciliationForTest = () => {
   reconciliation = null;
+  reconciliationQueue = Promise.resolve();
+  activePushScopeKey = null;
 };
 
 /**
@@ -121,19 +166,31 @@ export const resetAdminPushReconciliationForTest = () => {
  * arriving in the meantime.
  */
 export function useAdminPushReconcile() {
-  const { vapidPublicKey } = useAuth();
+  const { user, vapidPublicKey } = useAuth();
+  const scopeKey = reconciliationScopeKey(user, vapidPublicKey);
   const supported = pushSupported();
+
+  useLayoutEffect(() => {
+    activePushScopeKey = scopeKey;
+  }, [scopeKey]);
 
   useEffect(() => {
     if (!supported || vapidPublicKey === "") return;
-    void reconcileSubscription(vapidPublicKey).catch(() => undefined);
-  }, [supported, vapidPublicKey]);
+    void reconcileSubscription(scopeKey, vapidPublicKey).catch(() => undefined);
+  }, [supported, scopeKey, vapidPublicKey]);
 }
 
 export function useAdminPush() {
-  const { vapidPublicKey } = useAuth();
+  const { user, vapidPublicKey } = useAuth();
+  const scopeKey = reconciliationScopeKey(user, vapidPublicKey);
+  const currentScopeRef = useRef(scopeKey);
   const supported = pushSupported();
   const configured = vapidPublicKey !== "";
+
+  useLayoutEffect(() => {
+    activePushScopeKey = scopeKey;
+    currentScopeRef.current = scopeKey;
+  }, [scopeKey]);
 
   const [permission, setPermission] = useState<NotificationPermission | "unsupported">(
     supported ? Notification.permission : "unsupported",
@@ -149,8 +206,9 @@ export function useAdminPush() {
       setIsChecking(false);
       return;
     }
+    setIsChecking(true);
     let cancelled = false;
-    void reconcileSubscription(vapidPublicKey)
+    void reconcileSubscription(scopeKey, vapidPublicKey)
       .then((confirmed) => {
         if (!cancelled) setEndpoint(confirmed);
       })
@@ -163,23 +221,95 @@ export function useAdminPush() {
     return () => {
       cancelled = true;
     };
-  }, [supported, vapidPublicKey]);
+  }, [supported, scopeKey, vapidPublicKey]);
 
   const subscribeMutation = useMutation({
-    mutationFn: (req: AdminPushSubscribeRequest) =>
-      api.post<MutationOkResponse>("/api/admin/notifications/push/subscriptions", req),
+    mutationFn: (startedScope: string) =>
+      enqueuePushWrite(async () => {
+        if (currentScopeRef.current !== startedScope) {
+          return { status: "stale" as const };
+        }
+        const registerAndActivate = async () => {
+          const registration = await navigator.serviceWorker.register(SW_PATH);
+          await navigator.serviceWorker.ready;
+          return registration;
+        };
+        let startupTimer: ReturnType<typeof setTimeout> | undefined;
+        // Registration and activation share one deadline so neither can hold the push write queue.
+        const timeout = new Promise<never>((_, reject) => {
+          startupTimer = setTimeout(() => reject(new Error("Service worker startup timed out")), SW_STARTUP_TIMEOUT_MS);
+        });
+        const registration = await Promise.race([registerAndActivate(), timeout])
+          .finally(() => clearTimeout(startupTimer));
+        let existing = await registration.pushManager.getSubscription();
+        // The browser hands back a subscription made against a RETIRED VAPID key
+        // forever unless it is explicitly dropped. Reusing it here would save the
+        // stale keys and report success for a device that can never be delivered
+        // to — the one case where this button silently does nothing.
+        if (existing && !matchesServerKey(existing, vapidPublicKey)) {
+          if (currentScopeRef.current !== startedScope) {
+            return { status: "stale" as const };
+          }
+          await existing.unsubscribe();
+          existing = null;
+        }
+        if (currentScopeRef.current !== startedScope) {
+          return { status: "stale" as const };
+        }
+        const subscription =
+          existing ??
+          (await registration.pushManager.subscribe({
+            // Required by every browser, and iOS additionally enforces it at
+            // runtime: a push that shows no notification revokes the subscription.
+            userVisibleOnly: true,
+            applicationServerKey: applicationServerKey(vapidPublicKey),
+          }));
+
+        const json = subscription.toJSON();
+        if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
+          return { status: "missing" as const };
+        }
+        if (currentScopeRef.current !== startedScope) {
+          return { status: "stale" as const };
+        }
+        const payload: AdminPushSubscribeRequest = {
+          endpoint: json.endpoint,
+          p256dh: json.keys.p256dh,
+          auth: json.keys.auth,
+        };
+        await api.post<MutationOkResponse>("/api/admin/notifications/push/subscriptions", payload);
+        return { status: "ok" as const, endpoint: json.endpoint };
+      }),
     onError: (err) => showErrorToast(err, "通知の登録に失敗しました"),
   });
 
   const unsubscribeMutation = useMutation({
-    mutationFn: (req: AdminPushUnsubscribeRequest) =>
-      api.post<MutationOkResponse>("/api/admin/notifications/push/unsubscribe", req),
-    onError: (err) => showErrorToast(err, "通知の解除に失敗しました"),
+    mutationFn: ({ fallbackEndpoint, startedScope }: { fallbackEndpoint: string | null; startedScope: string }) =>
+      enqueuePushWrite(async () => {
+        if (currentScopeRef.current !== startedScope) return false;
+        const registration = await navigator.serviceWorker.getRegistration(SW_PATH);
+        if (currentScopeRef.current !== startedScope) return false;
+        const subscription = await registration?.pushManager.getSubscription();
+        if (currentScopeRef.current !== startedScope) return false;
+        const target = subscription?.endpoint ?? fallbackEndpoint;
+        if (target) {
+          // Tell the server first: if the browser-side unsubscribe succeeded but
+          // the row survived, this device would keep receiving pushes with no UI
+          // left to turn them off. Keep both server + browser cleanup in the queue
+          // so the next principal's reconcile cannot re-read a dying subscription.
+          const payload: AdminPushUnsubscribeRequest = { endpoint: target };
+          await api.post<MutationOkResponse>("/api/admin/notifications/push/unsubscribe", payload);
+        }
+        if (currentScopeRef.current !== startedScope) return false;
+        await subscription?.unsubscribe();
+        return true;
+      }),
   });
 
   const testMutation = useMutation({
-    mutationFn: () => api.post<AdminPushTestResponse>("/api/admin/notifications/push/test"),
-    onSuccess: (result) => {
+    mutationFn: (_startedScope: string) => api.post<AdminPushTestResponse>("/api/admin/notifications/push/test"),
+    onSuccess: (result, startedScope) => {
+      if (currentScopeRef.current !== startedScope) return;
       if (result.sent > 0) {
         toast.success("テスト通知を送信しました");
         return;
@@ -192,6 +322,7 @@ export function useAdminPush() {
         return;
       }
       toast.warning("この端末はまだ登録されていません");
+      setConfirmedReconciliation(startedScope, null);
       setEndpoint(null);
     },
     onError: (err) => showErrorToast(err, "テスト通知の送信に失敗しました"),
@@ -210,62 +341,33 @@ export function useAdminPush() {
     }
 
     try {
-      const registration = await navigator.serviceWorker.register(SW_PATH);
-      await navigator.serviceWorker.ready;
-      let existing = await registration.pushManager.getSubscription();
-      // The browser hands back a subscription made against a RETIRED VAPID key
-      // forever unless it is explicitly dropped. Reusing it here would save the
-      // stale keys and report success for a device that can never be delivered
-      // to — the one case where this button silently does nothing.
-      if (existing && !matchesServerKey(existing, vapidPublicKey)) {
-        await existing.unsubscribe();
-        existing = null;
-      }
-      const subscription =
-        existing ??
-        (await registration.pushManager.subscribe({
-          // Required by every browser, and iOS additionally enforces it at
-          // runtime: a push that shows no notification revokes the subscription.
-          userVisibleOnly: true,
-          applicationServerKey: applicationServerKey(vapidPublicKey),
-        }));
-
-      const json = subscription.toJSON();
-      if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
+      const outcome = await subscribeMutation.mutateAsync(scopeKey);
+      if (outcome.status === "missing") {
         toast.error("この端末の通知情報を取得できませんでした");
         return;
       }
-      await subscribeMutation.mutateAsync({
-        endpoint: json.endpoint,
-        p256dh: json.keys.p256dh,
-        auth: json.keys.auth,
-      });
-      setEndpoint(json.endpoint);
+      if (outcome.status !== "ok" || currentScopeRef.current !== scopeKey) return;
+      setConfirmedReconciliation(scopeKey, outcome.endpoint);
+      setEndpoint(outcome.endpoint);
       toast.success("この端末で通知を受け取ります");
-    } catch (error) {
-      showErrorToast(error, "通知の登録に失敗しました");
+    } catch {
+      // The mutation's onError reports the failure.
     }
-  }, [supported, configured, vapidPublicKey, subscribeMutation]);
+  }, [supported, configured, scopeKey, subscribeMutation]);
 
   const unsubscribe = useCallback(async () => {
     if (!supported) return;
+    const startedScope = scopeKey;
     try {
-      const registration = await navigator.serviceWorker.getRegistration(SW_PATH);
-      const subscription = await registration?.pushManager.getSubscription();
-      const target = subscription?.endpoint ?? endpoint;
-      if (target) {
-        // Tell the server first: if the browser-side unsubscribe succeeded but
-        // the row survived, this device would keep receiving pushes with no UI
-        // left to turn them off.
-        await unsubscribeMutation.mutateAsync({ endpoint: target });
-      }
-      await subscription?.unsubscribe();
+      const unsubscribed = await unsubscribeMutation.mutateAsync({ fallbackEndpoint: endpoint, startedScope });
+      if (!unsubscribed || currentScopeRef.current !== startedScope) return;
+      setConfirmedReconciliation(startedScope, null);
       setEndpoint(null);
       toast.success("この端末の通知を停止しました");
     } catch (error) {
-      showErrorToast(error, "通知の解除に失敗しました");
+      if (currentScopeRef.current === startedScope) showErrorToast(error, "通知の解除に失敗しました");
     }
-  }, [supported, endpoint, unsubscribeMutation]);
+  }, [supported, scopeKey, endpoint, unsubscribeMutation]);
 
   return {
     supported,
@@ -278,6 +380,6 @@ export function useAdminPush() {
     isTesting: testMutation.isPending,
     subscribe,
     unsubscribe,
-    sendTest: () => testMutation.mutate(),
+    sendTest: () => testMutation.mutate(scopeKey),
   };
 }

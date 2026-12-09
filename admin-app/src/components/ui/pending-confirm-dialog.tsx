@@ -55,9 +55,10 @@ export function PendingConfirmDialog({
         material={material}
         onKeyDown={onKeyDown}
         onCloseAutoFocus={(event) => {
-          if (!returnFocusRef?.current) return;
+          const el = returnFocusRef?.current;
+          if (!el || !el.isConnected || ("disabled" in el && (el as HTMLButtonElement).disabled)) return;
           event.preventDefault();
-          returnFocusRef.current.focus();
+          el.focus();
         }}
       >
         <AlertDialogHeader>

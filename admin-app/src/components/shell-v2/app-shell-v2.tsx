@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Outlet, useLocation } from "react-router";
 import { CommandPalette } from "@/components/command-palette";
@@ -95,7 +95,7 @@ export default function AppShellV2() {
   // One modal at a time (DESIGN.md §3): opening page move, by button or ⌘K,
   // closes the drawer. Focus goes back to the button that opened it (Safari does
   // not focus buttons on click), else to what had focus for ⌘K, else the page.
-  const onPaletteOpenChange = (open: boolean, opener?: HTMLElement) => {
+  const onPaletteOpenChange = useCallback((open: boolean, opener?: HTMLElement) => {
     if (open && paletteBlocked.current) return;
     if (open) {
       paletteReturnRef.current =
@@ -103,7 +103,7 @@ export default function AppShellV2() {
       setDrawerOpen(false);
     }
     setPaletteOpen(open);
-  };
+  }, []);
   useEffect(() => {
     if (paletteOpen || !paletteReturnRef.current) return;
     const target = paletteReturnRef.current;

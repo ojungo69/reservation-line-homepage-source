@@ -1,5 +1,5 @@
 import { fireEvent, render } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { useFieldGoneFocus } from "./use-field-gone-focus";
 
 function Form({ present, menuOpen = false }: Readonly<{ present: boolean; menuOpen?: boolean }>) {
@@ -53,5 +53,34 @@ describe("useFieldGoneFocus", () => {
     rerender(<Form present={false} />);
     await tick();
     expect(document.activeElement).toBe(next);
+  });
+
+  it("recovers when focus fell onto a surrounding dialog container inside FocusScope", async () => {
+    function DialogForm({ present }: Readonly<{ present: boolean }>) {
+      const focus = useFieldGoneFocus(present, () => document.getElementById("next"));
+      return (
+        <div role="dialog" tabIndex={-1} id="dlg">
+          {present && <button type="button" id="ctl" {...focus}>one</button>}
+          <input id="next" />
+        </div>
+      );
+    }
+    const { container, rerender } = render(<DialogForm present />);
+    container.querySelector<HTMLElement>("#ctl")?.focus();
+    container.querySelector<HTMLElement>("#dlg")?.focus();
+    rerender(<DialogForm present={false} />);
+    await tick();
+    expect(document.activeElement).toBe(container.querySelector("#next"));
+  });
+
+  it("cancels pending blur cleanup timer on unmount", async () => {
+    const clearSpy = vi.spyOn(globalThis, "clearTimeout");
+    const { container, unmount } = render(<Form present />);
+    const ctl = container.querySelector<HTMLElement>("#ctl") as HTMLElement;
+    ctl.focus();
+    fireEvent.blur(ctl);
+    unmount();
+    expect(clearSpy).toHaveBeenCalled();
+    clearSpy.mockRestore();
   });
 });

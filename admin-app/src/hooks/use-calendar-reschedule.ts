@@ -88,7 +88,7 @@ export type CalendarRescheduleOptions = Readonly<{
   scope: string;
   disabled: boolean;
   directDisabled?: boolean;
-  onUnavailable: () => void;
+  onUnavailable: (reason?: "feature_disabled" | "unsupported_contract") => void;
   onDirectUnavailable?: () => void;
   onCommitSessionChange?: (open: boolean) => void;
 }>;
@@ -99,7 +99,7 @@ type SavedChange = ChangeEffects & Readonly<{
   // The booking changed again after this save: the screen shows the latest one (contract §4).
   changedSince: boolean;
 }>;
-type Notice = Readonly<{ text: string; error?: boolean; saved?: SavedChange }>;
+type Notice = Readonly<{ text: string; error?: boolean; saved?: SavedChange; directDisabled?: boolean }>;
 /** The last change this screen saw saved, which 変更を戻す puts back (INT-09-14, contract §8). */
 type Undoable = Readonly<{
   // The booking at the version that change applied: the Undo's expected version (contract §8.3).
@@ -141,6 +141,11 @@ type ChangeState =
   | { kind: "unknown"; operation: Operation; checking: boolean };
 const IDLE: ChangeState = { kind: "idle" };
 const STALE_NOT_SAVED: Notice = { text: "保存の前に予約の条件が変わったため、この変更は保存されていません。", error: true };
+const directDisabledNotice = (): Notice => ({
+  text: errorMessage("direct_manipulation_disabled"),
+  error: true,
+  directDisabled: true,
+});
 
 function operationOf(state: ChangeState) {
   return state.kind === "committing" || state.kind === "unknown" ? state.operation : null;
@@ -349,7 +354,9 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
       // detail forms, Undo, and already-sent commit reconciliation intact.
       const isStale = current.kind === "confirming" ? current.confirmation.stale : current.stale;
       if (isStale) endStale();
-      else transition({ kind: "idle", notice: { text: errorMessage("direct_manipulation_disabled"), error: true } });
+      else transition({ kind: "idle", notice: directDisabledNotice() });
+    } else if (!calendar.directDisabled && current.kind === "idle" && current.notice?.directDisabled) {
+      transition(IDLE);
     }
   }, [calendar.disabled, calendar.directDisabled, transition]);
 
@@ -361,14 +368,14 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
   const reject = (error: unknown, reason: string | undefined, { stale, undo }: Partial<ChangeRequestContext> = {}) => {
     if (reason) refreshReservations();
     if (reason === "feature_disabled" || reason === "unsupported_contract") {
-      calendar.onUnavailable();
+      calendar.onUnavailable(reason);
       // A re-check refused because changes went off saved nothing either (INT-09-11).
       transition(stale ? { kind: "idle", notice: STALE_NOT_SAVED } : IDLE);
       return false;
     }
     if (reason === "direct_manipulation_disabled") {
       calendar.onDirectUnavailable?.();
-      transition(stale ? { kind: "idle", notice: STALE_NOT_SAVED } : { kind: "idle", notice: { text: errorMessage(reason), error: true } });
+      transition(stale ? { kind: "idle", notice: STALE_NOT_SAVED } : { kind: "idle", notice: directDisabledNotice() });
       return false;
     }
     const text = rejectionText(error, reason, undo !== undefined);
@@ -444,7 +451,7 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
     // Not stale: a re-check's own save turned down is like any other (T012).
     if (!check && reason) return reject(error, reason, { undo: operation.confirmation.undo }) ? "edit" : undefined;
     if (reason === "feature_disabled" || (!reason && error instanceof ApiError && error.status === 404)) {
-      calendar.onUnavailable();
+      calendar.onUnavailable(reason ? "feature_disabled" : "unsupported_contract");
       refreshReservations();
     } else if (reason === "direct_manipulation_disabled") {
       calendar.onDirectUnavailable?.();
@@ -560,7 +567,7 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
     const proposed = await api.post<unknown>(
       `${reservationPath(id)}/reschedule/preview`,
       preview,
-      { headers: { "X-Calendar-Interaction": directDrag ? "direct" : "form" } },
+      { read: true, headers: { "X-Calendar-Interaction": directDrag ? "direct" : "form" } },
     );
     if (!current()) return;
     const body = await commitRequest(proposed, id, preview);
@@ -582,7 +589,7 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
     if (isBlocked(fromGrid, context.undo)) {
       if (stale) endStale();
       else if (!writeDisabled.current && directOnlyDisabled.current && fromGrid && !context.undo) {
-        transition({ kind: "idle", notice: { text: errorMessage("direct_manipulation_disabled"), error: true } });
+        transition({ kind: "idle", notice: directDisabledNotice() });
       }
       onCloseEditor?.();
       return;

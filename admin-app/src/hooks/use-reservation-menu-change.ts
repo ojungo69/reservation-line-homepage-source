@@ -184,7 +184,7 @@ export function useReservationMenuChange({ scope, enabled }: Readonly<{ scope: s
     try {
       const response = await api.post<unknown>(path(reservation.id, "preview"), {
         contractVersion: CONTRACT, expectedVersion: version, serviceIds,
-      });
+      }, { read: true });
       const result = previewOf(response, reservation.id, version);
       const fingerprintHash = await sha256Hex(result.previewFingerprint);
       if (token.current !== mine) return;
