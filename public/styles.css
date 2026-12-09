@@ -103,7 +103,7 @@
 
 /* ── Reset ──────────────────────────────────────────────── */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-html { font-size: 16px; -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; }
 /* Booking page only: keep keyboard focus clear of the sticky step bar
    (WCAG 2.4.11). The legal pages' #anchors keep landing at the top. */
 html:has(.step-progress) {
@@ -226,9 +226,7 @@ h1 { font-size: 1.15rem; font-weight: 700; color: var(--color-text); line-height
   border-width: 0 0 1px;
   border-radius: 0;
 }
-/* Items size to their label (shrinkable, ellipsis as the last resort) and the
-   connectors absorb the leftover width — an equal 5-way split (flex: 1 on both)
-   leaves each label ~42px at 375px, ellipsizing every step name. */
+/* Items size to their labels, and connectors fill any space left over. */
 .step-item { display: flex; align-items: center; gap: 0.35rem; flex: 0 1 auto; min-width: 0; }
 .step-num {
   width: 24px; height: 24px; border-radius: 50%; flex-shrink: 0;
@@ -239,7 +237,7 @@ h1 { font-size: 1.15rem; font-weight: 700; color: var(--color-text); line-height
 .step-item.active .step-num { background: var(--color-step-active-bg); color: var(--color-btn-text); }
 .step-item.done .step-num { background: var(--color-step-done-bg); color: var(--color-btn-text); }
 .step-item.inactive .step-num { background: var(--color-step-inactive-bg); color: var(--color-step-inactive-text); }
-.step-label { font-size: 0.78rem; color: var(--color-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.step-label { font-size: 0.78rem; color: var(--color-text); overflow-wrap: anywhere; }
 .step-item.inactive .step-label { color: var(--color-step-inactive-text); }
 .step-connector { flex: 1; height: 1.5px; background: var(--color-border); margin: 0 0.2rem; transition: background-color var(--mg-motion-fast); }
 .step-connector.done { background: var(--color-step-done-bg); }
@@ -249,12 +247,7 @@ h1 { font-size: 1.15rem; font-weight: 700; color: var(--color-text); line-height
 }
 
 @media (max-width: 400px) {
-  /* 左 padding は .group と同じ 1.25rem を維持する — 0.75rem に詰めると step
-     バッジがフォーム本文の左レール (店舗/空き時間ラベル) から 8px はみ出して
-     見える。ただし左右 1.25rem のままだと 320px で 3 ラベル分の幅が足りず
-     ellipsis になる (実測 22px 不足) ため、右 padding・バッジ径・gap・
-     connector margin から捻出する。font 0.75rem は最小フォント 12px ゲートの
-     下限ちょうど。 */
+  /* 左 padding を .group と揃え、標準の文字サイズでは 320px でも 1 行に収める。 */
   .step-progress { padding: 0.85rem 1rem 0.85rem 1.25rem; }
   .step-item { gap: 0.2rem; }
   .step-num { width: 22px; height: 22px; font-size: 0.75rem; }

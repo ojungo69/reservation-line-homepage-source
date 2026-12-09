@@ -1,7 +1,23 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { JSDOM } from "jsdom";
 import { describe, expect, it } from "vitest";
+
+function* styleRules(rules: CSSRuleList): Generator<CSSStyleRule> {
+  for (const rule of Array.from(rules)) {
+    if ("selectorText" in rule) yield rule as CSSStyleRule;
+    if ("cssRules" in rule) yield* styleRules((rule as CSSGroupingRule).cssRules);
+  }
+}
+
+const targetsRoot = (selector: string, root: Element) => {
+  if (root.matches(selector)) return true;
+  // Check explicit root selectors even when their conditions are inactive.
+  let compounds = selector.replace(/\[(?:"[^"]*"|'[^']*'|[^\]"'])*\]/g, "");
+  while (/\([^()]*\)/.test(compounds)) compounds = compounds.replace(/\([^()]*\)/g, "");
+  return /(?:^|,)\s*(?:html(?=[.#:\s,]|$)|:root\b)[^\s>+~,]*\s*(?=,|$)/i.test(compounds);
+};
 
 describe("public reservation frontend assets", () => {
   const indexHtml = readFileSync(join(process.cwd(), "public/index.html"), "utf8");
@@ -19,6 +35,32 @@ describe("public reservation frontend assets", () => {
 
   it("delegates CSP enforcement to the worker response header", () => {
     expect(indexHtml).not.toContain('http-equiv="Content-Security-Policy"');
+  });
+
+  it("lets the browser set the root font size", () => {
+    const { window } = new JSDOM(indexHtml);
+    try {
+      const { document } = window;
+      const style = document.createElement("style");
+      style.textContent = stylesCss.replace(/^@import[^;]*;/gm, "");
+      document.head.appendChild(style);
+      const rootRules = [...styleRules(style.sheet!.cssRules)]
+        .filter((rule) => targetsRoot(rule.selectorText, document.documentElement));
+      expect(rootRules.map((rule) => rule.selectorText)).toEqual(expect.arrayContaining(["html", ":root", "html:has(.step-progress)"]));
+      for (const rule of rootRules) {
+        expect(rule.style.getPropertyValue("font-size"), rule.selectorText).not.toMatch(/\d\s*px\b/i);
+      }
+    } finally {
+      window.close();
+    }
+  });
+
+  it("allows step labels to wrap when the available width shrinks", () => {
+    const labelRules = [...stylesCss.matchAll(/(?:^|[{}])\s*\.step-label\s*\{([^{}]*)\}/g)];
+    expect(labelRules.map(([, declarations]) => declarations).join("\n")).toMatch(/\boverflow-wrap:\s*anywhere\b/);
+    for (const [, declarations] of labelRules) {
+      expect(declarations).not.toMatch(/\b(?:white-space:\s*nowrap|overflow:\s*(?:hidden|clip)|text-overflow:\s*ellipsis)\b/);
+    }
   });
 
   it("offers a recovery link to the reservations page when the reservation cap blocks booking", () => {
