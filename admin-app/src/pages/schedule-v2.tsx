@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { onlineManager, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router";
@@ -36,8 +36,8 @@ import { useLetterKeys } from "@/components/calendar-v2/use-letter-keys";
 import { usePeriodSwipe } from "@/components/calendar-v2/use-period-swipe";
 import { useReturnFocus } from "@/components/calendar-v2/use-return-focus";
 import { PendingApprovalsCard } from "@/components/schedule/pending-approvals-card";
-import { ReservationCreatePanel } from "@/components/schedule/reservation-create-panel";
 import { CalendarRescheduleFeedback, ReservationDetailPanel } from "@/components/schedule/reservation-detail-panel";
+import { LazyPanelBoundary, PanelSheetShell } from "@/components/error-boundary";
 import { PRESSABLE } from "@/components/shell-v2/pressable";
 import { useShellV2 } from "@/components/shell-v2/shell-context";
 import { Button } from "@/components/ui/button";
@@ -53,11 +53,20 @@ import { DOCKED_QUERY, NARROW_QUERY, useMediaQuery } from "@/hooks/use-media-que
 import { usePendingReservations } from "@/hooks/use-reservations";
 import { useSettings } from "@/hooks/use-settings";
 import { useStores } from "@/hooks/use-stores";
-import { markDirectUnavailable, markRescheduleUnavailable, useCalendarSwitchState } from "@/lib/calendar-switch-state";
+import {
+  markDirectUnavailable,
+  markRescheduleContractUnsupported,
+  markRescheduleUnavailable,
+  useCalendarSwitchState,
+} from "@/lib/calendar-switch-state";
 import { addDays, formatFullJstDate, formatJstDate, toJstDate } from "@/lib/timeline";
 import { cn } from "@/lib/utils";
 import { loginScope } from "@/providers/auth-context";
 import type { ExternalBlock, ReservationSearchItem } from "@/types/api";
+
+const ReservationCreatePanel = lazy(() =>
+  import("@/components/schedule/reservation-create-panel").then((module) => ({ default: module.ReservationCreatePanel })),
+);
 
 // The pending list's row limit (listPendingReservations in src/admin/reservations.ts).
 const PENDING_ROW_CAP = 200;
@@ -213,6 +222,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
     document.addEventListener("touchstart", invalidateRangeCheck, { capture: true, passive: true });
     document.addEventListener("keydown", onKeyDown, true);
     document.addEventListener("wheel", invalidateRangeCheck, { capture: true, passive: true });
+    document.addEventListener("scroll", invalidateRangeCheck, { capture: true, passive: true });
     document.addEventListener("visibilitychange", onHidden);
     return () => {
       rangeCheckSeq.current += 1;
@@ -224,6 +234,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
       document.removeEventListener("touchstart", invalidateRangeCheck, true);
       document.removeEventListener("keydown", onKeyDown, true);
       document.removeEventListener("wheel", invalidateRangeCheck, true);
+      document.removeEventListener("scroll", invalidateRangeCheck, true);
       document.removeEventListener("visibilitychange", onHidden);
     };
   }, []);
@@ -241,10 +252,37 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
     : (calendarV2DirectManipulation === true ? 0 : -1);
   const rescheduleLatchedOff = switchState.rescheduleLatchedAt !== null
     && switchState.meSeq <= switchState.rescheduleLatchedAt;
+  const rescheduleUnavailable = rescheduleLatchedOff || switchState.contractUnsupported;
   const directLatchedOff = switchState.directLatchedAt !== null
     && Math.max(switchState.meSeq, switchState.settingsSeq) <= switchState.directLatchedAt;
-  const rescheduleDisabled = calendarV2 !== true || rescheduleLatchedOff;
+  const [createDefaults, setCreateDefaults] = useState<CreateDefaults | null>(null);
+  const [hasDetailDraft, setHasDetailDraft] = useState(false);
+  const pauseMeRetry = createDefaults !== null || hasDetailDraft;
+  const meRetryInFlight = useRef(false);
+  const rescheduleDisabled = calendarV2 !== true || rescheduleUnavailable;
   const directAllowed = calendarV2 === true && effectiveDirect && !directLatchedOff;
+  useLayoutEffect(() => {
+    const meQuery = { queryKey: ["auth", "me"], exact: true } as const;
+    if (pauseMeRetry) {
+      // A retry started before the edit could still switch the calendar when its response arrives.
+      if (meRetryInFlight.current) void queryClient.cancelQueries(meQuery);
+      return;
+    }
+    if (!rescheduleLatchedOff || switchState.contractUnsupported) return;
+    const retryMe = () => {
+      // Don't queue an offline refetch that could resume while a draft is open.
+      if (document.visibilityState !== "visible" || !onlineManager.isOnline()) return;
+      if (meRetryInFlight.current || queryClient.getQueryState(meQuery.queryKey)?.fetchStatus !== "idle") return;
+      meRetryInFlight.current = true;
+      void queryClient.refetchQueries(meQuery).finally(() => { meRetryInFlight.current = false; });
+    };
+    const timer = window.setInterval(retryMe, 30_000);
+    document.addEventListener("visibilitychange", retryMe);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", retryMe);
+    };
+  }, [rescheduleLatchedOff, switchState.contractUnsupported, pauseMeRetry, queryClient]);
   // AppRoutes keeps this page while a write holds its key, the time change's or the menu change's: both report
   // here, and it hears whether either still does.
   const heldKeys = useRef({ timeChange: false, menuChange: false });
@@ -257,9 +295,13 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
     scope: calendarScope,
     disabled: rescheduleDisabled,
     directDisabled: !directAllowed,
-    onUnavailable: () => {
+    onUnavailable: (reason) => {
       invalidateRangeCheck();
-      markRescheduleUnavailable(queryClient);
+      if (reason === "unsupported_contract") {
+        markRescheduleContractUnsupported(queryClient);
+      } else {
+        markRescheduleUnavailable(queryClient);
+      }
     },
     onDirectUnavailable: () => {
       invalidateRangeCheck();
@@ -308,9 +350,12 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   const prevDate = stepFrom(date, -1);
   const nextDate = stepFrom(date, 1);
   const paneKey = (at: Date) => (month ? monthKeyOf(at) : formatJstDate(periodOf(at)[0]));
-  const days = useCalendarDays(dayKeys);
+  const days = useCalendarDays(dayKeys, { scope: calendarScope });
   const neighbourDays = useCalendarDays([prevDate, nextDate].flatMap(periodOf).map(formatJstDate), { preview: true, scope: calendarScope });
-  const dayByKey = new Map([...days, ...neighbourDays].map((day) => [day.dateKey, day]));
+  const dayByKey = useMemo(
+    () => new Map([...days, ...neighbourDays].map((day) => [day.dateKey, day])),
+    [days, neighbourDays],
+  );
   const pendingQuery = usePendingReservations();
   const monthCounts = useMonthCounts(monthRange(date), storeId, { mode: month ? "shown" : "off", scope: calendarScope });
   const prevMonthCounts = useMonthCounts(monthRange(prevDate), storeId, { mode: month ? "preview" : "off", scope: calendarScope });
@@ -319,8 +364,10 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
 
   const [selectedReservationId, setSelectedReservationId] = useState<string | null>(null);
   const [detailReservationId, setDetailReservationId] = useState<string | null>(null);
-  const [dragError, setDragError] = useState("");
-  const [createDefaults, setCreateDefaults] = useState<CreateDefaults | null>(null);
+  const [dragError, setDragErrorState] = useState<{ text: string; directDisabled?: boolean }>({ text: "" });
+  const setDragError = useCallback((text: string, directDisabled = false) => {
+    setDragErrorState((prev) => (prev.text === text && Boolean(prev.directDisabled) === directDisabled ? prev : { text, directDisabled }));
+  }, []);
   const [pendingOpen, setPendingOpen] = useState(false);
   // The search's term outlives its sheet, so the next opening has it (T014b).
   const [searchOpen, setSearchOpen] = useState(false);
@@ -331,13 +378,29 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   const [density, chooseDensity] = useCalendarDensity(saved?.density);
   const scale = useMemo(() => scaleOf(density), [density]);
 
-  const columnsAt = (at: Date) => (view === "day" || view === "week" ? buildColumns(view, at, storeId, stores) : []);
-  const columns = columnsAt(date);
+  const columnsAt = useCallback(
+    (at: Date) => (view === "day" || view === "week" ? buildColumns(view, at, storeId, stores) : []),
+    [view, storeId, stores],
+  );
+  const columns = useMemo(() => columnsAt(date), [columnsAt, date]);
+  const prevColumns = useMemo(() => columnsAt(prevDate), [columnsAt, prevDate]);
+  const nextColumns = useMemo(() => columnsAt(nextDate), [columnsAt, nextDate]);
   const allStoresDay = view === "day" && storeId === null;
   const minColumnsWidth = allStoresDay ? columns.length * STORE_COLUMN_MIN_WIDTH_PX : undefined;
   const periodKey = `${view}|${paneKey(date)}|${storeId ?? "all"}`;
   const settingsUsable = settings !== null && !settingsQuery.isError;
-  const states = columns.map((column) => columnState(column, dayByKey, settings, settingsUsable));
+  const states = useMemo(
+    () => columns.map((column) => columnState(column, dayByKey, settings, settingsUsable)),
+    [columns, dayByKey, settings, settingsUsable],
+  );
+  const prevStates = useMemo(
+    () => prevColumns.map((column) => columnState(column, dayByKey, settings, settingsUsable)),
+    [prevColumns, dayByKey, settings, settingsUsable],
+  );
+  const nextStates = useMemo(
+    () => nextColumns.map((column) => columnState(column, dayByKey, settings, settingsUsable)),
+    [nextColumns, dayByKey, settings, settingsUsable],
+  );
   const storesWhere = (test: (state: (typeof states)[number]) => boolean) =>
     [...new Set(states.filter(test).map((state) => state.column.storeName))];
   const { overlayRef, scrollerRef, columnsViewport, layout, columnsOverflow } = useCalendarLayout(columns.length, periodKey);
@@ -617,7 +680,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
     if (document.querySelector('[role="dialog"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"]), [role="menu"]:not([data-state="closed"])')) return;
     if (latest.isError || !latest.data?.ok) return;
     if (latest.data.calendarV2DirectManipulation !== true) {
-      setDragError("現在、予定表の直接操作は停止しています。空き枠のタップや「予約を追加」から作成してください。");
+      setDragError("現在、予定表の直接操作は停止しています。空き枠のタップや「予約を追加」から作成してください。", true);
       return;
     }
     if (rangeGateRef.current.calendarV2 !== true || rangeGateRef.current.rescheduleDisabled || !rangeGateRef.current.directAllowed) return;
@@ -652,14 +715,15 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
       setSelectedReservationId(null);
       return true;
     }
-    if (!dragError && !calendarChange.notice) return false;
+    if (!dragError.text && !calendarChange.notice) return false;
     setDragError("");
     calendarChange.dismiss();
     return true;
   };
   useLayoutEffect(() => {
     if (!directAllowed && detailId === null) setSelectedReservationId(null);
-  }, [directAllowed, detailId]);
+    if (directAllowed && dragError.directDisabled) setDragError("");
+  }, [directAllowed, detailId, dragError.directDisabled, setDragError]);
   const directEnabled = directAllowed && (view === "day" || view === "week") && !rescheduleDisabled && !sheetOpen;
   const direct = useDirectManipulation({
     enabled: directEnabled, scrollerRef, overlayRef, selectedId: selectedReservationId, states,
@@ -767,7 +831,25 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   const step = (direction: -1 | 1) => goTo(stepFrom(date, direction));
   usePeriodSwipe({ scrollerRef, rootRef, dateBandRef, onStep: step, periodKey, columnsOverflow, directOwnsPointer: direct.ownsPointer });
 
-  const blockHandler = isPrivileged ? onBlock : undefined;
+  const createFromGridRef = useRef(createFromGrid);
+  createFromGridRef.current = createFromGrid;
+  const stableCreateFromGrid = useCallback(
+    (column: CalendarColumn, minutes: number, from: HTMLElement) => createFromGridRef.current(column, minutes, from),
+    [],
+  );
+  const openDetailRef = useRef(openDetail);
+  openDetailRef.current = openDetail;
+  const stableOpenDetail = useCallback(
+    (id: string, from: HTMLElement) => openDetailRef.current(id, from),
+    [],
+  );
+  const onBlockRef = useRef(onBlock);
+  onBlockRef.current = onBlock;
+  const stableOnBlock = useCallback(
+    (block: ExternalBlock, from: HTMLElement) => onBlockRef.current(block, from),
+    [],
+  );
+  const blockHandler = isPrivileged ? stableOnBlock : undefined;
   const headerAt = (at: Date) => (
     <DayHeaderRow minColumnsWidth={minColumnsWidth}>
       <DayHeaderCells
@@ -787,18 +869,20 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
       return <MonthView month={at} counts={shown} layers={layers} todayKey={todayKey} selectedKey={formatJstDate(date)} onOpenDay={openDay} />;
     }
     if (view === "list") {
-      return <DayList day={dayByKey.get(formatJstDate(at))} storeId={storeId} layers={layers} onDetails={openDetail} />;
+      return <DayList day={dayByKey.get(formatJstDate(at))} storeId={storeId} layers={layers} onDetails={stableOpenDetail} />;
     }
-    const atColumns = columnsAt(at);
-    if (atColumns.length === 0) return <NoColumns loading={settingsQuery.isPending} />;
+    let paneStates = nextStates;
+    if (current) paneStates = states;
+    else if (at.getTime() === prevDate.getTime()) paneStates = prevStates;
+    if (paneStates.length === 0) return <NoColumns loading={settingsQuery.isPending} />;
     return (
       <CalendarGrid
         minColumnsWidth={minColumnsWidth}
         columnsOverflow={layout.columnsOverflow}
-        gutterNowMinute={allStoresDay && atColumns[0].dateKey === todayKey ? nowMinute : null}
+        gutterNowMinute={allStoresDay && paneStates[0].column.dateKey === todayKey ? nowMinute : null}
       >
         <CalendarColumns
-          states={current ? states : atColumns.map((column) => columnState(column, dayByKey, settings, settingsUsable))}
+          states={paneStates}
           week={week}
           nowDotInGutter={allStoresDay}
           todayKey={todayKey}
@@ -808,8 +892,8 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
           detailId={current ? detailId : null}
           direct={current && directEnabled ? direct : undefined}
           layers={layers}
-          onSlot={createFromGrid}
-          onReservation={openDetail}
+          onSlot={stableCreateFromGrid}
+          onReservation={stableOpenDetail}
           onBlock={blockHandler}
         />
       </CalendarGrid>
@@ -840,8 +924,8 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   if (confirmation && confirmation !== confirmationDialog.of) {
     setConfirmationDialog({ of: confirmation, key: confirmationDialog.key + 1 });
   }
-  const feedbackShown = candidate === null && detailId === null && Boolean(dragError || calendarChange.notice ||
-    rescheduleLatchedOff || rangeChecking || (calendarChange.pending && !confirmation) || menuBusy);
+  const feedbackShown = candidate === null && detailId === null && Boolean(dragError.text || calendarChange.notice ||
+    rescheduleUnavailable || rangeChecking || (calendarChange.pending && !confirmation) || menuBusy);
   // A key held with no detail open (carried in from another page too) says why the grid and its create buttons wait.
   const menuHeldReasonId = feedbackShown && menuBusy ? "calendar-menu-held-reason" : undefined;
   // The notice over the grid is the toast INT-09-15 names: its 変更を戻す shows with a saved change's
@@ -924,7 +1008,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
         )}
         style={{ top: layout.barPx }}
       >
-        {feedbackShown && dragError && <output className="block text-sm">{dragError}</output>}
+        {feedbackShown && dragError.text && <output className="block text-sm">{dragError.text}</output>}
         {feedbackShown && menuBusy && (
           <output id={menuHeldReasonId} className="block text-sm">
             メニューの変更の保存が終わるまで、予定表から予約を作ったり動かしたりできません。結果が分からないときは、その予約の詳細で「確認する」を押してください。
@@ -996,6 +1080,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
       <ReservationDetailPanel
         key={calendarScope}
         reservationId={detailId}
+        onDraftChange={setHasDetailDraft}
         calendarReschedule={{ scope: calendarScope, disabled: rescheduleDisabled, change: calendarChange }}
         menuChange={menuChange}
         layout={detailLayout}
@@ -1030,18 +1115,31 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
         }}
       />
       {createDefaults && (
-        <ReservationCreatePanel
-          key={JSON.stringify(createDefaults)}
-          open
-          onClose={() => setCreateDefaults(null)}
-          defaultStoreId={createDefaults.storeId ?? storeId}
-          defaultResourceId={createDefaults.resourceId}
-          defaultDate={createDefaults.date ?? date}
-          defaultMinutes={createDefaults.minutes}
-          preferredEndMinute={createDefaults.preferredEndMinute}
-          defaultServiceIds={createDefaults.serviceIds}
-          defaultCustomer={createDefaults.customer}
-        />
+        <LazyPanelBoundary onClose={() => setCreateDefaults(null)} inSheet>
+          <Suspense
+            fallback={(
+              <PanelSheetShell
+                title="予約を作成"
+                message="読み込み中…"
+                onClose={() => setCreateDefaults(null)}
+                onKeyDown={ignoreHeldEnter}
+              />
+            )}
+          >
+            <ReservationCreatePanel
+              key={JSON.stringify(createDefaults)}
+              open
+              onClose={() => setCreateDefaults(null)}
+              defaultStoreId={createDefaults.storeId ?? storeId}
+              defaultResourceId={createDefaults.resourceId}
+              defaultDate={createDefaults.date ?? date}
+              defaultMinutes={createDefaults.minutes}
+              preferredEndMinute={createDefaults.preferredEndMinute}
+              defaultServiceIds={createDefaults.serviceIds}
+              defaultCustomer={createDefaults.customer}
+            />
+          </Suspense>
+        </LazyPanelBoundary>
       )}
       {/* Opaque: over a detail and its form, the blur DESIGN.md §3 allows is taken. A held Enter
           that opened it from a form repeats on its キャンセル, and must not close it (INT-12-14). */}

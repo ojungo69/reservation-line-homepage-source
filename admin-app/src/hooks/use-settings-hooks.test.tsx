@@ -611,6 +611,7 @@ const mutationCases = [
         windowEnd: "2026-08-31",
         durationMinutes: 60,
       },
+      { read: true },
     ],
     invalidates: [],
     response: {

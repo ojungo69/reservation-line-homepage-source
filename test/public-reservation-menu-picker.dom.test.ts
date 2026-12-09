@@ -332,4 +332,17 @@ describe("category-jump menu picker (FR-005, JSDOM)", () => {
     );
     expect(q("services-popover").hidden).toBe(true);
   });
+
+  it("ignores IME Escape while composing in menu search (isComposing / keyCode 229)", () => {
+    (q("services-trigger") as HTMLButtonElement).click();
+    expect(q("services-popover").hidden).toBe(false);
+    doc().dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true })
+    );
+    expect(q("services-popover").hidden).toBe(false);
+    doc().dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true })
+    );
+    expect(q("services-popover").hidden).toBe(false);
+  });
 });

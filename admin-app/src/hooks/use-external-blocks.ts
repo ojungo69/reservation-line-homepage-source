@@ -17,8 +17,8 @@ export function externalBlocksQuery(dateKey: string) {
   const params = new URLSearchParams({ from: dateKey, to: dateKey, status: "active" });
   return queryOptions({
     queryKey: [...EXTERNAL_BLOCKS_KEY, dateKey],
-    queryFn: () =>
-      api.get<ExternalBlocksResponse>(`/api/admin/external-blocks?${params}`),
+    queryFn: ({ signal }) =>
+      api.get<ExternalBlocksResponse>(`/api/admin/external-blocks?${params}`, { signal }),
     staleTime: 30_000,
     refetchInterval: 30_000,
     refetchIntervalInBackground: false,

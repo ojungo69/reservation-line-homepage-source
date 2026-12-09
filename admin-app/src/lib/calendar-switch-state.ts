@@ -8,6 +8,7 @@ type CalendarSwitchSnapshot = Readonly<{
   settingsDirect: boolean | null;
   rescheduleLatchedAt: number | null;
   directLatchedAt: number | null;
+  contractUnsupported: boolean;
 }>;
 
 const INITIAL_SNAPSHOT: CalendarSwitchSnapshot = {
@@ -17,6 +18,7 @@ const INITIAL_SNAPSHOT: CalendarSwitchSnapshot = {
   settingsDirect: null,
   rescheduleLatchedAt: null,
   directLatchedAt: null,
+  contractUnsupported: false,
 };
 
 type Entry = {
@@ -74,6 +76,11 @@ export async function trackSettingsFetch<
 export function markRescheduleUnavailable(client: QueryClient): void {
   const entry = entryFor(client);
   updateSnapshot(entry, { rescheduleLatchedAt: ++entry.seq });
+}
+
+export function markRescheduleContractUnsupported(client: QueryClient): void {
+  const entry = entryFor(client);
+  updateSnapshot(entry, { contractUnsupported: true });
 }
 
 export function markDirectUnavailable(client: QueryClient): void {

@@ -198,7 +198,7 @@ describe("useReservationMenuChange: preview, confirm, save", () => {
     await previewIt(harness);
 
     expect(api.post).toHaveBeenCalledTimes(1);
-    expect(api.post).toHaveBeenCalledWith(PREVIEW_PATH, { contractVersion: CONTRACT, expectedVersion: 3, serviceIds: SERVICE_IDS });
+    expect(api.post).toHaveBeenCalledWith(PREVIEW_PATH, { contractVersion: CONTRACT, expectedVersion: 3, serviceIds: SERVICE_IDS }, { read: true });
     const state = harness.state();
     expect(state.kind).toBe("confirming");
     expect(state).toMatchObject({ preview: { previewFingerprint: FINGERPRINT, lockPlan: "rewrite" } });

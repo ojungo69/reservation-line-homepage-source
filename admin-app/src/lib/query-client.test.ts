@@ -21,8 +21,10 @@ describe("queryClient", () => {
     });
   });
 
-  it("retries a failed read once, but never a 404, which is a settled answer", () => {
-    expect(retryUnlessNotFound(0, new ApiError(404, { error: "feature_disabled" }))).toBe(false);
+  it("retries a failed read once, but never deterministic 400/401/403/404 responses", () => {
+    for (const status of [400, 401, 403, 404]) {
+      expect(retryUnlessNotFound(0, new ApiError(status, { error: "settled" }))).toBe(false);
+    }
     expect(retryUnlessNotFound(0, new ApiError(500, null))).toBe(true);
     expect(retryUnlessNotFound(1, new ApiError(500, null))).toBe(false);
     expect(retryUnlessNotFound(0, new TypeError("Failed to fetch"))).toBe(true);

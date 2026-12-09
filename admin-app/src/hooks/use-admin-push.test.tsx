@@ -9,7 +9,7 @@ import {
   useAdminPush,
   useAdminPushReconcile,
 } from "./use-admin-push";
-import { AuthContext, type AuthContextValue } from "@/providers/auth-context";
+import { AuthContext, type AuthContextValue, type AuthUser } from "@/providers/auth-context";
 
 // 65 bytes of the right shape (0x04 + 64), built rather than pasted: the hook
 // only base64url-decodes it, and a random-looking literal reads as live key
@@ -19,25 +19,28 @@ const VAPID = btoa(String.fromCharCode(4, ...Array.from({ length: 64 }, (_, i) =
   .replaceAll("/", "_")
   .replace(/=+$/, "");
 
-const authValue = (vapidPublicKey: string): AuthContextValue => ({
-  user: { email: "owner@example.com", role: "owner", staffMemberId: null, storeId: null },
-  isPrivileged: true,
+const authValue = (
+  vapidPublicKey: string,
+  user: AuthUser = { email: "owner@example.com", role: "owner", staffMemberId: null, storeId: null },
+): AuthContextValue => ({
+  user,
+  isPrivileged: user.role === "owner" || user.role === "system_admin",
   vapidPublicKey,
 });
 
-const createWrapper = (vapidPublicKey: string) => {
+const createWrapper = (vapidPublicKey: string, user?: AuthUser) => {
   const client = createClient();
   return function Wrapper({ children }: PropsWithChildren) {
     return (
       <QueryClientProvider client={client}>
-        <AuthContext value={authValue(vapidPublicKey)}>{children}</AuthContext>
+        <AuthContext value={authValue(vapidPublicKey, user)}>{children}</AuthContext>
       </QueryClientProvider>
     );
   };
 };
 
 /** Minimal stand-ins for the browser push APIs jsdom does not implement. */
-const installPushApis = (options: { permission: NotificationPermission; endpoint?: string }) => {
+const installPushApis = (options: { permission: NotificationPermission; endpoint?: string; ready?: Promise<unknown> }) => {
   const subscription = {
     endpoint: options.endpoint ?? "https://web.push.apple.com/QAAAAA_hook_test",
     toJSON: () => ({
@@ -61,7 +64,7 @@ const installPushApis = (options: { permission: NotificationPermission; endpoint
     value: {
       register: vi.fn(async () => registration),
       getRegistration: vi.fn(async () => registration),
-      ready: Promise.resolve(registration),
+      ready: options.ready ?? Promise.resolve(registration),
     },
   });
 
@@ -138,6 +141,65 @@ describe("useAdminPush", () => {
       auth: "auth-value",
     });
     await waitFor(() => expect(result.current.isSubscribed).toBe(true));
+  });
+
+  it.each(["registration", "activation"])("releases the queue for the next account when service worker %s stalls", async (phase) => {
+    const { registration, subscription } = installPushApis({
+      permission: "granted",
+      ready: phase === "activation" ? new Promise<never>(() => {}) : undefined,
+    });
+    if (phase === "registration") {
+      vi.mocked(navigator.serviceWorker.register).mockImplementationOnce(() => new Promise<never>(() => {}));
+    }
+    mocks.api.post.mockResolvedValue({ ok: true });
+    const first = renderHook(() => useAdminPush(), { wrapper: createWrapper(VAPID) });
+    await waitFor(() => expect(first.result.current.isChecking).toBe(false));
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        void first.result.current.subscribe();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(navigator.serviceWorker.register).toHaveBeenCalledTimes(1);
+
+      registration.pushManager.getSubscription.mockResolvedValue(subscription);
+      const staff: AuthUser = { email: "staff@example.com", role: "staff", staffMemberId: "sm-1", storeId: "st-1" };
+      const next = renderHook(() => useAdminPush(), { wrapper: createWrapper(VAPID, staff) });
+      await act(async () => { await vi.advanceTimersByTimeAsync(9_999); });
+      expect(next.result.current.isChecking).toBe(true);
+      expect(mocks.api.post).not.toHaveBeenCalled();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(mocks.showErrorToast).toHaveBeenCalledWith(expect.any(Error), "通知の登録に失敗しました");
+      expect(registration.pushManager.subscribe).not.toHaveBeenCalled();
+      expect(next.result.current.isChecking).toBe(false);
+      expect(next.result.current.isSubscribed).toBe(true);
+      expect(mocks.api.post).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["subscribe", "通知の登録に失敗しました"],
+    ["unsubscribe", "通知の解除に失敗しました"],
+  ] as const)("shows one error toast when %s fails", async (operation, message) => {
+    const { showErrorToast } = await vi.importActual<typeof import("@/lib/error-messages")>("@/lib/error-messages");
+    const { registration, subscription } = installPushApis({ permission: "granted" });
+    registration.pushManager.getSubscription.mockResolvedValue(subscription);
+    mocks.api.post.mockResolvedValue({ ok: true });
+    const { result } = renderHook(() => useAdminPush(), { wrapper: createWrapper(VAPID) });
+    await waitFor(() => expect(result.current.isSubscribed).toBe(true));
+
+    mocks.api.post.mockRejectedValueOnce(new Error("Request failed"));
+    mocks.showErrorToast.mockImplementation(showErrorToast);
+    try {
+      await act(async () => { await result.current[operation](); });
+      expect(mocks.toast.error).toHaveBeenCalledExactlyOnceWith(message);
+    } finally {
+      mocks.showErrorToast.mockReset();
+    }
   });
 
   // A browser subscription outlives the admin session. Without this the shared
@@ -247,5 +309,245 @@ describe("useAdminPush", () => {
       endpoint: subscription.endpoint,
     });
     expect(subscription.unsubscribe).toHaveBeenCalled();
+  });
+
+  it("reconciles again when the signed-in principal changes without a full page reload", async () => {
+    const { subscription, registration } = installPushApis({ permission: "granted" });
+    registration.pushManager.getSubscription.mockResolvedValue(subscription);
+    mocks.api.post.mockResolvedValue({ ok: true });
+    const client = createClient();
+    const staffUser: AuthUser = { email: "staff@example.com", role: "staff", staffMemberId: "sm-1", storeId: "st-1" };
+    let currentUser: AuthUser = { email: "owner@example.com", role: "owner", staffMemberId: null, storeId: null };
+    const Wrapper = ({ children }: PropsWithChildren) => (
+      <QueryClientProvider client={client}>
+        <AuthContext value={authValue(VAPID, currentUser)}>{children}</AuthContext>
+      </QueryClientProvider>
+    );
+
+    const { rerender } = renderHook(() => useAdminPushReconcile(), { wrapper: Wrapper });
+    await waitFor(() => expect(mocks.api.post).toHaveBeenCalledTimes(1));
+
+    currentUser = staffUser;
+    rerender();
+    await waitFor(() => expect(mocks.api.post).toHaveBeenCalledTimes(2));
+  });
+
+  it("keeps cached subscription state aligned across subscribe and unsubscribe remounts", async () => {
+    const { registration } = installPushApis({ permission: "granted" });
+    registration.pushManager.getSubscription.mockResolvedValue(null);
+    mocks.api.post.mockResolvedValue({ ok: true });
+
+    const first = renderHook(() => useAdminPush(), { wrapper: createWrapper(VAPID) });
+    await waitFor(() => expect(first.result.current.isChecking).toBe(false));
+    expect(first.result.current.isSubscribed).toBe(false);
+
+    await act(async () => {
+      await first.result.current.subscribe();
+    });
+    expect(first.result.current.isSubscribed).toBe(true);
+    first.unmount();
+
+    const afterSubscribe = renderHook(() => useAdminPush(), { wrapper: createWrapper(VAPID) });
+    await waitFor(() => expect(afterSubscribe.result.current.isChecking).toBe(false));
+    expect(afterSubscribe.result.current.isSubscribed).toBe(true);
+
+    await act(async () => {
+      await afterSubscribe.result.current.unsubscribe();
+    });
+    expect(afterSubscribe.result.current.isSubscribed).toBe(false);
+    afterSubscribe.unmount();
+
+    const afterUnsubscribe = renderHook(() => useAdminPush(), { wrapper: createWrapper(VAPID) });
+    await waitFor(() => expect(afterUnsubscribe.result.current.isChecking).toBe(false));
+    expect(afterUnsubscribe.result.current.isSubscribed).toBe(false);
+  });
+
+  it("serializes reconciliation writes across login switches so the latest principal always lands last", async () => {
+    const { subscription, registration } = installPushApis({ permission: "granted" });
+    registration.pushManager.getSubscription.mockResolvedValue(subscription);
+    let resolveFirst: () => void = () => {};
+    let postCall = 0;
+    mocks.api.post.mockImplementation(async () => {
+      postCall += 1;
+      if (postCall === 1) {
+        await new Promise<void>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return { ok: true };
+    });
+
+    const client = createClient();
+    const staffUser: AuthUser = { email: "staff@example.com", role: "staff", staffMemberId: "sm-1", storeId: "st-1" };
+    let currentUser: AuthUser = { email: "owner@example.com", role: "owner", staffMemberId: null, storeId: null };
+    const Wrapper = ({ children }: PropsWithChildren) => (
+      <QueryClientProvider client={client}>
+        <AuthContext value={authValue(VAPID, currentUser)}>{children}</AuthContext>
+      </QueryClientProvider>
+    );
+
+    const { rerender } = renderHook(() => useAdminPushReconcile(), { wrapper: Wrapper });
+    await waitFor(() => expect(mocks.api.post).toHaveBeenCalledTimes(1));
+
+    // Switch principal while the first reconcile POST is still in flight.
+    currentUser = staffUser;
+    rerender();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mocks.api.post).toHaveBeenCalledTimes(1);
+
+    resolveFirst();
+    await waitFor(() => expect(mocks.api.post).toHaveBeenCalledTimes(2));
+  });
+
+  it("does not deadlock when principal changes before getSubscription resolves and ignores late subscribe from the old principal", async () => {
+    const { subscription, registration } = installPushApis({ permission: "granted" });
+    let resolveSub: ((sub: unknown) => void) | undefined;
+    registration.pushManager.getSubscription
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSub = resolve; }))
+      .mockResolvedValue(subscription);
+    mocks.api.post.mockResolvedValue({ ok: true });
+
+    const client = createClient();
+    const staffUser: AuthUser = { email: "staff@example.com", role: "staff", staffMemberId: "sm-1", storeId: "st-1" };
+    let currentUser: AuthUser = { email: "owner@example.com", role: "owner", staffMemberId: null, storeId: null };
+    const Wrapper = ({ children }: PropsWithChildren) => (
+      <QueryClientProvider client={client}>
+        <AuthContext value={authValue(VAPID, currentUser)}>{children}</AuthContext>
+      </QueryClientProvider>
+    );
+
+    const { result, rerender } = renderHook(() => useAdminPush(), { wrapper: Wrapper });
+    await waitFor(() => expect(resolveSub).toBeTypeOf("function"));
+
+    // Switch principal while the first reconcile is still waiting on getSubscription().
+    currentUser = staffUser;
+    rerender();
+    resolveSub?.(subscription);
+
+    await waitFor(() => expect(result.current.isChecking).toBe(false));
+    expect(result.current.isSubscribed).toBe(true);
+    expect(mocks.api.post).toHaveBeenCalledTimes(1);
+
+    // Late manual subscribe from the old principal must not overwrite the newer principal's scope.
+    resetAdminPushReconciliationForTest();
+    registration.pushManager.getSubscription.mockResolvedValueOnce(null).mockResolvedValue(subscription);
+    currentUser = { email: "owner@example.com", role: "owner", staffMemberId: null, storeId: null };
+    const staleHook = renderHook(() => useAdminPush(), { wrapper: Wrapper });
+    await waitFor(() => expect(staleHook.result.current.isChecking).toBe(false));
+
+    let resolveManualPost: () => void = () => {};
+    mocks.api.post.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { resolveManualPost = resolve; }),
+    );
+    const manualPromise = act(async () => {
+      await staleHook.result.current.subscribe();
+    });
+    await waitFor(() => expect(mocks.api.post).toHaveBeenCalledTimes(2));
+
+    currentUser = staffUser;
+    staleHook.rerender();
+    resolveManualPost();
+    await manualPromise;
+
+    await waitFor(() => expect(mocks.api.post).toHaveBeenCalledTimes(3));
+    expect(staleHook.result.current.isSubscribed).toBe(true);
+  });
+
+  it.each(["the queue", "getSubscription"] as const)("cancels unsubscribe when the account changes while waiting on %s", async (stage) => {
+    const { subscription, registration } = installPushApis({ permission: "granted" });
+    const { getSubscription } = registration.pushManager;
+    getSubscription.mockResolvedValue(subscription);
+    mocks.api.post.mockResolvedValue({ ok: true });
+
+    let release: () => void = () => {};
+    if (stage === "the queue") {
+      mocks.api.post.mockImplementationOnce(() =>
+        new Promise((resolve) => { release = () => resolve({ ok: true }); }),
+      );
+    }
+
+    const client = createClient();
+    let currentUser: AuthUser = { email: "owner@example.com", role: "owner", staffMemberId: null, storeId: null };
+    const Wrapper = ({ children }: PropsWithChildren) => (
+      <QueryClientProvider client={client}>
+        <AuthContext value={authValue(VAPID, currentUser)}>{children}</AuthContext>
+      </QueryClientProvider>
+    );
+    const { result, rerender } = renderHook(() => useAdminPush(), { wrapper: Wrapper });
+    if (stage === "the queue") {
+      await waitFor(() => expect(mocks.api.post).toHaveBeenCalledTimes(1));
+    } else {
+      await waitFor(() => expect(result.current.isSubscribed).toBe(true));
+      getSubscription.mockImplementationOnce(() =>
+        new Promise((resolve) => { release = () => resolve(subscription); }),
+      );
+    }
+
+    let unsubscribe: Promise<void>;
+    await act(async () => { unsubscribe = result.current.unsubscribe(); });
+    await waitFor(() => expect(result.current.isBusy).toBe(true));
+    const readsBeforeSwitch = stage === "the queue" ? 1 : 2;
+    await waitFor(() => expect(getSubscription).toHaveBeenCalledTimes(readsBeforeSwitch));
+
+    currentUser = { email: "staff@example.com", role: "staff", staffMemberId: "sm-1", storeId: "st-1" };
+    rerender();
+    await act(async () => {
+      release();
+      await unsubscribe;
+    });
+
+    await waitFor(() => expect(result.current.isChecking).toBe(false));
+    expect(mocks.api.post.mock.calls.map(([url]) => url)).toEqual([
+      "/api/admin/notifications/push/subscriptions",
+      "/api/admin/notifications/push/subscriptions",
+    ]);
+    expect(getSubscription).toHaveBeenCalledTimes(readsBeforeSwitch + 1);
+    expect(subscription.unsubscribe).not.toHaveBeenCalled();
+    expect(result.current.isSubscribed).toBe(true);
+  });
+
+  it("holds the next principal's reconciliation until browser subscription.unsubscribe resolves", async () => {
+    const { subscription, registration } = installPushApis({ permission: "granted" });
+    let resolveBrowserUnsub: () => void = () => {};
+    subscription.unsubscribe.mockImplementation(
+      () => new Promise<boolean>((resolve) => { resolveBrowserUnsub = () => resolve(true); }),
+    );
+    registration.pushManager.getSubscription.mockResolvedValue(subscription);
+    mocks.api.post.mockResolvedValue({ ok: true });
+
+    const client = createClient();
+    const staffUser: AuthUser = { email: "staff@example.com", role: "staff", staffMemberId: "sm-1", storeId: "st-1" };
+    let currentUser: AuthUser = { email: "owner@example.com", role: "owner", staffMemberId: null, storeId: null };
+    const Wrapper = ({ children }: PropsWithChildren) => (
+      <QueryClientProvider client={client}>
+        <AuthContext value={authValue(VAPID, currentUser)}>{children}</AuthContext>
+      </QueryClientProvider>
+    );
+
+    const { result, rerender } = renderHook(() => useAdminPush(), { wrapper: Wrapper });
+    await waitFor(() => expect(result.current.isSubscribed).toBe(true));
+
+    const getSubCallsBefore = registration.pushManager.getSubscription.mock.calls.length;
+    const unsubPromise = act(async () => {
+      await result.current.unsubscribe();
+    });
+    await waitFor(() => expect(subscription.unsubscribe).toHaveBeenCalledTimes(1));
+
+    // Switch principal while browser unsubscribe is still finishing.
+    currentUser = staffUser;
+    rerender();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // Next principal's reconcile must not inspect getSubscription until browser unsubscribe completes.
+    expect(registration.pushManager.getSubscription.mock.calls.length).toBe(getSubCallsBefore + 1);
+
+    registration.pushManager.getSubscription.mockResolvedValue(null);
+    resolveBrowserUnsub();
+    await unsubPromise;
+    await waitFor(() => expect(result.current.isChecking).toBe(false));
+    expect(result.current.isSubscribed).toBe(false);
   });
 });

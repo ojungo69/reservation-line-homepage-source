@@ -1,6 +1,6 @@
 import { ChartConflictNotice } from "@/components/customers/chart-conflict-notice";
 import { effectLines } from "@/components/calendar-v2/change-summary";
-import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { Popover, PopoverAnchor, PopoverClose, PopoverContent } from "@/components/ui/popover";
@@ -56,6 +56,7 @@ const keepConversionEscape = (event: KeyboardEvent) => {
 type ReservationDetailPanelProps = {
   reservationId: string | null;
   onClose: () => void;
+  onDraftChange?: (hasDraft: boolean) => void;
   onOpenChart?: (customerId: string, reservationId: string) => void;
   onRebook?: (info: { customerId?: string | null; customerName: string; customerKana?: string | null; phone?: string | null; serviceIds: string[]; resourceId?: string; storeId?: string }) => void;
   // The new calendar's containers (spec 008 T005); everything else keeps the right sheet.
@@ -344,6 +345,7 @@ function CancellationFeeAction({
 export function ReservationDetailPanel({
   reservationId,
   onClose,
+  onDraftChange,
   onRebook,
   onOpenChart,
   layout = "side",
@@ -516,9 +518,13 @@ export function ReservationDetailPanel({
   // (訂正で取り消した来店のメモを編集できてしまう)。
   const latestVisit = reservation?.visits.find((v) => v.status === "valid") ?? null;
 
-  // 「編集画面が開いている」ではなく「保存済みの値と違う」を下書きの条件にする。
-  // 編集ボタンを押しただけで閉じられなくなると、確認が邪魔になるだけで何も守れない。
+  // 施術メモの破棄確認は、保存済みの値と違うときだけ出す。
   const hasUnsavedNotes = (editingNotes || showNotesPrompt) && notesText !== (notesBaseline ?? "");
+  // メニューの選択はダイアログが持つので、開いている間は /me の自動再取得を止める。
+  const hasDraft = reservationId !== null && (menuOpen || hasUnsavedNotes || (confirm?.action === "reject" && rejectReason !== ""));
+  useLayoutEffect(() => {
+    onDraftChange?.(hasDraft);
+  }, [hasDraft, onDraftChange]);
 
   const closePanel = () => {
     setShowNotesPrompt(false);

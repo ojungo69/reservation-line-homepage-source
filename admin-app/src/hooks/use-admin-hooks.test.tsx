@@ -205,6 +205,7 @@ describe("reservation and audit search queries", () => {
       "from=2026-07-01&to=2026-07-31&storeId=store%2F1&serviceId=service+1&status=confirmed&status=pending_approval&keyword=%E5%B1%B1%E7%94%B0+%E8%8A%B1%E5%AD%90";
     expect(mocks.api.get).toHaveBeenCalledWith(
       `/api/admin/reservations/search?${qs}`,
+      { signal: expect.any(AbortSignal) },
     );
     expect(
       client.getQueryCache().find({
@@ -246,6 +247,7 @@ describe("reservation and audit search queries", () => {
     expect(result.current.data).toBe(response);
     expect(mocks.api.get).toHaveBeenLastCalledWith(
       "/api/admin/reservations/search?from=2026-08-01&to=2026-08-31",
+      { signal: expect.any(AbortSignal) },
     );
   });
 
@@ -319,6 +321,7 @@ describe("external block and store-login queries", () => {
     await waitFor(() => expect(result.current.data).toBe(response));
     expect(mocks.api.get).toHaveBeenCalledWith(
       "/api/admin/external-blocks?from=2026-07-24&to=2026-07-24&status=active",
+      { signal: expect.any(AbortSignal) },
     );
     expect(
       client.getQueryCache().find({
@@ -330,6 +333,7 @@ describe("external block and store-login queries", () => {
     rerender({ date: "2026-07-25" });
     await waitFor(() => expect(mocks.api.get).toHaveBeenCalledWith(
       "/api/admin/external-blocks?from=2026-07-25&to=2026-07-25&status=active",
+      { signal: expect.any(AbortSignal) },
     ));
     expect(client.getQueryData(["external-blocks", "2026-07-24"])).toBe(response);
     await waitFor(() => expect(client.getQueryData(["external-blocks", "2026-07-25"])).toBe(response));

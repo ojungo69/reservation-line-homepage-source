@@ -105,19 +105,31 @@ const initLiff = async () => {
   return { idToken, accessToken, nonce };
 };
 
+const MY_RESERVATIONS_TIMEOUT_MS = 15_000;
+
 const fetchMyReservations = async (tokens) => {
   const headers = new Headers();
   headers.set("X-LINE-IdToken", tokens.idToken);
   headers.set("X-LINE-AccessToken", tokens.accessToken);
   if (tokens.nonce) headers.set("X-LINE-Nonce", tokens.nonce);
-  const response = await fetch("/api/public/my-reservations", { method: "GET", headers });
-  let body = null;
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(new Error("request_timeout")), MY_RESERVATIONS_TIMEOUT_MS);
   try {
-    body = await response.json();
-  } catch {
-    /* ignore */
+    const response = await fetch("/api/public/my-reservations", {
+      method: "GET",
+      headers,
+      signal: controller.signal
+    });
+    let body = null;
+    try {
+      body = await response.json();
+    } catch {
+      /* ignore */
+    }
+    return { status: response.status, body };
+  } finally {
+    globalThis.clearTimeout(timer);
   }
-  return { status: response.status, body };
 };
 
 const formatJst = (iso) => {
@@ -213,14 +225,14 @@ const bootstrap = async (tokensInput) => {
     if (!tokens) return;
     const { status: code, body } = await fetchMyReservations(tokens);
     if (code !== 200 || !body?.ok) {
-      showError(body?.reason ?? "invalid_request");
+      showError(body?.reason ?? (code >= 400 && code < 500 ? "invalid_request" : "network_error"));
       return;
     }
     setStatus("", null);
     renderReservations(body.reservations);
     retryButton.hidden = true;
   } catch (error) {
-    const reason = error instanceof Error ? error.message : "invalid_request";
+    const reason = error instanceof Error ? error.message : "network_error";
     showError(reason);
   } finally {
     retryButton.disabled = false;

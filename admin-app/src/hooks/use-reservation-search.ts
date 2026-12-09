@@ -28,9 +28,10 @@ function buildSearchParams(filter: ReservationSearchFilter): string {
 export function useReservationSearch(filter: ReservationSearchFilter | null) {
   return useQuery({
     queryKey: ["reservations", "search", filter],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       api.get<ReservationSearchResponse>(
         `/api/admin/reservations/search?${buildSearchParams(filter!)}`,
+        { signal },
       ),
     enabled: !!filter,
     staleTime: 30_000,

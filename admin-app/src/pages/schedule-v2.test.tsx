@@ -1,6 +1,6 @@
 import { mocks } from "@/test-utils/hook-mocks";
 import { ReservationMenuChangeProvider } from "@/providers/reservation-menu-change-provider";
-import { StrictMode, useState, type ComponentProps } from "react";
+import { StrictMode, use, useState, type ComponentProps } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider, notifyManager } from "@tanstack/react-query";
@@ -38,6 +38,7 @@ const captured = vi.hoisted(() => ({
     anchor?: { current: { getBoundingClientRect: () => DOMRect } | null };
   },
   create: null as null | Record<string, unknown>,
+  createLoading: null as Promise<void> | null,
 }));
 
 vi.mock("@/hooks/use-auth", () => ({
@@ -76,6 +77,7 @@ vi.mock("@/components/schedule/reservation-detail-panel", () => ({
 }));
 vi.mock("@/components/schedule/reservation-create-panel", () => ({
   ReservationCreatePanel: (props: Record<string, unknown>) => {
+    if (captured.createLoading) use(captured.createLoading);
     captured.create = props;
     return <div role="dialog" aria-label="予約を追加" />;
   },
@@ -834,6 +836,33 @@ describe("ScheduleV2Page: メニュー変更の保存が済んでいない間（
 });
 
 describe("ScheduleV2Page の作成の入口", () => {
+  it("Enter を押し続けても読み込み中の予約作成シートを閉じない", async () => {
+    let finishLoading!: () => void;
+    captured.createLoading = new Promise<void>((resolve) => { finishLoading = resolve; });
+    const user = userEvent.setup();
+    const shell = fakeShell();
+    try {
+      renderPage({ shell });
+      const create = await within(shell.sidebarSlots.top).findByRole("button", { name: "予約を追加" });
+      create.focus();
+
+      await user.keyboard("{Enter>}");
+      const loadingSheet = await screen.findByRole("dialog", { name: "予約を作成" });
+      expect(within(loadingSheet).getByText("読み込み中…")).toBeTruthy();
+      const close = within(loadingSheet).getByRole("button", { name: "閉じる" });
+      expect(document.activeElement).toBe(close);
+      // jsdom doesn't perform the button's default click for a dispatched keydown.
+      expect(fireEvent.keyDown(close, { key: "Enter", repeat: true })).toBe(false);
+      expect(screen.queryByRole("dialog", { name: "予約を作成" })).toBe(loadingSheet);
+
+      await user.keyboard("{/Enter}{Enter}");
+      expect(screen.queryByRole("dialog", { name: "予約を作成" })).toBeNull();
+    } finally {
+      captured.createLoading = null;
+      await act(async () => { finishLoading(); });
+    }
+  });
+
   it("サイドバーの「予約を追加」は、表示中の店舗と日で作成画面を開き、閉じたらそのボタンへ戻る", async () => {
     const shell = fakeShell();
     const user = userEvent.setup();
@@ -4387,7 +4416,11 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
         release();
         await later;
       });
-      await waitFor(() => expect(mocks.api.get).toHaveBeenCalledWith(expect.stringContaining("/api/admin/reservations")));
+      await waitFor(() =>
+        expect(mocks.api.get).toHaveBeenCalledWith(expect.stringContaining("/api/admin/reservations"), {
+          signal: expect.any(AbortSignal),
+        }),
+      );
       // Only the shell's reset for the new login picked (its home store); the old target was not picked over it.
       expect(storeState.selectCalls).toEqual([null]);
       await eventButton(/^山田 花子、/);

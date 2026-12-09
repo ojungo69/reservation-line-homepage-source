@@ -1,16 +1,8 @@
-import { useEffect } from "react";
-import { useNavigate } from "react-router";
-import { useAuth } from "@/hooks/use-auth";
-import { NAV_ITEMS } from "@/lib/nav-items";
-import { DialogTitle } from "@/components/ui/dialog";
-import {
-  CommandDialog,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from "@/components/ui/command";
+import { lazy, Suspense, useEffect } from "react";
+import { LazyPanelBoundary } from "@/components/error-boundary";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+
+const CommandPaletteDialog = lazy(() => import("./command-palette-dialog"));
 
 type Props = {
   open: boolean;
@@ -18,12 +10,9 @@ type Props = {
 };
 
 export function CommandPalette({ open, onOpenChange }: Readonly<Props>) {
-  const navigate = useNavigate();
-  const { isPrivileged } = useAuth();
-
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "k") {
+      if (!e.repeat && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         onOpenChange(!open);
       }
@@ -32,35 +21,18 @@ export function CommandPalette({ open, onOpenChange }: Readonly<Props>) {
     return () => document.removeEventListener("keydown", handler);
   }, [open, onOpenChange]);
 
-  const visiblePages = NAV_ITEMS.filter((p) => !p.privileged || isPrivileged);
-
-  const goTo = (path: string) => {
-    navigate(path);
-    onOpenChange(false);
-  };
+  if (!open) return null;
 
   return (
-    <CommandDialog open={open} onOpenChange={onOpenChange}>
-      <DialogTitle className="sr-only">ページ移動</DialogTitle>
-      <CommandInput placeholder="ページへ移動..." />
-      <CommandList>
-        <CommandEmpty>該当するページがありません</CommandEmpty>
-        <CommandGroup heading="ページ">
-          {visiblePages.map((page) => {
-            const Icon = page.icon;
-            return (
-              <CommandItem
-                key={page.path}
-                value={`${page.label} ${page.keywords}`}
-                onSelect={() => goTo(page.path)}
-              >
-                <Icon className="mr-2 size-4" aria-hidden="true" />
-                {page.label}
-              </CommandItem>
-            );
-          })}
-        </CommandGroup>
-      </CommandList>
-    </CommandDialog>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="overflow-hidden p-0">
+        <DialogTitle className="sr-only">ページ移動</DialogTitle>
+        <LazyPanelBoundary onClose={() => onOpenChange(false)}>
+          <Suspense fallback={<div className="p-4 text-sm text-muted-foreground">読み込み中…</div>}>
+            <CommandPaletteDialog onOpenChange={onOpenChange} />
+          </Suspense>
+        </LazyPanelBoundary>
+      </DialogContent>
+    </Dialog>
   );
 }

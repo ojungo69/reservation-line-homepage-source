@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { externalBlocksQuery } from "@/hooks/use-external-blocks";
 import { reservationsQuery } from "@/hooks/use-reservations";
-import { formatJstDate } from "@/lib/timeline";
+import { formatJstDate, toJstDate } from "@/lib/timeline";
 import type { ExternalBlock, Reservation } from "@/types/api";
 
 // The day list returns at most 200 rows and says nothing when it cut some off, so
@@ -12,6 +12,9 @@ const RESERVATION_ROW_CAP = 200;
 // days every 2 minutes instead of every 30 seconds cuts its background requests
 // from 14 to about 5 per 30 seconds (battery, and the Worker's daily requests).
 const OTHER_DAY_POLL_MS = 120_000;
+const EMPTY_RESERVATIONS: readonly Reservation[] = [];
+const EMPTY_BLOCKS: readonly ExternalBlock[] = [];
+const EMPTY_FAILED: readonly string[] = [];
 // The periods beside the shown one, which a swipe brings into view (INT-11-06):
 // read once ahead and kept for 2 minutes. Their observers only watch the cache,
 // so nothing polls them or reads them again on focus or an invalidation; a step
@@ -94,30 +97,97 @@ export function useCalendarDays(dayKeys: readonly string[], { preview = false, s
     }
     readAhead.current = new Set(near);
   }, [client, keys, preview, scope]);
-  return dayKeys.map((dateKey, index) => {
+  const cacheScopeRef = useRef(scope);
+  const refetchersRef = useRef(new Map<string, () => void>());
+  const latestRefetchRef = useRef(new Map<string, () => void>());
+  const dayCacheRef = useRef(new Map<string, DayData>());
+  const daysArrayRef = useRef<DayData[]>([]);
+  if (cacheScopeRef.current !== scope) {
+    cacheScopeRef.current = scope;
+    refetchersRef.current.clear();
+    latestRefetchRef.current.clear();
+    dayCacheRef.current.clear();
+    daysArrayRef.current = [];
+  }
+  const refetchFor = useCallback((dateKey: string) => {
+    const map = refetchersRef.current;
+    let fn = map.get(dateKey);
+    if (!fn) {
+      fn = () => {
+        // Updated on every render below to target the active useQueries entries.
+        latestRefetchRef.current.get(dateKey)?.();
+      };
+      map.set(dateKey, fn);
+    }
+    return fn;
+  }, []);
+
+  const nextDays = dayKeys.map((dateKey, index) => {
     const bookings = reservations[index];
     const others = blocks[index];
-    const rows = bookings.data?.ok ? bookings.data.reservations : [];
-    const blockRows = others.data?.ok ? others.data.externalBlocks : [];
-    return {
+    latestRefetchRef.current.set(dateKey, () => {
+      void bookings.refetch();
+      void others.refetch();
+    });
+    const rows = bookings.data?.ok ? bookings.data.reservations : EMPTY_RESERVATIONS;
+    const blockRows = others.data?.ok ? others.data.externalBlocks : EMPTY_BLOCKS;
+    const loading = bookings.isPending || others.isPending;
+    const failedParts = [
+      bookings.isError && `予約の${bookings.data ? "更新" : "読み込み"}`,
+      others.isError && `ブロックの${others.data ? "更新" : "読み込み"}`,
+    ].filter((name): name is string => Boolean(name));
+    const failed = failedParts.length === 0 ? EMPTY_FAILED : failedParts;
+    const capped = rows.length >= RESERVATION_ROW_CAP || Boolean(others.data?.ok && others.data.truncated);
+    const reservationsStatus = reservationsStatusOf(bookings.isPending, bookings.isError, rows.length);
+    const reservationsRead = bookings.data !== undefined;
+    const updatedAt = bookings.dataUpdatedAt > 0 && others.dataUpdatedAt > 0 ? Math.min(bookings.dataUpdatedAt, others.dataUpdatedAt) : 0;
+    const refetch = refetchFor(dateKey);
+    const prev = dayCacheRef.current.get(dateKey);
+    if (
+      prev &&
+      prev.reservations === rows &&
+      prev.blocks === blockRows &&
+      prev.loading === loading &&
+      prev.capped === capped &&
+      prev.reservationsStatus === reservationsStatus &&
+      prev.reservationsRead === reservationsRead &&
+      prev.updatedAt === updatedAt &&
+      prev.refetch === refetch &&
+      prev.failed.length === failed.length &&
+      prev.failed.every((item, i) => item === failed[i])
+    ) {
+      return prev;
+    }
+    const day: DayData = {
       dateKey,
       reservations: rows,
       blocks: blockRows,
-      loading: bookings.isPending || others.isPending,
-      failed: [
-        bookings.isError && `予約の${bookings.data ? "更新" : "読み込み"}`,
-        others.isError && `ブロックの${others.data ? "更新" : "読み込み"}`,
-      ].filter((name): name is string => Boolean(name)),
-      capped: rows.length >= RESERVATION_ROW_CAP || Boolean(others.data?.ok && others.data.truncated),
-      reservationsStatus: reservationsStatusOf(bookings.isPending, bookings.isError, rows.length),
-      reservationsRead: bookings.data !== undefined,
-      updatedAt: bookings.dataUpdatedAt > 0 && others.dataUpdatedAt > 0 ? Math.min(bookings.dataUpdatedAt, others.dataUpdatedAt) : 0,
-      refetch: () => {
-        void bookings.refetch();
-        void others.refetch();
-      },
+      loading,
+      failed,
+      capped,
+      reservationsStatus,
+      reservationsRead,
+      updatedAt,
+      refetch,
     };
+    dayCacheRef.current.set(dateKey, day);
+    return day;
   });
+  // Prune days outside the active window so React Query can release unreferenced day slices.
+  const activeDayKeys = new Set(dayKeys);
+  for (const cachedKey of dayCacheRef.current.keys()) {
+    if (!activeDayKeys.has(cachedKey)) {
+      dayCacheRef.current.delete(cachedKey);
+      refetchersRef.current.delete(cachedKey);
+      latestRefetchRef.current.delete(cachedKey);
+    }
+  }
+  const prevArray = daysArrayRef.current;
+  if (prevArray.length === nextDays.length && prevArray.every((day, index) => day === nextDays[index])) {
+    return prevArray;
+  }
+  daysArrayRef.current = nextDays;
+  return nextDays;
 }
 
 /**
@@ -136,7 +206,21 @@ export function useCalendarDate(start?: Date) {
   }, []);
 
   useEffect(() => {
-    const tick = () => setNow(new Date());
+    const tick = () => {
+      if (document.visibilityState !== "visible") return;
+      const next = new Date();
+      setNow((prev) => {
+        const prevJst = toJstDate(prev);
+        const nextJst = toJstDate(next);
+        return prevJst.getUTCFullYear() === nextJst.getUTCFullYear() &&
+          prevJst.getUTCMonth() === nextJst.getUTCMonth() &&
+          prevJst.getUTCDate() === nextJst.getUTCDate() &&
+          prevJst.getUTCHours() === nextJst.getUTCHours() &&
+          prevJst.getUTCMinutes() === nextJst.getUTCMinutes()
+          ? prev
+          : next;
+      });
+    };
     const onVisibility = () => {
       if (document.visibilityState === "visible") tick();
     };

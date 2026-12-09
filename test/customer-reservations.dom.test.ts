@@ -124,4 +124,44 @@ describe("customer reservations page (JSDOM)", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it("maps non-JSON HTTP 502 responses to network error copy rather than invalid_request", async () => {
+    const fetch = vi.fn().mockResolvedValueOnce({
+      status: 502,
+      json: async () => {
+        throw new SyntaxError("Unexpected token <");
+      }
+    });
+    const document = await setup([], fetch);
+    expect(document.getElementById("status-banner")?.textContent).toBe("通信に失敗しました");
+    expect(document.querySelector<HTMLButtonElement>("button")?.hidden).toBe(false);
+  });
+
+  it("aborts stalled requests on timeout and allows retry", async () => {
+    const origSetTimeout = globalThis.setTimeout;
+    const timeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+      if (ms === 15_000 && typeof fn === "function") {
+        queueMicrotask(() => fn(...args));
+        return 999999 as unknown as ReturnType<typeof setTimeout>;
+      }
+      return origSetTimeout(fn, ms, ...args);
+    }) as typeof setTimeout);
+    try {
+      const fetch = vi.fn()
+        .mockImplementationOnce((_url: unknown, init?: RequestInit) => new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new dom.window.Error("request_timeout")), { once: true });
+        }))
+        .mockResolvedValueOnce({ status: 200, json: async () => ({ ok: true, reservations: [] }) });
+
+      const document = await setup([], fetch);
+      expect(document.getElementById("status-banner")?.textContent).toBe("通信に失敗しました");
+      const retry = document.querySelector<HTMLButtonElement>("button");
+      expect(retry?.hidden).toBe(false);
+
+      retry!.click();
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(retry?.hidden).toBe(true));
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
 });

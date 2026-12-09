@@ -1,16 +1,17 @@
-import { Fragment, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { GripHorizontal, MoveVertical, X } from "lucide-react";
 import { canChangeReservationTime } from "@/hooks/use-calendar-reschedule";
 import { displayServiceName } from "@/lib/service-pricing";
 import { formatTime, statusLabel } from "@/lib/timeline";
 import { cn } from "@/lib/utils";
 import type { ExternalBlock, Reservation } from "@/types/api";
+import type { Layers } from "./body";
 import type { CalendarColumn } from "./columns";
 import { CalendarEvent, eventLines, useRootFontScale, type EventTone } from "./event";
 import { CLEANING_MINUTES, DAY_MINUTES, MIN_EVENT_PX, SLOT_MINUTES, clipToDay, drawnSpan, layoutLanes, type Span } from "./geometry";
 import { useCalendarScale } from "./density";
 import { gridTime, spanLabel } from "./labels";
-import type { CalendarDirectManipulation } from "./use-direct-manipulation";
+import type { CalendarDirectManipulation, Candidate } from "./use-direct-manipulation";
 
 export type CalendarItem =
   | Readonly<{ kind: "reservation"; span: Span; reservation: Reservation }>
@@ -108,13 +109,19 @@ function present(item: CalendarItem, dayLabel: string, dateKey: string) {
   };
 }
 
+function isItemShown(item: CalendarItem, layers: Layers): boolean {
+  if (item.kind === "reservation") return layers.pending || item.reservation.status !== "pending_approval";
+  return layers.google || item.block.source !== "google_calendar";
+}
+
 type ColumnProps = Readonly<{
   column: CalendarColumn;
   dayLabel: string;
   items: readonly CalendarItem[];
+  layers?: Layers;
   // What 表示する予定 hides: still taken (spec.md, clarifications), so a plain band
   // at each one's own time keeps it from looking free and takes the presses there.
-  hidden: readonly Span[];
+  hidden?: readonly Span[];
   closed: readonly Span[];
   closures: readonly ClosureBand[];
   // The slot that takes Tab until the user moves: the opening time, where work starts.
@@ -129,6 +136,10 @@ type ColumnProps = Readonly<{
   selectedId: string | null;
   detailId: string | null;
   direct?: CalendarDirectManipulation;
+  candidate?: Candidate | null;
+  directEnabled?: boolean;
+  onDirectStart?: CalendarDirectManipulation["start"];
+  onClearSelection?: () => void;
   // Each gets the element that was pressed, so focus can go back to it.
   onSlot: (column: CalendarColumn, minute: number, opener: HTMLElement) => void;
   onReservation: (id: string, opener: HTMLElement) => void;
@@ -136,10 +147,11 @@ type ColumnProps = Readonly<{
 }>;
 
 /** One day of one store on the shared time axis (UX-02, UX-03). */
-export function CalendarColumnView({
+export const CalendarColumnView = memo(function CalendarColumnView({
   column,
   dayLabel,
   items,
+  layers,
   hidden,
   closed,
   closures,
@@ -152,6 +164,10 @@ export function CalendarColumnView({
   selectedId,
   detailId,
   direct,
+  candidate: propCandidate,
+  directEnabled: propDirectEnabled,
+  onDirectStart,
+  onClearSelection,
   onSlot,
   onReservation,
   onBlock,
@@ -165,6 +181,10 @@ export function CalendarColumnView({
   const [tabMinute, setTabMinute] = useState<number | null>(null);
   const tabStop =
     tabMinute !== null && slots.includes(tabMinute) ? tabMinute : (slots.find((minute) => minute >= entryMinute) ?? slots[0]);
+  const directStart = onDirectStart ?? direct?.start;
+  const clearSelection = onClearSelection ?? direct?.clearSelection;
+  const directActive = (propDirectEnabled ?? Boolean(direct)) && directStart !== undefined;
+  const columnRef = useRef<HTMLDivElement>(null);
   // A settings refetch (a closure, new hours) can remove the slot that has focus;
   // the browser then drops focus to the page body, so move it to the closest slot.
   const focusedSlot = useRef<number | null>(null);
@@ -176,14 +196,13 @@ export function CalendarColumnView({
     const target =
       nearest === undefined
         ? document.querySelector<HTMLElement>("[data-calendar-period-heading]")
-        : document.querySelector<HTMLElement>(`[data-calendar-column="${column.key}"] [data-slot-minutes="${nearest}"]`);
+        : columnRef.current?.querySelector<HTMLElement>(`[data-slot-minutes="${nearest}"]`) ?? null;
     target?.focus();
-  }, [slots, column.key]);
-  const columnRef = useRef<HTMLDivElement>(null);
+  }, [slots]);
   const focusedHandle = useRef<string | null>(null);
   useLayoutEffect(() => {
     const lost = focusedHandle.current;
-    if (lost === null || (direct && selectedId === lost)) return;
+    if (lost === null || (directActive && selectedId === lost)) return;
     if (
       (document.activeElement && document.activeElement !== document.body) ||
       document.querySelector('[role="dialog"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"])')
@@ -196,9 +215,20 @@ export function CalendarColumnView({
       (element) => element.dataset.calendarBooking === lost,
     );
     (booking ?? document.querySelector<HTMLElement>("[data-calendar-period-heading]"))?.focus();
-  }, [direct, selectedId]);
-  const placed = layoutLanes(items.map((item) => ({ item, ...drawnSpan(item.span, minEventMinutes) })));
-  const candidate = direct?.candidate?.column.key === column.key ? direct.candidate : null;
+  }, [directActive, selectedId]);
+  const visibleItems = useMemo(
+    () => (layers ? items.filter((item) => isItemShown(item, layers)) : items),
+    [items, layers],
+  );
+  const hiddenSpans = useMemo(
+    () => hidden ?? (layers ? items.filter((item) => !isItemShown(item, layers)).map((item) => item.span) : []),
+    [hidden, items, layers],
+  );
+  const placed = useMemo(
+    () => layoutLanes(visibleItems.map((item) => ({ item, ...drawnSpan(item.span, minEventMinutes) }))),
+    [visibleItems, minEventMinutes],
+  );
+  const candidate = propCandidate !== undefined ? propCandidate : (direct?.candidate?.column.key === column.key ? direct.candidate : null);
   return (
     <div ref={columnRef} data-calendar-column={column.key} className="relative min-w-0 flex-1 border-l border-cal-grid" style={{ height: dayPx }}>
       {tint && <div aria-hidden="true" className="absolute inset-0 bg-cal-selected/20" />}
@@ -229,10 +259,10 @@ export function CalendarColumnView({
           data-slot-minutes={minute}
           // The band below is not read out, so the slot says what it covers.
           aria-label={`${dayLabel} ${gridTime(minute)} ${column.storeName}に予約を追加${
-            hidden.some((span) => minute < span.end && minute + SLOT_MINUTES > span.start) ? "（この時間には非表示の予定があります）" : ""
+            hiddenSpans.some((span) => minute < span.end && minute + SLOT_MINUTES > span.start) ? "（この時間には非表示の予定があります）" : ""
           }`}
           onClick={(event) => onSlot(column, minute, event.currentTarget)}
-          onPointerDown={direct ? (event) => direct.start(event, { kind: "range", column }) : undefined}
+          onPointerDown={directActive ? (event) => directStart(event, { kind: "range", column }) : undefined}
           onFocus={() => {
             focusedSlot.current = minute;
             setTabMinute(minute);
@@ -258,7 +288,7 @@ export function CalendarColumnView({
           style={{ top: minute * pxPerMinute, height: SLOT_MINUTES * pxPerMinute }}
         />
       ))}
-      {hidden.map((span, index) => {
+      {hiddenSpans.map((span, index) => {
         // Not stretched like a short booking: the slots' names go by the same time.
         const height = (span.end - span.start) * pxPerMinute;
         return (
@@ -301,11 +331,11 @@ export function CalendarColumnView({
         let onSelect: ((opener: HTMLElement) => void) | undefined;
         if (item.kind === "reservation") onSelect = (opener) => onReservation(item.reservation.id, opener);
         else if (onBlock && item.block.source === "admin_block") onSelect = (opener) => onBlock(item.block, opener);
-        const editable = item.kind === "reservation" && direct && canChangeReservationTime(item.reservation.status);
+        const editable = item.kind === "reservation" && directActive && canChangeReservationTime(item.reservation.status);
         const selected = selectedId === shown.id;
         const stacked = widthPx !== null && widthPx < HANDLE_PX * 3 + 4;
         let onPointerDown: ((event: PointerEvent<HTMLButtonElement>) => void) | undefined;
-        if (editable) {
+        if (editable && directStart) {
           onPointerDown = (event) => {
             let kind: "select" | "resize" | "move" = "move";
             if (event.pointerType === "touch") {
@@ -313,7 +343,7 @@ export function CalendarColumnView({
             } else if (event.target instanceof Element && event.target.closest("[data-calendar-resize-grip]")) {
               kind = "resize";
             }
-            direct.start(event, { kind, column, reservation: item.reservation });
+            directStart(event, { kind, column, reservation: item.reservation });
           };
         }
         return (
@@ -366,7 +396,7 @@ export function CalendarColumnView({
                     data-calendar-handle={kind}
                     className={cn("grid size-[44px] shrink-0 touch-none select-none place-items-center rounded text-cal-primary hover:bg-cal-selected focus-visible:z-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-cal-primary",
                       kind === "move" ? "cursor-grab active:cursor-grabbing" : "cursor-ns-resize")}
-                    onPointerDown={(event) => direct.start(event, { kind, column, reservation: item.reservation })}
+                    onPointerDown={directStart ? (event) => directStart(event, { kind, column, reservation: item.reservation }) : undefined}
                     onClick={(event) => {
                       const booking = event.currentTarget.parentElement?.previousElementSibling;
                       if (booking instanceof HTMLElement) onReservation(shown.id, booking);
@@ -383,7 +413,7 @@ export function CalendarColumnView({
                   onClick={(event) => {
                     const booking = event.currentTarget.parentElement?.previousElementSibling;
                     if (booking instanceof HTMLElement) booking.focus();
-                    direct.clearSelection();
+                    clearSelection?.();
                   }}
                 >
                   <X className="size-4" aria-hidden="true" />
@@ -422,4 +452,4 @@ export function CalendarColumnView({
       )}
     </div>
   );
-}
+});

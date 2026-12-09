@@ -1,6 +1,5 @@
 import { Routes, Route, Navigate, useLocation } from "react-router";
 import { lazy, Suspense, useCallback, useState } from "react";
-import { AppShell } from "@/components/app-shell";
 import { ProtectedRoute } from "@/components/protected-route";
 import { useAuth } from "@/hooks/use-auth";
 import { loginScope } from "@/providers/auth-context";
@@ -8,7 +7,8 @@ import { ReservationMenuChangeProvider } from "@/providers/reservation-menu-chan
 
 const SchedulePage = lazy(() => import("@/pages/schedule"));
 const ScheduleV2Page = lazy(() => import("@/pages/schedule-v2"));
-// Lazy so production, where the switch is always off, never downloads it.
+// Both shells stay lazy so neither calendar mode downloads the other's shell bundle.
+const AppShell = lazy(() => import("@/components/app-shell").then((module) => ({ default: module.AppShell })));
 const AppShellV2 = lazy(() => import("@/components/shell-v2/app-shell-v2"));
 const ReservationsPage = lazy(() => import("@/pages/reservations"));
 const CustomersPage = lazy(() => import("@/pages/customers"));

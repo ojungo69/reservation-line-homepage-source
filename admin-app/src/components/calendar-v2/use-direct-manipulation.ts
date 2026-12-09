@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import type { CalendarRescheduleIntent, Reservation } from "@/types/api";
 import { canChangeReservationTime } from "@/hooks/use-calendar-reschedule";
 import { isRangeBookable, type ColumnState } from "./body";
@@ -31,7 +31,7 @@ type Gesture = {
   hold: ReturnType<typeof setTimeout> | undefined;
 };
 
-type Candidate = { column: CalendarColumn; span: Span; treatmentEnd?: number; reservation?: Reservation };
+export type Candidate = { column: CalendarColumn; span: Span; treatmentEnd?: number; reservation?: Reservation };
 type Drop =
   | { candidate: Candidate; kind: "range" }
   | { candidate: Candidate; kind: "change"; reservation: Reservation; intent: CalendarRescheduleIntent; unchanged: boolean };
@@ -104,6 +104,8 @@ export function useDirectManipulation({
   // Read at each pointer position, so a density chosen while the page is open applies at once.
   const scale = useRef(pxPerMinute);
   useLayoutEffect(() => { scale.current = pxPerMinute; }, [pxPerMinute]);
+  const enabledRef = useRef(enabled);
+  useLayoutEffect(() => { enabledRef.current = enabled; }, [enabled]);
   const [candidate, setCandidate] = useState<Candidate | null>(null);
 
   const selectReservation = useEffectEvent(onSelect);
@@ -152,7 +154,6 @@ export function useDirectManipulation({
       frameTime = 0;
     };
     const stop = () => {
-      suppressedDrag = null;
       const gesture = active.current;
       if (!gesture) return;
       active.current = null;
@@ -170,7 +171,6 @@ export function useDirectManipulation({
       clickTimer = setTimeout(() => { suppressClick = false; }, CLICK_GRACE_MS);
     };
     const cancel = () => {
-      suppressedDrag = null;
       if (!active.current) return;
       canceledId = active.current.id;
       blockClick();
@@ -367,6 +367,7 @@ export function useDirectManipulation({
     window.addEventListener("blur", cancel);
     window.addEventListener("resize", cancel);
     return () => {
+      suppressedDrag = null;
       cancel();
       cancelActive.current = () => {};
       clearTimeout(clickTimer);
@@ -386,9 +387,9 @@ export function useDirectManipulation({
     };
   }, [overlayRef, scrollerRef]);
 
-  const start = (event: ReactPointerEvent<HTMLButtonElement>, source: Source) => {
+  const start = useCallback((event: ReactPointerEvent<HTMLButtonElement>, source: Source) => {
     const touch = event.pointerType === "touch";
-    if (!enabled || active.current || event.nativeEvent === ignoreDown.current || !event.isPrimary || event.button !== 0 ||
+    if (!enabledRef.current || active.current || event.nativeEvent === ignoreDown.current || !event.isPrimary || event.button !== 0 ||
         (touch && source.kind === "range")) return;
     const target = event.currentTarget;
     const column = target.closest<HTMLElement>("[data-calendar-column]");
@@ -404,15 +405,17 @@ export function useDirectManipulation({
       gesture.hold = setTimeout(() => {
         if (active.current !== gesture || !target.isConnected) return;
         gesture.started = true;
-        onSelect(source.reservation.id);
+        selectReservation(source.reservation.id);
       }, HOLD_MS);
     }
-  };
+  }, []);
+
+  const clearSelection = useCallback(() => selectReservation(null), []);
 
   return {
     candidate,
     start,
-    clearSelection: () => onSelect(null),
+    clearSelection,
     ownsPointer: (event?: PointerEvent) =>
       (active.current !== null && active.current.source.kind !== "select") ||
       (event !== undefined && ignoreDown.current === event),

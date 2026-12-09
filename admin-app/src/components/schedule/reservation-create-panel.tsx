@@ -598,6 +598,7 @@ export function ReservationCreatePanel({
   // 確認ダイアログ。検証済み payload を保持し、null でない間ダイアログを開く。
   const [pendingPayload, setPendingPayload] = useState<CreateReservationPayload | null>(null);
   const submitRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
   // 確認画面が新規のお客様の送る内容を持つ間だけ、その電話番号を照会する（specs/010）。
   const phoneMatch = useCustomerPhoneMatch(pendingPayload?.customer?.phone ?? null);
 
@@ -941,7 +942,7 @@ export function ReservationCreatePanel({
           )}
 
           <div className="flex gap-2">
-            <Button variant="outline" className="flex-1" onClick={requestClose} disabled={isPending}>
+            <Button ref={cancelRef} variant="outline" className="flex-1" onClick={requestClose} disabled={isPending}>
               キャンセル
             </Button>
             <Button ref={submitRef} className="flex-1" onClick={handleSubmit} disabled={isPending || target.saveBlocked}>
@@ -972,6 +973,7 @@ export function ReservationCreatePanel({
             confirmLabel="取り消す"
             cancelLabel="編集に戻る"
             destructive
+            returnFocusRef={cancelRef}
             onOpenChange={setDiscardOpen}
             onConfirm={() => { setDiscardOpen(false); onClose(); }}
           />

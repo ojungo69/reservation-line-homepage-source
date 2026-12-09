@@ -60,11 +60,6 @@ function closureBands(column: CalendarColumn, settings: CalendarSettings | null)
 export type Layers = Readonly<{ pending: boolean; google: boolean }>;
 export const ALL_LAYERS: Layers = { pending: true, google: true };
 
-function shown(item: CalendarItem, layers: Layers): boolean {
-  if (item.kind === "reservation") return layers.pending || item.reservation.status !== "pending_approval";
-  return layers.google || item.block.source !== "google_calendar";
-}
-
 // Where a column starts when its store has no opening that day (the current
 // calendar's fallback).
 export const FALLBACK_OPENING_MINUTE = 9 * 60;
@@ -182,8 +177,8 @@ export function CalendarColumns({
         key={column.key}
         column={column}
         dayLabel={dayLabel(column.date)}
-        items={state.items.filter((item) => shown(item, layers))}
-        hidden={state.items.filter((item) => !shown(item, layers)).map((item) => item.span)}
+        items={state.items}
+        layers={layers}
         closed={state.closed}
         closures={state.closures}
         entryMinute={state.entryMinute}
@@ -192,9 +187,12 @@ export function CalendarColumns({
         nowMinute={today ? nowMinute : null}
         showNowDot={!nowDotInGutter && column.key === firstToday}
         widthPx={columnPx}
-        selectedId={selectedId}
+        selectedId={state.reservationsReady ? selectedId : null}
         detailId={detailId}
-        direct={state.reservationsReady ? direct : undefined}
+        candidate={state.reservationsReady && direct?.candidate?.column.key === column.key ? direct.candidate : null}
+        directEnabled={Boolean(direct && state.reservationsReady)}
+        onDirectStart={direct?.start}
+        onClearSelection={direct?.clearSelection}
         onSlot={onSlot}
         onReservation={onReservation}
         onBlock={onBlock}

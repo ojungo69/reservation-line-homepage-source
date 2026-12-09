@@ -1,6 +1,9 @@
+import type {} from "vitest/jsdom";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { lazy, Suspense, useState } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LazyPanelBoundary } from "./error-boundary";
 import type { Service, StaffMember } from "@/types/api";
 
 vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ user: { role: "owner", storeId: null, staffMemberId: null }, isPrivileged: true }) }));
@@ -53,8 +56,57 @@ describe("モーダルの読み上げ名", () => {
     expect(screen.getByRole("heading", { level: 2, name: "担当見本" })).toBeTruthy();
   });
 
-  it("ページ移動ダイアログを識別できる", () => {
+  it("ページ移動ダイアログを識別できる", async () => {
     render(<MemoryRouter><CommandPalette open onOpenChange={vi.fn()} /></MemoryRouter>);
-    expect(screen.getByRole("dialog", { name: "ページ移動" })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "ページ移動" })).toBeTruthy();
+  });
+
+  it("遅延読み込みに失敗しても自動で再読み込みせず、閉じても背景の入力を保持する", async () => {
+    const emit = vi.spyOn(jsdom.virtualConsole, "emit");
+    const navigationError = expect.objectContaining({ message: expect.stringContaining("navigation") });
+    const loadPanel = vi.fn(async () => {
+      throw new TypeError("Failed to fetch dynamically imported module");
+    });
+    const Panel = lazy(loadPanel);
+
+    function Page() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <input aria-label="予約メモ" />
+          <button type="button" onClick={() => setOpen(true)}>パネルを開く</button>
+          {open && (
+            <LazyPanelBoundary onClose={() => setOpen(false)}>
+              <Suspense fallback={<p>読み込み中…</p>}>
+                <Panel />
+              </Suspense>
+            </LazyPanelBoundary>
+          )}
+        </>
+      );
+    }
+
+    render(<Page />);
+    const memo = screen.getByRole<HTMLInputElement>("textbox", { name: "予約メモ" });
+    fireEvent.change(memo, { target: { value: "保存前のメモ" } });
+    fireEvent.click(screen.getByRole("button", { name: "パネルを開く" }));
+
+    expect(await screen.findByText(/未保存の入力内容を控えて/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "ページを再読み込み" })).toBeTruthy();
+    expect(loadPanel).toHaveBeenCalledTimes(1);
+    expect(emit).not.toHaveBeenCalledWith("jsdomError", navigationError);
+
+    fireEvent.click(screen.getByRole("button", { name: "閉じる" }));
+    expect(screen.queryByRole("button", { name: "ページを再読み込み" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "予約メモ" })).toBe(memo);
+    expect(memo.value).toBe("保存前のメモ");
+    expect(emit).not.toHaveBeenCalledWith("jsdomError", navigationError);
+
+    fireEvent.click(screen.getByRole("button", { name: "パネルを開く" }));
+    const reload = await screen.findByRole("button", { name: "ページを再読み込み" });
+    // jsdom reports the reload attempt as an unimplemented navigation.
+    emit.mockReturnValueOnce(true);
+    fireEvent.click(reload);
+    expect(emit).toHaveBeenCalledWith("jsdomError", navigationError);
   });
 });
