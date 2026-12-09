@@ -2,7 +2,112 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { normalizePhone } from "../src/admin/shared";
+
+describe("0064 customers.phone_normalized canonical guard migration", () => {
+  let db: DatabaseSync;
+  const insertCustomerSql = `INSERT INTO customers (id, display_name, phone_normalized)
+    VALUES (?, 'Test Customer', ?)`;
+  const legacyPhone = "+819012345678";
+
+  beforeAll(() => {
+    db = new DatabaseSync(":memory:");
+    const migrationsDir = join(process.cwd(), "migrations");
+    const migrations = readdirSync(migrationsDir).filter((file) => file.endsWith(".sql")).sort();
+    const apply = (file: string) => db.exec(readFileSync(join(migrationsDir, file), "utf8"));
+    migrations.filter((file) => file < "0064").forEach(apply);
+    db.prepare(insertCustomerSql).run("legacy_phone", legacyPhone);
+    migrations.filter((file) => file >= "0064").forEach(apply);
+  });
+
+  afterAll(() => db?.close());
+
+  const assertPhoneWrite = (phone: string | null, reject: boolean) => {
+    const insert = db.prepare(insertCustomerSql);
+    const update = db.prepare("UPDATE customers SET phone_normalized = ? WHERE id = 'phone_update'");
+    const read = db.prepare("SELECT phone_normalized FROM customers WHERE id = ?");
+    const baseline = "09098765432";
+    db.exec("DELETE FROM customers WHERE id IN ('phone_insert', 'phone_update')");
+    insert.run("phone_update", baseline);
+    const label = JSON.stringify(phone);
+
+    if (reject) {
+      expect(() => insert.run("phone_insert", phone), `INSERT ${label}`).toThrow(/^phone_not_canonical$/);
+      expect(() => update.run(phone), `UPDATE ${label}`).toThrow(/^phone_not_canonical$/);
+      expect(read.get("phone_insert")).toBeUndefined();
+      expect(read.get("phone_update")).toEqual({ phone_normalized: baseline });
+    } else {
+      insert.run("phone_insert", phone);
+      update.run(phone);
+      expect(read.get("phone_insert"), `INSERT ${label}`).toEqual({ phone_normalized: phone });
+      expect(read.get("phone_update"), `UPDATE ${label}`).toEqual({ phone_normalized: phone });
+    }
+  };
+
+  it.each([
+    { phone: "+81312345678", normalized: "0312345678" },
+    { phone: "+8100009012345678", normalized: "09012345678" },
+    { phone: "0081312345678", normalized: "0312345678" },
+    { phone: "0081009012345678", normalized: "09012345678" },
+    { phone: "815012345678", normalized: "05012345678" },
+    { phone: "8100009012345678", normalized: "09012345678" },
+    { phone: "8125551234", normalized: "8125551234" },
+    { phone: "+14155552671", normalized: "+14155552671" },
+    { phone: "81912345678", normalized: "81912345678" },
+    { phone: "+8125551234", normalized: "+8125551234" },
+    { phone: "0081123456", normalized: "0081123456" },
+    { phone: "09012345678", normalized: "09012345678" },
+    { phone: "0312345678", normalized: "0312345678" }
+  ])("applies the phone normalization contract to $phone", ({ phone, normalized }) => {
+    expect(normalizePhone(phone)).toBe(normalized);
+    assertPhoneWrite(phone, phone !== normalized);
+  });
+
+  it("matches normalizePhone for compact forms across prefixes, lengths and leading zeroes", () => {
+    const suffixes = [
+      "", "12345678", "312345678", "3123456789", "31234567890",
+      "4012345678", "5012345678", "6012345678", "7012345678", "8012345678", "9012345678", "9112345678"
+    ];
+    for (const prefix of ["+81", "0081", "81", "01081", "01181"]) {
+      for (const suffix of suffixes) {
+        for (const zeroes of ["", "0", "00", "000", "0000", "00000", "000000"]) {
+          const phone = `${prefix}${zeroes}${suffix}`;
+          const normalized = normalizePhone(phone);
+          assertPhoneWrite(phone, normalized !== undefined && normalized !== phone);
+        }
+      }
+    }
+  });
+
+  it.each([
+    null, "", "+81", "+81901234567x", "0081901234567+", "81901234567９",
+    "+819012345678\0", "00819012345678\0", "819012345678\0",
+    "+81 90-1234-5678", "0081-90-1234-5678", "81(90)1234-5678"
+  ])("allows %j outside the compact Japanese forms", (phone) => {
+    assertPhoneWrite(phone, false);
+  });
+
+  it("preserves existing rows and allows memo-only edits", () => {
+    db.prepare("UPDATE customers SET memo = ? WHERE id = 'legacy_phone'").run("Still editable");
+    expect(db.prepare("SELECT phone_normalized, memo FROM customers WHERE id = 'legacy_phone'").get())
+      .toEqual({ phone_normalized: legacyPhone, memo: "Still editable" });
+    expect(() => db.exec("UPDATE customers SET phone_normalized = phone_normalized WHERE id = 'legacy_phone'"))
+      .toThrow(/^phone_not_canonical$/);
+    db.prepare("UPDATE customers SET phone_normalized = ? WHERE id = 'legacy_phone'").run("09012345678");
+    expect(db.prepare("SELECT phone_normalized FROM customers WHERE id = 'legacy_phone'").get())
+      .toEqual({ phone_normalized: "09012345678" });
+  });
+
+  it("aborts the whole INSERT statement when one phone is noncanonical", () => {
+    expect(() => db.exec(`
+      INSERT INTO customers (id, display_name, phone_normalized) VALUES
+        ('batch_valid', 'Test Customer', '09012345678'),
+        ('batch_invalid', 'Test Customer', '+819012345678');
+    `)).toThrow(/^phone_not_canonical$/);
+    expect(db.prepare("SELECT id FROM customers WHERE id IN ('batch_valid', 'batch_invalid')").all()).toEqual([]);
+  });
+});
 
 const applyCurrentSeedServiceColumns = (db: DatabaseSync) => {
   db.exec(readFileSync(join(process.cwd(), "migrations/0042_service_price_amounts.sql"), "utf8"));
