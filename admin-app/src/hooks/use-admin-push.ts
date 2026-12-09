@@ -300,7 +300,6 @@ export function useAdminPush() {
           const payload: AdminPushUnsubscribeRequest = { endpoint: target };
           await api.post<MutationOkResponse>("/api/admin/notifications/push/unsubscribe", payload);
         }
-        if (currentScopeRef.current !== startedScope) return false;
         await subscription?.unsubscribe();
         return true;
       }),

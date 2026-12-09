@@ -954,7 +954,7 @@ describe("reservation worker API", () => {
     }
   });
 
-  it("kicks Google and LINE queues only for a new public reservation, including admin push", async () => {
+  it("kicks Google and LINE queues again on public reservation replay without duplicating admin push", async () => {
     // Freeze only Date (keep real timers for async queue flow) so the hard-coded
     // 2026-06-01 slot stays in the future regardless of wall-clock run date.
     vi.useFakeTimers({ now: new Date("2026-05-09T00:00:00.000Z"), toFake: ["Date"] });
@@ -1023,14 +1023,17 @@ describe("reservation worker API", () => {
       await Promise.all(waitUntilPromises);
       expect(googleQueue.send).toHaveBeenCalledWith({ type: "google_sync_job_available" });
       expect(lineQueue.send).toHaveBeenCalledWith({ type: "line_notification_job_available" });
+      expect(notify).toHaveBeenCalledOnce();
+      googleQueue.send.mockClear();
+      lineQueue.send.mockClear();
 
       const replay = await submit();
       expect(replay.status).toBe(200);
       await expect(replay.json()).resolves.toMatchObject({ ok: true, replayed: true });
       await Promise.all(waitUntilPromises);
       expect(notify).toHaveBeenCalledOnce();
-      expect(googleQueue.send).toHaveBeenCalledOnce();
-      expect(lineQueue.send).toHaveBeenCalledOnce();
+      expect(googleQueue.send.mock.calls).toEqual([[{ type: "google_sync_job_available" }]]);
+      expect(lineQueue.send.mock.calls).toEqual([[{ type: "line_notification_job_available" }]]);
     } finally {
       notify.mockRestore();
       d1.sqlite.close();

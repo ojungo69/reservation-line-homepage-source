@@ -552,6 +552,60 @@ describe("useAdminPush", () => {
     expect(result.current.isSubscribed).toBe(true);
   });
 
+  it("finishes browser unsubscribe before reconciling after an account switch during the POST", async () => {
+    const { subscription, registration } = installPushApis({ permission: "granted" });
+    const { getSubscription } = registration.pushManager;
+    getSubscription.mockResolvedValue(subscription);
+    mocks.api.post.mockResolvedValue({ ok: true });
+
+    let finishBrowserUnsubscribe: () => void = () => {};
+    subscription.unsubscribe.mockReturnValue(new Promise<boolean>((resolve) => {
+      finishBrowserUnsubscribe = () => {
+        getSubscription.mockResolvedValue(null);
+        resolve(true);
+      };
+    }));
+
+    const client = createClient();
+    let currentUser: AuthUser = { email: "owner@example.com", role: "owner", staffMemberId: null, storeId: null };
+    const Wrapper = ({ children }: PropsWithChildren) => (
+      <QueryClientProvider client={client}>
+        <AuthContext value={authValue(VAPID, currentUser)}>{children}</AuthContext>
+      </QueryClientProvider>
+    );
+    const { result, rerender } = renderHook(() => useAdminPush(), { wrapper: Wrapper });
+    await waitFor(() => expect(result.current.isSubscribed).toBe(true));
+
+    let finishPost: () => void = () => {};
+    mocks.api.post.mockReturnValueOnce(new Promise((resolve) => {
+      finishPost = () => resolve({ ok: true });
+    }));
+    let unsubscribe: Promise<void>;
+    await act(async () => { unsubscribe = result.current.unsubscribe(); });
+    await waitFor(() => expect(mocks.api.post).toHaveBeenCalledWith(
+      "/api/admin/notifications/push/unsubscribe", { endpoint: subscription.endpoint },
+    ));
+
+    currentUser = { email: "staff@example.com", role: "staff", staffMemberId: "sm-1", storeId: "st-1" };
+    rerender();
+    expect(result.current.isChecking).toBe(true);
+    expect(subscription.unsubscribe).not.toHaveBeenCalled();
+
+    await act(async () => { finishPost(); });
+    expect(subscription.unsubscribe).toHaveBeenCalledOnce();
+    expect(getSubscription).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      finishBrowserUnsubscribe();
+      await unsubscribe;
+    });
+    await waitFor(() => expect(result.current.isChecking).toBe(false));
+    expect(getSubscription).toHaveBeenCalledTimes(3);
+    expect(mocks.api.post).toHaveBeenCalledTimes(2);
+    expect(result.current.isSubscribed).toBe(false);
+    expect(mocks.toast.success).not.toHaveBeenCalled();
+  });
+
   it("holds the next principal's reconciliation until browser subscription.unsubscribe resolves", async () => {
     const { subscription, registration } = installPushApis({ permission: "granted" });
     let resolveBrowserUnsub: () => void = () => {};

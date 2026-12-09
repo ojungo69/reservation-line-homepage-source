@@ -343,9 +343,11 @@ publicRoutes.post("/reservations", async (c) => {
     }
   });
 
-  if (result.ok && !result.replayed) {
+  if (result.ok) {
     scheduleQueueKicks(c, { google: true, line: true });
-    notifyAdminPush(c, { event: "reservation_created", reservationId: result.reservationId });
+    if (!result.replayed) {
+      notifyAdminPush(c, { event: "reservation_created", reservationId: result.reservationId });
+    }
   }
 
   return c.json(result, statusForPublicReservationResult(result));
