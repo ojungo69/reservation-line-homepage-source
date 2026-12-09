@@ -441,18 +441,62 @@ describe("useAdminPush", () => {
     mocks.api.post.mockImplementationOnce(
       () => new Promise<void>((resolve) => { resolveManualPost = resolve; }),
     );
-    const manualPromise = act(async () => {
-      await staleHook.result.current.subscribe();
+    let manualPromise: Promise<void>;
+    await act(async () => {
+      manualPromise = staleHook.result.current.subscribe();
     });
     await waitFor(() => expect(mocks.api.post).toHaveBeenCalledTimes(2));
 
     currentUser = staffUser;
     staleHook.rerender();
-    resolveManualPost();
-    await manualPromise;
+    // The new scope has committed and its reconciliation is queued behind the POST.
+    await waitFor(() => expect(staleHook.result.current.isChecking).toBe(true));
+    await act(async () => {
+      resolveManualPost();
+      await manualPromise;
+    });
 
     await waitFor(() => expect(mocks.api.post).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(staleHook.result.current.isChecking).toBe(false));
     expect(staleHook.result.current.isSubscribed).toBe(true);
+    expect(mocks.toast.success).not.toHaveBeenCalledWith("この端末で通知を受け取ります");
+  });
+
+  it("does not create a browser subscription when the account changes before getSubscription resolves", async () => {
+    const { registration } = installPushApis({ permission: "granted" });
+    const { getSubscription, subscribe } = registration.pushManager;
+    const client = createClient();
+    let currentUser: AuthUser = { email: "owner@example.com", role: "owner", staffMemberId: null, storeId: null };
+    const Wrapper = ({ children }: PropsWithChildren) => (
+      <QueryClientProvider client={client}>
+        <AuthContext value={authValue(VAPID, currentUser)}>{children}</AuthContext>
+      </QueryClientProvider>
+    );
+    const { result, rerender } = renderHook(() => useAdminPush(), { wrapper: Wrapper });
+    await waitFor(() => expect(result.current.isChecking).toBe(false));
+
+    let resolveSubscription: () => void = () => {};
+    getSubscription.mockImplementationOnce(() =>
+      new Promise((resolve) => { resolveSubscription = () => resolve(null); }),
+    );
+    let manualPromise: Promise<void>;
+    await act(async () => {
+      manualPromise = result.current.subscribe();
+    });
+    await waitFor(() => expect(getSubscription).toHaveBeenCalledTimes(2));
+
+    currentUser = { email: "staff@example.com", role: "staff", staffMemberId: "sm-1", storeId: "st-1" };
+    rerender();
+    await waitFor(() => expect(result.current.isChecking).toBe(true));
+    await act(async () => {
+      resolveSubscription();
+      await manualPromise;
+    });
+
+    await waitFor(() => expect(result.current.isChecking).toBe(false));
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(mocks.api.post).not.toHaveBeenCalled();
+    expect(result.current.isSubscribed).toBe(false);
   });
 
   it.each(["the queue", "getSubscription"] as const)("cancels unsubscribe when the account changes while waiting on %s", async (stage) => {

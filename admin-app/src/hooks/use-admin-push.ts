@@ -226,6 +226,9 @@ export function useAdminPush() {
   const subscribeMutation = useMutation({
     mutationFn: (startedScope: string) =>
       enqueuePushWrite(async () => {
+        if (currentScopeRef.current !== startedScope) {
+          return { status: "stale" as const };
+        }
         const registerAndActivate = async () => {
           const registration = await navigator.serviceWorker.register(SW_PATH);
           await navigator.serviceWorker.ready;
@@ -244,8 +247,14 @@ export function useAdminPush() {
         // stale keys and report success for a device that can never be delivered
         // to — the one case where this button silently does nothing.
         if (existing && !matchesServerKey(existing, vapidPublicKey)) {
+          if (currentScopeRef.current !== startedScope) {
+            return { status: "stale" as const };
+          }
           await existing.unsubscribe();
           existing = null;
+        }
+        if (currentScopeRef.current !== startedScope) {
+          return { status: "stale" as const };
         }
         const subscription =
           existing ??
