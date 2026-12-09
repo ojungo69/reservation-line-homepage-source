@@ -223,9 +223,15 @@ const comparisonOperands = (tokens: SqlToken[], index: number, assignment: boole
 
 const unsafeSqlClocks = (sql: string, file = "") => {
   const unsafe: string[] = [];
-  const scan = (tokens: SqlToken[], inheritedWrite = false, outerTables: ReturnType<typeof tableReferences> = []) => {
+  const scan = (
+    tokens: SqlToken[],
+    inheritedWrite = false,
+    outerTables: ReturnType<typeof tableReferences> = [],
+    inheritedOperands: ReturnType<typeof comparisonOperands> = []
+  ) => {
     const localTables = tableReferences(tokens);
     const tables = localTables.length ? localTables : outerTables;
+    let enclosingOperands = inheritedOperands;
     let inserting = false;
     let writing = inheritedWrite;
     let assigning = false;
@@ -236,15 +242,24 @@ const unsafeSqlClocks = (sql: string, file = "") => {
         assigning = word === "SET";
         writing = assigning || inserting || inheritedWrite;
       }
+      if (word === "SELECT") enclosingOperands = [];
       if (/^(?:FROM|WHERE|ON|HAVING|RETURNING|;)$/.test(word)) {
+        enclosingOperands = [];
         assigning = false;
         writing = false;
         if (word === ";") inserting = false;
       }
 
       const origin = clockOrigin(token);
+      if (!origin && !token.args) continue;
+
+      const assignment = assigning && tokens[index - 1]?.text === "="
+        && /^(?:SET|,)$/i.test(tokens[index - 3]?.text ?? "");
+      const localOperands = comparisonOperands(tokens, index, assignment);
+      // An inner predicate compares its own operands. Scalar wrappers keep the outer comparison.
+      const operands = localOperands.length ? localOperands : enclosingOperands;
       if (!origin) {
-        if (token.args) scan(token.args, writing, tables);
+        if (token.args) scan(token.args, writing, tables, operands);
         continue;
       }
       const before = sql.slice(0, origin.index);
@@ -252,9 +267,6 @@ const unsafeSqlClocks = (sql: string, file = "") => {
       if (origin.text.toUpperCase() === "CURRENT_TIMESTAMP" && /^\s*(?:[,)]|WHERE\b|$)/i.test(after)
         && legacyClockWrites[file]?.some((pattern) => pattern.test(compactSql(before)))) continue;
 
-      const assignment = assigning && tokens[index - 1]?.text === "="
-        && /^(?:SET|,)$/i.test(tokens[index - 3]?.text ?? "");
-      const operands = comparisonOperands(tokens, index, assignment);
       const format = normalizedFormat(token);
       const validTimeArg = !/^['"]CURRENT_TIMESTAMP['"]$/i.test(origin.text);
       if (format && validTimeArg && operands.length
@@ -296,6 +308,11 @@ describe("SQL timestamp consistency", () => {
     "SELECT id FROM reservations WHERE start_at BETWEEN COALESCE(?1, ?2) AND datetime()",
     "SELECT id FROM reservations WHERE start_at BETWEEN ?1 || 'Z' AND datetime()",
     "SELECT id FROM reservations WHERE datetime('now') BETWEEN datetime(start_at) AND end_at",
+    "SELECT id FROM reservations WHERE start_at BETWEEN COALESCE(datetime('now'), ?) AND datetime(?)",
+    "SELECT id FROM reservations WHERE start_at < COALESCE(datetime('now'), ?)",
+    "SELECT id FROM reservations WHERE start_at = IFNULL(?, datetime('now'))",
+    "SELECT id FROM reservations WHERE start_at < (COALESCE(NULLIF(datetime('now'), ?), ?))",
+    "SELECT id FROM reservations WHERE id = COALESCE((SELECT id FROM reservations WHERE start_at < datetime('now')), ?)",
     "SELECT id FROM jobs WHERE expires_at < datetime('now', '+1 hour')",
     "SELECT id FROM jobs WHERE datetime(created_at) < ? AND expires_at < datetime('now')",
     "SELECT id FROM jobs WHERE datetime('now') > expires_at AND datetime(created_at) < ?",
@@ -319,9 +336,20 @@ describe("SQL timestamp consistency", () => {
     expect(unsafeSqlClocks(sql)).toHaveLength(1);
   });
 
+  it("checks both BETWEEN bounds when a bound contains a clock in a function call", () => {
+    const sql = "SELECT id FROM reservations WHERE start_at BETWEEN COALESCE(datetime('now'), ?) AND datetime('now')";
+    expect(unsafeSqlClocks(sql)).toHaveLength(2);
+  });
+
   it.each([
     "SELECT id FROM jobs WHERE datetime(expires_at) < datetime('now', '+1 hour')",
     "SELECT id FROM jobs WHERE julianday(CURRENT_TIMESTAMP) >= julianday(expires_at)",
+    "SELECT id FROM reservations WHERE datetime(start_at) < datetime('now')",
+    "SELECT id FROM reservations WHERE datetime(start_at) < COALESCE(datetime('now'), datetime(?))",
+    "SELECT id FROM reservations WHERE datetime(start_at) BETWEEN IFNULL(datetime(?), datetime('now')) AND datetime('now')",
+    "SELECT id FROM reservations WHERE id = COALESCE((SELECT datetime('now') FROM reservations WHERE id = ?), ?)",
+    "SELECT id FROM reservations WHERE id = (SELECT id FROM reservations WHERE datetime(start_at) < datetime('now'))",
+    "SELECT id FROM reservations WHERE id = COALESCE(datetime(start_at) < datetime('now'), 0)",
     "SELECT id FROM reservations WHERE start_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
     "SELECT r.id FROM reservations AS r JOIN audit_logs a ON a.id = r.id WHERE (r.end_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
     "SELECT id FROM audit_logs WHERE strftime('%Y-%m-%dT%H:%M:%fZ', created_at) < strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
@@ -329,6 +357,7 @@ describe("SQL timestamp consistency", () => {
     "SELECT id FROM jobs WHERE date(expires_at) < date() AND time(expires_at) >= time()",
     "INSERT INTO reservations (start_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
     "UPDATE jobs SET expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?",
+    "UPDATE jobs SET expires_at = COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?) WHERE id = ?",
     "SELECT CAST(strftime('%s', 'now') AS INTEGER) AS now",
     "SELECT id FROM jobs /* CURRENT_TIMESTAMP */ -- datetime('now')"
   ])("allows normalized clocks or comments in %s", (sql) => {
