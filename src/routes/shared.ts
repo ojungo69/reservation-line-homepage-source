@@ -484,7 +484,7 @@ export const statusForAdminCreateReservationResult = (result: AdminCreateReserva
 
 const ADMIN_RESCHEDULE_FAILURE_STATUS = {
   invalid_request: 400,
-  forbidden: 400,
+  forbidden: 403,
   not_found: 404,
   invalid_transition: 409,
   idempotency_conflict: 409,

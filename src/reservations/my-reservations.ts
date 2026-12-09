@@ -89,10 +89,7 @@ export const listMyReservations = async (
           OR (
             r.line_identity_id IS NULL
             AND r.source IN ('phone_admin', 'admin')
-            AND EXISTS (
-              SELECT 1 FROM line_identities li
-              WHERE li.id = ? AND li.customer_id = r.customer_id
-            )
+            AND r.customer_id = (SELECT customer_id FROM line_identities WHERE id = ?)
           )
         )
           AND r.status IN ('pending_approval', 'confirmed')

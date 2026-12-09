@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createApp } from "../src/app";
+import { syncLineFriendDirectory } from "../src/admin/line-friends";
 import { createAccessJwksFetchMock, createAccessJwtFixture as createAccessJwtFixtureBase, requestUrl, type AccessJwk, insertAdminUser as insertAdminUserHelper, type AdminRole } from "./helpers/admin-access";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
@@ -709,4 +710,37 @@ describe("admin CSRF guard (Sec-Fetch-Site / Origin)", () => {
       db.sqlite.close();
     }
   });
+});
+
+it("limits profile fetches to five concurrent requests with five-second signals", async () => {
+  const db = createMigratedSqliteD1();
+  insertAdminUser(db);
+  const userIds = Array.from({ length: 7 }, (_, i) => U(i.toString()));
+  let active = 0;
+  let peak = 0;
+  const timeout = vi.spyOn(AbortSignal, "timeout");
+  const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = requestUrl(input);
+    if (url.includes("/followers/ids")) return Response.json({ userIds });
+    expect(init?.signal).toBeInstanceOf(AbortSignal);
+    peak = Math.max(peak, ++active);
+    await new Promise<void>((done) => queueMicrotask(done));
+    active -= 1;
+    if (url.endsWith(userIds[0])) return new Response("missing", { status: 404 });
+    if (url.endsWith(userIds[1])) throw new DOMException("profile stalled", "TimeoutError");
+    return Response.json({ displayName: "Friend" });
+  }) as typeof fetch;
+  try {
+    const result = await syncLineFriendDirectory({
+      db: db as unknown as D1Database,
+      admin: { id: "admin_lf_1", email: ADMIN_EMAIL, role: "owner", staff_member_id: null, store_id: null },
+      channelId: "channel", token: "fixture-token", fetcher
+    });
+    expect(result).toEqual({ ok: true, totalFriends: 7, fetched: 5, pending: 1, unavailable: 1, failed: 1 });
+    expect(peak).toBe(5);
+    expect(timeout.mock.calls).toEqual(Array.from({ length: 7 }, () => [5_000]));
+  } finally {
+    timeout.mockRestore();
+    db.sqlite.close();
+  }
 });

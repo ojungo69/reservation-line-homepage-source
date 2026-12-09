@@ -200,7 +200,7 @@ export function createApp() {
     };
 
     const db = c.env.DB as D1Database | undefined;
-    // Same defensive guard as d1SessionMiddleware: skip probe when binding absent
+    // Skip the probe when the binding is absent
     // (unit tests / local stubs without DB still get 200).
     if (db && typeof db.prepare === "function") {
       try {
@@ -227,7 +227,9 @@ export function createApp() {
     });
   });
 
-  app.use("*", d1SessionMiddleware());
+  const publicReadSession = d1SessionMiddleware();
+  app.use("/api/public/reservation-options", publicReadSession);
+  app.use("/api/public/availability", publicReadSession);
 
   app.route("/api/public", publicRoutes);
   app.route("/api/line", lineRoutes);

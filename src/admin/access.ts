@@ -1,3 +1,4 @@
+import { cancelUnreadBody } from "../outbound-timeout";
 import type { WorkerBindings } from "../bindings";
 import { isNonEmptyString } from "./reservation-time-utils";
 import { errorText } from "../logging";
@@ -60,6 +61,8 @@ type AdminUserRow = {
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 const CLOCK_SKEW_SECONDS = 60;
+const LAST_SEEN_UPDATE_INTERVAL_MS = 5 * 60 * 1000;
+const ACCESS_JWKS_TIMEOUT_MS = 5_000;
 const ACCESS_JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
 const ACCESS_JWKS_FORCE_REFRESH_COOLDOWN_MS = 60 * 1000;
 
@@ -235,16 +238,17 @@ const fetchAccessJwks = async (input: {
     });
   }
 
-  const response = await callFetcher(
-    input.fetcher,
-    `${input.teamDomain}/cdn-cgi/access/certs`
-  );
-  if (!response.ok) {
-    return undefined;
-  }
-
   let jwks: AccessJwks;
   try {
+    const response = await callFetcher(
+      input.fetcher,
+      `${input.teamDomain}/cdn-cgi/access/certs`,
+      { signal: AbortSignal.timeout(ACCESS_JWKS_TIMEOUT_MS) }
+    );
+    if (!response.ok) {
+      await cancelUnreadBody(response);
+      return undefined;
+    }
     jwks = await response.json<AccessJwks>();
   } catch {
     return undefined;
@@ -446,8 +450,11 @@ async function verifyCloudflareAccessJwt(input: {
   }
 }
 
+type HumanAdminRow = AdminUserRow & { last_seen_seconds: number | null };
+
 const HUMAN_ADMIN_SELECT = `
-  SELECT au.id, au.email, au.role, au.staff_member_id, sm.store_id
+  SELECT au.id, au.email, au.role, au.staff_member_id, sm.store_id,
+    unixepoch(au.last_seen_at, 'subsec') AS last_seen_seconds
   FROM admin_users au
   LEFT JOIN staff_members sm ON au.staff_member_id = sm.id
   WHERE lower(au.email) = lower(?)
@@ -458,7 +465,7 @@ const HUMAN_ADMIN_SELECT = `
 `;
 
 const fetchHumanAdmin = (db: D1Database, email: string, sub: string) =>
-  db.prepare(HUMAN_ADMIN_SELECT).bind(email, sub).first<AdminUserRow>();
+  db.prepare(HUMAN_ADMIN_SELECT).bind(email, sub).first<HumanAdminRow>();
 
 // Binds the current verified subject to a pending store-login row (access_subject='pending:%').
 // email is UNIQUE so at most one row matches. We do NOT rely on changes count; we re-fetch by
@@ -470,7 +477,7 @@ const bindPendingAdmin = async (
   email: string,
   sub: string,
   nowIso: string
-): Promise<AdminUserRow | null> => {
+): Promise<HumanAdminRow | null> => {
   try {
     await db
       .prepare(
@@ -543,16 +550,26 @@ export const resolveHumanAdmin = async (
 ): Promise<AdminAuthResult> => {
   const exact = await fetchHumanAdmin(db, principal.email, principal.sub);
   if (exact) {
-    await db
-      .prepare(`UPDATE admin_users SET last_seen_at = ?, updated_at = ? WHERE id = ?`)
-      .bind(nowIso, nowIso, exact.id)
-      .run();
-    return { ok: true, admin: exact };
+    const { last_seen_seconds: lastSeenSeconds, ...admin } = exact;
+    const cutoffMs = Date.parse(nowIso) - LAST_SEEN_UPDATE_INTERVAL_MS;
+    if (lastSeenSeconds === null || lastSeenSeconds * 1000 <= cutoffMs) {
+      try {
+        // Recheck the timestamp in D1 so parallel requests cannot all update it.
+        await db.prepare(`UPDATE admin_users SET last_seen_at = ?, updated_at = ?
+          WHERE id = ? AND (julianday(last_seen_at) IS NULL OR julianday(last_seen_at) <= julianday(?))`)
+          .bind(nowIso, nowIso, admin.id, new Date(cutoffMs).toISOString())
+          .run();
+      } catch (error) {
+        console.warn("[access] last-seen write failed", { error: errorText(error) });
+      }
+    }
+    return { ok: true, admin };
   }
   const bound = await bindPendingAdmin(db, principal.email, principal.sub, nowIso);
   if (bound) {
     await recordPendingBindAudit(db, bound, nowIso);
-    return { ok: true, admin: bound };
+    const { last_seen_seconds: _lastSeenSeconds, ...admin } = bound;
+    return { ok: true, admin };
   }
   return { ok: false, reason: "admin_not_registered" };
 };

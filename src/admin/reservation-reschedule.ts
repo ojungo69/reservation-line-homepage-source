@@ -1042,7 +1042,7 @@ const resolveChangeOperation = async (
 export const changeWriteAuthorization = (
   admin: AdminUser,
   reservation: Pick<ReservationRow, "id" | "store_id">,
-  extra: { sql: string; bindings: ReadonlyArray<string | number> } = { sql: "", bindings: [] }
+  extra: { sql: string; bindings: readonly (string | number)[] } = { sql: "", bindings: [] }
 ) => {
   const actor = adminWriteSnapshot(admin);
   return {

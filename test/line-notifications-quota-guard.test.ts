@@ -208,6 +208,74 @@ describe("LINE notification monthly budget guard", () => {
     }
   });
 
+  it.each([400, 503])("releases the response and quota slot after LINE HTTP %i", async (httpStatus) => {
+    seedSnapshot(d1, 179);
+    seedJob(d1, "provider_failure", "reservation_reminder");
+    const cancel = vi.fn();
+    const fetcher = vi.fn(async () => new Response(new ReadableStream({ cancel }), { status: httpStatus }));
+    expect((await run(fetcher)).failed).toBe(1);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(d1.sqlite.prepare("SELECT status, attempts, last_error FROM notification_jobs WHERE id = 'provider_failure'").get())
+      .toEqual({ status: httpStatus === 400 ? "dead" : "retryable", attempts: 1, last_error: `line-http-${httpStatus}` });
+    expect(d1.sqlite.prepare("SELECT COUNT(*) AS count FROM idempotency_keys WHERE target_type = 'line_notification_quota'").get())
+      .toEqual({ count: 0 });
+    await processDueLineNotificationJobs({
+      db: d1 as unknown as D1Database,
+      env: { LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "tok" },
+      fetcher, now: () => NOW_MS + 6 * 60_000, maxJobs: 1
+    });
+    expect(fetcher).toHaveBeenCalledTimes(httpStatus === 400 ? 1 : 2);
+  });
+
+  it.each(["before-claim", "before-send"])("ends a job without pushing when the LINE identity disappears %s", async (when) => {
+    seedSnapshot(d1, 179);
+    seedJob(d1, "missing_recipient", "reservation_reminder");
+    const unlink = () => d1.sqlite.prepare("DELETE FROM line_identities WHERE id = 'ident_q'").run();
+    if (when === "before-claim") {
+      unlink();
+    } else {
+      const prepare = d1.prepare.bind(d1);
+      vi.spyOn(d1, "prepare").mockImplementation((sql) => {
+        if (sql.includes("UPDATE idempotency_keys SET expires_at")) unlink();
+        return prepare(sql);
+      });
+    }
+    const fetcher = vi.fn(async () => Response.json({ sentMessages: [] }));
+    expect((await run(fetcher)).failed).toBe(1);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(d1.sqlite.prepare("SELECT status, attempts, last_error FROM notification_jobs WHERE id = 'missing_recipient'").get())
+      .toEqual({ status: "dead", attempts: 1, last_error: "line-recipient-missing" });
+    expect(d1.sqlite.prepare("SELECT status, sent_count FROM notification_logs WHERE notification_job_id = 'missing_recipient'").get())
+      .toEqual({ status: "failed", sent_count: 0 });
+    expect(d1.sqlite.prepare("SELECT COUNT(*) AS count FROM idempotency_keys WHERE target_type = 'line_notification_quota'").get())
+      .toEqual({ count: 0 });
+  });
+
+  it("counts only current-month started quota reservations with the exact key prefix", async () => {
+    seedSnapshot(d1, 179);
+    seedJob(d1, "quota_range", "reservation_reminder");
+    const reserve = d1.sqlite.prepare(`
+      INSERT INTO idempotency_keys (id, scope, idempotency_key, status, target_type, expires_at)
+      VALUES (?, 'line_notification', ?, ?, 'line_notification_quota', '2026-10-01T00:00:00.000Z')
+    `);
+    reserve.run("previous", "line-quota:2026-07:job", "started");
+    reserve.run("upper", "line-quota:2026-08;job", "started");
+    reserve.run("complete", "line-quota:2026-08:completed", "succeeded");
+    reserve.run("in-flight", "line-quota:2026-08:job", "started");
+    const prepare = vi.spyOn(d1, "prepare");
+    const fetcher = vi.fn(async () => Response.json({ sentMessages: [] }));
+    expect((await run(fetcher)).succeeded).toBe(0);
+    expect(fetcher).not.toHaveBeenCalled();
+    const quotaInsert = prepare.mock.calls.find(([sql]) => sql.includes("SELECT COUNT(*) FROM idempotency_keys"))?.[0] ?? "";
+    expect(quotaInsert).not.toBe("");
+    const placeholders = quotaInsert.match(/\?/g)?.length ?? 0;
+    const plan = d1.sqlite.prepare(`EXPLAIN QUERY PLAN ${quotaInsert}`)
+      .all(...Array<null>(placeholders).fill(null)).map(({ detail }) => detail).join("\n");
+    expect(plan).toContain("scope=? AND idempotency_key>? AND idempotency_key<?");
+    d1.sqlite.prepare("DELETE FROM idempotency_keys WHERE id = 'in-flight'").run();
+    expect((await run(fetcher)).succeeded).toBe(1);
+  });
+
   it("keeps an unparseable 429 retryable", async () => {
     seedJob(d1, "malformed_limit", "reservation_confirmed");
     await run(vi.fn(async () => new Response("not JSON", { status: 429 })));

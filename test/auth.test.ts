@@ -8,6 +8,7 @@ import {
   type ReservationGateRequest
 } from "../src/auth/reservation-gate";
 import { verifyLineAccessTokenUser, verifyLineFriendship, verifyLineIdToken } from "../src/auth/line";
+import { verifyCustomerLineAuth } from "../src/auth/customer-line-auth";
 import { verifyTurnstileToken } from "../src/auth/turnstile";
 import { safeCaptureException } from "../src/sentry-helpers";
 import { createMigratedSqliteD1 } from "./helpers/sqlite-d1";
@@ -66,6 +67,13 @@ describe("authentication HTTP deadlines", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it.each(verifications)("cancels unread error bodies from $name", async ({ verify }) => {
+    const cancel = vi.fn();
+    const fetcher = (async () => new Response(new ReadableStream({ cancel }), { status: 503 })) as typeof fetch;
+    await expect(verify(fetcher)).resolves.toHaveProperty("ok", false);
+    expect(cancel).toHaveBeenCalledOnce();
   });
 
   it.each(verifications)("returns the existing $name failure when response headers stall", async ({ verify, headerFailure }) => {
@@ -738,7 +746,8 @@ describe("reservation public gate", () => {
           nonce: "nonce_1"
         })
       )
-      .mockResolvedValueOnce(Response.json({ userId: "line_user_2" })) as unknown as typeof fetch;
+      .mockResolvedValueOnce(Response.json({ userId: "line_user_2" }))
+      .mockResolvedValueOnce(Response.json({ friendFlag: true })) as unknown as typeof fetch;
 
     const result = await evaluateReservationGate({
       request: createGateRequest(),
@@ -979,5 +988,40 @@ describe("reservation public gate — recognized customer summary", () => {
     expect(result.allowed).toBe(true);
     if (!result.allowed) return;
     expect(result.customer).toBeUndefined();
+  });
+});
+
+describe("LINE profile and friendship checks", () => {
+  it.each(["booking", "customer"] as const)("runs both checks together and preserves mismatch precedence for %s", async (flow) => {
+    const db = createMigratedSqliteD1();
+    const d1 = db as unknown as D1Database;
+    const request = { idToken: "id_token", lineAccessToken: "access_token", remoteIp: "203.0.113.20" };
+    const calls: string[] = [];
+    const cancel = vi.fn();
+    const fetcher = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/verify")) {
+        calls.push("verify");
+        return Response.json({ sub: "fixture-line-user", aud: baseEnv.LINE_CHANNEL_ID, exp: LINE_TOKEN_EXP, iat: 1_700_000_000 });
+      }
+      if (url.endsWith("/v2/profile")) {
+        calls.push("profile-started");
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        calls.push("profile-completed");
+        return Response.json({ userId: "different-line-user" });
+      }
+      calls.push("friendship-started");
+      return new Response(new ReadableStream({ cancel }), { status: 503 });
+    }) as typeof fetch;
+    try {
+      const result = flow === "booking"
+        ? await evaluateReservationGate({ request: { ...request, stage: "form" }, env: { ...baseEnv, DB: d1 }, fetcher })
+        : await verifyCustomerLineAuth(d1, baseEnv, { ...request, action: "customer_reservations_read" }, fetcher);
+      expect(result).toMatchObject({ reason: "line_user_mismatch" });
+      expect(calls).toEqual(["verify", "profile-started", "friendship-started", "profile-completed"]);
+      expect(cancel).toHaveBeenCalledOnce();
+    } finally {
+      db.sqlite.close();
+    }
   });
 });

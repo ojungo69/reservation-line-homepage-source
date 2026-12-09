@@ -9,7 +9,7 @@ import {
 import { trackEvent, type ReservationEventType } from "../analytics/metrics";
 import { sha256Hex } from "../crypto-utils";
 import { captureBatchWriteFailure } from "../sentry-helpers";
-import { withOutboundTimeout } from "../outbound-timeout";
+import { cancelUnreadBody, withOutboundTimeout } from "../outbound-timeout";
 import { isNonEmptyString } from "./reservation-time-utils";
 import { SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
 
@@ -310,6 +310,7 @@ const checkLineReachability = async (input: {
         }
       }
     );
+    await cancelUnreadBody(response);
     if (response.ok) return true;
     // Only 404 establishes that this user cannot be reached. Upstream or configuration
     // failures leave approval blocked without misclassifying the customer as unreachable.

@@ -120,11 +120,10 @@ export async function verifyCustomerLineAuth(
     return { ok: false, reason: "line_id_token_failed" };
   }
 
-  const accessTokenUser = await verifyLineAccessTokenUser(
-    request.lineAccessToken,
-    idToken.payload.sub,
-    fetcher
-  );
+  const [accessTokenUser, friendship] = await Promise.all([
+    verifyLineAccessTokenUser(request.lineAccessToken, idToken.payload.sub, fetcher),
+    verifyLineFriendship(request.lineAccessToken, fetcher)
+  ]);
   if (!accessTokenUser.ok) {
     return {
       ok: false,
@@ -135,7 +134,6 @@ export async function verifyCustomerLineAuth(
     };
   }
 
-  const friendship = await verifyLineFriendship(request.lineAccessToken, fetcher);
   if (!friendship.ok) {
     return { ok: false, reason: "line_friendship_failed" };
   }

@@ -5,6 +5,7 @@ import { captureBatchWriteFailure, safeCaptureException } from "../sentry-helper
 import {
   buildCreateContext,
   fetchAdminActionIdempotency,
+  isActorTypeBatchError,
   isAdminPrivileged,
   MAX_IDEMPOTENCY_KEY_LENGTH,
   sha256Hex,
@@ -666,6 +667,7 @@ const handleResolutionBatchFailureForCancelApproval = async (
 ): Promise<CancelApprovalResult> => {
   await revertConflictTo(db, conflictId, admin.id, "approved_as_cancel", nowIso);
   if (await adminWriteWasRevoked(db, admin, error)) return { ok: false, reason: "forbidden" };
+  if (isActorTypeBatchError(error)) return { ok: false, reason: "invalid_state" };
   try {
     const concurrent = await fetchAdminActionIdempotency(db, idempotencyKey, nowIso);
     if (
@@ -803,6 +805,13 @@ export async function approveReservationDeleteAsCancel(input: {
              AND version = ?`
         )
         .bind(nowIso, input.admin.id, newVersion, nowIso, reservation.id, reservation.version),
+      // A zero-row versioned update must roll back the started idempotency key.
+      // This guard must immediately follow the UPDATE for changes() to refer to it.
+      input.db.prepare(`
+        INSERT INTO audit_logs (id, actor_type, action, target_type, target_id)
+        SELECT ?, 'cancel_approval_stale', 'reservation.cancel.guard', 'reservation', ?
+        WHERE changes() = 0
+      `).bind(crypto.randomUUID(), reservation.id),
       // (3) INSERT slot_lock_history
       input.db
         .prepare(
@@ -951,31 +960,6 @@ export async function approveReservationDeleteAsCancel(input: {
       nowIso,
       error
     );
-  }
-
-  // Post-batch verification: confirm THIS operation's reservation UPDATE took
-  // effect. All 4 columns must match — status + version + cancelled_at + cancelled_by.
-  // Without the cancelled_at/cancelled_by check, a concurrent cancel by a
-  // different admin that coincidentally lands on the same newVersion would
-  // pass the 2-column check, returning ok:true for side-effects that the
-  // EXISTS guard silently dropped (cancelled_by mismatch).
-  const postReservation = await input.db
-    .prepare(
-      `SELECT status, version, cancelled_at, cancelled_by
-       FROM reservations WHERE id = ? LIMIT 1`
-    )
-    .bind(reservation.id)
-    .first<{ status: string; version: number; cancelled_at: string | null; cancelled_by: string | null }>();
-
-  if (
-    postReservation?.status !== "cancelled_by_admin" ||
-    postReservation?.version !== newVersion ||
-    postReservation?.cancelled_at !== nowIso ||
-    postReservation?.cancelled_by !== input.admin.id
-  ) {
-    // Race lost: revert conflict to open
-    await revertConflictTo(input.db, input.conflictId, input.admin.id, "approved_as_cancel", nowIso);
-    return { ok: false, reason: "invalid_state" };
   }
 
   return { ok: true, reservationId: reservation.id, replayed: false };

@@ -118,25 +118,34 @@ export type BookingService = { id: string; name: string; durationMinutes: number
 export const isBookingCatalogGuardError = (error: unknown): boolean =>
   /CHECK constraint failed:.*scope IN/s.test(String(error));
 
-// The invalid scope CHECK rolls back if an item was disabled or its duration changed after preflight.
+// The invalid scope CHECK rolls back if the booking catalog no longer matches preflight.
 export const bookingCatalogGuard = (input: {
   db: D1Database;
   storeId: string;
   resourceId: string;
   services: readonly BookingService[];
   nowIso: string;
+  hasMensMenu?: boolean;
+  googleCalendarId?: string;
 }): D1PreparedStatement => input.db.prepare(`
   INSERT INTO idempotency_keys (id, scope, idempotency_key, status, expires_at)
   SELECT ?, 'booking_catalog_unavailable', 'booking_catalog_guard', 'started', ?
   WHERE NOT EXISTS (
     SELECT 1 FROM store_resources WHERE id = ? AND store_id = ? AND active = 1
-  ) OR (
+  ) OR NOT EXISTS (
     SELECT COUNT(*) FROM services
     WHERE (${input.services.map(() => "(id = ? AND duration_minutes = ?)").join(" OR ")})
       AND store_id = ? AND active = 1
-  ) <> ?
+    HAVING COUNT(*) = ?
+      ${input.hasMensMenu === undefined ? "" : "AND MAX(mens_menu) = ?"}
+  )
+  ${input.googleCalendarId === undefined ? "" : `OR NOT EXISTS (
+    SELECT 1 FROM stores WHERE id = ? AND google_calendar_id = ?
+  )`}
 `).bind(crypto.randomUUID(), input.nowIso, input.resourceId, input.storeId,
-  ...input.services.flatMap((service) => [service.id, service.durationMinutes]), input.storeId, input.services.length);
+  ...input.services.flatMap((service) => [service.id, service.durationMinutes]), input.storeId, input.services.length,
+  ...(input.hasMensMenu === undefined ? [] : [Number(input.hasMensMenu)]),
+  ...(input.googleCalendarId === undefined ? [] : [input.storeId, input.googleCalendarId]));
 
 // Fetch and validate the active services for a booking: every requested id must
 // exist, be active, belong to `storeId`, and carry a positive duration aligned to
@@ -150,7 +159,7 @@ export const collectBookingServices = async (
   storeId: string,
   serviceIds: string[]
 ): Promise<
-  | { ok: true; services: BookingService[]; durationMinutes: number }
+  | { ok: true; services: BookingService[]; durationMinutes: number; hasMensMenu: boolean }
   | { ok: false; reason: "service_not_available" | "invalid_request" }
 > => {
   // Guard the empty case fail-closed: an empty selection would build invalid `IN ()`
@@ -165,15 +174,16 @@ export const collectBookingServices = async (
   const serviceRows = await db
     .prepare(
       `
-        SELECT id, store_id, name, duration_minutes
+        SELECT id, store_id, name, duration_minutes, mens_menu
         FROM services
         WHERE active = 1
           AND id IN (${placeholders})
       `
     )
     .bind(...serviceIds)
-    .all<{ id: string; store_id: string; name: string; duration_minutes: number }>();
-  const serviceById = new Map((serviceRows.results ?? []).map((service) => [service.id, service]));
+    .all<{ id: string; store_id: string; name: string; duration_minutes: number; mens_menu: number }>();
+  const rows = serviceRows.results ?? [];
+  const serviceById = new Map(rows.map((service) => [service.id, service]));
   const services: BookingService[] = [];
   for (const serviceId of serviceIds) {
     const service = serviceById.get(serviceId);
@@ -191,12 +201,17 @@ export const collectBookingServices = async (
     });
   }
 
-  const durationResult = resolveTotalTreatmentDuration(serviceRows.results ?? []);
+  const durationResult = resolveTotalTreatmentDuration(rows);
   if (!durationResult.ok) {
     return { ok: false, reason: "invalid_request" };
   }
 
-  return { ok: true, services, durationMinutes: durationResult.durationMinutes };
+  return {
+    ok: true,
+    services,
+    durationMinutes: durationResult.durationMinutes,
+    hasMensMenu: rows.some((service) => service.mens_menu === 1)
+  };
 };
 
 // Shared tail of both create-flows' fetchBookingContext: validate the already-fetched
@@ -212,7 +227,7 @@ export const buildBookingContext = async <T extends { resourceStoreId: string }>
   serviceIds: string[],
   contextRow: T | null
 ): Promise<
-  | { ok: true; context: T & { serviceId: string; serviceIds: string[]; services: BookingService[]; durationMinutes: number } }
+  | { ok: true; context: T & { serviceId: string; serviceIds: string[]; services: BookingService[]; durationMinutes: number; hasMensMenu: boolean } }
   | { ok: false; reason: 'store_not_found' | 'resource_not_available' | 'service_not_available' | 'invalid_request' }
 > => {
   if (!contextRow) {
@@ -232,7 +247,8 @@ export const buildBookingContext = async <T extends { resourceStoreId: string }>
       serviceId: serviceIds[0],
       serviceIds,
       services: collected.services,
-      durationMinutes: collected.durationMinutes
+      durationMinutes: collected.durationMinutes,
+      hasMensMenu: collected.hasMensMenu
     }
   };
 };

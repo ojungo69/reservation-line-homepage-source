@@ -38,10 +38,9 @@ export type ReservationPeriodFilterFailure =
   | { ok: false; reason: "invalid_status" }
   | { ok: false; reason: "invalid_keyword" };
 
-export type ReadableD1 = Pick<D1Database, "prepare" | "batch">;
-
 declare module "hono" {
   interface ContextVariableMap {
-    readDb: ReadableD1;
+    readDb?: D1DatabaseSession;
+    hasD1Bookmark?: boolean;
   }
 }

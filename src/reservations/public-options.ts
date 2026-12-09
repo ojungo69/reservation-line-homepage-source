@@ -352,7 +352,7 @@ const overlaps = (startAt: Date, endAt: Date, range: ClosureRow) => {
 };
 
 const fetchAvailabilityContext = async (
-  db: D1Database,
+  db: Pick<D1Database, "prepare">,
   storeId: string,
   serviceIds: string[],
   resourceId: string
@@ -428,7 +428,7 @@ const fetchAvailabilityContext = async (
 };
 
 const getBusySlots = async (
-  db: D1Database,
+  db: Pick<D1Database, "prepare">,
   input: {
     storeId: string;
     resourceId: string;
@@ -466,7 +466,7 @@ const getBusySlots = async (
 };
 
 const getClosures = async (
-  db: D1Database,
+  db: Pick<D1Database, "prepare">,
   input: {
     storeId: string;
     dayStart: Date;
@@ -572,7 +572,7 @@ type CatalogCache = {
   businessHours: PublicBusinessHourOption[];
 };
 
-async function fetchCatalogFromD1(db: D1Database): Promise<CatalogCache> {
+async function fetchCatalogFromD1(db: Pick<D1Database, "prepare">): Promise<CatalogCache> {
   const [stores, services, resources, businessHours] = await Promise.all([
     db
       .prepare(
@@ -668,7 +668,7 @@ async function fetchCatalogFromD1(db: D1Database): Promise<CatalogCache> {
 }
 
 export async function listPublicReservationOptions(input: {
-  db?: D1Database;
+  db?: Pick<D1Database, "prepare">;
   kv?: KVNamespace;
   env: Partial<WorkerBindings>;
 }): Promise<PublicReservationOptionsResult> {
@@ -725,7 +725,7 @@ const mergeGoogleBusyIntoSlots = (
 };
 
 export async function listPublicAvailability(input: {
-  db?: D1Database;
+  db?: Pick<D1Database, "prepare">;
   env?: Partial<WorkerBindings>;
   storeId: string | undefined;
   serviceId: string | undefined;
@@ -818,7 +818,7 @@ const buildAvailabilityResult = (
 // Returns "invalid" for an unrenderable date, "fail_closed" when
 // the Google live check cannot confirm availability, or the slot list otherwise.
 const computeAvailabilitySlots = async (input: {
-  db: D1Database;
+  db: Pick<D1Database, "prepare">;
   env: Partial<WorkerBindings>;
   context: AvailabilityContext;
   date: string;

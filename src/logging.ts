@@ -379,9 +379,12 @@ function jsonContainerEnd(value: string, start: number, escapes: number): number
     if (value[index] === "\\" || value[index] === '"') {
       let quote = index;
       while (value[quote] === "\\") quote += 1;
-      if (value[quote] !== '"') index = quote - 1;
-      else if (quote - index !== escapes) return value.length;
-      else index = (escapes === 0 ? jsonStringEnd(value, quote) : escapedJsonStringEnd(value, quote, escapes)) - 1;
+      if (value[quote] !== '"') {
+        index = quote - 1;
+        continue;
+      }
+      if (quote - index !== escapes) return value.length;
+      index = (escapes === 0 ? jsonStringEnd(value, quote) : escapedJsonStringEnd(value, quote, escapes)) - 1;
       continue;
     }
     // A full-width bracket outside a string is read as the bracket it becomes once normalised. A full-width

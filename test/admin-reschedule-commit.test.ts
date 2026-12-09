@@ -471,7 +471,7 @@ describe("admin reservation reschedule commit", () => {
       await expect(response.json()).resolves.toEqual({ ok: false, reason: "forbidden" });
       await expectError(await post(endpoint, request, { token }), 403, "forbidden");
     }
-    await expectError(await post("", legacy, { token }), 400, "forbidden");
+    await expectError(await post("", legacy, { token }), 403, "forbidden");
     expect(domainState()).toEqual(before);
     expect(operations()).toEqual(saved);
   });
@@ -623,7 +623,7 @@ describe("admin reservation reschedule commit", () => {
       firstLookup.release();
     }
     expect(await readSuccess(await retry)).toEqual({ ...saved, replayed: true });
-    expect(withSession).toHaveBeenCalledWith("stale-bookmark");
+    expect(withSession).not.toHaveBeenCalled();
     expect(replicaPrepare).not.toHaveBeenCalled();
     expect(domainState().notification_jobs).toHaveLength(1);
   });

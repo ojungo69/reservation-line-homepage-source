@@ -1,4 +1,4 @@
-import { withOutboundTimeout } from "../outbound-timeout";
+import { cancelUnreadBody, withOutboundTimeout } from "../outbound-timeout";
 
 type LineIdTokenPayload = {
   sub: string;
@@ -123,6 +123,7 @@ export async function verifyLineIdToken(
   }
 
   if (!response.ok) {
+    await cancelUnreadBody(response);
     return {
       ok: false,
       reason: "line_verify_failed"
@@ -214,6 +215,7 @@ export async function verifyLineAccessTokenUser(
   }
 
   if (!response.ok) {
+    await cancelUnreadBody(response);
     return {
       ok: false,
       reason: "line_profile_failed"
@@ -268,6 +270,7 @@ export async function verifyLineFriendship(
   }
 
   if (!response.ok) {
+    await cancelUnreadBody(response);
     return {
       ok: false,
       reason: "line_friendship_failed"
