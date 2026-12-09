@@ -144,6 +144,10 @@ const sqlTokens = (sql: string) => {
   return tokens;
 };
 
+const groupedOperand = (tokens: SqlToken[]): SqlToken => tokens.length === 1
+  ? tokens[0]
+  : { text: "(", index: tokens[0].index, end: tokens.at(-1)!.end, args: tokens };
+
 const ungroup = (token: SqlToken): SqlToken =>
   token.text === "(" && token.args?.length === 1 ? ungroup(token.args[0]) : token;
 
@@ -224,7 +228,7 @@ const comparisonOperands = (tokens: SqlToken[], index: number, assignment: boole
 type ClockContext = { operands: ReturnType<typeof comparisonOperands>; format?: string };
 
 const unsafeSqlClocks = (sql: string, file = "") => {
-  const unsafe: string[] = [];
+  const unsafe = new Map<number, string>();
   const scan = (
     tokens: SqlToken[],
     inheritedWrite = false,
@@ -262,7 +266,21 @@ const unsafeSqlClocks = (sql: string, file = "") => {
       const operands = localOperands.length ? localOperands : enclosing.operands;
       const format = (localOperands.length ? undefined : enclosing.format) ?? normalizedFormat(token);
       if (!origin) {
-        if (token.args) scan(token.args, writing, tables, { operands, format });
+        const args = token.args;
+        if (!args) continue;
+        if (word === "NULLIF") {
+          const comma = args.findIndex(({ text }) => text === ",");
+          if (comma > 0 && comma < args.length - 1) {
+            const left = args.slice(0, comma);
+            const right = args.slice(comma + 1);
+            // NULLIF compares both arguments and returns the first when they differ.
+            scan(left, false, tables, { operands: [groupedOperand(right)] });
+            scan(right, false, tables, { operands: [groupedOperand(left)] });
+            scan(left, writing, tables, { operands, format });
+            continue;
+          }
+        }
+        scan(args, writing, tables, { operands, format });
         continue;
       }
       const before = sql.slice(0, origin.index);
@@ -276,11 +294,11 @@ const unsafeSqlClocks = (sql: string, file = "") => {
       if (!operands.length && (format && validTimeArg && (!writing || format === isoFormat)
         || !writing && sqliteTimestamp.test(origin.text))) continue;
 
-      unsafe.push(compactSql(sql.slice(Math.max(0, origin.index - 48), origin.end + 32)).trimEnd());
+      unsafe.set(origin.index, compactSql(sql.slice(Math.max(0, origin.index - 48), origin.end + 32)).trimEnd());
     }
   };
   scan(sqlTokens(sql));
-  return unsafe;
+  return [...unsafe.values()];
 };
 
 const sourceClockViolations = (file: string, text: string) => {
@@ -313,6 +331,9 @@ describe("SQL timestamp consistency", () => {
     "SELECT id FROM reservations WHERE start_at BETWEEN COALESCE(datetime('now'), ?) AND datetime(?)",
     "SELECT id FROM reservations WHERE start_at < COALESCE(datetime('now'), ?)",
     "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', CASE WHEN start_at < COALESCE(datetime('now'), ?) THEN end_at END) FROM reservations",
+    "SELECT id FROM reservations WHERE end_at > strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(start_at, datetime('now')))",
+    "SELECT id FROM reservations WHERE end_at > strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(start_at COLLATE BINARY, datetime('now')))",
+    "SELECT id FROM reservations WHERE end_at > NULLIF(datetime('now'), datetime(?))",
     "SELECT id FROM reservations WHERE start_at = IFNULL(?, datetime('now'))",
     "SELECT id FROM reservations WHERE start_at < (COALESCE(NULLIF(datetime('now'), ?), ?))",
     "SELECT id FROM reservations WHERE id = COALESCE((SELECT id FROM reservations WHERE start_at < datetime('now')), ?)",
@@ -355,6 +376,7 @@ describe("SQL timestamp consistency", () => {
     "SELECT id FROM reservations WHERE id = COALESCE(datetime(start_at) < datetime('now'), 0)",
     "SELECT id FROM reservations WHERE start_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
     "SELECT id FROM reservations WHERE start_at < strftime('%Y-%m-%dT%H:%M:%fZ', COALESCE(datetime('now'), ?))",
+    "SELECT id FROM reservations WHERE end_at > strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(datetime(start_at), datetime('now')))",
     "SELECT r.id FROM reservations AS r JOIN audit_logs a ON a.id = r.id WHERE (r.end_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
     "SELECT id FROM audit_logs WHERE strftime('%Y-%m-%dT%H:%M:%fZ', created_at) < strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
     "SELECT id FROM reservations WHERE datetime(start_at) BETWEEN datetime(?) AND datetime()",
