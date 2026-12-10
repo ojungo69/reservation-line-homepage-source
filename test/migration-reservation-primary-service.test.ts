@@ -92,6 +92,11 @@ describe("0066 reservation primary service guard", () => {
     // service_id changes on the first row
     expect(update("UPDATE reservation_services SET service_id = 'primary_guard_third' WHERE reservation_id = 'booked' AND display_order = 0"))
       .toThrow(MISMATCH);
+    // reservation_id alone moves the first row under a reservation with another service
+    addReservation("other", THIRD);
+    expect(update("UPDATE reservation_services SET reservation_id = 'other' WHERE reservation_id = 'booked' AND display_order = 0"))
+      .toThrow(MISMATCH);
+    expect(menus("other")).toEqual([]);
     // display_order moves a different service to the first place
     db.exec("DELETE FROM reservation_services WHERE reservation_id = 'booked' AND display_order = 0");
     expect(update("UPDATE reservation_services SET display_order = 0 WHERE reservation_id = 'booked'")).toThrow(MISMATCH);
