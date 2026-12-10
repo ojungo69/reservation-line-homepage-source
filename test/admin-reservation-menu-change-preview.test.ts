@@ -212,8 +212,8 @@ describe("admin reservation menu change preview", () => {
   });
 
   it("treats a reordering as a change and the same order as no_change", async () => {
-    setMenuRows([["menu_half_30_a", "Half A", 30], ["menu_half_30_b", "Half B", 30]]);
     db.sqlite.prepare("UPDATE reservations SET service_id = 'menu_half_30_a' WHERE id = ?").run(RESERVATION_ID);
+    setMenuRows([["menu_half_30_a", "Half A", 30], ["menu_half_30_b", "Half B", 30]]);
 
     const reordered = await previewOk(["menu_half_30_b", "menu_half_30_a"]);
     expect(reordered).toMatchObject({
@@ -344,11 +344,11 @@ describe("admin reservation menu change preview", () => {
     try {
       await held.entered;
       // Another save: version 4, color 90, as a committed change leaves it.
-      setMenuRows([["menu_color_90", "Color", 90]]);
       db.sqlite.prepare(`
         UPDATE reservations SET service_id = 'menu_color_90', duration_minutes = 95, end_at = '2026-06-01T02:35:00.000Z', version = 4
         WHERE id = ?
       `).run(RESERVATION_ID);
+      setMenuRows([["menu_color_90", "Color", 90]]);
     } finally {
       held.release();
     }

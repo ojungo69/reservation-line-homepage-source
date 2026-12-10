@@ -699,3 +699,21 @@ describe("SQL timestamp consistency", () => {
     expect(violations).toEqual([]);
   });
 });
+
+describe("reservation menu consistency", () => {
+  // 0066 only checks reservation_services rows, so a writer of reservations.service_id has to write
+  // the list in the same file (the same batch) or the guard would reject the next menu write.
+  const serviceIdWrite =
+    /\bINSERT\s+(?:OR\s+\w+\s+)?INTO\s+reservations\b|\bUPDATE\s+(?:OR\s+\w+\s+)?reservations\b(?:\s+(?:AS\s+)?\w+)?\s+SET\b(?:(?!\bWHERE\b)[\s\S])*?(?<![\w.])service_id\s*=/i;
+  const listWrite = /\bINSERT\s+(?:OR\s+\w+\s+)?INTO\s+reservation_services\b/i;
+
+  it("writes reservations.service_id only in files that also write reservation_services", () => {
+    const files = readdirSync("src", { encoding: "utf8", recursive: true }).filter((file) => file.endsWith(".ts")).sort();
+    const unpaired = files.flatMap((file) => {
+      const text = readFileSync(join("src", file), "utf8");
+      return serviceIdWrite.test(text) && !listWrite.test(text) ? [`src/${file}`] : [];
+    });
+    expect(files.length).toBeGreaterThan(0);
+    expect(unpaired).toEqual([]);
+  });
+});
