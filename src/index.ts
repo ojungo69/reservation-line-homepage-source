@@ -40,6 +40,7 @@ import {
   isDailyOpsSummaryDispatchEnabled,
   isD1DrFreezeMaintenanceMode,
   isGoogleImportEnabled,
+  isNotificationRetentionSweepEnabled,
   isReservationReminderDispatchEnabled
 } from "./runtime-config";
 import {
@@ -1154,7 +1155,10 @@ const scheduled: ExportedHandler<WorkerBindings>["scheduled"] = (controller, env
       ),
       withTaskTimeout(
         "retention_sweep",
-        runRetentionSweepPhase1({ db: env.DB }).then(() => undefined),
+        runRetentionSweepPhase1({
+          db: env.DB,
+          notificationRetention: isNotificationRetentionSweepEnabled(env)
+        }).then(() => undefined),
         DAILY_TASK_TIMEOUT_MS
       ),
       withTaskTimeout(

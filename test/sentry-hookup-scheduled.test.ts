@@ -419,6 +419,21 @@ describe("scheduled handler Sentry integration", () => {
     expect(runAutoCompleteForCron).toHaveBeenCalledTimes(1);
   });
 
+  // specs/015: 通知の 90 日の掃除は、staging では動き、本番では PR-C まで動かない。
+  it.each([
+    { environment: "staging", notificationRetention: true },
+    { environment: "production", notificationRetention: false }
+  ])("5 16 cron passes notificationRetention=$notificationRetention in $environment", async ({ environment, notificationRetention }) => {
+    const { ctx } = createMockCtx();
+    await workerHandlers.scheduled(
+      { cron: "5 16 * * *", scheduledTime: Date.now(), noRetry: vi.fn() },
+      { ...mockEnv, ENVIRONMENT: environment },
+      ctx
+    );
+
+    expect(runRetentionSweepPhase1).toHaveBeenCalledWith(expect.objectContaining({ notificationRetention }));
+  });
+
   // B9: unknown cron spec bypasses withMonitor (no false-positive monitors)
   it("B9: unknown cron spec bypasses withMonitor", async () => {
     const { ctx } = createMockCtx();

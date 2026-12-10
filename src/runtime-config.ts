@@ -71,3 +71,9 @@ export function isAdminCalendarV2DirectManipulationEnabled(
 export function isReservationMenuChangeEnabled(env: Partial<Pick<WorkerBindings, "ENVIRONMENT">>): boolean {
   return env.ENVIRONMENT === "staging" || env.ENVIRONMENT === "local" || env.ENVIRONMENT === "production";
 }
+
+// 90-day notification retention (specs/015): staging and local until PR-C opens production.
+// Kept in code, not an env var, so a leftover var cannot toggle it.
+export function isNotificationRetentionSweepEnabled(env: Partial<Pick<WorkerBindings, "ENVIRONMENT">>): boolean {
+  return env.ENVIRONMENT === "staging" || env.ENVIRONMENT === "local";
+}

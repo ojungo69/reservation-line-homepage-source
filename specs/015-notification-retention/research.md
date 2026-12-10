@@ -43,5 +43,5 @@
 
 ## R7. 日時の比べ方
 
-- **Decision**: 両辺を `datetime()` で包む。`datetime()` が NULL の値は比べた結果が NULL になり、消えない。
+- **Decision**: 両辺を `datetime()` で包む。`datetime()` が NULL の値は比べた結果が NULL になり、消えない。`datetime()` は日付の無い時刻（`12:00:00` は 2000-01-01）や数だけの値（ユリウス日）を古い日時として読むので、`YYYY-MM-DD` で始まる値（`GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'`）だけを日時として扱う。
 - **Rationale**: `updated_at` は、既定の `CURRENT_TIMESTAMP`（`YYYY-MM-DD HH:MM:SS`）とアプリの ISO（`YYYY-MM-DDTHH:MM:SS.sssZ`）が混ざる。文字のまま比べると順がずれる。既存の規則も同じ書き方。
