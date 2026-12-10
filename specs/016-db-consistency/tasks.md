@@ -1,0 +1,169 @@
+# Tasks: データの整合を DB で守る（時刻の比較の規約、予約メニューの正本、ロックの owner）
+
+**Input**: `specs/016-db-consistency/` の spec.md、plan.md、research.md、data-model.md、quickstart.md
+
+**Tests**: 憲法 VI により必須。新しい振る舞いの試験を先に書き、今のコードで失敗することを見てから実装する。新しい SQL（migration、trigger、試験の SQL）は、workerd の D1（`*.worker.test.ts`）でも実行し、`LIKE`・`GLOB` のパターンは 50 バイト以下にする（spec.md の FR-002）。
+
+**Organization**: 公開側は、spec の PR → US1 の PR → US2 の PR（`0066`）→ US3 の PR（`0067`）の順。1 つの PR に migration は 1 つまで。「（非公開）」の印の作業は、非公開の運用リポジトリで、story ごとの別の phase で行う。公開側の文書と PR に、本番の件数、店舗名、お客様の情報、非公開の運用の詳細を書かない（結果は非公開の ADR と「#623（非公開）」にだけ残す）。story の対応: US1 は #623（非公開）の C（時刻）、US2 は A（メニュー）、US3 は B（ロックの owner）。
+
+## Format: `- [ ] [ID] [P?] [Story] Description`
+
+- **[P]**: 別のファイルで、前の作業に依存しないので並べてよい
+- **[Story]**: spec.md の user story（US1〜US3）
+
+---
+
+## Phase 1: Setup と spec の PR
+
+- [X] T001 公開 source の main（`410ea0d`）から `016-db-consistency` の branch を作り、`specs/016-db-consistency/` に spec・plan・research・data-model・quickstart・checklists・tasks を置く
+- [ ] T002 公開 main の最新の migration の番号（`migrations/`）と、開いている PR（公開 #38、#151）と、`specs/*/tasks.md` の未完了の項目を、始める前と各 PR の前に確かめる。番号が `0066`・`0067` と違えば、spec.md、plan.md、tasks.md の番号をまとめて直す（憲法 V）（FR-001）
+- [ ] T003 spec の PR（文書だけ。`specs/016-db-consistency/` 以外に触れない）を、`review-changes`（OCR と ponytail）→ commit → PR → CI とボットの指摘 → `review-changes`（4 つすべて）→ マージする。PR の本文と文書を `grep` し、手元の絶対パス、本番の件数、店舗名、データベース名が無いことを確かめる（FR-003）
+- [ ] T004 （非公開）非公開の文書の PR（scope は skip）で、`docs/adr/0005-db-consistency-623.md`（番号はマージの時点で空きを確かめる。決定の中身は spec.md の Assumptions）、`docs/adr/0003-db-consistency-and-notification-retention.md` の「決めていないこと」の 3 つを ADR-0005 への指し先に、`docs/README.md` の ADR の行、非公開の `CLAUDE.md` の Active feature の段落（公開 `specs/016-db-consistency/`）を書く
+- [ ] T005 （非公開）quickstart.md の「2. 事前の確認」の PF1〜PF9 を、staging、本番の順に、読み取りだけで 1 回に 1 文、件数だけで流し、結果を非公開の ADR と「#623（非公開）」に残す（公開側に件数を書かない）。PF6〜PF8 が 0 でなければ、その列を legacy にして包む設計に直してから T006 に進む。PF1 が 0 でなければ、US3 は PF1 が 0 になるまで進めない（FR-023）
+
+**Checkpoint**: spec が公開 main に入り、非公開側に ADR と事前の確認の結果がある。
+
+---
+
+## Phase 2: User Story 1 - 時刻の列の比較が 1 つの規約にそろう（Priority: P1、公開の PR）🎯 MVP
+
+**Goal**: legacy の列の比較を両辺 `datetime()` で包む規約と、それを schema から守る試験と、今の 9 か所の直し（spec.md の FR-007〜FR-014）
+
+**Independent Test**: 規約の試験が、今の `src` でちょうど 9 か所で失敗し、9 か所を直すと通る。4 つの振る舞いの試験が、変更前に失敗する
+
+### Tests for User Story 1
+
+- [ ] T006 [US1] `test/db-consistency-guards.test.ts` の時刻の試験を、規約に合わせて直す。列の分類を、すべての migration を当てた schema から作る。ISO の列として格上げするのは `isoWithLegacyDefault` の 2 列（data-model.md の `rate_limit_events.occurred_at` と `google_calendar_import_jobs.next_run_at`）だけで、`calendar_sync_jobs` は入れない（data-model.md の `calendar_sync_jobs.available_at` は legacy のまま）。既定値は無いが legacy の値が入る 4 列は `legacyWithoutDefault` に置く（data-model.md の `google_calendar_events.last_imported_at`、`google_calendar_events.google_updated_at`、`google_calendar_event_history.google_updated_at`、`google_calendar_import_jobs.resume_time_min`）。`DEFAULT` を書き込みとして数える。`0064` より後の migration の SQL も調べる。`rate_limit_events` と `google_calendar_import_jobs` に書く migration が無いことの確認（tripwire）を足す。「トリガを含むすべての書き手」のコメントを残す。INSERT の単体の場合には、`calendar_sync_jobs` ではなく、`next_run_at` を省く `google_calendar_import_jobs` の INSERT を使い、長さ 1（既定値の書き込みが 1 件）を期待する。今の `src` でちょうど 9 か所で失敗することを見る（FR-007、FR-008、FR-010、FR-011）
+- [ ] T007 [P] [US1] `test/google-calendar-import.test.ts` に、ずれの件数の試験を足す。ISO の形の `last_seen_at` が、掃除の開始と同じ UTC の日の、開始より前にあるとき、数えない（data-model.md の `google_calendar_events.last_seen_at`。`d1SweepCount` が変更前は 3、変更後は 2）。今のコードで失敗することを見る（FR-009、FR-012）
+- [ ] T008 [P] [US1] `test/notifications-daily-ops-summary.test.ts` に、`updated_at` が `YYYY-MM-DD HH:MM:SS` の形で 24 時間の窓の中にある失敗した通知とカレンダーのジョブを数える試験を足す（data-model.md の `notification_jobs.updated_at` と `calendar_sync_jobs.updated_at`。変更前は 0、変更後は 1）。今のコードで失敗することを見る（FR-009、FR-012）
+- [ ] T009 [P] [US1] `test/line-notifications-fifo-eligibility.test.ts` に、`available_at` が `2026-09-01 02:00:00`（同じ UTC の日の、まだ先）の待ち状態のジョブを取り出さない試験を足す（data-model.md の `notification_jobs.available_at`。選ぶ 2 つの枝と取り出しの UPDATE の 3 か所を通る）。今のコードで失敗することを見る（FR-009、FR-012）
+- [ ] T010 [P] [US1] `test/google-calendar-sync.test.ts` に、`available_at` が `2026-05-09 23:40:00` の待ち状態のジョブが、今が 23:10Z のとき、処理されず待ち状態のまま残る試験を足す（data-model.md の `calendar_sync_jobs.available_at`。取り出しの SELECT と UPDATE の両方）。今のコードで失敗することを見る（FR-009、FR-012）
+- [ ] T011 [P] [US1] `test/helpers/hot-path-indexes.ts` の問い合わせの一覧に、通知の取り出しとカレンダー同期の取り出しの、包んだ後の問い合わせを足す（索引 `idx_notification_jobs_status_available` と `idx_calendar_sync_jobs_status_available`、`status=?` の前置の検索を確かめる）。`Q9 recent dead notification jobs` を、包んだ後の本番の問い合わせに直す。`status=?` の確認が今の試験の形（索引の名前が計画に含まれるか）で足りなければ、`test/hot-path-indexes.test.ts` と `test/hot-path-indexes.worker.test.ts` に任意の項目を足す。`node:sqlite` と workerd の両方で通ることを見る（R4 の実行計画）（FR-002、FR-013）
+
+### Implementation for User Story 1
+
+- [ ] T012 [P] [US1] `src/google/import-sync.ts` のカレンダーのずれの件数の比較を、`datetime(last_seen_at) >= datetime(?, 'unixepoch')` の形に包む（data-model.md の `google_calendar_events.last_seen_at`）（FR-009）
+- [ ] T013 [P] [US1] `src/notifications/daily-ops-summary.ts` の 2 か所の `updated_at >= ?` を、`datetime(updated_at) >= datetime(?)` に包む（data-model.md の `notification_jobs.updated_at` と `calendar_sync_jobs.updated_at`）（FR-009）
+- [ ] T014 [P] [US1] `src/line/notifications.ts` の待ち行列の取り出しの 3 か所（2 つの枝と取り出しの UPDATE）の `available_at <= ?` を、`datetime(available_at) <= datetime(?)` に、同時に包む（data-model.md の `notification_jobs.available_at`）（FR-009）
+- [ ] T015 [P] [US1] `src/admin/recurring-commit.ts` の `updated_at < ?` を、`julianday(updated_at) < julianday(?)` に包む（data-model.md の `idempotency_keys.updated_at`。アプリがミリ秒で判定するため）。同じ秒の中の境で取れることの試験を足す（research.md の R5。`datetime()` に戻すと失敗する。変更前の証拠は T006 の走査）（FR-009）
+- [ ] T016 [P] [US1] `src/google/calendar-sync.ts` の取り出しの SELECT と UPDATE の 2 か所の `available_at <= ?` を、`datetime(available_at) <= datetime(?)` に、同時に包む（data-model.md の `calendar_sync_jobs.available_at`）（FR-009）
+- [ ] T017 [US1] T006〜T011 の試験が通り、規約の試験の `src` の走査がちょうど 9 か所を直した後に 0 件になることを確かめる。`git diff --name-only` に `migrations/` が無いことを確かめる。取り出しの 2 つの問い合わせが T011 の Worker の試験で流れることも確かめる（FR-002、FR-014）
+- [ ] T018 [US1] `npm run cf:types && npm run typecheck && npm run knip && npm test && npm run cf:check` を通す。`review-changes`（OCR と ponytail）→ commit → PR → CI とボット → `review-changes`（4 つすべて）→ マージ。公開側の品質の設定のファイル（`vitest.config.ts`、`tsconfig.json`、`.gitignore`、CI と Sonar の workflow、`.npmrc` など）に触れない。マージの前に、US1 の `[X]` のタスクを `/speckit-verify-tasks T006 T007 T008 T009 T010 T011 T012 T013 T014 T015 T016 T017` で、実装の文脈を持たないサブエージェントに確かめさせ、report を PR に含める。PR の本文を `grep` し、非公開の情報が無いことを確かめる（FR-003）
+
+**Checkpoint**: US1 の試験が通り、公開 main に規約が入る。`0065` 以降の migration の SQL が、規約の試験で調べられる。
+
+---
+
+## Phase 3: US1 の非公開側の採用と本番の確認（非公開）
+
+- [ ] T019 [US1] （非公開）US1 の公開の merge commit を採用する PR（`docs/PUBLIC_SOURCE_OPERATIONS.md` の Import one fixed revision。`src` と試験だけで、migration を含めない）で取り込み、importer が書かない非公開の試験の overlay（`test/google-calendar-import.test.ts`、`test/notifications-daily-ops-summary.test.ts`、`test/google-calendar-sync.test.ts`）に、T007・T008・T010 の新しい場合を移植する。migration の番号の上限は変えない。`node scripts/public-source.mjs verify <公開 source の checkout>` と、非公開側の CI と同じ一式を通す
+- [ ] T020 [US1] （非公開）T021 の中で、staging の確認が済んだ後、本番へ昇格するコマンドの直前に、本番で PF5〜PF8 をもう一度流し、すべて 0 であることを確かめる（結果は非公開側だけ）。0 でなければ、昇格せず、オーナーに値の修復の承認を求める
+- [ ] T021 [US1] （非公開）採用 PR を `review-changes` で確かめてマージし、staging への配備を見届ける。staging の確認の後、T020 の再確認がすべて 0 であることを確かめてから、`docs/ENVIRONMENT.md` の Deploy scope and production promotion の手順のコマンドブロックをそのままコピペして本番へ昇格し、返った run ID を最後まで見届ける。昇格の後、Sentry とログが静か、staging の LINE とカレンダーの待ち行列が減る、次の日次のまとめとずれの検知が普通の値、を確かめ、日付つきで書く（件数は書かない）
+
+**Checkpoint**: US1 が本番で動く。
+
+---
+
+## Phase 4: User Story 2 - 予約のメニューは `reservation_services` が正本（Priority: P2、公開の PR、`0066`）
+
+**Goal**: `reservation_services` の 0 番の行と `reservations.service_id` の食い違う書き込みを DB が止める（spec.md の FR-015〜FR-019）
+
+**Independent Test**: 食い違う 0 番の追加と更新が batch ごと失敗し、予約が残らない。一覧の無い古い予約と、メニュー変更の既存の経路は成功する
+
+### Tests for User Story 2
+
+- [ ] T022 [P] [US2] `test/migration-reservation-primary-service.test.ts` を書く（`node:sqlite` で migration を順に当てる）。食い違う 0 番の追加、3 つの更新の形（`display_order` を 0 にする、`service_id` を変える、`reservation_id` を変える。data-model.md の `reservation_services.display_order`、`reservation_services.service_id`、`reservation_services.reservation_id`、`reservations.service_id`）、batch の戻りは失敗し、一覧の無い古い予約、予約を先に書く順、ずれの修復は成功する。戻しの SQL（`DROP TRIGGER IF EXISTS` の 2 文。試験の中の文字列で、`migrations/` には置かない）が trigger を消し、行を変えないことを確かめる。`0066` が無い今は、3 つ失敗することを見る（FR-006、FR-016、FR-017）
+- [ ] T023 [P] [US2] `test/db-consistency-guards.test.ts` に、静的な試験 `writes reservations.service_id only in files that also write reservation_services` を足す。`reservations.service_id` を書く `src` のファイル（INSERT または `UPDATE ... SET service_id`）が、`reservation_services` も書くことを確かめる。対になっていない書き手を足すと失敗することを見る（FR-018）
+- [ ] T024 [P] [US2] 試験の fixture を、予約を先に書き、一覧を後に書く順に直す。`test/admin-reservation-menu-change-preview.test.ts`（設計時の位置は :215-216 と :347-352）、`test/admin-reservation-menu-change-recovery.test.ts`（:563-566、:679-680、:702、:721-722）、`test/admin-customer-chart.test.ts`（:298）、`test/admin-operations.test.ts`（:747）。行番号は設計の時点のもので、`0066` を当てて失敗する試験（設計の時点は 4 ファイル・11 試験）から確かめる。期待値は変えない（FR-018）
+- [ ] T025 [US2] `test/db-integrity-triggers.worker.test.ts` を作り、メニューの場合を workerd の D1 で書く。0 番の行が `reservations.service_id` と違う batch が、追加の trigger で `env.DB.batch` ごと失敗し、予約が残らないこと。0 番を更新で食い違わせると、更新の trigger で失敗すること。文言が Worker に届き、`classifyReservationWriteError`（`src/reservations/write-error.ts`）が `null` を返すこと（`vitest.worker.config.ts`）。`0066` が無い今は失敗することを見る（FR-002、FR-016）
+
+### Implementation for User Story 2
+
+- [ ] T026 [US2] `migrations/0066_reservation_primary_service_guard.sql` に、`trg_reservation_services_primary_insert` と `trg_reservation_services_primary_update` の 2 つの AFTER trigger を書く（`CREATE TRIGGER IF NOT EXISTS`。data-model.md の `reservation_services.display_order` が 0 の行と `reservations.service_id` の比較。文言は `reservation_primary_service_mismatch`）。先頭に、AFTER にする理由（`0056` の店舗の検査と一意・外部キーの文言を保つ）、削除と `reservations` に付けない理由（メニュー変更の順）、既存の行を検査しない理由のコメントを書く。`BEGIN`・`COMMIT` と、50 バイトを超えるパターンを書かない。`src` と運用の監視を変えない（`git diff --name-only` で確かめる。FR-019）。T022・T023・T025 が通ることを見る（FR-004、FR-016、FR-017、FR-019）
+- [ ] T027 [US2] `test/migrations.test.ts`、`test/migration-behavior.test.ts`、`test/hot-path-indexes.test.ts`、`test/hot-path-indexes.worker.test.ts` と、US1 の規約の試験（`0066` の SQL を調べる）が通ることを確かめ、`npm run cf:types && npm run typecheck && npm run knip && npm test && npm run cf:check` を通す（FR-001）
+- [ ] T028 [US2] `review-changes`（OCR と ponytail）→ commit → PR（migration は `0066` だけ）→ CI とボット → `review-changes`（4 つすべて）→ マージ。マージの前に、US2 の `[X]` のタスクを `/speckit-verify-tasks` で実装の文脈を持たないサブエージェントに確かめさせ、report を PR に含める。PR の本文に、戻し方（`DROP TRIGGER IF EXISTS` の migration と、非公開側の上限の引き上げ）と、非公開の情報が無いことを書く（FR-003、FR-006）
+
+**Checkpoint**: 公開 main に `0066` が入る。今の Worker の振る舞いは変わらない。
+
+---
+
+## Phase 5: US2 の非公開側の採用と本番の確認（非公開）
+
+- [ ] T029 [US2] （非公開）US2 の公開の merge commit を採用する PR で、共有の試験を importer で取り込み、`migrations/0066_reservation_primary_service_guard.sql` をバイトのまま overlay に写して lock の entry を足す。`.github/workflows/migrations-guard.yml` の `THRESHOLD` を 66 から 67 にして `0066` の理由の行を足し（品質の設定のファイルではなく、非公開の guard の workflow）、`test/migrations-guard.test.ts` に `0066` の受け入れと `0067_unreviewed.sql` の拒否を足す。非公開の overlay の `test/admin-customer-chart.test.ts`（:298）と `test/admin-operations.test.ts`（:747）に T024 の修正を移植する。`docs/SPEC.md` の予約メニューの節に、`reservation_services` が正本（0 番が主）、`service_id` は写し、`0066` が守る、の 1 文を足す。`node scripts/public-source.mjs verify <公開 source の checkout>` と、非公開側の CI と同じ一式を通す（FR-015）
+- [ ] T030 [US2] （非公開）採用 PR を `review-changes` で確かめてマージし、staging への配備を見届ける。この配備に `0067` を含めない。staging で、読み取りの `SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'trg_reservation_services_primary_%'` が 2 行を返すことを確かめる。次に、quickstart.md の「3. staging の通し」の全部の経路（前提の確認、公開の予約、管理画面での作成、日時の変更、メニューの変更、ブロックの作成と取り消し、お客様の削除、承認・取り消し）を、`0066` が入った staging で通し、失敗がなく、Sentry に `reservation_primary_service_mismatch` が出ないことを確かめる。結果を日付つきで書く（FR-005）
+- [ ] T031 [US2] （非公開）`docs/ENVIRONMENT.md` の Deploy scope and production promotion の手順のコマンドブロックをそのままコピペして本番へ昇格し、返った run ID を最後まで見届ける。本番で同じ読み取りが 2 行を返し、Sentry が静かで、既存の行が書き換わっていないことを確かめ、日付つきで書く（件数は書かない）。この昇格が終わるまで、US3 の採用を staging に出さない
+
+**Checkpoint**: US2 が本番で動く。
+
+---
+
+## Phase 6: User Story 3 - ロックは、存在する owner にしか付かない（Priority: P3、公開の PR、`0067`）
+
+**Goal**: 持ち主の無いロックの追加、持ち主の書き換え、ロックが残る予約の削除を DB が止める（spec.md の FR-020〜FR-025）
+
+**Independent Test**: 持ち主の無いロックの追加、`owner_type`・`owner_id` の更新、ロックが残る予約の削除が失敗し、持ち主が存在するときの今までの書き込みは成功する
+
+### Tests for User Story 3
+
+- [ ] T032 [US3] 公開 main に US2 が入った状態で、T041 の 5 つの trigger の SQL を手元の複製の migration にだけ書いて当て（commit しない）、公開側の全部の試験を流して、失敗するファイルと試験の数を数える。設計の時点の測定は 16 ファイル・48 試験（`test/admin-available-slots.test.ts`、`test/admin-create-reservation.test.ts`、`test/admin-customer-delete.test.ts`、`test/admin-external-blocks.test.ts`、`test/admin-reschedule-commit.test.ts`、`test/admin-reschedule-preview.test.ts`、`test/admin-reservation-menu-change-commit.test.ts`、`test/admin-reservation-menu-change-preview.test.ts`、`test/all-day-linked-cancellation.test.ts`、`test/app.test.ts`、`test/google-calendar-import.test.ts`、`test/google-calendar-sync-owner-serialization.test.ts`、`test/google-import-resume-checkpoint.test.ts`、`test/public-availability-google-live.test.ts`、`test/reservation-submit.test.ts`、`test/retention-sweep.test.ts`）。食い違ったら T035〜T039 の一覧を直す
+- [ ] T033 [P] [US3] `test/migration-lock-owner-integrity.test.ts` を書く（`node:sqlite` で migration を順に当てる）。持ち主の無い追加が `lock_owner_missing` で失敗し、`classifyReservationWriteError` が `null` を返すこと（予約、`external_block`、`admin_hold`、予約のロックにブロックの id を指す場合、お客様の時間のロック。data-model.md の `slot_locks.owner_type`、`slot_locks.owner_id`、`customer_time_locks.owner_type`、`customer_time_locks.owner_id`）。`owner_type`・`owner_id` の更新が `lock_owner_immutable` で失敗し、ほかの列の更新は成功すること。ロックが残る予約の削除が `reservation_has_locks` で失敗し、2 つの表から解放した後は成功すること。`external_blocks` の削除が止まらないこと。trigger の前のデータ（持ち主の無いロック）に当てても、行と schema が変わらず、`foreign_key_check` が空、`integrity_check` が ok で、新しい持ち主の無い追加だけが拒まれること。持ち主が存在する追加が、今までの `slot_unavailable` と `customer_time_conflict` の分類のままであること。戻しの SQL（`DROP TRIGGER IF EXISTS` の 5 文。試験の中の文字列）が trigger を消し、行を変えないこと。`0067` が無い今は失敗することを見る（FR-006、FR-020、FR-021、FR-022）
+- [ ] T034 [P] [US3] `test/helpers/lock-owner.ts` に、持ち主の予約（または `external_blocks` の行）を作る補助 `seedLockOwnerReservation` を書き、T033 とほかの fixture から使う（FR-020）
+- [ ] T035 [P] [US3] 試験の fixture を、持ち主を実際に作ってからロックを書き、ロックを解放してから予約を消す順に直す（予約）: `test/admin-available-slots.test.ts`、`test/admin-create-reservation.test.ts`、`test/admin-reschedule-preview.test.ts`、`test/admin-reschedule-commit.test.ts`。期待値は変えない
+- [ ] T036 [P] [US3] 同じ直しをメニュー変更の試験に: `test/admin-reservation-menu-change-preview.test.ts`、`test/admin-reservation-menu-change-commit.test.ts`
+- [ ] T037 [P] [US3] 同じ直しをブロック、お客様の削除、休業の試験に: `test/admin-external-blocks.test.ts`、`test/admin-customer-delete.test.ts`、`test/all-day-linked-cancellation.test.ts`
+- [ ] T038 [P] [US3] 同じ直しを Google の同期と取り込みの試験に: `test/google-calendar-import.test.ts`、`test/google-import-resume-checkpoint.test.ts`、`test/google-calendar-sync-owner-serialization.test.ts`、`test/public-availability-google-live.test.ts`
+- [ ] T039 [P] [US3] 同じ直しを予約と app の試験に: `test/reservation-submit.test.ts`、`test/app.test.ts`。`test/retention-sweep.test.ts` は、履歴（`0067` より前の行）を表す 2 つの追加の trigger（`trg_slot_locks_owner_insert`、`trg_customer_time_locks_owner_insert`）を `beforeEach` で落とす（公開 #151 の merge の後に rebase する）
+- [ ] T040 [US3] `test/db-integrity-triggers.worker.test.ts` に、ロックの場合を足す。持ち主の無い `slot_locks` の追加と持ち主の無い `customer_time_locks` の追加が、それぞれ `env.DB.batch` ごと失敗し、同じ batch の予約が残らないこと。`owner_type`・`owner_id` の更新が `lock_owner_immutable` で失敗すること（2 つの表）。ロックが残る予約の削除が `reservation_has_locks` で失敗すること。文言が Worker に届き、`classifyReservationWriteError` が `null` を返すこと。これで 7 つの trigger（`0066` の 2 つと `0067` の 5 つ）が workerd の D1 で実行される。`0067` が無い今は、ロックの場合が失敗することを見る（FR-002、FR-020）
+
+### Implementation for User Story 3
+
+- [ ] T041 [US3] `migrations/0067_lock_owner_integrity.sql` に、5 つの trigger（`trg_slot_locks_owner_insert`、`trg_customer_time_locks_owner_insert`、`trg_slot_locks_owner_immutable`、`trg_customer_time_locks_owner_immutable`、`trg_reservations_delete_requires_released_locks`）を書く（data-model.md の `slot_locks.owner_type`、`slot_locks.owner_id`、`customer_time_locks.owner_id`）。先頭に、既存の行を検査しないこと、適用の前に PF1 が 0 であること、文言が分類の部分文字列（`slot_locks`、`customer_time_locks`、`store_closed`）を含まないこと、`admin_hold` は常に拒むこと、`external_blocks` の削除に guard を付けない理由（連鎖）を書く。`BEGIN`・`COMMIT` と、50 バイトを超えるパターンを書かない。`src` を変えない。T033・T040 が通ることを見る（FR-004、FR-020、FR-023）
+- [ ] T042 [US3] 公開側の全部の試験（T035〜T039 で直していない失敗がないこと）、US1 の規約の試験（`0067` の SQL を調べる）、`test/migrations.test.ts`、`test/migration-behavior.test.ts`、`test/hot-path-indexes.worker.test.ts` が通ることを確かめ、`npm run cf:types && npm run typecheck && npm run knip && npm test && npm run cf:check` を通す
+- [ ] T043 [US3] （非公開）非公開リポジトリの手元の複製（scratch。本物の checkout は変えない）に、公開の US3 の差分（`0067` の migration、試験、補助）を取り込み、非公開側の全部の試験を流して、非公開だけの overlay の失敗を数え、直し方を決める。設計の時点の測定は、overlay の 8 ファイル・27 試験（`admin-available-slots`、`admin-create-reservation`、`all-day-linked-cancellation`、`app`、`google-calendar-import`、`google-import-resume-checkpoint`、`public-availability-google-live`、`reservation-submit`）と、非公開だけの `test/backfill-phone-canonical.test.ts` の 4 試験。これは T044 の前に終える（FR-024）
+- [ ] T044 [US3] PR（migration は `0067` だけ）を、`review-changes`（OCR と ponytail）→ commit → PR → CI とボット → `review-changes`（4 つすべて）→ マージする。マージするのは、直前に本番で PF1 を流してすべて 0 のときだけ（非公開側で確かめ、結果は非公開側にだけ書く）で、T043 が済んでいるときだけ。マージの前に、US3 の `[X]` のタスクを `/speckit-verify-tasks` で実装の文脈を持たないサブエージェントに確かめさせ、report を PR に含める。PR の本文に、戻し方と、非公開の情報が無いことを書く（FR-003、FR-023）
+
+**Checkpoint**: 公開 main に `0067` が入る。今の Worker の振る舞いは変わらない。
+
+---
+
+## Phase 7: US3 の非公開側の採用と本番の確認（非公開）
+
+- [ ] T045 [US3] （非公開）運用の監視の PR（scope は gated）を、PF1 の `slot_lock_block_missing` と PF2 の `slot_lock_block_not_active` が本番でどちらも 0 のときだけ出す。`scripts/cloudflare-ops-evidence.mjs` に `orphaned_block_lock` の項目（ブロックが持ち主で、そのブロックが無いか `active` でないロック。猶予なし、自動の掃除なし）を足し、「進める処理の無い行は attention にしない」という既存の規則の例外として、理由と、オーナーが承認する修復の書き方をコメントに書く。`test/cloudflare-ops-evidence.test.ts`（変更前に失敗する試験。Sonar は vitest だけを数えるので、新しい確認はこの `.ts` に書く）と `test/cloudflare-ops-evidence.test.mjs`（schema の fixture）を直し、`docs/CLOUDFLARE_OPS_MONITOR.md` に 1 行足す。マージの前に、新しい SQL を staging で読み取りだけで流し、D1 が受け付けることを確かめる。マージし、昇格し、次の定期の監視が緑であることを確かめる。US3 を本番へ昇格する前に終える（FR-025）
+- [ ] T046 [US3] （非公開）US3 の公開の merge commit を採用する PR で、共有の試験と補助（`test/helpers/lock-owner.ts`）を importer で取り込み、`migrations/0067_lock_owner_integrity.sql` を overlay に写して lock の entry を足す。`.github/workflows/migrations-guard.yml` の `THRESHOLD` を 67 から 68 にし、`test/migrations-guard.test.ts` を直す。T043 の結果に沿って、overlay の試験と `test/backfill-phone-canonical.test.ts` の fixture を直す。`docs/PHASE2_SMOKE.md` の Step 3 に、手作業の `DELETE` の前に `cleanupFixtureReservation` を流す手順を足す。`docs/SPEC.md`（予約とロックの節）に、持ち主の種類ごとの不変条件と、DB が守るものを書く。`node scripts/public-source.mjs verify <公開 source の checkout>` と、非公開側の CI と同じ一式を通してから push する
+- [ ] T047 [US3] （非公開）採用 PR を `review-changes` で確かめてマージし、staging への配備を見届ける（US2 が本番に昇格済みであること。T031）。マージの直前（`0067` が staging に当たる前）に staging で PF1 を流して 0 であることを確かめる。配備の後に、もう一度 PF1 が 0 であることと、読み取りの `sqlite_schema` の確認で `trg_slot_locks_owner_%`、`trg_customer_time_locks_owner_%`、`trg_reservations_delete_requires_released_locks` が合計 5 つあることを確かめる。次に、quickstart.md の「3. staging の通し」の全部の経路を、`0067` が入った staging で通し、失敗がなく、Sentry に `lock_owner_missing`、`lock_owner_immutable`、`reservation_has_locks` が出ないことを確かめる。結果を日付つきで書く（FR-005）
+- [ ] T048 [US3] （非公開）昇格の直前に、本番で PF1 をもう一度流し、すべて 0 であることを確かめる。`docs/ENVIRONMENT.md` の Deploy scope and production promotion の手順のコマンドブロックをそのままコピペして本番へ昇格し、返った run ID を最後まで見届ける。本番で 5 つの trigger があり、Sentry が静かで、次の運用の監視が緑で、既存の行が書き換わっていないことを確かめ、日付つきで書く（件数は書かない）（FR-023）
+
+**Checkpoint**: US3 が本番で動く。
+
+---
+
+## Phase 8: Polish
+
+- [ ] T049 `/speckit-converge` を流し、計画に書いたのにまだ作っていない作業を `tasks.md` に足して、終わるまで繰り返す
+- [ ] T050 すべての story の後の最後の確認として、`/speckit-verify-tasks` を、実装の文脈を持たない新しいセッションかサブエージェントで、対象を `specs/016-db-consistency` と明示して流す（story ごとの確認は T018・T028・T044 で済ませる）（非公開の `docs/spec-kit/README.md` の注意）。指摘は 1 件ずつコードで確かめて直し、report をこの PR に含める
+- [ ] T051 （非公開）「#623（非公開）」の完了の項目を、PR へのリンクつきで 1 つずつ確かめて済みにする（メニューの正本の文書化は ADR-0005 の merge、`service_id` の不整合の防止は US2 の昇格の後、owner の存在確認は US3 の昇格の後、時刻の項目は US1 の merge の後）。非公開の `CLAUDE.md` の Active feature の段落を書き換える。US3 の本番の確認と T050 の後に、「#623（非公開）」を閉じる
+
+---
+
+## Dependencies & Execution Order
+
+- Phase 1（spec の PR、ADR、事前の確認）→ Phase 2（US1）→ Phase 3（US1 の採用と昇格）→ Phase 4（US2）→ Phase 5（US2 の採用と昇格）→ Phase 6（US3）→ Phase 7（US3 の採用と昇格）→ Phase 8
+- US1 を先に入れる（規約の試験が `0066`・`0067` の SQL を調べる）。US3 の採用を staging に出すのは、US2 の本番への昇格（T031）の後。US2 と US3 の trigger を同じ staging の配備に入れない
+- T005 は T006 の前（PF6〜PF8 が格上げする列を決める）。T043 は T044 の前。T045 は T048 の前。T044 は、本番の PF1 が 0 のときだけ
+- US1 の中: T006 は `test/db-consistency-guards.test.ts` を、T011 は `test/helpers/hot-path-indexes.ts` を触るので、T006 を先に、T007〜T011 は別のファイルなので並べてよい。T012〜T016 は別の `src` のファイルなので並べてよい
+- US2 の中: T022・T023・T024 は別のファイルなので並べてよい。T025 は T026 の前に失敗を見る。T023 は US1 の PR の後なので、T006 と同じファイルでも競合しない
+- US3 の中: T033〜T039 は別のファイルなので並べてよい（T034 の補助を先に作る）。T040 は T025 が作ったファイルに足す。T041 は T033・T040 の失敗を見た後
+
+## Parallel Example
+
+```text
+US1: T006 → [T007, T008, T009, T010, T011] → [T012, T013, T014, T015, T016] → T017 → T018
+US2: [T022, T023, T024] → T025 → T026 → T027 → T028
+US3: T032 → [T033, T034, T035, T036, T037, T038, T039] → T040 → T041 → T042 → T043 → T044
+```
+
+## Implementation Strategy
+
+- MVP は US1（時刻の規約）。migration が無く、本番の行の書き込みも要らない。US1 を出した後、US2、US3 を、それぞれ別の PR、別の非公開側の採用、別の staging の配備、別の昇格で出す
+- 本番で trigger が効き始めるのは、US2 と US3 のそれぞれの昇格の後。それまで本番の書き込みは変わらない
+- US3 は、事前の確認（PF1）がすべて 0、staging の通しが成功、運用の監視が本番で動いていること、の 3 つがそろったときだけ昇格する。1 つでも欠ければ、昇格せず、原因の書き手の特定か、オーナーの判断（修復の承認）に戻る
