@@ -93,3 +93,95 @@ describe("reservation primary menu guard on D1", () => {
     expect(await guards()).toHaveLength(2);
   });
 });
+
+// 0067: a lock needs an existing owner, owners are immutable, and a reservation with locks cannot be deleted.
+// Reuses the store, resource and customer that the describe above seeds.
+describe("lock owner integrity on D1", () => {
+  const db = () => env.DB;
+  const LOCK_MISSING = /lock_owner_missing/;
+  const reservation = (id: string) => db().prepare(`
+    INSERT INTO reservations (id, idempotency_key, store_id, service_id, customer_id, resource_id,
+      source, status, start_at, end_at, duration_minutes)
+    VALUES (?, ?, 'menu-guard-store', 'menu-guard-a', 'menu-guard-customer', 'menu-guard-resource', 'admin', 'confirmed',
+      '2027-02-10T01:00:00.000Z', '2027-02-10T02:00:00.000Z', 60)
+  `).bind(id, `${id}-key`);
+  const slotLock = (id: string, ownerId: string, slotAt = "2027-02-10T01:00:00.000Z") => db().prepare(`
+    INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+    VALUES (?, 'menu-guard-store', 'menu-guard-resource', ?, 'reservation', ?, 'confirmed')
+  `).bind(id, slotAt, ownerId);
+  const customerLock = (id: string, ownerId: string, slotAt = "2027-02-10T01:00:00.000Z") => db().prepare(`
+    INSERT INTO customer_time_locks (id, customer_id, slot_at, owner_type, owner_id, lock_status)
+    VALUES (?, 'menu-guard-customer', ?, 'reservation', ?, 'confirmed')
+  `).bind(id, slotAt, ownerId);
+  const rejection = async (run: () => Promise<unknown>) => {
+    try {
+      await run();
+    } catch (error) {
+      return error;
+    }
+    throw new Error("expected the D1 write to fail");
+  };
+  const count = async (sql: string) => ((await db().prepare(sql).first()) as { n: number }).n;
+
+  it.each([
+    ["slot_locks", (id: string) => slotLock(`lock-${id}`, "no-such-owner")],
+    ["customer_time_locks", (id: string) => customerLock(`ctl-${id}`, "no-such-owner")]
+  ])("fails the whole batch when a %s row has no owner, and leaves no reservation", async (_table, lock) => {
+    const id = `lock-batch-${_table}`;
+    const error = await rejection(() => env.DB.batch([reservation(id), lock(id)]));
+    expect(String(error)).toMatch(LOCK_MISSING);
+    expect(classifyReservationWriteError(error)).toBeNull();
+    await expect(db().prepare("SELECT id FROM reservations WHERE id = ?").bind(id).first()).resolves.toBeNull();
+  });
+
+  it("accepts locks whose owner row is written earlier in the same batch", async () => {
+    await env.DB.batch([reservation("lock-ok"), slotLock("lock-ok-slot", "lock-ok", "2027-02-09T01:00:00.000Z"),
+      customerLock("lock-ok-customer", "lock-ok", "2027-02-09T01:00:00.000Z")]);
+    expect(await count("SELECT COUNT(*) AS n FROM slot_locks WHERE owner_id = 'lock-ok'")).toBe(1);
+    expect(await count("SELECT COUNT(*) AS n FROM customer_time_locks WHERE owner_id = 'lock-ok'")).toBe(1);
+  });
+
+  it("fails an update of the owner of a lock, in both tables", async () => {
+    await env.DB.batch([
+      reservation("lock-imm-a"), reservation("lock-imm-b"),
+      slotLock("lock-imm-slot", "lock-imm-a", "2027-02-11T01:00:00.000Z"),
+      customerLock("lock-imm-customer", "lock-imm-a", "2027-02-11T01:00:00.000Z")
+    ]);
+    for (const sql of [
+      "UPDATE slot_locks SET owner_id = 'lock-imm-b' WHERE id = 'lock-imm-slot'",
+      "UPDATE slot_locks SET owner_type = 'external_block' WHERE id = 'lock-imm-slot'",
+      "UPDATE customer_time_locks SET owner_id = 'lock-imm-b' WHERE id = 'lock-imm-customer'"
+    ]) {
+      const error = await rejection(() => db().prepare(sql).run());
+      expect(String(error)).toMatch(/lock_owner_immutable/);
+      expect(classifyReservationWriteError(error)).toBeNull();
+    }
+    await db().prepare("UPDATE slot_locks SET lock_status = 'pending' WHERE id = 'lock-imm-slot'").run();
+  });
+
+  it("fails the deletion of a reservation that still has locks, and allows it after release", async () => {
+    await env.DB.batch([
+      reservation("lock-del"),
+      slotLock("lock-del-slot", "lock-del", "2027-02-12T01:00:00.000Z"),
+      customerLock("lock-del-customer", "lock-del", "2027-02-12T01:00:00.000Z")
+    ]);
+    const error = await rejection(() => db().prepare("DELETE FROM reservations WHERE id = 'lock-del'").run());
+    expect(String(error)).toMatch(/reservation_has_locks/);
+    expect(classifyReservationWriteError(error)).toBeNull();
+    await env.DB.batch([
+      db().prepare("DELETE FROM slot_locks WHERE owner_type = 'reservation' AND owner_id = 'lock-del'"),
+      db().prepare("DELETE FROM customer_time_locks WHERE owner_type = 'reservation' AND owner_id = 'lock-del'"),
+      db().prepare("DELETE FROM reservations WHERE id = 'lock-del'")
+    ]);
+    await expect(db().prepare("SELECT id FROM reservations WHERE id = 'lock-del'").first()).resolves.toBeNull();
+  });
+
+  it("keeps the booking conflict classification for a lock whose owner exists", async () => {
+    await env.DB.batch([reservation("lock-conflict"), slotLock("lock-conflict-a", "lock-conflict", "2027-02-13T01:00:00.000Z"),
+      customerLock("lock-conflict-c", "lock-conflict", "2027-02-13T01:00:00.000Z")]);
+    expect(classifyReservationWriteError(await rejection(() => slotLock("lock-conflict-b", "lock-conflict", "2027-02-13T01:00:00.000Z").run())))
+      .toBe("slot_unavailable");
+    expect(classifyReservationWriteError(await rejection(() => customerLock("lock-conflict-d", "lock-conflict", "2027-02-13T01:00:00.000Z").run())))
+      .toBe("customer_time_conflict");
+  });
+});

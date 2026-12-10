@@ -9,6 +9,7 @@ import {
   insertAdminUser,
   type AdminRole,
 } from "./helpers/admin-access";
+import { seedLockOwnerReservation } from "./helpers/lock-owner";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
 const TEAM_DOMAIN = "https://team.example.cloudflareaccess.com";
@@ -674,6 +675,9 @@ describe("admin reservation reschedule commit", () => {
     expect(result.effects.calendar).toMatchObject({ jobId: original.effects.calendar.jobId, status: "retryable" });
     expect(domainState()).toEqual(before);
     expect(operations()).toEqual(afterOperations);
+    // 0067: a reservation with locks cannot be deleted, so release them first.
+    db.sqlite.prepare("DELETE FROM slot_locks WHERE owner_type = 'reservation' AND owner_id = ?").run(RESERVATION);
+    db.sqlite.prepare("DELETE FROM customer_time_locks WHERE owner_type = 'reservation' AND owner_id = ?").run(RESERVATION);
     db.sqlite.prepare("DELETE FROM reservations WHERE id = ?").run(RESERVATION);
     expect(operations()).toEqual([]);
     await expectError(await post("/commit?mode=check", request), 404, "not_found");
@@ -769,6 +773,12 @@ describe("admin reservation reschedule commit", () => {
     db.sqlite.exec(`
       INSERT INTO customers (id, display_name, phone_normalized, phone_hash, block_status)
         VALUES ('other-customer', 'Other customer', '0750000001', 'commit-phone', 'active');
+    `);
+    seedLockOwnerReservation(db.sqlite, {
+      id: "other-reservation", customerId: "other-customer",
+      startAt: "2026-06-01T01:35:00.000Z", endAt: "2026-06-01T02:35:00.000Z"
+    });
+    db.sqlite.exec(`
       INSERT INTO customer_time_locks (id, customer_id, slot_at, owner_type, owner_id, lock_status, phone_hash)
         VALUES ('other-customer-slot', 'other-customer', '2026-06-01T01:35:00.000Z',
           'reservation', 'other-reservation', 'confirmed', 'commit-phone');
@@ -789,6 +799,10 @@ describe("admin reservation reschedule commit", () => {
     await held.entered;
     let before;
     try {
+      seedLockOwnerReservation(db.sqlite, {
+        id: "other-reservation", customerId: "other-owner-customer",
+        startAt: "2026-06-01T01:35:00.000Z", endAt: "2026-06-01T02:35:00.000Z"
+      });
       db.sqlite.exec(`
         INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
         VALUES ('taken-slot', 'kyoto', 'resource_kyoto_calendar', '2026-06-01T01:35:00.000Z',
@@ -828,6 +842,10 @@ describe("admin reservation reschedule commit", () => {
       const later = await confirm({ kind: "resize", treatmentMinutes: 65 }, 4);
       await readSuccess(await post("/commit", later));
     } else if (cause === "occupied original slot") {
+      seedLockOwnerReservation(db.sqlite, {
+        id: "other-reservation", customerId: "other-owner-customer",
+        startAt: "2026-06-01T01:45:00.000Z", endAt: "2026-06-01T02:45:00.000Z"
+      });
       db.sqlite.exec(`
         INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
         VALUES ('undo-taken-slot', 'kyoto', 'resource_kyoto_calendar', '2026-06-01T01:45:00.000Z',

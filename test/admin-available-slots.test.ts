@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getAvailableSlots } from "../src/admin/operations";
 import { jstDayRangeFromKey } from "../src/admin/shared";
 import { parseStartAt } from "../src/admin/reservation-time-utils";
+import { seedLockOwnerBlock, seedLockOwnerReservation } from "./helpers/lock-owner";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
 // This file unit-tests getAvailableSlots directly; admin-create-reservation.test.ts covers HTTP routing.
@@ -44,6 +45,15 @@ const insertSlotLock = async (
   slotAtIso: string,
   opts?: { ownerType?: string; ownerId?: string; lockStatus?: string; expiresAt?: string | null }
 ) => {
+  // 0067: the owner row must exist before its lock. An external_block stands for a non-reservation owner.
+  const ownerType = opts?.ownerType ?? "external_block";
+  const ownerId = opts?.ownerId ?? "owner-x";
+  const endAt = new Date(Date.parse(slotAtIso) + 3_600_000).toISOString();
+  if (ownerType === "reservation") {
+    seedLockOwnerReservation(db.sqlite, { id: ownerId, customerId: "lock-owner-customer", startAt: slotAtIso, endAt });
+  } else {
+    seedLockOwnerBlock(db.sqlite, { id: ownerId });
+  }
   await db
     .prepare(
       `INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status, expires_at)
@@ -54,8 +64,8 @@ const insertSlotLock = async (
       STORE_ID,
       resourceId,
       slotAtIso,
-      opts?.ownerType ?? "admin_hold",
-      opts?.ownerId ?? "owner-x",
+      ownerType,
+      ownerId,
       opts?.lockStatus ?? "confirmed",
       opts?.expiresAt ?? null
     )
@@ -75,6 +85,10 @@ const insertCustomerTimeLock = async (
   slotAtIso: string,
   opts?: { ownerId?: string; lockStatus?: string; expiresAt?: string | null }
 ) => {
+  const ownerId = opts?.ownerId ?? "resv-other";
+  seedLockOwnerReservation(db.sqlite, {
+    id: ownerId, customerId, startAt: slotAtIso, endAt: new Date(Date.parse(slotAtIso) + 3_600_000).toISOString()
+  });
   await db
     .prepare(
       `INSERT INTO customer_time_locks (id, customer_id, slot_at, owner_type, owner_id, lock_status, expires_at)
@@ -84,7 +98,7 @@ const insertCustomerTimeLock = async (
       `ctl_${customerId}_${slotAtIso}`,
       customerId,
       slotAtIso,
-      opts?.ownerId ?? "resv-other",
+      ownerId,
       opts?.lockStatus ?? "confirmed",
       opts?.expiresAt ?? null
     )
@@ -473,7 +487,7 @@ describe("getAvailableSlots", () => {
 
     it("does not exclude a non-reservation lock that shares the owner id", async () => {
       // admin_hold / external_block owners must never be unmasked, even on id collision.
-      await insertSlotLock(db, RESOURCE_ID, at1000(), { ownerType: "admin_hold", ownerId: SELF_ID });
+      await insertSlotLock(db, RESOURCE_ID, at1000(), { ownerType: "external_block", ownerId: SELF_ID });
 
       const result = await getAvailableSlots({
         db: db as unknown as D1Database,

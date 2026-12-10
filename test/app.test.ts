@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createApp } from "../src/app";
 import * as adminPush from "../src/notifications/admin-push";
+import { seedLockOwnerReservation } from "./helpers/lock-owner";
 import { createMigratedSqliteD1 } from "./helpers/sqlite-d1";
 
 // The LINE ID token check compares exp with the real clock, so the tokens expire far
@@ -377,6 +378,10 @@ describe("reservation worker API", () => {
     });
     const app = createApp();
     const d1 = createMigratedSqliteD1();
+    // 0067: the lock's owner reservation must exist first.
+    seedLockOwnerReservation(d1.sqlite, {
+      id: "reservation_existing_1", customerId: "lock-owner-customer", startAt: "2026-06-01T01:00:00.000Z", endAt: "2026-06-01T02:00:00.000Z"
+    });
     d1.sqlite
       .prepare(
         `
@@ -453,6 +458,10 @@ describe("reservation worker API", () => {
     });
     const app = createApp();
     const d1 = createMigratedSqliteD1();
+    // 0067: the lock's owner reservation must exist first.
+    seedLockOwnerReservation(d1.sqlite, {
+      id: "reservation_existing_1", customerId: "lock-owner-customer", startAt: "2026-06-01T01:45:00.000Z", endAt: "2026-06-01T02:45:00.000Z"
+    });
     d1.sqlite
       .prepare(
         `

@@ -281,6 +281,9 @@ describe("Google sync owner serialization", () => {
     const fetcher: typeof fetch = async () => { writes += 1; return Response.json({}); };
     const old = process(fetcher, [first.jobId]);
     await held.selected.promise;
+    // 0067: a reservation with locks cannot be deleted, so release them first.
+    db.sqlite.prepare("DELETE FROM slot_locks WHERE owner_type='reservation' AND owner_id=?").run(first.reservationId);
+    db.sqlite.prepare("DELETE FROM customer_time_locks WHERE owner_type='reservation' AND owner_id=?").run(first.reservationId);
     db.sqlite.prepare("DELETE FROM reservations WHERE id=?").run(first.reservationId);
     held.resume.resolve();
 

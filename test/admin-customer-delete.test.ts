@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { executeAdminCustomerDelete } from "../src/admin/customer-delete";
 import type { AdminUser } from "../src/admin/access";
+import { seedLockOwnerReservation } from "./helpers/lock-owner";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
 // Task 4: customer HARD delete. The harness runs PRAGMA foreign_keys=ON (see
@@ -335,6 +336,10 @@ describe("executeAdminCustomerDelete", () => {
     const db = createMigratedSqliteD1();
     try {
       seedCustomer(db);
+      // 0067: the lock's owner must exist. It belongs to another customer, so the delete still sees a conflict.
+      seedLockOwnerReservation(db.sqlite, {
+        id: "r_not_target", customerId: "c_other", startAt: "2026-04-09T10:00:00.000Z", endAt: "2026-04-09T11:00:00.000Z"
+      });
       db.sqlite.exec(`
         INSERT INTO customer_time_locks (id, customer_id, slot_at, owner_type, owner_id, lock_status, expires_at)
         VALUES ('ctl_rev', 'c_del', '2026-04-09T10:00:00Z', 'reservation', 'r_not_target', 'confirmed', NULL);

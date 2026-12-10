@@ -29,6 +29,14 @@ const STORE_ID = "kyoto";
 const RESOURCE_ID = "resource_kyoto_calendar";
 const CUSTOMER_ID = "cust_retention_test";
 
+// The rows here stand for history from before 0067, when a lock could name a missing owner.
+// Only the two insert guards go: the sweep must keep working on such rows.
+const dropLockOwnerInsertGuards = (db: SqliteD1Database) => {
+  db.sqlite.exec(
+    "DROP TRIGGER IF EXISTS trg_slot_locks_owner_insert; DROP TRIGGER IF EXISTS trg_customer_time_locks_owner_insert;"
+  );
+};
+
 describe("runRetentionSweepPhase1", () => {
   let d1: SqliteD1Database;
 
@@ -53,6 +61,7 @@ describe("runRetentionSweepPhase1", () => {
   beforeEach(() => {
     vi.mocked(safeCaptureException).mockClear();
     d1 = createMigratedSqliteD1();
+    dropLockOwnerInsertGuards(d1);
     // A customer is required for customer_time_locks (FK ON DELETE CASCADE).
     exec("INSERT INTO customers (id, display_name) VALUES (?, ?)", [
       CUSTOMER_ID,
@@ -1112,6 +1121,7 @@ describe("runRetentionSweepPhase1", () => {
 
     it("runs last and leaves every other rule's counts unchanged", async () => {
       const other = createMigratedSqliteD1();
+      dropLockOwnerInsertGuards(other);
       for (const db of [d1, other]) {
         db.sqlite
           .prepare(
