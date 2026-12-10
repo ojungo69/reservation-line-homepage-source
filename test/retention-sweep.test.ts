@@ -776,7 +776,7 @@ describe("runRetentionSweepPhase1", () => {
 
   it("never sweeps notification_jobs unless notification retention is switched on", async () => {
     // specs/015-notification-retention: the 90-day rule runs only when the caller
-    // passes notificationRetention (staging and local until PR-C). A caller that
+    // passes notificationRetention (staging, local and production since PR-C). A caller that
     // does not pass it must leave even long-terminal rows untouched, with no
     // deleted-count key either.
     exec(
@@ -1143,10 +1143,11 @@ describe("runRetentionSweepPhase1", () => {
       expect(others).toEqual(withoutRule.deleted);
     });
 
-    it("switches on in staging and local only", () => {
+    it("switches on in staging, local and production (PR-C), and nowhere else", () => {
       expect(isNotificationRetentionSweepEnabled({ ENVIRONMENT: "staging" })).toBe(true);
       expect(isNotificationRetentionSweepEnabled({ ENVIRONMENT: "local" })).toBe(true);
-      expect(isNotificationRetentionSweepEnabled({ ENVIRONMENT: "production" })).toBe(false);
+      expect(isNotificationRetentionSweepEnabled({ ENVIRONMENT: "production" })).toBe(true);
+      expect(isNotificationRetentionSweepEnabled({ ENVIRONMENT: "preview" } as never)).toBe(false);
       expect(isNotificationRetentionSweepEnabled({})).toBe(false);
     });
   });
