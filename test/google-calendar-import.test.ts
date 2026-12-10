@@ -5671,6 +5671,21 @@ describe("drift alert (Step 6)", () => {
     expect(counts).toEqual({ googleSweepCount: 12, d1SweepCount: 12, drift: 0 });
   });
 
+  it("does not count an ISO last_seen_at written before sweep_start on the same UTC day", async () => {
+    seedEvent({ rowId: "row_seen_sqlite", googleEventId: "g_seen_sqlite", lastSeenAt: "2026-05-18 06:10:00", status: "active" });
+    seedEvent({ rowId: "row_seen_iso", googleEventId: "g_seen_iso", lastSeenAt: "2026-05-18T06:10:00.000Z", status: "active" });
+    seedEvent({ rowId: "row_stale_iso", googleEventId: "g_stale_iso", lastSeenAt: "2026-05-18T04:00:00.000Z", status: "active" });
+    const sweepStartSeconds = Math.floor(Date.parse("2026-05-18T06:09:00Z") / 1000);
+    const counts = await computeCalendarDrift({
+      db: d1 as unknown as D1Database,
+      storeId: "kyoto",
+      calendarId: DRIFT_CALENDAR_ID,
+      googleSweepCount: 2,
+      sweepStartSeconds
+    });
+    expect(counts).toEqual({ googleSweepCount: 2, d1SweepCount: 2, drift: 0 });
+  });
+
   it("counts rows whose last_seen_at is several seconds after sweep_start (slack direction — unit)", async () => {
     const sweepStartSeconds = Math.floor(Date.parse("2026-05-18T06:09:00Z") / 1000);
     const sixSecondsAfter = new Date((sweepStartSeconds + 6) * 1000)

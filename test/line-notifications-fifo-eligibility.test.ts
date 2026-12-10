@@ -146,6 +146,27 @@ describe("LINE notification FIFO + state-aware eligibility", () => {
 
   // ─── State-aware eligibility tests ───────────────────────────────────
 
+  it("does not claim a queued job whose SQLite-format available_at is later the same UTC day", async () => {
+    seedReservation(d1, "res_future", "cust_a", { status: "confirmed" });
+    seedNotificationJob(d1, "job_future", {
+      templateKey: "reservation_confirmed",
+      recipientId: CUSTOMER_LINE_USER_ID_A,
+      reservationId: "res_future"
+    });
+    d1.sqlite.prepare("UPDATE notification_jobs SET available_at = ? WHERE id = ?").run("2026-09-01 02:00:00", "job_future");
+    const fetchMock = vi.fn(async () => Response.json({ sentMessages: [{ id: "msg_ok" }] })) as unknown as typeof fetch;
+    const result = await processDueLineNotificationJobs({
+      db: d1 as unknown as D1Database,
+      env: { LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "token" },
+      fetcher: fetchMock,
+      now: () => NOW_MS,
+      maxJobs: 10,
+      _sleep: async () => {}
+    });
+    expect(result.processed).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   describe("state-aware eligibility: supersedence", () => {
     it("suppresses reservation_confirmed retry when a newer reservation_time_changed exists", async () => {
       seedReservation(d1, "res_1", "cust_a", { status: "confirmed" });

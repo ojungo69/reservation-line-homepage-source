@@ -332,7 +332,7 @@ export const computeCalendarDrift = async (input: {
       `SELECT COUNT(*) AS c FROM google_calendar_events
        WHERE store_id = ?
          AND calendar_id = ?
-         AND last_seen_at >= datetime(?, 'unixepoch')`
+         AND datetime(last_seen_at) >= datetime(?, 'unixepoch')`
     )
     .bind(input.storeId, input.calendarId, thresholdSeconds)
     .first<{ c: number }>();
