@@ -61,28 +61,35 @@ describe("reservation primary menu guard on D1", () => {
       .resolves.toEqual({ service_id: "menu-guard-a" });
   });
 
+  it("accepts a matching first menu with a later one", async () => {
+    await env.DB.batch([reservation("menu-ok", "menu-guard-a"), menu("menu-ok", "menu-guard-b", 1), menu("menu-ok", "menu-guard-a", 0)]);
+    await expect(db().prepare("SELECT COUNT(*) AS n FROM reservation_services WHERE reservation_id = 'menu-ok'").first())
+      .resolves.toEqual({ n: 2 });
+  });
+
+  // Last, and the guard comes back in finally: every test in this file shares one database.
   it("is undone on D1 by the two DROP TRIGGER statements without changing any row", async () => {
     // The same two statements as the rollback in test/migration-reservation-primary-service.test.ts.
     await env.DB.batch([reservation("menu-rollback", "menu-guard-a"), menu("menu-rollback", "menu-guard-a", 0)]);
     const rows = async () => (await db().prepare(
       "SELECT reservation_id, service_id, display_order FROM reservation_services ORDER BY reservation_id, display_order"
     ).all()).results;
-    const before = await rows();
-    await env.DB.batch([
-      db().prepare("DROP TRIGGER IF EXISTS trg_reservation_services_primary_insert"),
-      db().prepare("DROP TRIGGER IF EXISTS trg_reservation_services_primary_update")
-    ]);
-    const guards = await db().prepare(
+    const guards = async () => (await db().prepare(
       "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'trg_reservation_services_primary_%'"
-    ).all();
-    expect(guards.results).toEqual([]);
-    expect(await rows()).toEqual(before);
-    await env.DB.batch([reservation("menu-unguarded", "menu-guard-a"), menu("menu-unguarded", "menu-guard-b", 0)]);
-  });
-
-  it("accepts a matching first menu with a later one", async () => {
-    await env.DB.batch([reservation("menu-ok", "menu-guard-a"), menu("menu-ok", "menu-guard-b", 1), menu("menu-ok", "menu-guard-a", 0)]);
-    await expect(db().prepare("SELECT COUNT(*) AS n FROM reservation_services WHERE reservation_id = 'menu-ok'").first())
-      .resolves.toEqual({ n: 2 });
+    ).all()).results;
+    const before = await rows();
+    try {
+      await env.DB.batch([
+        db().prepare("DROP TRIGGER IF EXISTS trg_reservation_services_primary_insert"),
+        db().prepare("DROP TRIGGER IF EXISTS trg_reservation_services_primary_update")
+      ]);
+      expect(await guards()).toEqual([]);
+      expect(await rows()).toEqual(before);
+      await env.DB.batch([reservation("menu-unguarded", "menu-guard-a"), menu("menu-unguarded", "menu-guard-b", 0)]);
+    } finally {
+      const guard = Object.keys(hotPathMigrations).find((file) => file.includes("/0066_"))!;
+      await env.DB.batch(migrationStatements(hotPathMigrations[guard]).map((sql) => env.DB.prepare(sql)));
+    }
+    expect(await guards()).toHaveLength(2);
   });
 });

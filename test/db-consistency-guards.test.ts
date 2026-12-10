@@ -703,12 +703,13 @@ describe("SQL timestamp consistency", () => {
 describe("reservation menu consistency", () => {
   // 0066 only checks reservation_services rows, so a writer of reservations.service_id has to write
   // the list in the same file (the same batch) or the guard would reject the next menu write.
-  // shortcut: a per-file regex over SQL text, so an unrelated list write in the same file passes it;
-  // the menu-change tests and test/db-integrity-triggers.worker.test.ts cover the real batches.
+  // shortcut: a per-file regex over SQL text, so an unrelated list write in the same file passes it,
+  // and a WHERE inside a subselect in SET ends the scan early; the menu-change tests and
+  // test/db-integrity-triggers.worker.test.ts cover the real batches.
   const serviceIdWrite = new RegExp(
     `\\bINSERT\\s+(?:OR\\s+\\w+\\s+)?INTO\\s+${tableNamePattern("reservations")}` +
       `|\\bUPDATE\\s+(?:OR\\s+\\w+\\s+)?${tableNamePattern("reservations")}(?:\\s+(?:AS\\s+)?\\w+)?\\s+SET\\b` +
-      "(?:(?!\\bWHERE\\b)[\\s\\S])*?(?<![\\w.])service_id\\s*=",
+      "(?:(?!\\bWHERE\\b)[\\s\\S])*?(?<![\\w.])[\"`\\[]?service_id[\"`\\]]?\\s*=",
     "i"
   );
   const listWrite = new RegExp(`\\bINSERT\\s+(?:OR\\s+\\w+\\s+)?INTO\\s+${tableNamePattern("reservation_services")}`, "i");
@@ -717,7 +718,8 @@ describe("reservation menu consistency", () => {
     for (const sql of [
       "UPDATE main.reservations SET service_id = ? WHERE id = ?",
       'INSERT INTO "reservations" (id, service_id) VALUES (?, ?)',
-      "UPDATE [reservations] AS r SET status = ?, service_id = ? WHERE r.id = ?"
+      "UPDATE [reservations] AS r SET status = ?, service_id = ? WHERE r.id = ?",
+      'UPDATE reservations SET "service_id" = ? WHERE id = ?'
     ]) {
       expect(serviceIdWrite.test(sql)).toBe(true);
     }
