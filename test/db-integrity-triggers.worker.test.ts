@@ -161,21 +161,25 @@ describe("lock owner integrity on D1", () => {
     await db().prepare("UPDATE slot_locks SET lock_status = 'pending' WHERE id = 'lock-imm-slot'").run();
   });
 
-  it("fails the deletion of a reservation that still has locks, and allows it after release", async () => {
-    await env.DB.batch([
-      reservation("lock-del"),
-      slotLock("lock-del-slot", "lock-del", "2027-02-12T01:00:00.000Z"),
-      customerLock("lock-del-customer", "lock-del", "2027-02-12T01:00:00.000Z")
-    ]);
-    const error = await rejection(() => db().prepare("DELETE FROM reservations WHERE id = 'lock-del'").run());
+  type LockTable = "slot_locks" | "customer_time_locks";
+  const deleteCases: Array<[string, LockTable[], string]> = [
+    ["a slot lock", ["slot_locks"], "2027-02-14T01:00:00.000Z"],
+    ["a customer time lock", ["customer_time_locks"], "2027-02-15T01:00:00.000Z"],
+    ["both locks", ["slot_locks", "customer_time_locks"], "2027-02-12T01:00:00.000Z"]
+  ];
+  // One lock kind per case, so narrowing the guard to one of the two tables fails a case.
+  it.each(deleteCases)("fails the deletion of a reservation that still has %s, and allows it after release", async (_label, tables, slotAt) => {
+    const id = `lock-del-${tables.join("-")}`;
+    const lockFor = { slot_locks: slotLock, customer_time_locks: customerLock };
+    await env.DB.batch([reservation(id), ...tables.map((table) => lockFor[table](`${id}-${table}`, id, slotAt))]);
+    const error = await rejection(() => db().prepare("DELETE FROM reservations WHERE id = ?").bind(id).run());
     expect(String(error)).toMatch(/reservation_has_locks/);
     expect(classifyReservationWriteError(error)).toBeNull();
     await env.DB.batch([
-      db().prepare("DELETE FROM slot_locks WHERE owner_type = 'reservation' AND owner_id = 'lock-del'"),
-      db().prepare("DELETE FROM customer_time_locks WHERE owner_type = 'reservation' AND owner_id = 'lock-del'"),
-      db().prepare("DELETE FROM reservations WHERE id = 'lock-del'")
+      ...tables.map((table) => db().prepare(`DELETE FROM ${table} WHERE owner_type = 'reservation' AND owner_id = ?`).bind(id)),
+      db().prepare("DELETE FROM reservations WHERE id = ?").bind(id)
     ]);
-    await expect(db().prepare("SELECT id FROM reservations WHERE id = 'lock-del'").first()).resolves.toBeNull();
+    await expect(db().prepare("SELECT id FROM reservations WHERE id = ?").bind(id).first()).resolves.toBeNull();
   });
 
   it("keeps the booking conflict classification for a lock whose owner exists", async () => {
