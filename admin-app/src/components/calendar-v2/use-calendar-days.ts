@@ -134,7 +134,8 @@ export function useCalendarDays(dayKeys: readonly string[], { preview = false, s
     const rows = bookings.data?.ok ? bookings.data.reservations : EMPTY_RESERVATIONS;
     const blockRows = others.data?.ok ? others.data.externalBlocks : EMPTY_BLOCKS;
     const loading = bookings.isPending || others.isPending;
-    const paused = bookings.isPaused || others.isPaused;
+    // Per query: a paused refetch of data already held must not read as an unreadable day next to a query still pending.
+    const paused = (bookings.isPending && bookings.isPaused) || (others.isPending && others.isPaused);
     const failedParts = [
       bookings.isError && `予約の${bookings.data ? "更新" : "読み込み"}`,
       others.isError && `ブロックの${others.data ? "更新" : "読み込み"}`,

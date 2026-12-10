@@ -58,7 +58,7 @@ export function CalendarNotices({
     kinds.set(kind, [...(kinds.get(kind) ?? []), dayName(day.dateKey)]);
   }
   const online = useSyncExternalStore(subscribeOnline, isOnlineNow, () => true);
-  // Offline, a read waits for the connection instead of failing: a day or month not read yet would say 読み込み中 with nothing coming. A retry paused while the tab is hidden is not offline.
+  // Offline, a read waits for the connection instead of failing: a day or month not read yet would say 読み込み中 with nothing coming. A retry paused while the tab is hidden is not offline. This covers a connection lost after load: a page opened offline never sees an event, its reads fail and the failure alerts say so.
   const offlineDays = online ? [] : days.filter((day) => day.loading && day.paused);
   const offlineMonth = !online && month?.loading === true && month.paused;
   const failedUpdatedAt = failed.reduce((oldest, day) => (day.updatedAt > 0 ? Math.min(oldest, day.updatedAt) : oldest), Number.POSITIVE_INFINITY);
