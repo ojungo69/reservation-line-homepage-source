@@ -172,11 +172,15 @@ export function CalendarEvent({
   onPointerDown?: PointerEventHandler<HTMLButtonElement>;
 }>) {
   const className = cn(
-    "absolute z-10 overflow-hidden rounded-md px-1.5 text-left text-xs leading-4 ring-1 ring-cal-surface",
-    inline ? "flex items-center gap-1.5 py-0" : "flex flex-col py-0.5",
+    "absolute z-10 overflow-hidden rounded-md px-1.5 text-left text-xs ring-1 ring-cal-surface",
+    // A one-row block's line is capped at the box's own height, so a larger text size
+    // (1rem grows, the box's px height does not) cannot spill the text out of it.
+    inline ? "flex items-center gap-1.5 py-0 leading-[min(1rem,var(--event-line,1rem))]" : "flex flex-col py-0.5 leading-4",
     TONE_CLASSES[tone],
     selected && "z-20 ring-2 ring-cal-primary ring-offset-2 ring-offset-cal-surface",
   );
+  const room = inline && typeof style.height === "number" ? style.height - (tone === "pending" ? BORDER_PX : 0) : null;
+  const boxStyle = room === null ? style : ({ ...style, "--event-line": `${room}px` } as CSSProperties);
   const band = cleaning && (
     <span
       aria-hidden="true"
@@ -192,7 +196,7 @@ export function CalendarEvent({
   ));
   if (!onSelect) {
     return (
-      <div className={className} style={style} data-event-tone={tone}>
+      <div className={className} style={boxStyle} data-event-tone={tone}>
         <span className="sr-only">{label}</span>
         <span aria-hidden="true" className="contents">
           {body}
@@ -215,7 +219,7 @@ export function CalendarEvent({
         "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-cal-primary",
         onPointerDown && "cursor-grab select-none active:cursor-grabbing [-webkit-touch-callout:none]",
       )}
-      style={style}
+      style={boxStyle}
       data-event-tone={tone}
       data-calendar-booking={bookingId}
     >

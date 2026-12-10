@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { act, renderHook } from "@testing-library/react";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
+import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { eventLines, rootFontScale, useRootFontScale } from "./event";
+import { CalendarEvent, eventLines, rootFontScale, useRootFontScale } from "./event";
 
 const base = { title: "山田 花子", start: "10:00", range: "10:00–11:00", detail: "カット" } as const;
 const booking = { ...base, marker: null };
@@ -126,5 +127,37 @@ describe("text size", () => {
     one.unmount();
     two.unmount();
     expect(document.querySelectorAll("[data-root-font-probe]")).toHaveLength(0);
+  });
+});
+
+describe("short block line height", () => {
+  afterEach(cleanup);
+  const block = (inline: boolean, height: number, tone: "confirmed" | "pending" = "confirmed") => {
+    const { container } = render(
+      createElement(CalendarEvent, { tone, inline, lines: [{ part: "title", text: "x" }], label: "l", style: { top: 0, height } }),
+    );
+    return container.firstElementChild as HTMLElement;
+  };
+  const CAPPED = "leading-[min(1rem,var(--event-line,1rem))]";
+
+  it("caps a one-row block's line at the box height so a large text size cannot spill it", () => {
+    const el = block(true, 24);
+    expect(el.style.getPropertyValue("--event-line")).toBe("24px");
+    expect(el.className).toContain(CAPPED);
+  });
+
+  it("caps a 15-minute block at its 18px height", () => {
+    expect(block(true, 18).style.getPropertyValue("--event-line")).toBe("18px");
+  });
+
+  it("leaves out a pending block's 2px border from the line room", () => {
+    expect(block(true, 24, "pending").style.getPropertyValue("--event-line")).toBe("22px");
+  });
+
+  it("keeps a multi-line block's leading-4 and sets no cap", () => {
+    const el = block(false, 80);
+    expect(el.style.getPropertyValue("--event-line")).toBe("");
+    expect(el.className).toContain("leading-4");
+    expect(el.className).not.toContain(CAPPED);
   });
 });
