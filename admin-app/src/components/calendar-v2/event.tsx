@@ -179,8 +179,15 @@ export function CalendarEvent({
     TONE_CLASSES[tone],
     selected && "z-20 ring-2 ring-cal-primary ring-offset-2 ring-offset-cal-surface",
   );
-  const room = inline && typeof style.height === "number" ? style.height - (tone === "pending" ? BORDER_PX : 0) : null;
-  const boxStyle = room === null ? style : ({ ...style, "--event-line": `${room}px` } as CSSProperties);
+  // The font follows the line (12:16 as in the default look), so glyphs fit the short box too.
+  const boxStyle =
+    inline && typeof style.height === "number"
+      ? ({
+          ...style,
+          "--event-line": `${style.height - (tone === "pending" ? BORDER_PX : 0)}px`,
+          fontSize: "min(0.75rem, calc(var(--event-line) * 0.75))",
+        } as CSSProperties)
+      : style;
   const band = cleaning && (
     <span
       aria-hidden="true"

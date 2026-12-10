@@ -144,6 +144,7 @@ describe("short block line height", () => {
     const el = block(true, 24);
     expect(el.style.getPropertyValue("--event-line")).toBe("24px");
     expect(el.className).toContain(CAPPED);
+    expect(el.style.fontSize).toBe("min(0.75rem, calc(var(--event-line) * 0.75))");
   });
 
   it("caps a 15-minute block at its 18px height", () => {
@@ -159,5 +160,6 @@ describe("short block line height", () => {
     expect(el.style.getPropertyValue("--event-line")).toBe("");
     expect(el.className).toContain("leading-4");
     expect(el.className).not.toContain(CAPPED);
+    expect(el.style.fontSize).toBe("");
   });
 });
