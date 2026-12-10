@@ -165,21 +165,37 @@ const gridBackdrops = (theme: Theme): Array<[string, Rgba]> => {
 // 1.0:1 on a confirmed block in dark.
 const GRID_EDGES = ["cal-confirmed", "cal-external", "cal-outline"];
 
-// T017 (DESIGN.md §4): with increased contrast (prefers-contrast: more) the time
-// grid's own lines reach 3:1 on any part of the grid beneath them: every class
-// with border-cal-grid in grid.tsx (hour and half-hour lines) and column.tsx
-// (column dividers). Read from the classes: cal-outline on these backdrops
-// already passes (GRID_EDGES), so only the class in use shows the lines take it.
+// The month view's cells: the surface, the selected day, and a hovered cell.
+const monthBackdrops = (theme: Theme): Array<[string, Rgba]> => {
+  const surface = color(theme, "cal-surface");
+  return [
+    ["month surface", surface],
+    ["selected day", color(theme, "cal-detail")],
+    ["hovered day", tinted(theme, "cal-text", 0.08, surface)]
+  ];
+};
+
+// T017 (DESIGN.md §4): with increased contrast (prefers-contrast: more) the
+// calendar's own lines reach 3:1 on any part of the calendar beneath them: every
+// class string with border-cal-grid in grid.tsx (hour and half-hour lines),
+// column.tsx (column dividers) and month-view.tsx (the month grid). Read from the
+// classes: cal-outline on these backdrops already passes (GRID_EDGES), so only
+// the class in use shows the lines take it.
+const GRID_LINE_FILES: Array<[string, (theme: Theme) => Array<[string, Rgba]>]> = [
+  ["grid.tsx", gridBackdrops],
+  ["column.tsx", gridBackdrops],
+  ["month-view.tsx", monthBackdrops]
+];
 const moreContrastGridLines = () =>
-  ["grid.tsx", "column.tsx"].flatMap((file) =>
-    [...readFileSync(`admin-app/src/components/calendar-v2/${file}`, "utf8").matchAll(/className="([^"]*\bborder-cal-grid\b[^"]*)"/g)].map(
+  GRID_LINE_FILES.flatMap(([file, backdrops]) =>
+    [...readFileSync(`admin-app/src/components/calendar-v2/${file}`, "utf8").matchAll(/"([^"]*\bborder-cal-grid\b[^"]*)"/g)].map(
       ([, classes]) => {
         const border = (variant: string) =>
           new RegExp(`(?:^|\\s)${variant}border-(cal-[a-z-]+)(?:/(\\d+))?(?=\\s|$)`).exec(classes);
         // Its contrast-more: color, else its own (a /percent is mixed over the backdrop).
         const match = border("contrast-more:") ?? border("");
         if (!match) throw new Error(`no border color on a grid line: ${classes}`);
-        return { classes, name: match[1], alpha: match[2] ? Number(match[2]) / 100 : 1 };
+        return { classes, name: match[1], alpha: match[2] ? Number(match[2]) / 100 : 1, backdrops };
       }
     )
   );
@@ -207,15 +223,16 @@ describe("admin calendar V2 tokens", () => {
       }
     });
 
-    it(`keeps the time grid's lines at 3:1 with increased contrast (${theme})`, () => {
+    it(`keeps the calendar's lines at 3:1 with increased contrast (${theme})`, () => {
       const lines = moreContrastGridLines();
-      // The hour line, the half-hour line, and the column divider.
+      // The hour line, the half-hour line, the column divider, and the month grid's
+      // top edge and cell borders.
       expect(
         lines.map(({ classes }) => classes),
-        "expected 3 literal className lines with contrast-more in grid.tsx and column.tsx; a cn()/template className or a new file is not read",
-      ).toHaveLength(3);
-      for (const { classes, name, alpha } of lines) {
-        for (const [where, backdrop] of gridBackdrops(theme)) {
+        "expected 5 double-quoted class strings with border-cal-grid in grid.tsx, column.tsx and month-view.tsx; a template literal or a new file is not read",
+      ).toHaveLength(5);
+      for (const { classes, name, alpha, backdrops } of lines) {
+        for (const [where, backdrop] of backdrops(theme)) {
           const line = alpha === 1 ? color(theme, name) : tinted(theme, name, alpha, backdrop);
           expect(contrast(line, backdrop), `${classes} on ${where}`).toBeGreaterThanOrEqual(UI);
         }

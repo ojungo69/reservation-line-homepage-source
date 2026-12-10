@@ -33,7 +33,7 @@ export function CalendarGrid({
         {HOURS.map((hour) => (
           <Fragment key={hour}>
             {hour > 0 && <div className="absolute inset-x-0 border-t border-cal-grid contrast-more:border-cal-outline" style={{ top: hour * hourPx }} />}
-            <div className="absolute inset-x-0 border-t border-cal-grid/50 contrast-more:border-cal-outline" style={{ top: hour * hourPx + hourPx / 2 }} />
+            <div className="absolute inset-x-0 border-t border-cal-grid/50 contrast-more:border-dashed contrast-more:border-cal-outline" style={{ top: hour * hourPx + hourPx / 2 }} />
           </Fragment>
         ))}
       </div>
