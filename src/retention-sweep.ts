@@ -349,6 +349,10 @@ const sweepOrphanedConfirmedLocks = async (
  * time slot; a reminder row matters only while its reservation is ahead, which the
  * 72-hour reminder offset cap keeps far inside 90 days (revisit if that cap grows).
  */
+// datetime() reads a time without a date ('12:00:00' is 2000-01-01) and a bare number
+// (a Julian day) as old dates, so a value counts as a time only when it starts with a date.
+const DATED = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*";
+
 const sweepNotificationJobs = async (db: D1Database, nowMs: number): Promise<number> => {
   const cutoffIso = toIso(nowMs - NOTIFICATION_RETENTION_DAYS * MS_PER_DAY);
   // RETURNING counts the jobs alone: D1's meta.changes also counts the cascaded logs.
@@ -356,7 +360,7 @@ const sweepNotificationJobs = async (db: D1Database, nowMs: number): Promise<num
     .prepare(
       `${cappedDelete(
         "notification_jobs",
-        `datetime(updated_at) < datetime(?)
+        `updated_at GLOB '${DATED}' AND datetime(updated_at) < datetime(?)
          AND (
            status = 'succeeded'
            OR (
@@ -364,6 +368,7 @@ const sweepNotificationJobs = async (db: D1Database, nowMs: number): Promise<num
              AND EXISTS (${NOTIFICATION_ACKNOWLEDGEMENT_SQL})
              AND NOT EXISTS (${NOTIFICATION_ACKNOWLEDGEMENT_SQL}
                AND (datetime(audit_logs.created_at) IS NULL
+                    OR audit_logs.created_at NOT GLOB '${DATED}'
                     OR datetime(audit_logs.created_at) >= datetime(?)))
            )
          )

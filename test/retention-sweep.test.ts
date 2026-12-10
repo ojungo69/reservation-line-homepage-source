@@ -921,11 +921,17 @@ describe("runRetentionSweepPhase1", () => {
     });
 
     it("never deletes a job whose updated_at is not a readable time", async () => {
+      // datetime() reads '12:00:00' as 2000-01-01 and '0' as a Julian day, so these
+      // would count as old without the date-shape check.
       seedJob("unreadable", "succeeded", "not-a-time");
+      seedJob("time-only", "succeeded", "12:00:00");
+      seedJob("julian-day", "succeeded", "0");
 
-      await sweep();
+      const result = await sweep();
+      if (result.skipped) throw new Error("unexpected skip");
 
-      expect(exists("notification_jobs", "unreadable")).toBe(true);
+      expect(result.deleted.notification_jobs).toBe(0);
+      for (const id of ["unreadable", "time-only", "julian-day"]) expect(exists("notification_jobs", id)).toBe(true);
     });
 
     it("leaves this month's LINE send count unchanged", async () => {
@@ -974,6 +980,9 @@ describe("runRetentionSweepPhase1", () => {
       seedJob("acked-unreadable", "dead", daysAgo(200));
       seedAck("acked-unreadable", "ack-unreadable-old", daysAgo(100));
       seedAck("acked-unreadable", "ack-unreadable", "garbage");
+      seedJob("acked-time-only", "dead", daysAgo(200));
+      seedAck("acked-time-only", "ack-time-only-old", daysAgo(100));
+      seedAck("acked-time-only", "ack-time-only", "12:00:00");
       seedJob("failed-recently-acked-long-ago", "dead", daysAgo(30));
       seedAck("failed-recently-acked-long-ago", "ack-before-failure", daysAgo(100));
 
@@ -987,6 +996,7 @@ describe("runRetentionSweepPhase1", () => {
       expect(exists("notification_jobs", "acked-recently")).toBe(true);
       expect(exists("notification_jobs", "acked-twice")).toBe(true);
       expect(exists("notification_jobs", "acked-unreadable")).toBe(true);
+      expect(exists("notification_jobs", "acked-time-only")).toBe(true);
       expect(exists("notification_jobs", "failed-recently-acked-long-ago")).toBe(true);
     });
 
