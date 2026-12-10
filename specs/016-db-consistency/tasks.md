@@ -58,9 +58,12 @@
 
 ## Phase 3: US1 の非公開側の採用と本番の確認（非公開）
 
-- [ ] T019 [US1] （非公開）US1 の公開の merge commit を採用する PR（`docs/PUBLIC_SOURCE_OPERATIONS.md` の Import one fixed revision。`src` と試験だけで、migration を含めない）で取り込み、importer が書かない非公開の試験の overlay（`test/google-calendar-import.test.ts`、`test/notifications-daily-ops-summary.test.ts`、`test/google-calendar-sync.test.ts`）に、T007・T008・T010 の新しい場合を移植する。migration の番号の上限は変えない。`node scripts/public-source.mjs verify <公開 source の checkout>` と、非公開側の CI と同じ一式を通す
-- [ ] T020 [US1] （非公開）T021 の中で、staging の確認が済んだ後、本番へ昇格するコマンドの直前に、本番で PF5〜PF8 をもう一度流し、すべて 0 であることを確かめる（結果は非公開側だけ）。0 でなければ、昇格せず、オーナーに値の修復の承認を求める
+- [X] T019 [US1] （非公開）US1 の公開の merge commit を採用する PR（`docs/PUBLIC_SOURCE_OPERATIONS.md` の Import one fixed revision。`src` と試験だけで、migration を含めない）で取り込み、importer が書かない非公開の試験の overlay（`test/google-calendar-import.test.ts`、`test/notifications-daily-ops-summary.test.ts`、`test/google-calendar-sync.test.ts`）に、T007・T008・T010 の新しい場合を移植する。migration の番号の上限は変えない。`node scripts/public-source.mjs verify <公開 source の checkout>` と、非公開側の CI と同じ一式を通す
+  - 2026-12-10: 公開 #153 と一緒に、非公開側の 1 つの採用 PR でマージした。importer が書かない 3 つの試験の overlay には、公開の差分をそのまま当てた（衝突なし）。migration の番号の上限は変えていない
+- [X] T020 [US1] （非公開）T021 の中で、staging の確認が済んだ後、本番へ昇格するコマンドの直前に、本番で PF5〜PF8 をもう一度流し、すべて 0 であることを確かめる（結果は非公開側だけ）。0 でなければ、昇格せず、オーナーに値の修復の承認を求める
+  - 2026-12-10: 本番への昇格の直前に、本番で PF5〜PF8 を読み取りだけで流し、すべて 0 だった（結果は非公開側に記録）
 - [ ] T021 [US1] （非公開）採用 PR を `review-changes` で確かめてマージし、staging への配備を見届ける。staging の確認の後、T020 の再確認がすべて 0 であることを確かめてから、`docs/ENVIRONMENT.md` の Deploy scope and production promotion の手順のコマンドブロックをそのままコピペして本番へ昇格し、返った run ID を最後まで見届ける。昇格の後、Sentry とログが静か、staging の LINE とカレンダーの待ち行列が減る、次の日次のまとめとずれの検知が普通の値、を確かめ、日付つきで書く（件数は書かない）
+  - 2026-12-10: 採用 PR をマージし、staging で管理画面からテスト予約を 1 件作った。そのカレンダー同期のジョブが、包んだ取り出しで数秒のうちに `succeeded` になることを確かめてから、本番へ昇格した。昇格の後、Sentry に新しい問題は無い。本番の LINE とカレンダーの取り出しの昇格後の数えと、次の日次のまとめ・ずれの検知の確認は未了
 
 **Checkpoint**: US1 が本番で動く。
 
@@ -93,6 +96,7 @@
 
 - [ ] T029 [US2] （非公開）US2 の公開の merge commit を採用する PR で、共有の試験を importer で取り込み、`migrations/0066_reservation_primary_service_guard.sql` をバイトのまま overlay に写して lock の entry を足す。`.github/workflows/migrations-guard.yml` の `THRESHOLD` を 66 から 67 にして `0066` の理由の行を足し（品質の設定のファイルではなく、非公開の guard の workflow）、`test/migrations-guard.test.ts` に `0066` の受け入れと `0067_unreviewed.sql` の拒否を足す。非公開の overlay の `test/admin-customer-chart.test.ts`（:298）と `test/admin-operations.test.ts`（:747）に T024 の修正を移植する。`docs/SPEC.md` の予約メニューの節に、`reservation_services` が正本（0 番が主）、`service_id` は写し、`0066` が守る、の 1 文を足す。`node scripts/public-source.mjs verify <公開 source の checkout>` と、非公開側の CI と同じ一式を通す（FR-015）
 - [ ] T030 [US2] （非公開）採用 PR を `review-changes` で確かめてマージし、staging への配備を見届ける。この配備に `0067` を含めない。staging で、読み取りの `SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'trg_reservation_services_primary_%'` が 2 行を返すことを確かめる。次に、quickstart.md の「3. staging の通し」の全部の経路（前提の確認、公開の予約、管理画面での作成、日時の変更、メニューの変更、ブロックの作成と取り消し、お客様の削除、承認・取り消し）を、`0066` が入った staging で通し、失敗がなく、Sentry に `reservation_primary_service_mismatch` が出ないことを確かめる。結果を日付つきで書く（FR-005）
+  - 2026-12-10 の注記: 公開の予約ページは LINE ログイン（LIFF）と Turnstile を通るので、通しの 1（公開の予約）と 6（承認・取り消し）は、エージェントではなくオーナーが通す。US2 の公開 PR は、その日取りが決まるまでマージしない（公開 main は丸ごと採用されるため）
 - [ ] T031 [US2] （非公開）`docs/ENVIRONMENT.md` の Deploy scope and production promotion の手順のコマンドブロックをそのままコピペして本番へ昇格し、返った run ID を最後まで見届ける。本番で同じ読み取りが 2 行を返し、Sentry が静かで、既存の行が書き換わっていないことを確かめ、日付つきで書く（件数は書かない）。この昇格が終わるまで、US3 の採用を staging に出さない
 
 **Checkpoint**: US2 が本番で動く。
@@ -143,6 +147,8 @@
 
 - [ ] T049 `/speckit-converge` を流し、計画に書いたのにまだ作っていない作業を `tasks.md` に足して、終わるまで繰り返す
 - [ ] T050 すべての story の後の最後の確認として、`/speckit-verify-tasks` を、実装の文脈を持たない新しいセッションかサブエージェントで、対象を `specs/016-db-consistency` と明示して流す（story ごとの確認は T018・T028・T044 で済ませる）（非公開の `docs/spec-kit/README.md` の注意）。指摘は 1 件ずつコードで確かめて直し、report をこの PR に含める
+- [ ] T051 取り出しの 2 つの問い合わせ（`notification_jobs` と `calendar_sync_jobs` の `datetime(available_at)`）に、比べ方と同じ式の索引を足す migration（`0068` 以降。1 つの PR に 1 つ）。`test/helpers/hot-path-indexes.ts` の Q10・Q11 で式の検索（`<expr><?`）を期待し、`ANALYZE` の後の計画も試す。足すまでは、本番で `ANALYZE`・`PRAGMA optimize` を流さない（research.md の R4。US1 の採用のレビュー、2026-12-10）
+- [ ] T052 規約の試験の穴を塞ぐ。引用符付きの列名（`"created_at" >= ?` など）も比べ方を調べる。既定値だけで書かれる 2 列（`notification_jobs.created_at`、`google_calendar_import_jobs.created_at`）を書く INSERT・UPDATE が `src` と migration に無いことを、試験で確かめる（US1 の採用のレビュー、2026-12-10）
 - [ ] T051 （非公開）「#623（非公開）」の完了の項目を、PR へのリンクつきで 1 つずつ確かめて済みにする（メニューの正本の文書化は ADR-0005 の merge、`service_id` の不整合の防止は US2 の昇格の後、owner の存在確認は US3 の昇格の後、時刻の項目は US1 の merge の後）。非公開の `CLAUDE.md` の Active feature の段落を書き換える。US3 の本番の確認と T050 の後に、「#623（非公開）」を閉じる
 
 ---
