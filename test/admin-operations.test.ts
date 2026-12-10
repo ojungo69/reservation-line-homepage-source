@@ -746,6 +746,9 @@ describe("admin operations API", () => {
       // display_order 由来であることを一意に証明する（ORDER BY が消えても
       // 他の順序と偶然一致して通る、を防ぐ）。
       db.sqlite
+        .prepare("UPDATE reservations SET service_id = 'service_kyoto_hair_removal_upper_focus_45' WHERE id = 'reservation_admin_ops_today_1'")
+        .run();
+      db.sqlite
         .prepare(
           `INSERT INTO reservation_services (
              reservation_id, service_id, display_order, name_snapshot, duration_minutes

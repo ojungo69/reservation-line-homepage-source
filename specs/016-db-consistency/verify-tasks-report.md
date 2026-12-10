@@ -76,3 +76,47 @@ None.
 | T015 | 🔍 PARTIAL (record) | code uses `<=` plus NULL-safe, the task text says `<` |
 | T016 | ✅ VERIFIED | two datetime wraps in calendar-sync.ts |
 | T017 | ✅ VERIFIED (by execution) | scan 0 after, no migrations, workerd Q10 and Q11 green |
+
+---
+
+# T022-T027 (US2, menu guard)
+
+Date: 2026-12-10. Scope: all (`git diff origin/main` plus the named files). Tasks: 6. Fresh session advisory: run `/speckit-verify-tasks-run` in a separate session from the implementer.
+
+## Execution evidence gathered this run
+
+All runs were done in a detached copy of HEAD (`git worktree add --detach`, since removed), not in the reviewed worktree.
+
+- With `0066`: 9 unit test files (migration-reservation-primary-service, db-consistency-guards, migrations, migration-behavior, hot-path-indexes, admin-customer-chart, admin-operations, the two menu-change files) = 432 tests passed. `npx vitest run --config vitest.worker.config.ts` = 8 files, 56 tests passed.
+- `npm run cf:types`, `npm run typecheck`, `npm run knip`, `npm run cf:check` (dry-run) all exit 0. `npm test:unit` = 210 files; the only failure was `design-tokens-parity`, which passed (33 tests) once the `admin-app/node_modules` symlink existed in the copy (a copy artifact). Unit total then 5658 tests, matching the tasks.md note.
+- Without `0066` (file removed in the copy only): `test/migration-reservation-primary-service.test.ts` 3 failed / 4 passed (the 3 named in the T027 note; the rollback-SQL test passes). `test/db-integrity-triggers.worker.test.ts` 2 failed / 2 passed (batch, update).
+- With `0066` but the four T024 fixture files reset to `origin/main`: 4 files, 11 tests failed.
+- T023: adding `src/zz-unpaired.ts` with `UPDATE reservations SET service_id = ?` made the static test fail (`expected ['src/zz-unpaired.ts'] to deeply equal []`); removed afterwards.
+- `git diff origin/main --stat`: only `migrations/0066_...sql`, `specs/016-db-consistency/tasks.md` and 7 test files. No `src/`, no other migration.
+
+## Scorecard
+
+| Verdict | Count |
+|---|---|
+| VERIFIED | 3 |
+| VERIFIED (by execution) | 3 |
+| PARTIAL / NOT_FOUND / WEAK | 0 |
+
+No flagged items.
+
+## Verdict lines
+
+| Task | Verdict | Summary |
+|---|---|---|
+| T022 | ✅ VERIFIED (by execution) | 7 tests cover mismatch insert, 3 update shapes, batch rollback, legacy rows, order-of-writes, repair, rollback SQL; 3 fail without 0066 |
+| T023 | ✅ VERIFIED (by execution) | static test at db-consistency-guards.test.ts walks `src`; fails on an injected unpaired writer; today's 3 writers pair |
+| T024 | ✅ VERIFIED (by execution) | all 4 files reordered (diff checked, expectations unchanged); old fixtures + 0066 give exactly 4 files / 11 tests failing |
+| T025 | ✅ VERIFIED (by execution) | worker test uses env.DB.batch, checks message, `classifyReservationWriteError` null, no reservation left; 2 of 4 fail without 0066 |
+| T026 | ✅ VERIFIED | two AFTER triggers, `IF NOT EXISTS`, message matches, 4 required comments present, no BEGIN/COMMIT, no pattern over 50 bytes, no src change |
+| T027 | ✅ VERIFIED (by execution) | the listed tests and cf:types, typecheck, knip, npm test, cf:check all pass in this run |
+
+## Notes
+
+- Layer 4: the triggers are schema objects fired by writes; the callers are the 3 src writers (public-submit, reservation-create, reservation-menu-change), all of which also write the list.
+- T022 text says "fails 3 without 0066": confirmed exactly. T025 text says 2 of 3 in the note; the file has 4 tests, 2 fail, consistent.
+- Not independently re-run: the CI-only checks outside the T027 command list. The T029 (private adoption) task is `[ ]` and out of scope.

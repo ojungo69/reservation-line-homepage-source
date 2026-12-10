@@ -561,9 +561,9 @@ describe("admin reservation menu change recovery", () => {
   // second send's checks run in full against the state each case sets up after the first send saved.
   describe("any refusal of the re-validation on a resend of a saved key", () => {
     const putBackBeforeTheSave = () => db.sqlite.exec(`
+      UPDATE reservations SET service_id = '${CUT}', version = 3 WHERE id = '${RESERVATION}';
       UPDATE reservation_services SET service_id = '${CUT}', name_snapshot = 'カット', duration_minutes = 60
         WHERE reservation_id = '${RESERVATION}';
-      UPDATE reservations SET version = 3 WHERE id = '${RESERVATION}';
     `);
     const refusals: Array<[string, number, () => void]> = [
       ["outside_business_hours", 400, () => db.sqlite.exec(
@@ -677,8 +677,8 @@ describe("admin reservation menu change recovery", () => {
         await held.entered;
         first = await readSuccess(await post("commit", request));
         db.sqlite.exec(`
+          UPDATE reservations SET service_id = '${SHORT}', version = 3 WHERE id = '${RESERVATION}';
           UPDATE reservation_services SET service_id = '${SHORT}' WHERE reservation_id = '${RESERVATION}';
-          UPDATE reservations SET version = 3 WHERE id = '${RESERVATION}';
         `);
       } finally {
         held.release();
@@ -699,7 +699,10 @@ describe("admin reservation menu change recovery", () => {
       const second = post("commit", request);
       try {
         await held.entered;
-        db.sqlite.exec(`UPDATE reservation_services SET service_id = '${SHORT}' WHERE reservation_id = '${RESERVATION}'`);
+        db.sqlite.exec(`
+          UPDATE reservations SET service_id = '${SHORT}' WHERE id = '${RESERVATION}';
+          UPDATE reservation_services SET service_id = '${SHORT}' WHERE reservation_id = '${RESERVATION}';
+        `);
       } finally {
         held.release();
       }
@@ -719,8 +722,8 @@ describe("admin reservation menu change recovery", () => {
       try {
         await held.entered;
         db.sqlite.exec(`
+          UPDATE reservations SET service_id = '${SHORT}', version = 5 WHERE id = '${RESERVATION}';
           UPDATE reservation_services SET service_id = '${SHORT}' WHERE reservation_id = '${RESERVATION}';
-          UPDATE reservations SET version = 5 WHERE id = '${RESERVATION}';
         `);
       } finally {
         held.release();

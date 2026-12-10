@@ -699,3 +699,42 @@ describe("SQL timestamp consistency", () => {
     expect(violations).toEqual([]);
   });
 });
+
+describe("reservation menu consistency", () => {
+  // 0066 only checks reservation_services rows, so a writer of reservations.service_id has to write
+  // the list in the same file (the same batch) or the guard would reject the next menu write.
+  // shortcut: a per-file regex over SQL text, so an unrelated list write in the same file passes it,
+  // and a WHERE inside a subselect in SET ends the scan early; the menu-change tests and
+  // test/db-integrity-triggers.worker.test.ts cover the real batches.
+  const serviceIdWrite = new RegExp(
+    `\\bINSERT\\s+(?:OR\\s+\\w+\\s+)?INTO\\s+${tableNamePattern("reservations")}` +
+      `|\\bUPDATE\\s+(?:OR\\s+\\w+\\s+)?${tableNamePattern("reservations")}(?:\\s+(?:AS\\s+)?\\w+)?\\s+SET\\b` +
+      "(?:(?!\\bWHERE\\b)[\\s\\S])*?(?<![\\w.])[\"`\\[]?service_id[\"`\\]]?\\s*=",
+    "i"
+  );
+  const listWrite = new RegExp(`\\bINSERT\\s+(?:OR\\s+\\w+\\s+)?INTO\\s+${tableNamePattern("reservation_services")}`, "i");
+
+  it("reads quoted and schema-qualified writers of the menu", () => {
+    for (const sql of [
+      "UPDATE main.reservations SET service_id = ? WHERE id = ?",
+      'INSERT INTO "reservations" (id, service_id) VALUES (?, ?)',
+      "UPDATE [reservations] AS r SET status = ?, service_id = ? WHERE r.id = ?",
+      'UPDATE reservations SET "service_id" = ? WHERE id = ?'
+    ]) {
+      expect(serviceIdWrite.test(sql)).toBe(true);
+    }
+    expect(serviceIdWrite.test("UPDATE reservations SET status = ? WHERE service_id = ?")).toBe(false);
+    expect(serviceIdWrite.test("INSERT INTO reservation_services (reservation_id) VALUES (?)")).toBe(false);
+    expect(listWrite.test('INSERT INTO main."reservation_services" (reservation_id) VALUES (?)')).toBe(true);
+  });
+
+  it("writes reservations.service_id only in files that also write reservation_services", () => {
+    const files = readdirSync("src", { encoding: "utf8", recursive: true }).filter((file) => file.endsWith(".ts")).sort();
+    const unpaired = files.flatMap((file) => {
+      const text = readFileSync(join("src", file), "utf8");
+      return serviceIdWrite.test(text) && !listWrite.test(text) ? [`src/${file}`] : [];
+    });
+    expect(files.length).toBeGreaterThan(0);
+    expect(unpaired).toEqual([]);
+  });
+});
