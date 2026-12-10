@@ -273,7 +273,7 @@ function ActivityCard({
               onClick={copyTargetId}
               title={targetId}
               aria-label={`IDをコピー: ${targetId}`}
-              className="inline-flex min-h-11 items-center rounded font-mono text-xs text-muted-foreground underline-offset-2 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex min-h-11 items-center rounded font-mono text-xs text-muted-foreground underline-offset-2 hover:underline focus:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
             >
               {getCopyButtonLabel(copied, targetId)}
             </button>

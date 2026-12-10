@@ -59,7 +59,7 @@ export function TimelineColumn({
             key={slot.time}
             type="button"
             ref={(element) => { slotRefs.current[index] = element; }}
-            className="block w-full border-b border-dashed border-muted-foreground/10 hover:bg-accent/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            className="block w-full border-b border-dashed border-muted-foreground/10 hover:bg-accent/30 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             style={{ height: slotPx }}
             tabIndex={index === Math.min(activeIndex, slots.length - 1) ? 0 : -1}
             data-slot-minutes={slot.minutes}

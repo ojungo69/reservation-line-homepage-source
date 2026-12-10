@@ -56,7 +56,7 @@ export function MiniCalendar({ selected, onSelect, weekStartsOn = 0 }: Readonly<
     // 経路を明示的に確保する — walk の実キー入力検査が scrollTop 変化を固定。
     // 320×240 の複合 walk 検査がセル寸法・非重複・最終行到達を固定。
     <div
-      className="max-h-[calc(var(--radix-popover-content-available-height)-2px)] w-[21rem] max-w-[calc(100vw-4px)] overflow-y-auto px-0 py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring min-[336px]:px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      className="max-h-[calc(var(--radix-popover-content-available-height)-2px)] w-[21rem] max-w-[calc(100vw-4px)] overflow-y-auto px-0 py-1 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-ring min-[336px]:px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       data-mini-calendar=""
       tabIndex={0}
       role="group"
@@ -109,7 +109,7 @@ export function MiniCalendar({ selected, onSelect, weekStartsOn = 0 }: Readonly<
               aria-current={isToday ? "date" : undefined}
               aria-pressed={isSelected}
               className={cn(
-                "mx-auto flex size-11 max-w-full items-center justify-center rounded-full text-xs transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "mx-auto flex size-11 max-w-full items-center justify-center rounded-full text-xs transition-colors hover:bg-accent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
                 // /50 (2.01:1) は WCAG AA 未達 — 前後月もタップ可能な実ボタン。
                 !inCurrentMonth && "text-muted-foreground",
                 isToday && !isSelected && "font-semibold text-blue-600 dark:text-blue-400",

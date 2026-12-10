@@ -235,7 +235,7 @@ export default function CustomersPage() {
       {isPrivileged && <MergeCandidatesSection />}
 
       <div className="flex flex-wrap items-center gap-3">
-        <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-bold outline-hidden">顧客</h1>
+        <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-bold focus:outline-hidden">顧客</h1>
         {!isStoreFixed && (
           <Select
             value={selectedStoreId ?? "all"}
