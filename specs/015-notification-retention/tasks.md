@@ -109,8 +109,10 @@
 
 ## Phase 8: PR-C（本番を開く）
 
-- [ ] T019 `src/runtime-config.ts` の `isNotificationRetentionSweepEnabled` に `production` を足し、T012 の試験の本番の期待を真に変える（先に試験を変えて失敗を見る）。`review-changes` → PR-C → マージ
+- [X] T019 `src/runtime-config.ts` の `isNotificationRetentionSweepEnabled` に `production` を足し、T012 の試験の本番の期待を真に変える（先に試験を変えて失敗を見る）。`review-changes` → PR-C → マージ
+  - 2026-12-10: 先に試験（`test/retention-sweep.test.ts` の `switches on in staging, local and production (PR-C), and nowhere else` と、`test/sentry-hookup-scheduled.test.ts` の本番の場合）を変え、変更の前に 2 件とも失敗することを見てから、切り替えに `production` を足した。PR-C は T018（staging の初回の掃除の確かめ）の後にマージする
 - [ ] T020 （非公開）PR-C を採用する前に、本番の対象の件数（送信済みで 90 日を超えたもの、確認済みで 90 日を超えた失敗、未確認の失敗）を読み取りで数えて確かめる（quickstart.md の 3）。数えた件数（集計だけ。個人の値と公開側への記載なし）を非公開の PR か issue でオーナーに示し、承認を得てから、採用 PR をマージし、`docs/ENVIRONMENT.md` の Deploy scope and production promotion の手順で本番へ昇格し、返った run ID を最後まで見届ける。次の日次の掃除の後に同じ集計で確かめる。結果をここに日付つきで書く（件数は書かない）
+  - 2026-12-10: 本番の対象の件数を読み取りだけで数え、非公開の issue でオーナーに示して、チャットで承認を得た（件数は非公開側）。昇格の直前に、もう一度数える
 
 ---
 
