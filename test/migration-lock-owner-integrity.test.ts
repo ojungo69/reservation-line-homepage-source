@@ -112,6 +112,16 @@ describe("0067 lock owner integrity", () => {
     expect(errorOf(deleteOwner)).toBeNull();
   });
 
+  it("refuses to delete a reservation while only its slot lock remains", () => {
+    sqlite.exec(slotLock("l1", "reservation", "owner_reservation"));
+    sqlite.exec(customerLock("t1", "owner_reservation"));
+    const deleteOwner = "DELETE FROM reservations WHERE id = 'owner_reservation'";
+    sqlite.exec("DELETE FROM customer_time_locks WHERE owner_type = 'reservation' AND owner_id = 'owner_reservation'");
+    expect(errorOf(deleteOwner)?.message).toBe("reservation_has_locks");
+    sqlite.exec("DELETE FROM slot_locks WHERE owner_type = 'reservation' AND owner_id = 'owner_reservation'");
+    expect(errorOf(deleteOwner)).toBeNull();
+  });
+
   it("does not guard the deletion of an external block", () => {
     sqlite.exec(slotLock("l1", "external_block", "owner_block", "2030-01-02T00:00:00.000Z"));
     expect(errorOf("DELETE FROM external_blocks WHERE id = 'owner_block'")).toBeNull();

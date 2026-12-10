@@ -8,6 +8,22 @@ import { hotPathMigrations, migrationStatements } from "./helpers/hot-path-index
 // that env.DB.batch fails as a whole, or that the message reaches the Worker.
 const MISMATCH = /reservation_primary_service_mismatch/;
 
+// File-level, so either describe can run alone (vitest -t) and still find the
+// migrated schema and these fixtures.
+beforeAll(async () => {
+  for (const name of Object.keys(hotPathMigrations).sort()) {
+    const statements = migrationStatements(hotPathMigrations[name]);
+    await env.DB.batch(statements.map((sql) => env.DB.prepare(sql)));
+  }
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO stores (id, name, timezone) VALUES ('menu-guard-store', 'Fixture', 'Asia/Tokyo')"),
+    env.DB.prepare("INSERT INTO store_resources (id, store_id, name) VALUES ('menu-guard-resource', 'menu-guard-store', 'Fixture')"),
+    env.DB.prepare("INSERT INTO services (id, store_id, name, duration_minutes) VALUES ('menu-guard-a', 'menu-guard-store', 'A', 60)"),
+    env.DB.prepare("INSERT INTO services (id, store_id, name, duration_minutes) VALUES ('menu-guard-b', 'menu-guard-store', 'B', 30)"),
+    env.DB.prepare("INSERT INTO customers (id, display_name) VALUES ('menu-guard-customer', 'Fixture')")
+  ]);
+});
+
 describe("reservation primary menu guard on D1", () => {
   const db = () => env.DB;
   const reservation = (id: string, serviceId: string) => db().prepare(`
@@ -28,20 +44,6 @@ describe("reservation primary menu guard on D1", () => {
     }
     throw new Error("expected the D1 write to fail");
   };
-
-  beforeAll(async () => {
-    for (const name of Object.keys(hotPathMigrations).sort()) {
-      const statements = migrationStatements(hotPathMigrations[name]);
-      await env.DB.batch(statements.map((sql) => env.DB.prepare(sql)));
-    }
-    await env.DB.batch([
-      env.DB.prepare("INSERT INTO stores (id, name, timezone) VALUES ('menu-guard-store', 'Fixture', 'Asia/Tokyo')"),
-      env.DB.prepare("INSERT INTO store_resources (id, store_id, name) VALUES ('menu-guard-resource', 'menu-guard-store', 'Fixture')"),
-      env.DB.prepare("INSERT INTO services (id, store_id, name, duration_minutes) VALUES ('menu-guard-a', 'menu-guard-store', 'A', 60)"),
-      env.DB.prepare("INSERT INTO services (id, store_id, name, duration_minutes) VALUES ('menu-guard-b', 'menu-guard-store', 'B', 30)"),
-      env.DB.prepare("INSERT INTO customers (id, display_name) VALUES ('menu-guard-customer', 'Fixture')")
-    ]);
-  });
 
   it("fails the whole batch when the first menu differs, and leaves no reservation", async () => {
     const error = await rejection(() => env.DB.batch([reservation("menu-insert", "menu-guard-a"), menu("menu-insert", "menu-guard-b", 0)]));
