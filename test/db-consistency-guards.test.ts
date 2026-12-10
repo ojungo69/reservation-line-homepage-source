@@ -192,6 +192,8 @@ const isoWithLegacyDefault = new Map([
   ["rate_limit_events", ["occurred_at"]],
   ["google_calendar_import_jobs", ["next_run_at"]]
 ]);
+// A table name as SQL may write it: quoted ("t", `t`, [t]) or schema-qualified (main.t).
+const tableNamePattern = (table: string) => `(?:["\`\\[]?\\w+["\`\\]]?\\s*\\.\\s*)?["\`\\[]?${table}\\b["\`\\]]?`;
 
 type TimestampKind = "iso" | "legacy" | "not_instant";
 const schemaColumns = (() => {
@@ -407,7 +409,7 @@ const unsafeTimestampComparisons = (sql: string) => {
     const local = tableReferences(tokens);
     for (const [index, token] of tokens.entries()) {
       const word = token.text.toUpperCase();
-      if (top && word === "TRIGGER") {
+      if (top && word === "TRIGGER" && /^(?:CREATE|TEMP|TEMPORARY)$/i.test(tokens[index - 1]?.text ?? "")) {
         const table = tokens[tokens.findIndex(({ text }, at) => at > index && /^ON$/i.test(text)) + 1]?.text.toLowerCase() ?? "";
         statementScope = [{ table, qualifier: "new" }, { table, qualifier: "old" }];
         inTrigger = true;
@@ -441,13 +443,10 @@ const unsafeTimestampComparisons = (sql: string) => {
 };
 
 // The legacy DEFAULT of a promoted column must never fire.
-const insertsMissingIsoColumns = (sql: string) => sqlTokens(sql).flatMap(({ text }, index, tokens) => {
-  if (text.toUpperCase() !== "INTO") return [];
-  const target = tokens[index + 1];
-  const listed = new Set(target?.args?.map((column) => column.text.toLowerCase()));
-  return (isoWithLegacyDefault.get(target?.text.toLowerCase() ?? "") ?? [])
-    .filter((column) => !listed.has(column)).map((column) => `INSERT INTO ${target.text} omits ${column}`);
-});
+const insertsMissingIsoColumns = (sql: string) => [...isoWithLegacyDefault].flatMap(([table, columns]) =>
+  [...sql.matchAll(new RegExp(`\\bINTO\\s+${tableNamePattern(table)}\\s*(\\([^)]*\\))?`, "gi"))].flatMap(([, list = ""]) =>
+    columns.filter((column) => !new RegExp(`\\b${column}\\b`, "i").test(list))
+      .map((column) => `INSERT INTO ${table} omits ${column}`)));
 
 const sourceClockViolations = (file: string, text: string) => {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
@@ -619,6 +618,22 @@ describe("SQL timestamp consistency", () => {
     expect(insertsMissingIsoColumns("INSERT INTO calendar_sync_jobs (id, status) VALUES (?, ?)")).toEqual([]);
     expect(insertsMissingIsoColumns("INSERT OR IGNORE INTO google_calendar_import_jobs (id, next_run_at) VALUES (?, ?)")).toEqual([]);
     expect(insertsMissingIsoColumns("INSERT INTO audit_logs (id, action) VALUES (?, ?)")).toEqual([]);
+    expect(insertsMissingIsoColumns('INSERT INTO "rate_limit_events" ("id", "action") VALUES (?, ?)'))
+      .toEqual(["INSERT INTO rate_limit_events omits occurred_at"]);
+    expect(insertsMissingIsoColumns("INSERT INTO main.rate_limit_events (id) VALUES (?)"))
+      .toEqual(["INSERT INTO rate_limit_events omits occurred_at"]);
+    expect(insertsMissingIsoColumns("INSERT INTO [google_calendar_import_jobs] (id) VALUES (?)"))
+      .toEqual(["INSERT INTO google_calendar_import_jobs omits next_run_at"]);
+    expect(insertsMissingIsoColumns('INSERT INTO "rate_limit_events" ("id", "occurred_at") VALUES (?, ?)')).toEqual([]);
+    expect(insertsMissingIsoColumns("INSERT INTO rate_limit_events_archive (id) VALUES (?)")).toEqual([]);
+  });
+
+  it("starts a trigger scope only at CREATE TRIGGER", () => {
+    // Read as a trigger, DROP TRIGGER would keep the next CREATE TABLE in scope past its ';'
+    // and resolve the later updated_at to that table's ISO column instead of flagging it.
+    expect(unsafeTimestampComparisons(
+      "DROP TRIGGER IF EXISTS t; CREATE TABLE IF NOT EXISTS reservation_change_operations (id TEXT); SELECT 1 WHERE updated_at < ?"
+    )).toHaveLength(1);
   });
 
   it("flags non-ISO clock defaults and allows the ISO default", () => {
@@ -652,7 +667,7 @@ describe("SQL timestamp consistency", () => {
 
   it("has no migration that writes the tables whose legacy default is promoted to ISO", () => {
     const writesTable = (sql: string, table: string) =>
-      new RegExp(`\\b(?:INSERT\\s+(?:OR\\s+\\w+\\s+)?INTO|REPLACE\\s+INTO|UPDATE)\\s+(?:["\`\\[]?\\w+["\`\\]]?\\.)?["\`\\[]?${table}\\b`, "i").test(sql);
+      new RegExp(`\\b(?:INSERT\\s+(?:OR\\s+\\w+\\s+)?INTO|REPLACE\\s+INTO|UPDATE)\\s+${tableNamePattern(table)}`, "i").test(sql);
     expect(writesTable('INSERT INTO "rate_limit_events" (id) VALUES (1)', "rate_limit_events")).toBe(true);
     expect(writesTable("UPDATE [rate_limit_events] SET occurred_at = 1", "rate_limit_events")).toBe(true);
     expect(writesTable("INSERT INTO main.rate_limit_events (id) VALUES (1)", "rate_limit_events")).toBe(true);
