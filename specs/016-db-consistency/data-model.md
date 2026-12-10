@@ -21,6 +21,7 @@
 | ISO の列 | ISO の束縛の値、ISO の `strftime` | そのまま比べる。 |
 | legacy の列 | 束縛の値、時刻の関数、別の列 | `datetime(列) <op> datetime(右辺)`（ミリ秒の順が要るときは `julianday()`）。 |
 | どちらでも | `datetime()` の結果と ISO の値 | 混ぜない。 |
+| 既定値だけで書かれる legacy の列 | 同じ列（別の行） | そのまま比べてよい（形が 1 つ）。`notification_jobs.created_at` と `google_calendar_import_jobs.created_at` の行の並び。 |
 
 `datetime()` は読めない値に NULL を返す。NULL の行は、包んだ比較から外れる。
 

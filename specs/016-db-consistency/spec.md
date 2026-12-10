@@ -91,7 +91,7 @@
 
 - US1: legacy の列が NULL のとき、`datetime()` も NULL を返し、その行は包んだ比較から外れる。読めない値の行は、数えず、動かさない（読めないものを古い・新しいとみなさない）。本番の読み取りで、包む比較が読む値がすべて読めることを、昇格の前に確かめる（`quickstart.md` の事前の確認）。
 - US1: 包んだ比較は、時刻の範囲の索引の検索を使えず、`status` の前置だけで絞る。待ち行列の取り出しの実行計画が `status` の前置の検索を保つことを、実行計画の試験で固定する。
-- US1: `ORDER BY`・`MIN`・`MAX` での legacy の列の使い方、JS の中の比較、非公開側の scripts の SQL は、この規約の試験では調べない（既知の穴）。
+- US1: `ORDER BY`・`MIN`・`MAX` での legacy の列の使い方、JS の中の比較、非公開側の scripts の SQL は、この規約の試験では調べない（既知の穴）。とくに、`ORDER BY` を文字のまま使う待ち行列（`notification_jobs.available_at`、`calendar_sync_jobs.available_at`）は、同じ日に 2 つの形が混ざると順が前後しうる（空白は `T` より前に並ぶ）。これは送る順の公平さにだけ響き、送ってよいかの判定（FR-009 で包む比較）には響かない。同じ列どうしの比較で、その列が既定値だけで書かれるもの（`notification_jobs.created_at` と `google_calendar_import_jobs.created_at` の行の並びの比較。どの INSERT もこの列を書かない）は、形が 1 つなので規約の対象外とし、試験もそう扱う。
 - US1: `datetime()` は秒の精度で、ミリ秒の差を落とす。ミリ秒の順が要る比較には `julianday()` を使う。
 - US2: `reservations.service_id` を、`UPDATE reservations SET service_id` で手作業に変えると、一覧との食い違いは止まらない。0 番の行を持たない一覧も、止まらない。静的な試験は `src` だけを調べ、手作業は調べない。
 - US2: 一覧の無い古い予約では、カレンダーの題名が「メニュー未登録」、ほかの読み手が `services.name` になる食い違いが、今もある。この spec は直さない。
@@ -107,7 +107,7 @@
 #### 共通
 
 - **FR-001**: 3 つの story は別々の PR、別々の非公開側の採用、別々の staging の配備、別々の本番への昇格で出さなければならない。1 つの PR に入れる migration は 1 つまでにする。US2 と US3 の trigger を同じ staging の配備に入れてはならない。
-- **FR-002**: 新しい SQL（migration の SQL と trigger を含む）は、workerd の D1 で動く試験（`*.worker.test.ts`）で実行しなければならない。`LIKE`・`GLOB` のパターンは 50 バイト以下にする。`node:sqlite` の試験だけで、D1 で動くとみなしてはならない。
+- **FR-002**: 新しい SQL（migration の SQL と trigger を含む）は、workerd の D1 で動く試験（`*.worker.test.ts`）で実行しなければならない。`LIKE`・`GLOB` のパターンは 50 バイト以下にする。`node:sqlite` の試験だけで、D1 で動くとみなしてはならない。既存の比較を `datetime()`・`julianday()` で包む直し（FR-009）は、SQLite の基本の関数だけを使い、新しい SQL に当たらないので、`node:sqlite` の試験で確かめる。取り出しの 2 つの問い合わせは、T011 の hot-path の Worker の試験でも流す。
 - **FR-003**: 公開側の文書と PR に、本番の件数、店舗名、お客様の情報、非公開の運用の詳細を書いてはならない。事前の確認の結果は、非公開の ADR と「#623（非公開）」にだけ残す。
 - **FR-004**: US2 と US3 の migration は、trigger を足すだけにする（足すだけ、前の Worker と互換）。既存の行を検査せず、書き換えず、表を作り直さない。新しい trigger の失敗の文言は `slot_locks`、`customer_time_locks`、`store_closed` を含んではならない（書き込みの失敗の分類が部分一致で決まるため）。
 - **FR-005**: US2 と US3 の trigger が入った staging で、予約と枠に触れる全部の書き込みの経路（公開の予約、管理画面での予約の作成、日時の変更、メニューの変更、ブロックの作成と取り消し、予約の承認と取り消し、お客様の削除）を、架空のお客様と先の日付で画面から通し、失敗が出ないことを確かめなければならない。画面から通せない経路（Google の取り込み、お客様の統合、期限切れの掃除）は、公開側の全部の試験で、trigger が入った状態の成功を確かめる。通す前に、staging の店舗のカレンダーが、本番のどのカレンダーとも違うことを、値を出さずに読み取りだけで確かめる。件数がすべて 0 でも、これの代わりにはならない（trigger は無効にできず、0 件は書き込みが通ることを示さない）。
@@ -117,7 +117,7 @@
 
 - **FR-007**: 時刻の列は 2 つに分類しなければならない。ISO の列（既定値の無い列と、格上げした 2 列）は、アプリが ISO 8601（UTC、ミリ秒と `Z`、24 文字）で書く。legacy の列（`DEFAULT CURRENT_TIMESTAMP` の列と、既定値が無くても legacy の値が入る 4 列）は、形式が混ざりうる。分類は、すべての migration を当てた schema から試験が決めなければならない（`data-model.md`）。
 - **FR-008**: legacy の列は、束縛の値・時刻の関数・別の列と文字のまま比べてはならない。両辺を同じ関数（秒で足りれば `datetime()`、ミリ秒の順が要れば `julianday()`）で包んで比べる。`datetime()` の結果を ISO の値と比べない。ISO の列は、ISO の束縛の値と文字のまま比べてよい。
-- **FR-009**: 次の 9 か所の比較を、両辺を `datetime()` で包む形に直さなければならない: `src/google/import-sync.ts` のカレンダーのずれの件数、`src/notifications/daily-ops-summary.ts` の 2 か所、`src/line/notifications.ts` の 3 か所（待ち行列の取り出しの 2 つの枝と、取り出しの UPDATE。3 つを同時に直す）、`src/admin/recurring-commit.ts` の 1 か所、`src/google/calendar-sync.ts` の 2 か所（取り出しの SELECT と UPDATE。2 つを同時に直す）。
+- **FR-009**: 次の 9 か所の比較を、両辺を同じ関数で包む形に直さなければならない。`src/admin/recurring-commit.ts` の 1 か所（リースの切れの判定。アプリはミリ秒で比べるので、同じ秒の中でずれないように）は `julianday()`、ほかの 8 か所は `datetime()`: `src/google/import-sync.ts` のカレンダーのずれの件数、`src/notifications/daily-ops-summary.ts` の 2 か所、`src/line/notifications.ts` の 3 か所（待ち行列の取り出しの 2 つの枝と、取り出しの UPDATE。3 つを同時に直す）、`src/admin/recurring-commit.ts` の 1 か所、`src/google/calendar-sync.ts` の 2 か所（取り出しの SELECT と UPDATE。2 つを同時に直す）。
 - **FR-010**: `calendar_sync_jobs.available_at` は legacy の列のままにしなければならない。ISO の列に格上げするのは `rate_limit_events.occurred_at` と `google_calendar_import_jobs.next_run_at` の 2 つだけで、どの migration もこの 2 つの表に書いてはならない（試験で固定する）。
 - **FR-011**: 規約の試験は、`src` の SQL と、`0064` より後のすべての migration の SQL を調べなければならない。列の `DEFAULT` を書き込みとして数え、「トリガを含むすべての書き手」で見る。今の `src` で、ちょうど 9 か所で失敗し、直した後に通らなければならない。
 - **FR-012**: 直した 4 つの振る舞い（カレンダーのずれの件数、日次のまとめ、LINE の通知の送る順、カレンダー同期の待ち時間）には、変更前に失敗し、変更後に通る試験を付けなければならない。`src/admin/recurring-commit.ts` の包みには、専用の振る舞いの試験を付けない。変更前の証拠は規約の試験の `src` の走査とする。二重の commit が起きるとは書かない。
