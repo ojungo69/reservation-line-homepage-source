@@ -24,7 +24,7 @@
 - **Decision**: 包んだ後も、待ち行列の取り出し（`notification_jobs` と `calendar_sync_jobs` の、`status` と `available_at` の索引）が、`status` の前置の検索を保つことを、実行計画の試験で固定する。`test/helpers/hot-path-indexes.ts` の問い合わせの一覧に、2 つの取り出しの問い合わせを足し、`status=?` の検索を確かめる。
 - **Rationale**: `datetime(列)` の比較は、列の範囲の検索を失い、`status` の前置の検索だけが残る。設計の検証で、カレンダー同期の取り出しの実行計画が `status=?` の複数索引の検索になることを見た。待ち行列の `queued`・`retryable` の行は少ないので、`status` で絞れば十分。逆に、`status` の検索も失うと、表の全体を読む。包みの結果が重くなったら、式の索引（`0063` と同じ形）か、ISO の列への移行（R2）で戻す。
 - **既存の問い合わせ**: `Q9 recent dead notification jobs`（`test/helpers/hot-path-indexes.ts`）は、包んだ後の本番の問い合わせに合わせて直す。取り出しの問い合わせの試験は、今は無い（足す）。
-- **本番の確認（2026-12-10、読み取りだけ）**: 本番と staging の D1 には統計の表（`sqlite_stat1` など）が無い。包んだ通知の取り出しの `EXPLAIN QUERY PLAN` は、どちらの枝も `status=?` の索引の検索になり、表の全体は読まない（包む前は `status=? AND available_at<?` の範囲の検索）。統計が入ると、計画が表の全体の読み取りに変わりうる（D1 の読み取りの件数に響く）。式の索引を足す条件は、(a) 待ち行列の `queued`・`retryable` の行が大きく増えたとき、(b) `ANALYZE` か `PRAGMA optimize` を流すとき（その前に足す）。足すなら `CREATE INDEX IF NOT EXISTS ... ON notification_jobs(status, datetime(available_at))`（`calendar_sync_jobs` も同じ）で、比べ方と同じ関数を使う。別の migration の PR にする（US1 には migration を入れない）。
+- **統計との関係**: D1 は既定では統計の表（`sqlite_stat1` など）を持たず、その間は、包んだ通知の取り出しの計画が、どちらの枝も `status=?` の索引の検索になる（包む前は `status=? AND available_at<?` の範囲の検索。非公開側で読み取りの `EXPLAIN QUERY PLAN` で確かめ、記録は非公開の ADR に残す）。統計が入ると、計画が表の全体の読み取りに変わりうる（D1 の読み取りの件数に響く）。式の索引を足す条件は、(a) 待ち行列の `queued`・`retryable` の行が大きく増えたとき、(b) `ANALYZE` か `PRAGMA optimize` を流すとき（その前に足す）。足すなら `CREATE INDEX IF NOT EXISTS ... ON notification_jobs(status, datetime(available_at))`（`calendar_sync_jobs` も同じ）で、比べ方と同じ関数を使う。別の migration の PR にする（US1 には migration を入れない）。
 
 ## R5. `src/admin/recurring-commit.ts` の包みの証拠
 

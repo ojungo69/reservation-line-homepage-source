@@ -652,9 +652,10 @@ describe("SQL timestamp consistency", () => {
 
   it("has no migration that writes the tables whose legacy default is promoted to ISO", () => {
     const writesTable = (sql: string, table: string) =>
-      new RegExp(`\\b(?:INSERT\\s+(?:OR\\s+\\w+\\s+)?INTO|REPLACE\\s+INTO|UPDATE)\\s+["\`\\[]?${table}\\b`, "i").test(sql);
+      new RegExp(`\\b(?:INSERT\\s+(?:OR\\s+\\w+\\s+)?INTO|REPLACE\\s+INTO|UPDATE)\\s+(?:["\`\\[]?\\w+["\`\\]]?\\.)?["\`\\[]?${table}\\b`, "i").test(sql);
     expect(writesTable('INSERT INTO "rate_limit_events" (id) VALUES (1)', "rate_limit_events")).toBe(true);
     expect(writesTable("UPDATE [rate_limit_events] SET occurred_at = 1", "rate_limit_events")).toBe(true);
+    expect(writesTable("INSERT INTO main.rate_limit_events (id) VALUES (1)", "rate_limit_events")).toBe(true);
     expect(writesTable("SELECT * FROM rate_limit_events", "rate_limit_events")).toBe(false);
     const tables = [...isoWithLegacyDefault.keys()];
     const writers = readdirSync("migrations").filter((file) => /^\d{4}_.*\.sql$/.test(file)).flatMap((file) => {
