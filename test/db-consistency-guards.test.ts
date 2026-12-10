@@ -377,14 +377,21 @@ const timestampOperand = (token: SqlToken | undefined, scopes: Scope[]): Operand
   return { kind: format === "datetime" ? "datetime" : "clock", name: format };
 };
 
+// Legacy columns that only their DEFAULT ever writes: every row has one format, so
+// rows of the same column may be compared as they are (spec 016 data-model.md).
+const DEFAULT_ONLY_LEGACY = new Set(["notification_jobs.created_at", "google_calendar_import_jobs.created_at"]);
+
 // Bound parameters are canonical ISO from toIso(). Each comparison must compare one format.
 const comparisonProblem = (left?: Operand, right?: Operand) => {
   for (const [a, b] of [[left, right], [right, left]]) {
     if (!a || !b) continue;
     if (a.kind === "legacy" && ["bound", "iso_clock", "datetime", "clock", "iso"].includes(b.kind)) return `${a.name} needs datetime() on both sides`;
-    if (a.kind === "legacy" && b.kind === "legacy" && a.name !== b.name) return `${a.name} and ${b.name} need datetime() on both sides`;
+    if (a.kind === "legacy" && b.kind === "legacy" && (a.name !== b.name || !DEFAULT_ONLY_LEGACY.has(a.name))) {
+      return `${a.name} and ${b.name} need datetime() on both sides`;
+    }
     if (a.kind === "iso" && (b.kind === "datetime" || b.kind === "clock")) return `${a.name} is ISO, not ${b.name}`;
     if (a.kind === "datetime" && (b.kind === "bound" || b.kind === "iso_clock")) return `datetime() result compared with ISO ${b.name}`;
+    if (a.kind === "clock" && (b.kind === "bound" || b.kind === "iso_clock")) return `${a.name}() result compared with ISO ${b.name}`;
     if ((a.kind === "datetime" || a.kind === "clock") && b.kind === "clock" && a.name !== b.name) return `${a.name} compared with ${b.name}`;
   }
   return undefined;
@@ -573,6 +580,8 @@ describe("SQL timestamp consistency", () => {
     "SELECT id FROM notification_jobs n JOIN reservations r ON r.id = n.reservation_id WHERE n.updated_at > r.start_at",
     "SELECT id FROM notification_jobs n JOIN reservations r ON r.id = n.reservation_id WHERE n.created_at < r.updated_at",
     "SELECT id FROM jobs WHERE updated_at <= ?",
+    "SELECT 1 FROM notification_jobs n JOIN notification_jobs m ON m.id = ? WHERE n.updated_at > m.updated_at",
+    "SELECT id FROM idempotency_keys WHERE julianday(updated_at) >= ?",
     "CREATE TRIGGER t BEFORE INSERT ON reservations WHEN EXISTS (SELECT 1 FROM audit_logs a WHERE a.created_at > NEW.start_at) BEGIN SELECT RAISE(ABORT, 'x'); END;"
   ])("flags a timestamp comparison that mixes formats in %s", (sql) => {
     expect(unsafeTimestampComparisons(sql)).toHaveLength(1);
@@ -642,11 +651,15 @@ describe("SQL timestamp consistency", () => {
   });
 
   it("has no migration that writes the tables whose legacy default is promoted to ISO", () => {
+    const writesTable = (sql: string, table: string) =>
+      new RegExp(`\\b(?:INSERT\\s+(?:OR\\s+\\w+\\s+)?INTO|REPLACE\\s+INTO|UPDATE)\\s+["\`\\[]?${table}\\b`, "i").test(sql);
+    expect(writesTable('INSERT INTO "rate_limit_events" (id) VALUES (1)', "rate_limit_events")).toBe(true);
+    expect(writesTable("UPDATE [rate_limit_events] SET occurred_at = 1", "rate_limit_events")).toBe(true);
+    expect(writesTable("SELECT * FROM rate_limit_events", "rate_limit_events")).toBe(false);
     const tables = [...isoWithLegacyDefault.keys()];
     const writers = readdirSync("migrations").filter((file) => /^\d{4}_.*\.sql$/.test(file)).flatMap((file) => {
       const sql = readFileSync(join("migrations", file), "utf8");
-      return tables.filter((table) => new RegExp(`\\b(?:INSERT\\s+(?:OR\\s+\\w+\\s+)?INTO|REPLACE\\s+INTO|UPDATE)\\s+${table}\\b`, "i").test(sql))
-        .map((table) => `${file} writes ${table}`);
+      return tables.filter((table) => writesTable(sql, table)).map((table) => `${file} writes ${table}`);
     });
     expect(writers).toEqual([]);
   });

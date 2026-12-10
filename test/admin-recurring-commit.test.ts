@@ -633,6 +633,28 @@ describe("commitAdminRecurring crash recovery", () => {
     }
   });
 
+  it("claims a started parent whose updated_at cannot be read, as the app's stale check does", async () => {
+    const db = createMigratedSqliteD1();
+    try {
+      const initial = await runCommit(db, OWNER_ADMIN, BASE_REQUEST);
+      expect(initial.ok).toBe(true);
+      if (!initial.ok) throw new Error("setup failure");
+      db.sqlite.prepare(`DELETE FROM audit_logs WHERE id = ?`).run(initial.auditLogId);
+      // Date.parse() fails, so the app treats the lease as over; julianday() is NULL,
+      // so the claim UPDATE must accept NULL as well or the parent stays stuck.
+      db.sqlite
+        .prepare(
+          `UPDATE idempotency_keys SET status = 'started', target_id = NULL, target_type = NULL, updated_at = 'not-a-time' WHERE idempotency_key = ?`
+        )
+        .run(BASE_REQUEST.idempotencyKey);
+
+      const retry = await runCommit(db, OWNER_ADMIN, BASE_REQUEST);
+      expect(retry.ok).toBe(true);
+    } finally {
+      db.sqlite.close();
+    }
+  });
+
   it("resumes a parent marked 'failed' by a previous failed attempt regardless of lease age", async () => {
     const db = createMigratedSqliteD1();
     try {
