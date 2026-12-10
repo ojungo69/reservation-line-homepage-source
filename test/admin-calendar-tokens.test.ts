@@ -210,7 +210,10 @@ describe("admin calendar V2 tokens", () => {
     it(`keeps the time grid's lines at 3:1 with increased contrast (${theme})`, () => {
       const lines = moreContrastGridLines();
       // The hour line, the half-hour line, and the column divider.
-      expect(lines.map(({ classes }) => classes)).toHaveLength(3);
+      expect(
+        lines.map(({ classes }) => classes),
+        "expected 3 literal className lines with contrast-more in grid.tsx and column.tsx; a cn()/template className or a new file is not read",
+      ).toHaveLength(3);
       for (const { classes, name, alpha } of lines) {
         for (const [where, backdrop] of gridBackdrops(theme)) {
           const line = alpha === 1 ? color(theme, name) : tinted(theme, name, alpha, backdrop);
