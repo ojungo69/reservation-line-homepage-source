@@ -248,7 +248,10 @@ export const CalendarColumnView = memo(function CalendarColumnView({
           className="absolute inset-x-0 overflow-hidden bg-cal-text/5 px-1 pt-1 text-xs text-cal-text-secondary dark:bg-cal-outer"
           style={{ top: closure.span.start * pxPerMinute, height: (closure.span.end - closure.span.start) * pxPerMinute }}
         >
-          休業{closure.reason ? `（${closure.reason}）` : ""}
+          {/* With increased contrast the grid lines (z-1) are dark: lift the label over them on a surface patch. */}
+          <span className="contrast-more:relative contrast-more:z-2 contrast-more:rounded-sm contrast-more:bg-cal-surface contrast-more:px-0.5">
+            休業{closure.reason ? `（${closure.reason}）` : ""}
+          </span>
         </div>
       ))}
       {slots.map((minute) => (

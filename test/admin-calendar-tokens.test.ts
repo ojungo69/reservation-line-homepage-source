@@ -239,6 +239,22 @@ describe("admin calendar V2 tokens", () => {
       }
     });
 
+    it(`keeps the closed-hours label above the darker grid lines with increased contrast (${theme})`, () => {
+      // The lines layer sits above the closed-hours bands (z-1). With increased
+      // contrast the lines are cal-outline, so the label lifts over them on a
+      // cal-surface patch, where cal-text-secondary stays readable.
+      const lines = /data-grid-lines=""\s+className="[^"]*\bz-(\d+)\b/.exec(readFileSync("admin-app/src/components/calendar-v2/grid.tsx", "utf8"));
+      const label = /data-closure=""[\s\S]*?<span className="([^"]*)"/.exec(readFileSync("admin-app/src/components/calendar-v2/column.tsx", "utf8"));
+      expect(lines, "grid-lines layer with a z-index in grid.tsx").not.toBeNull();
+      expect(label, "closed-hours label span in column.tsx").not.toBeNull();
+      const classes = label![1].split(/\s+/);
+      const lifted = classes.map((c) => /^contrast-more:z-(\d+)$/.exec(c)?.[1]).find(Boolean);
+      expect(Number(lifted), "contrast-more z-index of the label").toBeGreaterThan(Number(lines![1]));
+      expect(classes).toContain("contrast-more:relative");
+      expect(classes).toContain("contrast-more:bg-cal-surface");
+      expect(contrast(color(theme, "cal-text-secondary"), color(theme, "cal-surface"))).toBeGreaterThanOrEqual(TEXT);
+    });
+
     it(`keeps every opaque pair readable (${theme})`, () => {
       for (const [fg, bg, min] of OPAQUE_PAIRS) {
         expect(contrast(color(theme, fg), color(theme, bg)), `${fg} on ${bg}`).toBeGreaterThanOrEqual(min);
