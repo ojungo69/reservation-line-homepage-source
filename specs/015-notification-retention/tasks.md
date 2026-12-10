@@ -40,12 +40,12 @@
 
 ### Tests for User Story 1
 
-- [ ] T006 [US1] `test/retention-sweep.test.ts` の「`notification_jobs` は消さない」の試験（`never sweeps notification_jobs`）を、切り替えを渡さない呼び出しでは今までどおり消さない試験に書き換える（期待を弱めない）。通知ジョブの種の作り方 `seedNotificationJob`（`seedCalendarSyncJob` と同じ形。id、status、created_at、updated_at、last_error、template_key）と、試行の記録・確認の記録の種の作り方を、同じ describe に足す
-- [ ] T007 [US1] `test/retention-sweep.test.ts` に、`notificationRetention: true` の試験を足す: 送信済みで 91 日前は消え、89 日前と今日は残る。消えたジョブの試行の記録も消える。`2026-03-09 12:00:00`（既定の形）と `2026-03-09T12:00:00.000Z`（ISO）の両方で境が同じになる。`updated_at` が日時として読めない行は残る。掃除の結果の `deleted.notification_jobs` に消したジョブの件数が出る（spec.md US1 の受け入れの場面 1〜3）。一緒に消えた試行の記録を件数に含めないことは、workerd の D1 で `test/notification-retention.worker.test.ts` に書く（D1 の `meta.changes` は連鎖も数えるが、手元の SQLite は数えない。research.md R8）。今日の送信済みのジョブの試行の記録が残り、当月の LINE の送信数（`src/line/quota.ts` の当月の集計）が掃除の前後で同じになる（spec.md FR-011、SC-005）。今のコードで失敗することを見る
+- [X] T006 [US1] `test/retention-sweep.test.ts` の「`notification_jobs` は消さない」の試験（`never sweeps notification_jobs`）を、切り替えを渡さない呼び出しでは今までどおり消さない試験に書き換える（期待を弱めない）。通知ジョブの種の作り方 `seedNotificationJob`（`seedCalendarSyncJob` と同じ形。id、status、created_at、updated_at、last_error、template_key）と、試行の記録・確認の記録の種の作り方を、同じ describe に足す
+- [X] T007 [US1] `test/retention-sweep.test.ts` に、`notificationRetention: true` の試験を足す: 送信済みで 91 日前は消え、89 日前と今日は残る。消えたジョブの試行の記録も消える。`2026-03-09 12:00:00`（既定の形）と `2026-03-09T12:00:00.000Z`（ISO）の両方で境が同じになる。`updated_at` が日時として読めない行は残る。掃除の結果の `deleted.notification_jobs` に消したジョブの件数が出る（spec.md US1 の受け入れの場面 1〜3）。一緒に消えた試行の記録を件数に含めないことは、workerd の D1 で `test/notification-retention.worker.test.ts` に書く（D1 の `meta.changes` は連鎖も数えるが、手元の SQLite は数えない。research.md R8）。今日の送信済みのジョブの試行の記録が残り、当月の LINE の送信数（`src/line/quota.ts` の当月の集計）が掃除の前後で同じになる（spec.md FR-011、SC-005）。今のコードで失敗することを見る
 
 ### Implementation for User Story 1
 
-- [ ] T008 [US1] `src/retention-sweep.ts` に `NOTIFICATION_RETENTION_DAYS = 90` と、規則 `sweepNotificationJobs` を足す。`buildSweepRules` の配列と孤立した確定ロックの解放（`sweepOrphanedConfirmedLocks`）の後に、同じ try の中で動かす（research.md R3）。消した件数は `RETURNING id` の行の数（research.md R8）。（`cappedDelete` をモジュールの上に移して使う、`DELETE_BATCH_LIMIT`、`datetime(updated_at) < datetime(?)`、まず `status = 'succeeded'` の腕）。規則は `runRetentionSweepPhase1` の入力 `notificationRetention?: boolean`（既定は偽）が真のときだけ足す（data-model.md の notification_jobs.status と notification_jobs.updated_at、切り替え）。T007 が通ることを見る
+- [X] T008 [US1] `src/retention-sweep.ts` に `NOTIFICATION_RETENTION_DAYS = 90` と、規則 `sweepNotificationJobs` を足す。`buildSweepRules` の配列と孤立した確定ロックの解放（`sweepOrphanedConfirmedLocks`）の後に、同じ try の中で動かす（research.md R3）。消した件数は `RETURNING id` の行の数（research.md R8）。（`cappedDelete` をモジュールの上に移して使う、`DELETE_BATCH_LIMIT`、`datetime(updated_at) < datetime(?)`、まず `status = 'succeeded'` の腕）。規則は `runRetentionSweepPhase1` の入力 `notificationRetention?: boolean`（既定は偽）が真のときだけ足す（data-model.md の notification_jobs.status と notification_jobs.updated_at、切り替え）。T007 が通ることを見る
 
 **Checkpoint**: US1 の試験が通り、切り替えを渡さない掃除の結果は今と同じ。
 
@@ -59,11 +59,11 @@
 
 ### Tests for User Story 2
 
-- [ ] T009 [US2] `test/retention-sweep.test.ts` に、spec.md US2 の受け入れの場面 1〜5 の試験を足す: 未確認の `dead`（`last_error = 'line-monthly-quota-exhausted'` を含む）と `failed` は 200 日前でも残る。確認が 10 日前なら残り、100 日前なら消える。確認が 2 回で新しいほうが 10 日前なら残る。`queued`・`processing`・`retryable` は 200 日前でも残る。消したジョブの確認の記録（`audit_logs`）は残る。管理画面の注意に数える未確認の失敗の件数と、状態ごとの件数（未確認の失敗、月間上限で止まった失敗、進行中）が、掃除の前後で同じになる（spec.md FR-011、SC-005、SC-006）。確認の記録の時刻が読めない失敗は 200 日前でも残る（FR-006）。同じ予約に未確認の失敗か進行中のジョブがあると、その予約の送信済みのジョブも 90 日を超えて残る（FR-003。確定の失敗と、日時の変更の送信済みの組）。今のコードで失敗することを見る
+- [X] T009 [US2] `test/retention-sweep.test.ts` に、spec.md US2 の受け入れの場面 1〜5 の試験を足す: 未確認の `dead`（`last_error = 'line-monthly-quota-exhausted'` を含む）と `failed` は 200 日前でも残る。確認が 10 日前なら残り、100 日前なら消える。確認が 2 回で新しいほうが 10 日前なら残る。`queued`・`processing`・`retryable` は 200 日前でも残る。消したジョブの確認の記録（`audit_logs`）は残る。管理画面の注意に数える未確認の失敗の件数と、状態ごとの件数（未確認の失敗、月間上限で止まった失敗、進行中）が、掃除の前後で同じになる（spec.md FR-011、SC-005、SC-006）。確認の記録の時刻が読めない失敗は 200 日前でも残る（FR-006）。同じ予約に未確認の失敗か進行中のジョブがあると、その予約の送信済みのジョブも 90 日を超えて残る（FR-003。確定の失敗と、日時の変更の送信済みの組）。今のコードで失敗することを見る
 
 ### Implementation for User Story 2
 
-- [ ] T010 [US2] `src/retention-sweep.ts` の通知の規則に、失敗の腕を足す: `status IN ('failed', 'dead') AND datetime(updated_at) < datetime(?) AND EXISTS (確認) AND NOT EXISTS (確認 AND (datetime(audit_logs.created_at) IS NULL OR datetime(audit_logs.created_at) >= datetime(?)))`。規則全体に、同じ予約に進行中か未確認の失敗のジョブが無いこと（`NOT EXISTS`、別名の `open_job` で確認の条件を書く。`NOTIFICATION_ACKNOWLEDGEMENT_SQL` は `notification_jobs.id` を指すので使えない）を足す（FR-003）。確認の条件は `src/admin/sync-recovery.ts` の `NOTIFICATION_ACKNOWLEDGEMENT_SQL` を使う（`src/notifications/daily-ops-summary.ts` と同じ import。循環しないことを確かめる）。最後の確認の時刻は `datetime(audit_logs.created_at)` で比べる（data-model.md の audit_logs.action、audit_logs.target_type、audit_logs.target_id、audit_logs.created_at）。T009 が通ることを見る
+- [X] T010 [US2] `src/retention-sweep.ts` の通知の規則に、失敗の腕を足す: `status IN ('failed', 'dead') AND datetime(updated_at) < datetime(?) AND EXISTS (確認) AND NOT EXISTS (確認 AND (datetime(audit_logs.created_at) IS NULL OR datetime(audit_logs.created_at) >= datetime(?)))`。規則全体に、同じ予約に進行中か未確認の失敗のジョブが無いこと（`NOT EXISTS`、別名の `open_job` で確認の条件を書く。`NOTIFICATION_ACKNOWLEDGEMENT_SQL` は `notification_jobs.id` を指すので使えない）を足す（FR-003）。確認の条件は `src/admin/sync-recovery.ts` の `NOTIFICATION_ACKNOWLEDGEMENT_SQL` を使う（`src/notifications/daily-ops-summary.ts` と同じ import。循環しないことを確かめる）。最後の確認の時刻は `datetime(audit_logs.created_at)` で比べる（data-model.md の audit_logs.action、audit_logs.target_type、audit_logs.target_id、audit_logs.created_at）。T009 が通ることを見る
 
 **Checkpoint**: US1・US2 の試験が通る。
 
@@ -77,13 +77,14 @@
 
 ### Tests for User Story 3
 
-- [ ] T011 [US3] `test/retention-sweep.test.ts` に試験を足す: 対象が 501 件のとき 1 回目に 500 件、翌日に 1 件消える（既存の `caps each table at 500 rows per run and drains the remainder next day` と同じ形）。`deleted` の鍵の順で `notification_jobs` が最後。通知の削除が失敗しても、孤立した確定ロックはその前に解放されている（失敗を注入した D1 で確かめる）。ほかの表の件数が、切り替えの有無で同じ。今のコードで失敗することを見る
-- [ ] T012 [US3] 切り替えの試験を `test/retention-sweep.test.ts` に足す: `isNotificationRetentionSweepEnabled` が `staging` と `local` で真、`production` と未設定で偽（公開 source の specs/011 の `isReservationMenuChangeEnabled` の試験と同じ形）
+- [X] T011 [US3] `test/retention-sweep.test.ts` に試験を足す: 対象が 501 件のとき 1 回目に 500 件、翌日に 1 件消える（既存の `caps each table at 500 rows per run and drains the remainder next day` と同じ形）。`deleted` の鍵の順で `notification_jobs` が最後。通知の削除が失敗しても、孤立した確定ロックはその前に解放されている（失敗を注入した D1 で確かめる）。ほかの表の件数が、切り替えの有無で同じ。今のコードで失敗することを見る
+- [X] T012 [US3] 切り替えの試験を `test/retention-sweep.test.ts` に足す: `isNotificationRetentionSweepEnabled` が `staging` と `local` で真、`production` と未設定で偽（公開 source の specs/011 の `isReservationMenuChangeEnabled` の試験と同じ形）
 
 ### Implementation for User Story 3
 
-- [ ] T013 [US3] `src/runtime-config.ts` に `isNotificationRetentionSweepEnabled(env)` を足す（`ENVIRONMENT` が `staging` か `local` のときだけ真。環境変数の切り替えにしない理由をコメント 1 行）。`src/index.ts` の日次の掃除の呼び出しを `runRetentionSweepPhase1({ db: env.DB, notificationRetention: isNotificationRetentionSweepEnabled(env) })` にする。T011・T012 が通ることを見る
-- [ ] T014 [US3] `src/retention-sweep.ts` の冒頭の説明、`CALENDAR_SYNC_JOB_RETENTION_DAYS` の上のコメント（「notification_jobs are NOT swept」）、規則の配列の中のコメント（「notification_jobs / notification_logs are deliberately NOT swept here」）を、新しい規則に合わせて直す。規則の上に、リマインドの送る時刻の上限（72 時間）に依存する前提を 1 行で書く（spec.md Edge Cases）
+- [X] T013 [US3] `src/runtime-config.ts` に `isNotificationRetentionSweepEnabled(env)` を足す（`ENVIRONMENT` が `staging` か `local` のときだけ真。環境変数の切り替えにしない理由をコメント 1 行）。`src/index.ts` の日次の掃除の呼び出しを `runRetentionSweepPhase1({ db: env.DB, notificationRetention: isNotificationRetentionSweepEnabled(env) })` にする。T011・T012 が通ることを見る
+- [X] T014 [US3] `src/retention-sweep.ts` の冒頭の説明、`CALENDAR_SYNC_JOB_RETENTION_DAYS` の上のコメント（「notification_jobs are NOT swept」）、規則の配列の中のコメント（「notification_jobs / notification_logs are deliberately NOT swept here」）を、新しい規則に合わせて直す。規則の上に、リマインドの送る時刻の上限（72 時間）に依存する前提を 1 行で書く（spec.md Edge Cases）
+  - 2026-12-10（実装と試験）: 規則は `sweepNotificationJobs` で、既存の規則の配列と孤立した確定ロックの解放の後に、同じ try の中で動く（掃除の結果の鍵の順でも最後）。`cappedDelete` をモジュールの上に移した（中身は同じ）。消した件数は `RETURNING id` の行の数で、workerd の D1 では `meta.changes` が連鎖したログも数えて落ちることを `test/notification-retention.worker.test.ts` で確かめた。同じ予約に進行中か未確認の失敗があれば、その予約のジョブを残す。日次の掃除の呼び出しが切り替えの値を渡すことは `test/sentry-hookup-scheduled.test.ts` で確かめた（staging で真、production で偽）。新しい試験は実装の前に失敗した。変異の確認: 保持を 89 日・91 日にする、時刻の読めない確認を条件から外す、最近の確認の条件を外す、`queued` も消す、規則をロックの解放の前に動かす、同じ予約の未確認の失敗・進行中の条件を外す、件数を `meta.changes` にする、呼び出しで切り替えを渡さない、のどれでも試験が落ちる。
 
 **Checkpoint**: 公開側の全部の試験が通り、本番では規則が動かない。
 

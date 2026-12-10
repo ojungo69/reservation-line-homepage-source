@@ -1,10 +1,12 @@
+import { NOTIFICATION_ACKNOWLEDGEMENT_SQL } from "./admin/sync-recovery";
 import { safeCaptureException } from "./sentry-helpers";
 import { errorText } from "./logging";
 
 /**
  * Phase 1 data-retention sweep — periodic cleanup of operational/transient
- * tables only. Customer records, reservations, visits, consent records and
- * audit logs are explicitly OUT OF SCOPE for Phase 1 (see
+ * tables, plus notification jobs after 90 days when the caller switches that
+ * rule on (specs/015-notification-retention). Customer records, reservations,
+ * visits, consent records and audit logs are explicitly OUT OF SCOPE (see
  * docs/policies/data-retention.md, PR #335).
  *
  * Execution model: invoked by the dedicated daily-cleanup cron, and
@@ -44,8 +46,8 @@ const GOOGLE_NOTIFICATION_RETENTION_DAYS = 90;
 const RATE_LIMIT_EVENT_RETENTION_DAYS = 60;
 const RESOLVED_CONFLICT_RETENTION_DAYS = 180;
 // Terminal Google sync/import job rows (succeeded/failed/dead). Import jobs are
-// kept longer as a full_reconcile audit trail. (notification_jobs are NOT swept
-// here — see the rule comment below: data-retention.md reserves them for Phase 2.)
+// kept longer as a full_reconcile audit trail. (notification_jobs have their own
+// rule, sweepNotificationJobs below.)
 const CALENDAR_SYNC_JOB_RETENTION_DAYS = 90;
 const IMPORT_JOB_RETENTION_DAYS = 180;
 // Google calendar event tombstones (status cancelled/deleted). 'active' rows back the
@@ -58,8 +60,16 @@ const GOOGLE_EVENT_DELETED_RETENTION_DAYS = 90;
 // backing reservation has had NO activity for this long (or is gone entirely), so a
 // just-cancelled reservation whose lock-DELETE is still in flight is never raced.
 const ORPHANED_CONFIRMED_LOCK_GRACE_DAYS = 1;
+// Notification jobs and their logs (owner decision 2026-12-10, specs/015).
+const NOTIFICATION_RETENTION_DAYS = 90;
 
 const toIso = (ms: number): string => new Date(ms).toISOString();
+
+// Cap each DELETE at its table's limit via a rowid subquery, since SQLite/D1
+// DELETE does not support a LIMIT clause directly.
+const cappedDelete = (table: string, predicate: string, limit = DELETE_BATCH_LIMIT): string =>
+  `DELETE FROM ${table} WHERE rowid IN (` +
+  `SELECT rowid FROM ${table} WHERE ${predicate} LIMIT ${limit})`;
 
 // SQLite-side v4-shaped UUID for history rows (mirrors src/reservations/expiration.ts).
 const UUID_SQL =
@@ -138,12 +148,6 @@ const buildSweepRules = (nowMs: number): SweepRule[] => {
   const importJobCutoffIso = toIso(nowMs - IMPORT_JOB_RETENTION_DAYS * MS_PER_DAY);
   const googleEventDeletedCutoffIso = toIso(nowMs - GOOGLE_EVENT_DELETED_RETENTION_DAYS * MS_PER_DAY);
 
-  // Helper: cap each DELETE at its table's limit via a rowid subquery,
-  // since SQLite/D1 DELETE does not support a LIMIT clause directly.
-  const cappedDelete = (table: string, predicate: string, limit = DELETE_BATCH_LIMIT): string =>
-    `DELETE FROM ${table} WHERE rowid IN (` +
-    `SELECT rowid FROM ${table} WHERE ${predicate} LIMIT ${limit})`;
-
   return [
     // ── expires_at + grace (transient operational rows) ──────────────
     {
@@ -221,11 +225,8 @@ const buildSweepRules = (nowMs: number): SweepRule[] => {
     // delivery evidence — data-retention.md §2 ("Google 連携の現況・ジョブ … 終端
     // ジョブ 90日〜1年") / §4 Phase 1 designate terminal rows as auto-purgeable.
     //
-    // notification_jobs / notification_logs are deliberately NOT swept here:
-    // data-retention.md §2 classifies notification logs as 送達証跡 (delivery
-    // evidence, 1–2yr reference window) and §4 reserves their automatic deletion
-    // for Phase 2, pending an owner-approved retention window. Sweeping them on a
-    // 90-day clock would destroy that evidence before that decision.
+    // notification_jobs are not swept by these rules: sweepNotificationJobs runs
+    // after everything else, only when the caller switches it on (specs/015).
     //
     // Age is measured by updated_at, not created_at: a job created long ago can
     // reach a terminal state *recently* (a long-stale processing row gets dead-
@@ -333,6 +334,63 @@ const sweepOrphanedConfirmedLocks = async (
 };
 
 /**
+ * Delete notification jobs kept past NOTIFICATION_RETENTION_DAYS (specs/015). Their
+ * notification_logs go with them through ON DELETE CASCADE (indexed by migration 0065).
+ * A succeeded job ages by updated_at. A failed/dead job is an open alert (admin
+ * attention, ops monitor) until acknowledged, so it goes only once acknowledged, and
+ * only when the failure and every acknowledgement are older than the cutoff: the
+ * acknowledgement leaves updated_at unchanged, and an unreadable acknowledgement time
+ * keeps the job. In-flight jobs are never deleted, and neither is any job of a
+ * reservation that still has an in-flight or unacknowledged failed job: the sender
+ * suppresses an older job when a newer job of the same reservation exists
+ * (customerNotificationEligibilitySql in src/line/notifications.ts), so deleting the
+ * newer one would let a retried old failure send stale news. Deleting frees dedupe_key,
+ * which is safe because every key is tied to the current reservation version, date or
+ * time slot; a reminder row matters only while its reservation is ahead, which the
+ * 72-hour reminder offset cap keeps far inside 90 days (revisit if that cap grows).
+ */
+const sweepNotificationJobs = async (db: D1Database, nowMs: number): Promise<number> => {
+  const cutoffIso = toIso(nowMs - NOTIFICATION_RETENTION_DAYS * MS_PER_DAY);
+  // RETURNING counts the jobs alone: D1's meta.changes also counts the cascaded logs.
+  const { results } = await db
+    .prepare(
+      `${cappedDelete(
+        "notification_jobs",
+        `datetime(updated_at) < datetime(?)
+         AND (
+           status = 'succeeded'
+           OR (
+             status IN ('failed', 'dead')
+             AND EXISTS (${NOTIFICATION_ACKNOWLEDGEMENT_SQL})
+             AND NOT EXISTS (${NOTIFICATION_ACKNOWLEDGEMENT_SQL}
+               AND (datetime(audit_logs.created_at) IS NULL
+                    OR datetime(audit_logs.created_at) >= datetime(?)))
+           )
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM notification_jobs open_job
+            WHERE open_job.reservation_id = notification_jobs.reservation_id
+              AND (
+                open_job.status IN ('queued', 'processing', 'retryable')
+                OR (
+                  open_job.status IN ('failed', 'dead')
+                  AND NOT EXISTS (
+                    SELECT 1 FROM audit_logs
+                     WHERE target_type = 'notification_jobs'
+                       AND target_id = open_job.id
+                       AND action = 'admin_sync_job_acknowledged'
+                  )
+                )
+              )
+         )`
+      )} RETURNING id`
+    )
+    .bind(cutoffIso, cutoffIso)
+    .all<{ id: string }>();
+  return results.length;
+};
+
+/**
  * Run the Phase 1 retention sweep. Idempotent per UTC day via a persistent
  * marker row. Returns `{ skipped: true }` when today's sweep already ran.
  *
@@ -345,6 +403,8 @@ const sweepOrphanedConfirmedLocks = async (
 export async function runRetentionSweepPhase1(input: {
   db: D1Database;
   now?: () => number;
+  /** Run the 90-day notification rule (specs/015). Off unless passed. */
+  notificationRetention?: boolean;
 }): Promise<RetentionSweepResult> {
   const nowMs = (input.now ?? Date.now)();
   const nowIso = toIso(nowMs);
@@ -399,6 +459,11 @@ export async function runRetentionSweepPhase1(input: {
     const orphaned = await sweepOrphanedConfirmedLocks(input.db, graceCutoffIso);
     deleted.slot_locks_orphaned = orphaned.slot_locks_orphaned;
     deleted.customer_time_locks_orphaned = orphaned.customer_time_locks_orphaned;
+
+    // Last, so a failure here cannot stop the rules above.
+    if (input.notificationRetention) {
+      deleted.notification_jobs = await sweepNotificationJobs(input.db, nowMs);
+    }
   } catch (error) {
     safeCaptureException(error, {
       tags: { operation: "retention_sweep_phase1" },
