@@ -230,7 +230,7 @@ export const CalendarColumnView = memo(function CalendarColumnView({
   );
   const candidate = propCandidate !== undefined ? propCandidate : (direct?.candidate?.column.key === column.key ? direct.candidate : null);
   return (
-    <div ref={columnRef} data-calendar-column={column.key} className="relative min-w-0 flex-1 border-l border-cal-grid" style={{ height: dayPx }}>
+    <div ref={columnRef} data-calendar-column={column.key} className="relative min-w-0 flex-1 border-l border-cal-grid contrast-more:border-cal-outline" style={{ height: dayPx }}>
       {tint && <div aria-hidden="true" className="absolute inset-0 bg-cal-selected/20" />}
       {closed.map((range) => (
         <div

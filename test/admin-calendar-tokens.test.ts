@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 // DESIGN.md §3 assigns keep WCAG 2.x contrast in light and dark, including text
 // on the glass that floats over the scrolling grid, whatever block is beneath.
 // T005 adds what touches on the time grid: block edges over the grid's tints.
+// T017 adds the time grid's own lines with increased contrast.
 
 type Rgba = [number, number, number, number];
 type Theme = "light" | "dark";
@@ -73,7 +74,8 @@ const saturate = ([r, g, b]: Rgba, s: number): Rgba => {
 const TEXT = 4.5; // WCAG 1.4.3
 const UI = 3; // WCAG 1.4.11: outlines, focus rings, icons, the today circle
 
-// DESIGN.md §3 roles. The grid line is a supporting divider and is not here.
+// DESIGN.md §3 roles. The grid line is a supporting divider and is not here;
+// with increased contrast it is checked against the grid below (T017).
 const OPAQUE_PAIRS: Array<[string, string, number]> = [
   ["cal-text", "cal-outer", TEXT],
   ["cal-text", "cal-surface", TEXT],
@@ -163,6 +165,25 @@ const gridBackdrops = (theme: Theme): Array<[string, Rgba]> => {
 // 1.0:1 on a confirmed block in dark.
 const GRID_EDGES = ["cal-confirmed", "cal-external", "cal-outline"];
 
+// T017 (DESIGN.md §4): with increased contrast (prefers-contrast: more) the time
+// grid's own lines reach 3:1 on any part of the grid beneath them: every class
+// with border-cal-grid in grid.tsx (hour and half-hour lines) and column.tsx
+// (column dividers). Read from the classes: cal-outline on these backdrops
+// already passes (GRID_EDGES), so only the class in use shows the lines take it.
+const moreContrastGridLines = () =>
+  ["grid.tsx", "column.tsx"].flatMap((file) =>
+    [...readFileSync(`admin-app/src/components/calendar-v2/${file}`, "utf8").matchAll(/className="([^"]*\bborder-cal-grid\b[^"]*)"/g)].map(
+      ([, classes]) => {
+        const border = (variant: string) =>
+          new RegExp(`(?:^|\\s)${variant}border-(cal-[a-z-]+)(?:/(\\d+))?(?=\\s|$)`).exec(classes);
+        // Its contrast-more: color, else its own (a /percent is mixed over the backdrop).
+        const match = border("contrast-more:") ?? border("");
+        if (!match) throw new Error(`no border color on a grid line: ${classes}`);
+        return { classes, name: match[1], alpha: match[2] ? Number(match[2]) / 100 : 1 };
+      }
+    )
+  );
+
 describe("admin calendar V2 tokens", () => {
   it("measures contrast with the WCAG formula", () => {
     expect(contrast([0, 0, 0, 1], [255, 255, 255, 1])).toBeCloseTo(21, 5);
@@ -182,6 +203,18 @@ describe("admin calendar V2 tokens", () => {
       for (const [where, backdrop] of gridBackdrops(theme)) {
         for (const edge of GRID_EDGES) {
           expect(contrast(color(theme, edge), backdrop), `${edge} on ${where}`).toBeGreaterThanOrEqual(UI);
+        }
+      }
+    });
+
+    it(`keeps the time grid's lines at 3:1 with increased contrast (${theme})`, () => {
+      const lines = moreContrastGridLines();
+      // The hour line, the half-hour line, and the column divider.
+      expect(lines.map(({ classes }) => classes)).toHaveLength(3);
+      for (const { classes, name, alpha } of lines) {
+        for (const [where, backdrop] of gridBackdrops(theme)) {
+          const line = alpha === 1 ? color(theme, name) : tinted(theme, name, alpha, backdrop);
+          expect(contrast(line, backdrop), `${classes} on ${where}`).toBeGreaterThanOrEqual(UI);
         }
       }
     });
