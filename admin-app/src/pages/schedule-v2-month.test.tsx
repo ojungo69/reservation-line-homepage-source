@@ -3,7 +3,7 @@ import { ReservationMenuChangeProvider } from "@/providers/reservation-menu-chan
 import { useState } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestQueryClient } from "@/test-utils/query-client";
@@ -249,6 +249,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  onlineManager.setOnline(true);
   vi.useRealTimers();
   vi.unstubAllGlobals();
   for (const slot of slots.splice(0)) slot.remove();
@@ -375,6 +376,17 @@ describe("日の枠を押す", () => {
 });
 
 describe("月の件数の読み込み", () => {
+  it("オフラインで止まった月の件数の読み込みは、上の帯に文字で示し、通信が戻ると読み込む", async () => {
+    onlineManager.setOnline(false);
+    renderPage();
+    await showsMonth();
+    expect(await screen.findByText("オフラインのため、月の件数を読み込めません。通信が回復すると読み込みます。")).toBeTruthy();
+    for (const c of cells()) expect(c.getAttribute("aria-label")).toMatch(/件数を読み込み中$/);
+    act(() => onlineManager.setOnline(true));
+    expect(await within(shownBody()).findByRole("button", { name: /^11月18日（水）、予約3件/ })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText(/オフラインのため/)).toBeNull());
+  });
+
   it("月ごとに 42 日の範囲を読み、前の月と次の月を 1 回ずつ先に読み、移った月は読み直す（店舗を付ける）", async () => {
     const user = userEvent.setup();
     renderPage();

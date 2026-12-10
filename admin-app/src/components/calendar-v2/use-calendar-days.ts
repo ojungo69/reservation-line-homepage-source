@@ -28,6 +28,8 @@ export type DayData = Readonly<{
   reservations: readonly Reservation[];
   blocks: readonly ExternalBlock[];
   loading: boolean;
+  // A read waits instead of running: TanStack Query pauses one while offline (and a retry while the tab is hidden).
+  paused: boolean;
   // The sources whose last fetch failed, each as a first load (読み込み) or a
   // refresh of data already shown (更新), e.g. 予約の更新.
   failed: readonly string[];
@@ -132,6 +134,7 @@ export function useCalendarDays(dayKeys: readonly string[], { preview = false, s
     const rows = bookings.data?.ok ? bookings.data.reservations : EMPTY_RESERVATIONS;
     const blockRows = others.data?.ok ? others.data.externalBlocks : EMPTY_BLOCKS;
     const loading = bookings.isPending || others.isPending;
+    const paused = bookings.isPaused || others.isPaused;
     const failedParts = [
       bookings.isError && `予約の${bookings.data ? "更新" : "読み込み"}`,
       others.isError && `ブロックの${others.data ? "更新" : "読み込み"}`,
@@ -148,6 +151,7 @@ export function useCalendarDays(dayKeys: readonly string[], { preview = false, s
       prev.reservations === rows &&
       prev.blocks === blockRows &&
       prev.loading === loading &&
+      prev.paused === paused &&
       prev.capped === capped &&
       prev.reservationsStatus === reservationsStatus &&
       prev.reservationsRead === reservationsRead &&
@@ -163,6 +167,7 @@ export function useCalendarDays(dayKeys: readonly string[], { preview = false, s
       reservations: rows,
       blocks: blockRows,
       loading,
+      paused,
       failed,
       capped,
       reservationsStatus,

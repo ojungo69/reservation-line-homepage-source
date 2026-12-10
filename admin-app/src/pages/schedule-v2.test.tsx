@@ -3,7 +3,7 @@ import { ReservationMenuChangeProvider } from "@/providers/reservation-menu-chan
 import { StrictMode, use, useState, type ComponentProps } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider, notifyManager } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, focusManager, notifyManager, onlineManager } from "@tanstack/react-query";
 import { MemoryRouter, Outlet, Route, Routes, useLocation, useNavigate, type NavigateFunction } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestQueryClient } from "@/test-utils/query-client";
@@ -382,6 +382,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  onlineManager.setOnline(true);
+  focusManager.setFocused(undefined);
   vi.useRealTimers();
   vi.unstubAllGlobals();
   for (const slot of slotElements.splice(0)) slot.remove();
@@ -584,6 +586,47 @@ describe("ScheduleV2Page の取得失敗と件数の上限 (UX-21)", () => {
     // Only the capped day stops offering slots.
     await waitFor(() => expect(slotsIn("2026-11-20:s1")).toBeGreaterThan(0));
     expect(slotsIn("2026-11-19:s1")).toBe(0);
+  });
+
+  it("オフラインで先読みしていない週へ移ると、読み込めないことと通信が戻ると読み込むことを文字で示し、戻ると読み込む", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await eventButton(/^山田 花子、/);
+    act(() => onlineManager.setOnline(false));
+    expect(screen.queryByText(/オフラインのため/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "次の週" }));
+    expect(screen.queryByText(/オフラインのため/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "次の週" }));
+    const notice = await screen.findByText(
+      "オフラインのため、11月30日（月）・12月1日（火）・12月2日（水）・12月3日（木）・12月4日（金）・12月5日（土）・12月6日（日）の予定を読み込めません。通信が回復すると読み込みます。",
+    );
+    expect(notice.closest("output")).not.toBeNull();
+    expect(notice.closest('[role="alert"]')).toBeNull();
+    expect(screen.queryByRole("button", { name: "再読み込み" })).toBeNull();
+    expect(screen.getByRole("button", { name: "12月4日（金）の日表示を開く（読み込み中）" })).toBeTruthy();
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(screen.queryByText(/オフラインのため/)).toBeNull());
+    await waitFor(() => expect(screen.queryAllByRole("button", { name: /（読み込み中）$/ })).toHaveLength(0));
+    expect(mocks.api.get.mock.calls.some(([url]) => String(url).includes("date=2026-12-04"))).toBe(true);
+  });
+
+  it("オンラインのまま止まった取得（タブが隠れている間の再試行）はオフラインと言わず、その間に接続が切れたら言う", async () => {
+    failingDays.add("2026-11-20");
+    focusManager.setFocused(false);
+    const { client } = renderPage({ client: retryOnce() });
+    await waitFor(() => expect(client.getQueryState(["reservations", "2026-11-20"])?.fetchStatus).toBe("paused"));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(screen.getByRole("button", { name: "11月20日（金）の日表示を開く（読み込み中）" })).toBeTruthy();
+    expect(screen.queryByText(/オフラインのため/)).toBeNull();
+    act(() => onlineManager.setOnline(false));
+    expect(await screen.findByText("オフラインのため、11月20日（金）の予定を読み込めません。通信が回復すると読み込みます。")).toBeTruthy();
+    failingDays.clear();
+    act(() => {
+      onlineManager.setOnline(true);
+      focusManager.setFocused(undefined);
+    });
   });
 
   it("店舗設定が読めないと、どの日にも空き枠を出さない", async () => {
