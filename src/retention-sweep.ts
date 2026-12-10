@@ -335,6 +335,8 @@ const sweepOrphanedConfirmedLocks = async (
 
 // datetime() reads a time without a date ('12:00:00' is 2000-01-01) and a bare number
 // (a Julian day) as old dates, so a value counts as a time only when it starts with a date.
+// D1 rejects a GLOB pattern over 50 bytes ("pattern too complex"); node:sqlite does not,
+// so the workerd test (test/notification-retention.worker.test.ts) is what catches it.
 const DATED = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*";
 
 /**
