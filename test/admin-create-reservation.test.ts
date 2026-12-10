@@ -17,6 +17,7 @@ import { getAvailableSlots } from "../src/admin/operations";
 import { sha256Hex } from "../src/admin/settings-common";
 import { normalizePhone } from "../src/admin/shared";
 import { captureBatchWriteFailure } from "../src/sentry-helpers";
+import { seedLockOwnerReservation } from "./helpers/lock-owner";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 import { createAccessJwksFetchMock, createAccessJwtFixture as createSignedAccessJwtFixture, insertAdminUser as insertAdminUserHelper, type AdminRole } from "./helpers/admin-access";
 
@@ -473,6 +474,10 @@ describe("admin reservation creation API", () => {
     };
 
     const seedOtherCustomerBusy = (db: SqliteD1Database, customerId: string, slotAt: string) => {
+      // 0067: the lock's owner (another booking of the same customer) must exist first.
+      seedLockOwnerReservation(db.sqlite, {
+        id: "resv-elsewhere", customerId, startAt: slotAt, endAt: new Date(Date.parse(slotAt) + 3_600_000).toISOString()
+      });
       db.sqlite
         .prepare(
           `INSERT INTO customer_time_locks (id, customer_id, slot_at, owner_type, owner_id, lock_status)
