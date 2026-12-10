@@ -316,26 +316,30 @@ describe("MenuPage 無効のメニューの表示 (spec 012 US1)", () => {
     expect(within(plainRow).queryByText("メンズ")).toBeNull();
   });
 
-  it("狭い画面（sm 未満）では、無効の印を名前のセルに出し、状態の列を隠す", () => {
+  it("狭い画面（sm 未満）では、無効の印を名前のセルに出し、状態の列を隠す", async () => {
     services = [
       makeService("svc-a", "store-1", { name: "テスト脱毛｜全身" }),
       makeService("svc-b", "store-1", { name: "テスト脱毛｜旧コース", active: false }),
+      makeService("svc-m", "store-1", { name: "テストメンズ｜施術", mensMenu: true }),
     ];
     render(<MenuPage />);
     const user = userEvent.setup();
-    return user.click(screen.getByRole("checkbox", { name: /無効のメニューも表示/ })).then(() => {
-      const inactiveRow = screen.getByRole("row", { name: "テスト脱毛｜旧コースの詳細を開く" });
-      const cells = within(inactiveRow).getAllByRole("cell");
-      const mark = within(cells[0]).getByText("無効");
-      expect(mark.closest(".sm\\:hidden")).not.toBeNull();
-      expect(screen.getByRole("columnheader", { name: "状態" }).className).toContain("max-sm:hidden");
-      expect(cells[cells.length - 1].className).toContain("max-sm:hidden");
+    await user.click(screen.getByRole("checkbox", { name: /無効のメニューも表示/ }));
+    const inactiveRow = screen.getByRole("row", { name: "テスト脱毛｜旧コースの詳細を開く" });
+    const cells = within(inactiveRow).getAllByRole("cell");
+    const mark = within(cells[0]).getByText("無効");
+    expect(mark.closest(".sm\\:hidden")).not.toBeNull();
+    expect(screen.getByRole("columnheader", { name: "状態" }).className).toContain("max-sm:hidden");
+    expect(cells[cells.length - 1].className).toContain("max-sm:hidden");
 
-      const activeRow = screen.getByRole("row", { name: "テスト脱毛｜全身の詳細を開く" });
-      const activeFirst = within(activeRow).getAllByRole("cell")[0];
-      expect(activeFirst.querySelector(".sm\\:hidden")).toBeNull();
-      expect(activeFirst.textContent).toBe("テスト脱毛｜全身");
-    });
+    const activeRow = screen.getByRole("row", { name: "テスト脱毛｜全身の詳細を開く" });
+    const activeFirst = within(activeRow).getAllByRole("cell")[0];
+    expect(activeFirst.querySelector(".sm\\:hidden")).toBeNull();
+    expect(activeFirst.textContent).toBe("テスト脱毛｜全身");
+
+    const mensRow = screen.getByRole("row", { name: "テストメンズ｜施術の詳細を開く" });
+    const mensMark = within(within(mensRow).getAllByRole("cell")[0]).getByText("メンズ");
+    expect(mensMark.closest(".sm\\:hidden")).not.toBeNull();
   });
 
   it("隠す条件は有効かどうかだけで、ネイル・フットケアなどの種類の有効なメニューも既定の一覧に出る", () => {

@@ -183,6 +183,7 @@ export default function MenuPage() {
                   <TableCell>
                     {storeNames.get(s.storeId) ?? s.storeId}
                   </TableCell>
+                  {/* Hidden below sm; the name cell above carries the exceptional marks there. */}
                   <TableCell className="max-sm:hidden">
                     <div className="flex flex-wrap items-center gap-1">
                       <Badge variant={s.active ? "default" : "secondary"}>
