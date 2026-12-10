@@ -92,15 +92,18 @@
 
 ## Phase 6: PR-B の仕上げ
 
-- [ ] T015 `npm run cf:types && npm run typecheck && npm run knip && npm test && npm run cf:check` を通す。`review-changes`（OCR と ponytail）→ commit → PR-B → CI とボット → `review-changes`（4 つすべて）→ マージ。PR の本文に、予約の詳細の通知の履歴が 90 日を超えた予約で空になることと、本番では動かないことを書く
+- [X] T015 `npm run cf:types && npm run typecheck && npm run knip && npm test && npm run cf:check` を通す。`review-changes`（OCR と ponytail）→ commit → PR-B → CI とボット → `review-changes`（4 つすべて）→ マージ。PR の本文に、予約の詳細の通知の履歴が 90 日を超えた予約で空になることと、本番では動かないことを書く
+  - 2026-12-10: 全部の確認とレビューの後に、PR-B を公開 #151 でマージした。後始末（公開の次の PR）: コメントの spec の名前を `specs/015-notification-retention` にそろえ、別の操作（再送の記録）や別の種類のジョブへの確認の記録では消えないこと（同じ予約の側も）を試験で固定した（action と target_type の条件を、どちらの側で外しても試験が落ちる）
 
 ---
 
 ## Phase 7: （非公開）採用と staging の確認
 
-- [ ] T016 （非公開）PR-A と PR-B の公開の commit を 1 つの採用 PR で取り込む（`docs/PUBLIC_SOURCE_OPERATIONS.md` の Import one fixed revision）。`migrations/0065_notification_logs_job_index.sql` をバイトのまま写し、lock の overlay に足し、`.github/workflows/migrations-guard.yml` の上限を 66 にして理由の行を足し、`test/migrations-guard.test.ts` の受け入れと拒否の例を直す
-- [ ] T017 （非公開）運用の文書を同じ PR で直す: `docs/policies/data-retention.md`（§2 の通知ログを 90 日、§4 の自動削除の対象と、未確認の失敗を消さないこと）、新しい ADR（通知の保持 90 日の決定。ADR 0003 の決定 5 を置き換える）、`docs/SPEC.md`・`docs/admin-authz-matrix.md`・`docs/README.md` の通知の保持の記述、運用の監視の説明（変わらないことの確認を含む）
+- [X] T016 （非公開）PR-A と PR-B の公開の commit を 1 つの採用 PR で取り込む（`docs/PUBLIC_SOURCE_OPERATIONS.md` の Import one fixed revision）。`migrations/0065_notification_logs_job_index.sql` をバイトのまま写し、lock の overlay に足し、`.github/workflows/migrations-guard.yml` の上限を 66 にして理由の行を足し、`test/migrations-guard.test.ts` の受け入れと拒否の例を直す
+- [X] T017 （非公開）運用の文書を同じ PR で直す: `docs/policies/data-retention.md`（§2 の通知ログを 90 日、§4 の自動削除の対象と、未確認の失敗を消さないこと）、新しい ADR（通知の保持 90 日の決定。ADR 0003 の決定 5 を置き換える）、`docs/SPEC.md`・`docs/admin-authz-matrix.md`・`docs/README.md` の通知の保持の記述、運用の監視の説明（変わらないことの確認を含む）
+  - 2026-12-10: T016 と T017 は非公開側の 1 つの採用 PR でマージした
 - [ ] T018 （非公開）採用 PR を `review-changes` で確かめてマージし、staging への配備を見届ける。次の日次の掃除の前と後に、staging の通知ジョブを状態ごと・90 日を超えたものごとに読み取りで数え、規則のとおりに消え、未確認の失敗と進行中が残り、掃除の日次の印が付いたことを確かめる（quickstart.md の 2）。結果をここに日付つきで書く（件数は書かない）
+  - 2026-12-10: 採用 PR のマージ、staging への配備、本番への昇格（本番では規則は動かない）を見届け、staging の管理画面を読むだけで開いてコンソールのエラーが無いことを確かめた。次の日次の掃除の前後の数えは未了
 
 ---
 
