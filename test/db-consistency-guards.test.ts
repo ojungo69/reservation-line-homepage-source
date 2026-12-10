@@ -169,15 +169,54 @@ const normalizedFormat = (token: SqlToken) => {
   return format?.startsWith("'") ? "strftime:" + format : undefined;
 };
 
-// These columns are written as ISO instants by the reservation and lock paths.
-// Mixed-format columns such as audit_logs.created_at need explicit normalization.
-const isoColumns = new Map([
-  ["reservations", ["start_at", "end_at", "pending_expires_at"]],
-  ["external_blocks", ["start_at", "end_at"]],
-  ["slot_locks", ["slot_at", "expires_at"]],
-  ["customer_time_locks", ["slot_at", "expires_at"]],
-  ["idempotency_keys", ["expires_at"]]
+// Timestamp columns are classified from the migrated schema. A column without a
+// DB default holds canonical ISO from toIso(); a DEFAULT CURRENT_TIMESTAMP column
+// can also hold 'YYYY-MM-DD HH:MM:SS' and is compared through datetime().
+// The classification must hold for every writer, triggers included.
+const timestampName = /(?:_at|_until)$|^resume_time_min$|^event_timestamp$/;
+const notInstantColumns = new Set([
+  "customer_visits.visited_at", // JST date key or UTC instant, see admin/operations.ts
+  "store_business_hours.opens_at",
+  "store_business_hours.closes_at",
+  "_backfill_0030_visit_dates_backup.old_visited_at"
 ]);
+const legacyWithoutDefault = new Set([
+  "google_calendar_events.last_imported_at", // legacyClockWrites writes CURRENT_TIMESTAMP
+  "google_calendar_events.google_updated_at", // provider strings, stored as received
+  "google_calendar_event_history.google_updated_at",
+  "google_calendar_import_jobs.resume_time_min"
+]);
+// The default never fires: every INSERT in src lists these columns with toIso() values,
+// and no migration writes these two tables (see the tripwire test below).
+const isoWithLegacyDefault = new Map([
+  ["rate_limit_events", ["occurred_at"]],
+  ["google_calendar_import_jobs", ["next_run_at"]]
+]);
+
+type TimestampKind = "iso" | "legacy" | "not_instant";
+const schemaColumns = (() => {
+  const { sqlite } = createMigratedSqliteD1();
+  const tables = sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+    .all() as { name: string }[];
+  const columns = new Map(tables.map(({ name: table }) => [table, new Map(
+    (sqlite.prepare("SELECT name, type, dflt_value FROM pragma_table_xinfo(?)").all(table) as {
+      name: string; type: string; dflt_value: string | null;
+    }[]).map(({ name, type, dflt_value }) => [name, { type, hasDefault: dflt_value !== null }])
+  )]));
+  sqlite.close();
+  return columns;
+})();
+const timestampColumns = new Map([...schemaColumns].map(([table, columns]) => [table, new Map(
+  [...columns].filter(([name, { type }]) => type.toUpperCase() === "TEXT" && timestampName.test(name))
+    .map(([name, { hasDefault }]): [string, TimestampKind] => {
+      const key = `${table}.${name}`;
+      if (notInstantColumns.has(key)) return [name, "not_instant"];
+      const promoted = isoWithLegacyDefault.get(table)?.includes(name);
+      return [name, !promoted && (hasDefault || legacyWithoutDefault.has(key)) ? "legacy" : "iso"];
+    })
+)]));
+const isoColumns = new Map([...timestampColumns].map(([table, columns]) =>
+  [table, [...columns].filter(([, kind]) => kind === "iso").map(([name]) => name)]));
 
 const tableReferences = (tokens: SqlToken[]) => tokens.flatMap(({ text }, index) => {
   if (!/^(?:FROM|JOIN|UPDATE)$/i.test(text)) return [];
@@ -244,9 +283,10 @@ const unsafeSqlClocks = (sql: string, file = "") => {
     for (const [index, token] of tokens.entries()) {
       const word = token.text.toUpperCase();
       if (word === "INSERT" || word === "REPLACE") inserting = true;
-      if (word === "SELECT" || word === "VALUES" || word === "SET") {
+      if (word === "SELECT" || word === "VALUES" || word === "SET" || word === "DEFAULT") {
         assigning = word === "SET";
-        writing = assigning || inserting || inheritedWrite;
+        // A column DEFAULT is a write by every INSERT that omits the column.
+        writing = assigning || inserting || inheritedWrite || word === "DEFAULT";
       }
       if (word === "SELECT") enclosing = { operands: [] };
       if (/^(?:FROM|WHERE|ON|HAVING|RETURNING|;)$/.test(word)) {
@@ -301,6 +341,107 @@ const unsafeSqlClocks = (sql: string, file = "") => {
   return [...unsafe.values()];
 };
 
+type Scope = ReturnType<typeof tableReferences>;
+type Operand = { kind: TimestampKind | "bound" | "iso_clock" | "datetime" | "clock"; name: string };
+const boundParameter = /^(?:\?\d*|[:@$][a-z_]\w*)$/i;
+const sqlFragment = "__sql_fragment__";
+
+const columnKind = (text: string, scopes: Scope[]): Operand | undefined => {
+  const parts = text.toLowerCase().split(/\s*\.\s*/);
+  const column = parts.at(-1)!;
+  if (parts.length > 2 || !timestampName.test(column)) return undefined;
+  const lookup = (table: string) => schemaColumns.get(table)?.has(column)
+    ? { kind: timestampColumns.get(table)?.get(column) ?? "not_instant", name: `${table}.${column}` }
+    : undefined;
+  if (parts.length === 2 && ["excluded", sqlFragment].includes(parts[0])) return undefined;
+  for (const scope of scopes) {
+    const tables = new Set(scope.filter(({ table, qualifier }) => parts.length === 1
+      ? schemaColumns.get(table)?.has(column) : parts[0] === qualifier || parts[0] === table).map(({ table }) => table));
+    if (tables.size === 1) return lookup([...tables][0]);
+    if (tables.size > 1) break;
+  }
+  if (parts.length === 2 && schemaColumns.has(parts[0])) return lookup(parts[0]);
+  const kinds = new Set([...timestampColumns.values()].flatMap((columns) => columns.get(column) ?? []));
+  // An unresolved timestamp column is treated as legacy unless every table agrees.
+  return { kind: kinds.size === 1 ? [...kinds][0] : "legacy", name: column };
+};
+
+const timestampOperand = (token: SqlToken | undefined, scopes: Scope[]): Operand | undefined => {
+  if (!token) return undefined;
+  const expression = ungroup(token);
+  const { text, args } = expression;
+  if (!args) return boundParameter.test(text) ? { kind: "bound", name: text } : columnKind(text, scopes);
+  const format = normalizedFormat(expression);
+  if (!format) return undefined;
+  if (format === isoFormat) return { kind: "iso_clock", name: format };
+  return { kind: format === "datetime" ? "datetime" : "clock", name: format };
+};
+
+// Bound parameters are canonical ISO from toIso(). Each comparison must compare one format.
+const comparisonProblem = (left?: Operand, right?: Operand) => {
+  for (const [a, b] of [[left, right], [right, left]]) {
+    if (!a || !b) continue;
+    if (a.kind === "legacy" && ["bound", "iso_clock", "datetime", "clock", "iso"].includes(b.kind)) return `${a.name} needs datetime() on both sides`;
+    if (a.kind === "legacy" && b.kind === "legacy" && a.name !== b.name) return `${a.name} and ${b.name} need datetime() on both sides`;
+    if (a.kind === "iso" && (b.kind === "datetime" || b.kind === "clock")) return `${a.name} is ISO, not ${b.name}`;
+    if (a.kind === "datetime" && (b.kind === "bound" || b.kind === "iso_clock")) return `datetime() result compared with ISO ${b.name}`;
+    if ((a.kind === "datetime" || a.kind === "clock") && b.kind === "clock" && a.name !== b.name) return `${a.name} compared with ${b.name}`;
+  }
+  return undefined;
+};
+
+const unsafeTimestampComparisons = (sql: string) => {
+  const unsafe: string[] = [];
+  // NEW/OLD in a trigger and the columns of CREATE TABLE belong to the named table.
+  let statementScope: Scope = [];
+  let inTrigger = false;
+  let caseDepth = 0;
+  const scan = (tokens: SqlToken[], outer: Scope[], top: boolean) => {
+    const local = tableReferences(tokens);
+    for (const [index, token] of tokens.entries()) {
+      const word = token.text.toUpperCase();
+      if (top && word === "TRIGGER") {
+        const table = tokens[tokens.findIndex(({ text }, at) => at > index && /^ON$/i.test(text)) + 1]?.text.toLowerCase() ?? "";
+        statementScope = [{ table, qualifier: "new" }, { table, qualifier: "old" }];
+        inTrigger = true;
+      }
+      if (top && word === "TABLE" && tokens[index - 1]?.text.toUpperCase() === "CREATE") {
+        const table = tokens.slice(index + 1).find(({ text }) => !/^(?:IF|NOT|EXISTS)$/i.test(text))?.text.toLowerCase() ?? "";
+        statementScope = [{ table, qualifier: table }];
+      }
+      if (top && word === "CASE") caseDepth++;
+      if (top && word === "END" && caseDepth > 0) caseDepth--;
+      else if (top && (word === "END" || (word === ";" && !inTrigger))) {
+        statementScope = [];
+        inTrigger = false;
+      }
+      const scopes = [...(local.length ? [local] : []), ...outer, statementScope];
+      const pairs: [SqlToken | undefined, SqlToken | undefined][] = /^(?:<=|>=|<|>)$/.test(token.text)
+        ? [[tokens[index - 1], tokens[index + 1]]]
+        : word === "BETWEEN" && tokens[index + 2]?.text.toUpperCase() === "AND"
+          ? [tokens[index - 1]?.text.toUpperCase() === "NOT" ? index - 2 : index - 1].flatMap((subject) =>
+            [[tokens[subject], tokens[index + 1]], [tokens[subject], tokens[index + 3]]] as [SqlToken, SqlToken][])
+          : [];
+      for (const [left, right] of pairs) {
+        const problem = comparisonProblem(timestampOperand(left, scopes), timestampOperand(right, scopes));
+        if (problem) unsafe.push(`${problem}: ${compactSql(sql.slice((left ?? token).index, (right ?? token).end))}`);
+      }
+      if (token.args) scan(token.args, [...(local.length ? [local] : []), ...outer, statementScope], false);
+    }
+  };
+  scan(sqlTokens(sql), [], true);
+  return unsafe;
+};
+
+// The legacy DEFAULT of a promoted column must never fire.
+const insertsMissingIsoColumns = (sql: string) => sqlTokens(sql).flatMap(({ text }, index, tokens) => {
+  if (text.toUpperCase() !== "INTO") return [];
+  const target = tokens[index + 1];
+  const listed = new Set(target?.args?.map((column) => column.text.toLowerCase()));
+  return (isoWithLegacyDefault.get(target?.text.toLowerCase() ?? "") ?? [])
+    .filter((column) => !listed.has(column)).map((column) => `INSERT INTO ${target.text} omits ${column}`);
+});
+
 const sourceClockViolations = (file: string, text: string) => {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
   const violations: string[] = [];
@@ -308,9 +449,17 @@ const sourceClockViolations = (file: string, text: string) => {
     const sql = ts.isStringLiteralLike(node) ? node.text : ts.isTemplateExpression(node)
       ? node.head.text + node.templateSpans.map(({ literal }) => `?${literal.text}`).join("")
       : "";
+    const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
     if (/\b(?:CURRENT_TIMESTAMP|datetime|date|time|julianday|unixepoch|strftime)\b|['"]now['"]|['"]\d{4}-\d\d-\d\d /i.test(sql)) {
-      const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
       violations.push(...unsafeSqlClocks(sql, file).map((problem) => `${file}:${line + 1} ${problem}`));
+    }
+    // Interpolations become an identifier so they are never mistaken for bound values.
+    const fragments = ts.isTemplateExpression(node)
+      ? node.head.text + node.templateSpans.map(({ literal }) => `${sqlFragment}${literal.text}`).join("")
+      : sql;
+    if (/[<>]|\bBETWEEN\b|\bINTO\b/i.test(fragments)) {
+      violations.push(...[...unsafeTimestampComparisons(fragments), ...insertsMissingIsoColumns(fragments)]
+        .map((problem) => `${file}:${line + 1} ${problem}`));
     }
     ts.forEachChild(node, visit);
   };
@@ -414,7 +563,104 @@ describe("SQL timestamp consistency", () => {
     }
   );
 
-  it("checks SQL in src/**/*.ts for unnormalized clock comparisons and writes", () => {
+  it.each([
+    "SELECT COUNT(*) FROM notification_jobs WHERE status = 'dead' AND updated_at >= ?",
+    "SELECT id FROM audit_logs a WHERE a.created_at >= :since",
+    "SELECT id FROM google_calendar_events WHERE last_seen_at >= datetime(?, 'unixepoch')",
+    "SELECT id FROM notification_jobs WHERE datetime(updated_at) >= ?",
+    "SELECT id FROM notification_jobs WHERE datetime(updated_at) >= julianday(?)",
+    "SELECT id FROM reservations WHERE start_at < datetime(?)",
+    "SELECT id FROM notification_jobs n JOIN reservations r ON r.id = n.reservation_id WHERE n.updated_at > r.start_at",
+    "SELECT id FROM notification_jobs n JOIN reservations r ON r.id = n.reservation_id WHERE n.created_at < r.updated_at",
+    "SELECT id FROM jobs WHERE updated_at <= ?",
+    "CREATE TRIGGER t BEFORE INSERT ON reservations WHEN EXISTS (SELECT 1 FROM audit_logs a WHERE a.created_at > NEW.start_at) BEGIN SELECT RAISE(ABORT, 'x'); END;"
+  ])("flags a timestamp comparison that mixes formats in %s", (sql) => {
+    expect(unsafeTimestampComparisons(sql)).toHaveLength(1);
+  });
+
+  it("checks both BETWEEN bounds on a legacy column", () => {
+    expect(unsafeTimestampComparisons("SELECT id FROM audit_logs WHERE created_at BETWEEN ? AND ?")).toHaveLength(2);
+  });
+
+  it.each([
+    "SELECT id FROM notification_jobs WHERE status = 'dead' AND datetime(updated_at) >= datetime(?)",
+    "SELECT id FROM google_calendar_events WHERE datetime(last_seen_at) >= datetime(?, 'unixepoch')",
+    "SELECT id FROM audit_logs ORDER BY julianday(created_at) DESC",
+    "SELECT id FROM audit_logs WHERE julianday(created_at) < julianday(?)",
+    "SELECT id FROM reservations WHERE start_at < ? AND end_at > ?",
+    "SELECT id FROM reservations WHERE start_at BETWEEN ? AND strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+    "SELECT id FROM rate_limit_events WHERE action = ? AND occurred_at >= ?",
+    "SELECT id FROM notification_jobs WHERE locked_until < ? AND attempts < ?",
+    "SELECT 1 FROM notification_jobs newer JOIN notification_jobs eligible ON eligible.id = ? WHERE newer.created_at > eligible.created_at",
+    "SELECT id FROM notification_jobs WHERE updated_at = ?",
+    "SELECT id FROM customer_visits WHERE CASE WHEN length(visited_at) = 10 THEN visited_at <= date(?) ELSE visited_at < ? END",
+    "SELECT id FROM jobs WHERE attempts < ?",
+    "SELECT id FROM notification_jobs WHERE __sql_fragment__.created_at < created_at",
+    "CREATE TABLE x (id TEXT PRIMARY KEY, start_at TEXT NOT NULL, end_at TEXT NOT NULL, CHECK (start_at < end_at))",
+    "CREATE TRIGGER t BEFORE INSERT ON reservations WHEN EXISTS (SELECT 1 FROM store_closures c WHERE c.starts_at < NEW.end_at AND c.ends_at > NEW.start_at) BEGIN SELECT RAISE(ABORT, 'x'); END;"
+  ])("allows a timestamp comparison in one format in %s", (sql) => {
+    expect(unsafeTimestampComparisons(sql)).toEqual([]);
+  });
+
+  it("requires INSERTs to supply columns whose legacy DEFAULT must not fire", () => {
+    expect(insertsMissingIsoColumns("INSERT INTO rate_limit_events (id, action, rate_limit_key) VALUES (?, ?, ?)"))
+      .toEqual(["INSERT INTO rate_limit_events omits occurred_at"]);
+    expect(insertsMissingIsoColumns("INSERT INTO google_calendar_import_jobs (id, status) VALUES (?, ?)"))
+      .toEqual(["INSERT INTO google_calendar_import_jobs omits next_run_at"]);
+    expect(insertsMissingIsoColumns("INSERT INTO calendar_sync_jobs (id, status) VALUES (?, ?)")).toEqual([]);
+    expect(insertsMissingIsoColumns("INSERT OR IGNORE INTO google_calendar_import_jobs (id, next_run_at) VALUES (?, ?)")).toEqual([]);
+    expect(insertsMissingIsoColumns("INSERT INTO audit_logs (id, action) VALUES (?, ?)")).toEqual([]);
+  });
+
+  it("flags non-ISO clock defaults and allows the ISO default", () => {
+    expect(unsafeSqlClocks("CREATE TABLE x (a TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")).toHaveLength(1);
+    expect(unsafeSqlClocks("CREATE TABLE x (a TEXT NOT NULL DEFAULT (datetime('now')))")).toHaveLength(1);
+    expect(unsafeSqlClocks("CREATE TABLE x (a TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), b TEXT DEFAULT 'x')"))
+      .toEqual([]);
+  });
+
+  it("classifies every override against the migrated schema", () => {
+    const kind = (key: string) => {
+      const [table, column] = key.split(".");
+      return timestampColumns.get(table)?.get(column);
+    };
+    for (const key of notInstantColumns) expect(kind(key), key).toBe("not_instant");
+    for (const key of legacyWithoutDefault) expect(kind(key), key).toBe("legacy");
+    for (const [table, columns] of isoWithLegacyDefault) {
+      for (const column of columns) {
+        expect(schemaColumns.get(table)?.get(column)?.hasDefault, `${table}.${column}`).toBe(true);
+        expect(kind(`${table}.${column}`)).toBe("iso");
+      }
+    }
+    expect(isoColumns.get("reservations")).toEqual(expect.arrayContaining(["start_at", "end_at", "pending_expires_at"]));
+    expect(kind("audit_logs.created_at")).toBe("legacy");
+  });
+
+  it("keeps calendar_sync_jobs.available_at legacy because migration 0060 copies CURRENT_TIMESTAMP into it", () => {
+    expect(timestampColumns.get("calendar_sync_jobs")?.get("available_at")).toBe("legacy");
+    expect(timestampColumns.get("notification_jobs")?.get("available_at")).toBe("legacy");
+  });
+
+  it("has no migration that writes the tables whose legacy default is promoted to ISO", () => {
+    const tables = [...isoWithLegacyDefault.keys()];
+    const writers = readdirSync("migrations").filter((file) => /^\d{4}_.*\.sql$/.test(file)).flatMap((file) => {
+      const sql = readFileSync(join("migrations", file), "utf8");
+      return tables.filter((table) => new RegExp(`\\b(?:INSERT\\s+(?:OR\\s+\\w+\\s+)?INTO|REPLACE\\s+INTO|UPDATE)\\s+${table}\\b`, "i").test(sql))
+        .map((table) => `${file} writes ${table}`);
+    });
+    expect(writers).toEqual([]);
+  });
+
+  it("checks migrations after 0064 for clock writes and mixed-format comparisons", () => {
+    const files = readdirSync("migrations").filter((file) => /^\d{4}_.*\.sql$/.test(file) && Number(file.slice(0, 4)) > 64);
+    const violations = files.flatMap((file) => {
+      const sql = readFileSync(join("migrations", file), "utf8");
+      return [...unsafeSqlClocks(sql), ...unsafeTimestampComparisons(sql)].map((problem) => `${file} ${problem}`);
+    });
+    expect(violations).toEqual([]);
+  });
+
+  it("checks SQL in src/**/*.ts for unnormalized clocks, mixed-format comparisons and writes", () => {
     const files = readdirSync("src", { encoding: "utf8", recursive: true }).filter((file) => file.endsWith(".ts")).sort();
     const violations = files.flatMap((file) => {
       const srcFile = join("src", file);

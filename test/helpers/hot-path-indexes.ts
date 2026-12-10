@@ -110,11 +110,30 @@ export const hotPathPlans = [
   },
   {
     name: "Q9 recent dead notification jobs",
-    sql: `SELECT COUNT(*) FROM notification_jobs WHERE status = 'dead' AND updated_at >= ?
+    sql: `SELECT COUNT(*) FROM notification_jobs WHERE status = 'dead' AND datetime(updated_at) >= datetime(?)
       AND NOT EXISTS (SELECT 1 FROM audit_logs WHERE target_type = 'notification_job'
         AND target_id = notification_jobs.id AND action = 'admin_sync_job_acknowledged')`,
     bindings: [date],
     indexes: ["idx_notification_jobs_status_updated"]
+  },
+  // datetime(available_at) cannot use a range seek, so the status prefix must still narrow the scan.
+  {
+    name: "Q10 LINE notification claim queue",
+    sql: `SELECT id FROM notification_jobs WHERE recipient_type IN ('customer', 'owner')
+      AND ((status IN ('queued', 'retryable') AND datetime(available_at) <= datetime(?))
+        OR (status = 'processing' AND locked_until < ? AND attempts < ?))`,
+    bindings: [date, date, 5],
+    indexes: ["USING INDEX", "(status=?)"],
+    forbids: ["SCAN notification_jobs"]
+  },
+  {
+    name: "Q11 calendar sync claim queue",
+    sql: `SELECT id FROM calendar_sync_jobs
+      WHERE ((status IN ('queued', 'retryable') AND datetime(available_at) <= datetime(?))
+        OR (status = 'processing' AND locked_until < ? AND attempts < ?))`,
+    bindings: [date, date, 5],
+    indexes: ["USING INDEX", "(status=?)"],
+    forbids: ["SCAN calendar_sync_jobs"]
   }
 ];
 

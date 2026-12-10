@@ -12,10 +12,11 @@ describe("D1 hot path index migration", () => {
     }
   });
 
-  it.each(hotPathPlans)("$name uses its intended index", async ({ sql, bindings, indexes, sorts }) => {
+  it.each(hotPathPlans)("$name uses its intended index", async ({ sql, bindings, indexes, sorts, forbids }) => {
     const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(...bindings).all<{ detail: string }>();
     const plan = results.map(({ detail }) => detail).join("\n");
     for (const index of indexes) expect(plan).toContain(index);
+    for (const forbidden of forbids ?? []) expect(plan).not.toContain(forbidden);
     if (!sorts) expect(plan).not.toContain("USE TEMP B-TREE");
   });
 

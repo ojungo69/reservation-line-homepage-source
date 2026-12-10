@@ -24,10 +24,11 @@ describe("hot-path migration on a seeded SQLite database", () => {
 
   afterAll(() => db?.close());
 
-  it.each(hotPathPlans)("$name uses its intended index", ({ sql, bindings, indexes, sorts }) => {
+  it.each(hotPathPlans)("$name uses its intended index", ({ sql, bindings, indexes, sorts, forbids }) => {
     const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...bindings)
       .map(({ detail }) => detail).join("\n");
     for (const index of indexes) expect(plan).toContain(index);
+    for (const forbidden of forbids ?? []) expect(plan).not.toContain(forbidden);
     if (!sorts) expect(plan).not.toContain("USE TEMP B-TREE");
   });
 });

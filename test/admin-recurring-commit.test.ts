@@ -607,6 +607,32 @@ describe("commitAdminRecurring crash recovery", () => {
     }
   });
 
+  it("claims a parent whose lease expired within the same second as the stale-before instant", async () => {
+    const db = createMigratedSqliteD1();
+    try {
+      const initial = await runCommit(db, OWNER_ADMIN, BASE_REQUEST);
+      expect(initial.ok).toBe(true);
+      if (!initial.ok) throw new Error("setup failure");
+      db.sqlite.prepare(`DELETE FROM audit_logs WHERE id = ?`).run(initial.auditLogId);
+      // The app judges the lease in milliseconds: 60.05s have passed, so the
+      // lease is over even though both instants share the same second.
+      // Rounding both sides with datetime() would make the claim UPDATE miss it.
+      const nowMs = NOW_MS + 950;
+      const updatedAt = new Date(nowMs - 60_050).toISOString();
+      expect(updatedAt.slice(0, 19)).toBe(new Date(nowMs - 60_000).toISOString().slice(0, 19));
+      db.sqlite
+        .prepare(
+          `UPDATE idempotency_keys SET status = 'started', target_id = NULL, target_type = NULL, updated_at = ? WHERE idempotency_key = ?`
+        )
+        .run(updatedAt, BASE_REQUEST.idempotencyKey);
+
+      const retry = await runCommit(db, OWNER_ADMIN, BASE_REQUEST, nowMs);
+      expect(retry.ok).toBe(true);
+    } finally {
+      db.sqlite.close();
+    }
+  });
+
   it("resumes a parent marked 'failed' by a previous failed attempt regardless of lease age", async () => {
     const db = createMigratedSqliteD1();
     try {

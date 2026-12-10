@@ -315,7 +315,7 @@ const claimStaleOrFailedParent = async (
     const results = await db.batch([adminWriteGuard(db, admin), db.prepare(`UPDATE idempotency_keys
       SET status = 'started', updated_at = ?
       WHERE scope = 'admin_action' AND idempotency_key = ? AND request_hash = ?
-        AND (status = 'failed' OR (status = 'started' AND updated_at < ?))`)
+        AND (status = 'failed' OR (status = 'started' AND julianday(updated_at) < julianday(?)))`)
       .bind(nowIso, idempotencyKey, requestHash, staleBeforeIso)]);
     return (results[1].meta?.changes ?? 0) >= 1;
   } catch (error) {

@@ -604,7 +604,7 @@ const BRANCH_A_SQL = `
   WHERE notification_jobs.recipient_type IN ('customer', 'owner')
     AND (
       (notification_jobs.status IN ('queued', 'retryable')
-        AND notification_jobs.available_at <= ?)
+        AND datetime(notification_jobs.available_at) <= datetime(?))
       OR
       (notification_jobs.status = 'processing'
         AND notification_jobs.locked_until < ?
@@ -664,7 +664,7 @@ const BRANCH_B_SQL = `
     AND notification_jobs.recipient_type = 'owner'
     AND (
       (notification_jobs.status IN ('queued', 'retryable')
-        AND notification_jobs.available_at <= ?)
+        AND datetime(notification_jobs.available_at) <= datetime(?))
       OR
       (notification_jobs.status = 'processing'
         AND notification_jobs.locked_until < ?
@@ -817,7 +817,7 @@ const markJobProcessing = async (db: D1Database, row: LineNotificationJobRow, no
             updated_at = ?
         WHERE id = ?
           AND (
-            (status IN ('queued', 'retryable') AND available_at <= ?)
+            (status IN ('queued', 'retryable') AND datetime(available_at) <= datetime(?))
             OR
             (status = 'processing' AND locked_until < ? AND attempts < ?)
           )

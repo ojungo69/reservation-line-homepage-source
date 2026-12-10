@@ -102,7 +102,7 @@ const collectDeadNotificationJobs = async (db: D1Database, sinceIso: string): Pr
   const row = await db
     .prepare(
       `SELECT COUNT(*) AS cnt FROM notification_jobs
-       WHERE status = 'dead' AND updated_at >= ?
+       WHERE status = 'dead' AND datetime(updated_at) >= datetime(?)
          AND NOT EXISTS (${NOTIFICATION_ACKNOWLEDGEMENT_SQL})`
     )
     .bind(sinceIso)
@@ -114,7 +114,7 @@ const collectDeadCalendarSyncJobs = async (db: D1Database, sinceIso: string): Pr
   const row = await db
     .prepare(
       `SELECT COUNT(*) AS cnt FROM calendar_sync_jobs
-       WHERE status = 'dead' AND updated_at >= ?`
+       WHERE status = 'dead' AND datetime(updated_at) >= datetime(?)`
     )
     .bind(sinceIso)
     .first<{ cnt: number }>();

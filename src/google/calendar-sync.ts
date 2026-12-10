@@ -342,7 +342,7 @@ const fetchNextCalendarSyncJob = async (
     : "";
   const claimCondition = claim
     ? "calendar_sync_jobs.status = 'processing' AND calendar_sync_jobs.attempts = ? AND calendar_sync_jobs.locked_until = ?"
-    : `((calendar_sync_jobs.status IN ('queued', 'retryable') AND calendar_sync_jobs.available_at <= ?)
+    : `((calendar_sync_jobs.status IN ('queued', 'retryable') AND datetime(calendar_sync_jobs.available_at) <= datetime(?))
         OR (calendar_sync_jobs.status = 'processing' AND calendar_sync_jobs.locked_until < ? AND calendar_sync_jobs.attempts < ?))`;
   const sql = `
         SELECT
@@ -578,7 +578,7 @@ const markJobProcessing = async (db: D1Database, row: CalendarSyncJobRow, nowMs:
         WHERE id = ? AND attempts = ?
           AND NOT EXISTS (${OTHER_ACTIVE_OWNER_CLAIM_SQL})
           AND (
-            (status IN ('queued', 'retryable') AND available_at <= ?)
+            (status IN ('queued', 'retryable') AND datetime(available_at) <= datetime(?))
             OR
             (status = 'processing' AND locked_until < ? AND attempts < ?)
           )
