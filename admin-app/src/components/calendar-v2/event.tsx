@@ -172,11 +172,22 @@ export function CalendarEvent({
   onPointerDown?: PointerEventHandler<HTMLButtonElement>;
 }>) {
   const className = cn(
-    "absolute z-10 overflow-hidden rounded-md px-1.5 text-left text-xs leading-4 ring-1 ring-cal-surface",
-    inline ? "flex items-center gap-1.5 py-0" : "flex flex-col py-0.5",
+    "absolute z-10 overflow-hidden rounded-md px-1.5 text-left text-xs ring-1 ring-cal-surface",
+    // A one-row block's line is capped at the box's own height, so a larger text size
+    // (1rem grows, the box's px height does not) cannot spill the text out of it.
+    inline ? "flex items-center gap-1.5 py-0 leading-[min(1rem,var(--event-line,1rem))]" : "flex flex-col py-0.5 leading-4",
     TONE_CLASSES[tone],
     selected && "z-20 ring-2 ring-cal-primary ring-offset-2 ring-offset-cal-surface",
   );
+  // The font follows the line (12:16 as in the default look), so glyphs fit the short box too.
+  const boxStyle =
+    inline && typeof style.height === "number"
+      ? ({
+          ...style,
+          "--event-line": `${style.height - (tone === "pending" ? BORDER_PX : 0)}px`,
+          fontSize: "min(0.75rem, calc(var(--event-line) * 0.75))",
+        } as CSSProperties)
+      : style;
   const band = cleaning && (
     <span
       aria-hidden="true"
@@ -192,7 +203,7 @@ export function CalendarEvent({
   ));
   if (!onSelect) {
     return (
-      <div className={className} style={style} data-event-tone={tone}>
+      <div className={className} style={boxStyle} data-event-tone={tone}>
         <span className="sr-only">{label}</span>
         <span aria-hidden="true" className="contents">
           {body}
@@ -215,15 +226,16 @@ export function CalendarEvent({
         "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-cal-primary",
         onPointerDown && "cursor-grab select-none active:cursor-grabbing [-webkit-touch-callout:none]",
       )}
-      style={style}
+      style={boxStyle}
       data-event-tone={tone}
       data-calendar-booking={bookingId}
     >
       {body}
       {band}
+      {/* Capped at the 16px sizes: the block is px, so at a larger text size a rem bar would cross a short block's text. */}
       {onPointerDown && (
-        <span aria-hidden="true" data-calendar-resize-grip="" className="absolute inset-x-0 bottom-0 hidden h-2 cursor-ns-resize place-items-center any-pointer-fine:grid">
-          <span className="h-0.5 w-4 max-w-1/2 rounded-full bg-current" />
+        <span aria-hidden="true" data-calendar-resize-grip="" className="absolute inset-x-0 bottom-0 hidden h-[min(0.5rem,8px)] cursor-ns-resize place-items-center any-pointer-fine:grid">
+          <span className="h-[min(0.125rem,2px)] w-[min(1rem,16px)] max-w-1/2 rounded-full bg-current" />
         </span>
       )}
     </button>

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { act, renderHook } from "@testing-library/react";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
+import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { eventLines, rootFontScale, useRootFontScale } from "./event";
+import { CalendarEvent, eventLines, rootFontScale, useRootFontScale } from "./event";
 
 const base = { title: "山田 花子", start: "10:00", range: "10:00–11:00", detail: "カット" } as const;
 const booking = { ...base, marker: null };
@@ -126,5 +127,64 @@ describe("text size", () => {
     one.unmount();
     two.unmount();
     expect(document.querySelectorAll("[data-root-font-probe]")).toHaveLength(0);
+  });
+});
+
+describe("short block line height", () => {
+  afterEach(cleanup);
+  const block = (inline: boolean, height: number, tone: "confirmed" | "pending" = "confirmed") => {
+    const { container } = render(
+      createElement(CalendarEvent, { tone, inline, lines: [{ part: "title", text: "x" }], label: "l", style: { top: 0, height } }),
+    );
+    return container.firstElementChild as HTMLElement;
+  };
+  const CAPPED = "leading-[min(1rem,var(--event-line,1rem))]";
+
+  it("caps a one-row block's line at the box height so a large text size cannot spill it", () => {
+    const el = block(true, 24);
+    expect(el.style.getPropertyValue("--event-line")).toBe("24px");
+    expect(el.className).toContain(CAPPED);
+    expect(el.style.fontSize).toBe("min(0.75rem, calc(var(--event-line) * 0.75))");
+  });
+
+  it("caps a 15-minute block at its 18px height", () => {
+    expect(block(true, 18).style.getPropertyValue("--event-line")).toBe("18px");
+  });
+
+  it("leaves out a pending block's 2px border from the line room", () => {
+    expect(block(true, 24, "pending").style.getPropertyValue("--event-line")).toBe("22px");
+  });
+
+  it("keeps a multi-line block's leading-4 and sets no cap", () => {
+    const el = block(false, 80);
+    expect(el.style.getPropertyValue("--event-line")).toBe("");
+    expect(el.className).toContain("leading-4");
+    expect(el.className).not.toContain(CAPPED);
+    expect(el.style.fontSize).toBe("");
+  });
+});
+
+describe("resize grip size", () => {
+  afterEach(cleanup);
+  it("caps the grip and its bar at their 16px sizes, so a larger text size cannot push the bar into a short block's text", () => {
+    const { container } = render(
+      createElement(CalendarEvent, {
+        tone: "confirmed",
+        inline: true,
+        lines: [{ part: "title", text: "x" }],
+        label: "l",
+        style: { top: 0, height: 24 },
+        onSelect: vi.fn(),
+        onPointerDown: vi.fn(),
+      }),
+    );
+    const grip = container.querySelector("[data-calendar-resize-grip]") as HTMLElement;
+    const bar = grip.firstElementChild as HTMLElement;
+    // The rem sizes as before up to a 16px root (8px grip, 2px by 16px bar), never larger.
+    expect(grip.className).toContain("h-[min(0.5rem,8px)]");
+    expect(bar.className).toContain("h-[min(0.125rem,2px)]");
+    expect(bar.className).toContain("w-[min(1rem,16px)]");
+    // No spacing-scale size (h-2, h-0.5, w-4 are rem and grow with the text size).
+    for (const el of [grip, bar]) expect(el.className).not.toMatch(/(?:^|\s)[hw]-\d+(?:\.\d+)?(?=\s|$)/);
   });
 });

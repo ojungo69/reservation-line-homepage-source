@@ -41,7 +41,7 @@ export function MonthView({
 }>) {
   const thisMonth = monthKeyOf(month);
   return (
-    <div role="group" aria-label={`${monthHeading(month)}の予約件数`} className="grid grid-cols-7 border-t border-cal-grid">
+    <div role="group" aria-label={`${monthHeading(month)}の予約件数`} className="grid grid-cols-7 border-t border-cal-grid contrast-more:border-cal-outline">
       {monthGrid(month).map((day) => {
         const key = formatJstDate(day);
         const cell = monthCell(counts.byDate.get(key), counts, layers.pending);
@@ -56,7 +56,7 @@ export function MonthView({
             aria-current={key === todayKey ? "date" : undefined}
             onClick={() => onOpenDay(day)}
             className={cn(
-              "flex min-h-20 min-w-0 flex-col items-center gap-0.5 border-b border-r border-cal-grid px-0.5 py-1 text-xs hover:bg-cal-text/8",
+              "flex min-h-20 min-w-0 flex-col items-center gap-0.5 border-b border-r border-cal-grid contrast-more:border-cal-outline px-0.5 py-1 text-xs hover:bg-cal-text/8",
               inMonth ? "text-cal-text" : "text-cal-text-secondary",
               key === selectedKey && "bg-cal-detail",
               PRESSABLE,
