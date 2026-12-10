@@ -152,7 +152,9 @@ describe("lock owner integrity on D1", () => {
     for (const sql of [
       "UPDATE slot_locks SET owner_id = 'lock-imm-b' WHERE id = 'lock-imm-slot'",
       "UPDATE slot_locks SET owner_type = 'external_block' WHERE id = 'lock-imm-slot'",
-      "UPDATE customer_time_locks SET owner_id = 'lock-imm-b' WHERE id = 'lock-imm-customer'"
+      "UPDATE customer_time_locks SET owner_id = 'lock-imm-b' WHERE id = 'lock-imm-customer'",
+      // The table's CHECK allows only 'reservation'; the BEFORE trigger must refuse first, by name.
+      "UPDATE customer_time_locks SET owner_type = 'external_block' WHERE id = 'lock-imm-customer'"
     ]) {
       const error = await rejection(() => db().prepare(sql).run());
       expect(String(error)).toMatch(/lock_owner_immutable/);

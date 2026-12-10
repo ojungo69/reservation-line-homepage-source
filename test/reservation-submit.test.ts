@@ -502,6 +502,35 @@ describe("public reservation submit", () => {
     ).toBe(1);
   });
 
+  it("self-heals a stranded expired slot_lock whose owner no longer exists (history from before 0067)", async () => {
+    // 0067 checks new rows only, so an ownerless lock from before it can still sit on a slot.
+    // Seed one with the insert guard dropped: the booking must clear it like any expired lock.
+    d1.sqlite.exec("DROP TRIGGER IF EXISTS trg_slot_locks_owner_insert;");
+    d1.sqlite
+      .prepare(
+        `INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status, expires_at)
+         VALUES ('ownerless_lock_1', 'kyoto', 'resource_kyoto_calendar', '2026-06-01T01:00:00.000Z', 'reservation', 'no_such_owner', 'pending', '2023-01-01T00:00:00.000Z')`
+      )
+      .run();
+
+    const result = await createPublicReservation({
+      db: d1 as unknown as D1Database,
+      request: createRequest(),
+      line: lineContext,
+      now: () => Date.parse("2026-05-09T23:00:00.000Z")
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.reason);
+    expect(count("SELECT COUNT(*) AS count FROM slot_locks WHERE id = 'ownerless_lock_1'")).toBe(0);
+    expect(
+      count(
+        "SELECT COUNT(*) AS count FROM slot_locks WHERE slot_at = '2026-06-01T01:00:00.000Z' AND owner_id = ?",
+        result.reservationId
+      )
+    ).toBe(1);
+  });
+
   it("creates a pending reservation, customer, locks, consents, jobs, and audit rows atomically for a new LINE customer", async () => {
     const result = await createPublicReservation({
       db: d1 as unknown as D1Database,
