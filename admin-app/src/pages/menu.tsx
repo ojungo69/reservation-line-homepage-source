@@ -117,7 +117,7 @@ export default function MenuPage() {
               <TableHead>所要時間</TableHead>
               <TableHead>料金</TableHead>
               <TableHead>店舗</TableHead>
-              <TableHead>状態</TableHead>
+              <TableHead className="max-sm:hidden">状態</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -159,7 +159,16 @@ export default function MenuPage() {
                     }
                   }}
                 >
-                  <TableCell className="font-medium">{s.name}</TableCell>
+                  <TableCell className="font-medium">
+                    {s.name}
+                    {/* Narrow screens hide the 状態 column, so the exceptional marks move under the name. */}
+                    {(!s.active || s.mensMenu) && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1 sm:hidden">
+                        {!s.active && <Badge variant="secondary">無効</Badge>}
+                        {s.mensMenu && <Badge variant="outline">メンズ</Badge>}
+                      </div>
+                    )}
+                  </TableCell>
                   <TableCell>{s.durationMinutes}分</TableCell>
                   <TableCell>
                     {s.priceLabel ?? <span className="text-muted-foreground">未設定</span>}
@@ -174,7 +183,7 @@ export default function MenuPage() {
                   <TableCell>
                     {storeNames.get(s.storeId) ?? s.storeId}
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="max-sm:hidden">
                     <div className="flex flex-wrap items-center gap-1">
                       <Badge variant={s.active ? "default" : "secondary"}>
                         {s.active ? "有効" : "無効"}
