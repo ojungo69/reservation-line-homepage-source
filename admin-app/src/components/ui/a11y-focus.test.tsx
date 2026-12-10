@@ -4,6 +4,13 @@ import { Command, CommandItem, CommandList } from "./command";
 import { Dialog, DialogContent, DialogTitle } from "./dialog";
 import { Sheet, SheetContent, SheetTitle } from "./sheet";
 
+// Every shared control keeps an outline in forced-colors mode: outline-hidden
+// draws none normally and a transparent one that forced colors paints, while
+// outline-none removes it and the box-shadow focus ring disappears there too.
+// The popover is a container, not a control, so it may drop its outline.
+const uiSources = import.meta.glob<string>("./*.{ts,tsx}", { eager: true, query: "?raw", import: "default" });
+const MAY_DROP_OUTLINE = new Set(["./popover.tsx"]);
+
 // Spec 008 T017: shared UI accessibility fixes for high contrast & forced-colors.
 describe("shared UI accessibility focus & selection styles (T017)", () => {
   beforeEach(() => {
@@ -55,5 +62,14 @@ describe("shared UI accessibility focus & selection styles (T017)", () => {
     const classes = screen.getByRole("button", { name: "閉じる" }).className.split(/\s+/);
     expect(classes).toContain("focus:outline-hidden");
     expect(classes).not.toContain("focus:outline-none");
+  });
+
+  it("keeps every shared control's outline for forced colors (no outline-none)", () => {
+    const sources = Object.entries(uiSources).filter(([path]) => !path.includes(".test."));
+    expect(sources.length).toBeGreaterThan(10);
+    for (const [path, source] of sources) {
+      if (MAY_DROP_OUTLINE.has(path)) continue;
+      expect(source, path).not.toMatch(/(?<![\w-])outline-none(?![\w-])/);
+    }
   });
 });
