@@ -1036,7 +1036,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
         // Keep the grid's layers under the bar and the neighbouring panes out of sight.
         // With overflowing columns the browser handles both scroll axes and zoom.
         className={cn(
-          "isolate h-full overflow-x-hidden overflow-y-auto overscroll-contain outline-hidden",
+          "isolate h-full overflow-x-hidden overflow-y-auto overscroll-contain focus:outline-hidden",
           !layout.columnsOverflow && "touch-pan-y touch-pinch-zoom",
         )}
         style={{ paddingTop: layout.barPx, scrollPaddingTop: layout.barPx }}

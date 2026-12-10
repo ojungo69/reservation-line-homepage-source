@@ -523,7 +523,7 @@ function WeekView({
               onClick={() => onDayClick(d)}
               aria-label={`${formatFullJstDate(d)}の日表示を開く`}
               aria-current={isToday ? "date" : undefined}
-              className={`sticky top-0 z-10 w-full border-b px-2 py-1.5 text-center text-xs font-medium transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${isToday ? "bg-blue-50 dark:bg-blue-950" : "bg-muted/50"}`}
+              className={`sticky top-0 z-10 w-full border-b px-2 py-1.5 text-center text-xs font-medium transition-colors hover:bg-accent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${isToday ? "bg-blue-50 dark:bg-blue-950" : "bg-muted/50"}`}
             >
               <div>{weekdays[i]}</div>
               <div className={isToday ? "font-bold text-blue-600 dark:text-blue-400" : ""}>
