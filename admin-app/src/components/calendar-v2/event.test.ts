@@ -166,7 +166,7 @@ describe("short block line height", () => {
 
 describe("resize grip size", () => {
   afterEach(cleanup);
-  it("keeps the grip and its bar in px, so a larger text size cannot push the bar into a short block's text", () => {
+  it("caps the grip and its bar at their 16px sizes, so a larger text size cannot push the bar into a short block's text", () => {
     const { container } = render(
       createElement(CalendarEvent, {
         tone: "confirmed",
@@ -180,10 +180,10 @@ describe("resize grip size", () => {
     );
     const grip = container.querySelector("[data-calendar-resize-grip]") as HTMLElement;
     const bar = grip.firstElementChild as HTMLElement;
-    // The sizes the 16px default draws: an 8px grip with a 2px by 16px bar.
-    expect(grip.className).toContain("h-[8px]");
-    expect(bar.className).toContain("h-[2px]");
-    expect(bar.className).toContain("w-[16px]");
+    // The rem sizes as before up to a 16px root (8px grip, 2px by 16px bar), never larger.
+    expect(grip.className).toContain("h-[min(0.5rem,8px)]");
+    expect(bar.className).toContain("h-[min(0.125rem,2px)]");
+    expect(bar.className).toContain("w-[min(1rem,16px)]");
     // No spacing-scale size (h-2, h-0.5, w-4 are rem and grow with the text size).
     for (const el of [grip, bar]) expect(el.className).not.toMatch(/(?:^|\s)[hw]-\d+(?:\.\d+)?(?=\s|$)/);
   });

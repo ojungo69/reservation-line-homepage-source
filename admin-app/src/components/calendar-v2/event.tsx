@@ -232,10 +232,10 @@ export function CalendarEvent({
     >
       {body}
       {band}
-      {/* In px, like the block: at a larger text size a rem bar would cross a short block's text. */}
+      {/* Capped at the 16px sizes: the block is px, so at a larger text size a rem bar would cross a short block's text. */}
       {onPointerDown && (
-        <span aria-hidden="true" data-calendar-resize-grip="" className="absolute inset-x-0 bottom-0 hidden h-[8px] cursor-ns-resize place-items-center any-pointer-fine:grid">
-          <span className="h-[2px] w-[16px] max-w-1/2 rounded-full bg-current" />
+        <span aria-hidden="true" data-calendar-resize-grip="" className="absolute inset-x-0 bottom-0 hidden h-[min(0.5rem,8px)] cursor-ns-resize place-items-center any-pointer-fine:grid">
+          <span className="h-[min(0.125rem,2px)] w-[min(1rem,16px)] max-w-1/2 rounded-full bg-current" />
         </span>
       )}
     </button>
