@@ -40,7 +40,7 @@
 
 ### Tests for User Story 1
 
-- [X] T006 [US1] `test/retention-sweep.test.ts` の「`notification_jobs` は消さない」の試験（`never sweeps notification_jobs`）を、切り替えを渡さない呼び出しでは今までどおり消さない試験に書き換える（期待を弱めない）。通知ジョブの種の作り方 `seedNotificationJob`（`seedCalendarSyncJob` と同じ形。id、status、created_at、updated_at、last_error、template_key）と、試行の記録・確認の記録の種の作り方を、同じ describe に足す
+- [X] T006 [US1] `test/retention-sweep.test.ts` の「`notification_jobs` は消さない」の試験（`never sweeps notification_jobs`）を、切り替えを渡さない呼び出しでは今までどおり消さない試験に書き換える（期待を弱めない）。通知ジョブの種の作り方 `seedJob`（`seedCalendarSyncJob` と同じ形。id、status、created_at、updated_at、last_error、template_key）と、試行の記録・確認の記録の種の作り方を、同じ describe に足す
 - [X] T007 [US1] `test/retention-sweep.test.ts` に、`notificationRetention: true` の試験を足す: 送信済みで 91 日前は消え、89 日前と今日は残る。消えたジョブの試行の記録も消える。`2026-03-09 12:00:00`（既定の形）と `2026-03-09T12:00:00.000Z`（ISO）の両方で境が同じになる。`updated_at` が日時として読めない行は残る。掃除の結果の `deleted.notification_jobs` に消したジョブの件数が出る（spec.md US1 の受け入れの場面 1〜3）。一緒に消えた試行の記録を件数に含めないことは、workerd の D1 で `test/notification-retention.worker.test.ts` に書く（D1 の `meta.changes` は連鎖も数えるが、手元の SQLite は数えない。research.md R8）。今日の送信済みのジョブの試行の記録が残り、当月の LINE の送信数（`src/line/quota.ts` の当月の集計）が掃除の前後で同じになる（spec.md FR-011、SC-005）。今のコードで失敗することを見る
 
 ### Implementation for User Story 1
