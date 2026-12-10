@@ -419,7 +419,7 @@ describe("scheduled handler Sentry integration", () => {
     expect(runAutoCompleteForCron).toHaveBeenCalledTimes(1);
   });
 
-  // specs/015: 通知の 90 日の掃除は、staging では動き、本番では PR-C まで動かない。
+  // specs/015-notification-retention: 通知の 90 日の掃除は、staging では動き、本番では PR-C まで動かない。
   it.each([
     { environment: "staging", notificationRetention: true },
     { environment: "production", notificationRetention: false }

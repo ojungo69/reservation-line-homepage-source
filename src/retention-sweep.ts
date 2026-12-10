@@ -60,7 +60,7 @@ const GOOGLE_EVENT_DELETED_RETENTION_DAYS = 90;
 // backing reservation has had NO activity for this long (or is gone entirely), so a
 // just-cancelled reservation whose lock-DELETE is still in flight is never raced.
 const ORPHANED_CONFIRMED_LOCK_GRACE_DAYS = 1;
-// Notification jobs and their logs (owner decision 2026-12-10, specs/015).
+// Notification jobs and their logs (owner decision 2026-12-10, specs/015-notification-retention).
 const NOTIFICATION_RETENTION_DAYS = 90;
 
 const toIso = (ms: number): string => new Date(ms).toISOString();
@@ -226,7 +226,7 @@ const buildSweepRules = (nowMs: number): SweepRule[] => {
     // ジョブ 90日〜1年") / §4 Phase 1 designate terminal rows as auto-purgeable.
     //
     // notification_jobs are not swept by these rules: sweepNotificationJobs runs
-    // after everything else, only when the caller switches it on (specs/015).
+    // after everything else, only when the caller switches it on (specs/015-notification-retention).
     //
     // Age is measured by updated_at, not created_at: a job created long ago can
     // reach a terminal state *recently* (a long-stale processing row gets dead-
@@ -340,7 +340,7 @@ const sweepOrphanedConfirmedLocks = async (
 const DATED = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*";
 
 /**
- * Delete notification jobs kept past NOTIFICATION_RETENTION_DAYS (specs/015). Their
+ * Delete notification jobs kept past NOTIFICATION_RETENTION_DAYS (specs/015-notification-retention). Their
  * notification_logs go with them through ON DELETE CASCADE (indexed by migration 0065).
  * A succeeded job ages by updated_at. A failed/dead job is an open alert (admin
  * attention, ops monitor) until acknowledged, so it goes only once acknowledged, and
@@ -410,7 +410,7 @@ const sweepNotificationJobs = async (db: D1Database, nowMs: number): Promise<num
 export async function runRetentionSweepPhase1(input: {
   db: D1Database;
   now?: () => number;
-  /** Run the 90-day notification rule (specs/015). Off unless passed. */
+  /** Run the 90-day notification rule (specs/015-notification-retention). Off unless passed. */
   notificationRetention?: boolean;
 }): Promise<RetentionSweepResult> {
   const nowMs = (input.now ?? Date.now)();

@@ -856,11 +856,16 @@ describe("runRetentionSweepPhase1", () => {
       );
     };
 
-    const seedAck = (jobId: string, ackId: string, createdAt: string) => {
+    const seedAck = (
+      jobId: string,
+      ackId: string,
+      createdAt: string,
+      { action = "admin_sync_job_acknowledged", targetType = "notification_jobs" } = {}
+    ) => {
       exec(
         `INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id, created_at)
-         VALUES (?, 'staff', 'staff-retention', 'admin_sync_job_acknowledged', 'notification_jobs', ?, ?)`,
-        [ackId, jobId, createdAt]
+         VALUES (?, 'staff', 'staff-retention', ?, ?, ?, ?)`,
+        [ackId, action, targetType, jobId, createdAt]
       );
     };
 
@@ -998,6 +1003,42 @@ describe("runRetentionSweepPhase1", () => {
       expect(exists("notification_jobs", "acked-unreadable")).toBe(true);
       expect(exists("notification_jobs", "acked-time-only")).toBe(true);
       expect(exists("notification_jobs", "failed-recently-acked-long-ago")).toBe(true);
+    });
+
+    it("counts only an acknowledgement record of a notification job as an acknowledgement", async () => {
+      // A retry record, or an acknowledgement of another kind of job with the same id,
+      // leaves the failure open: the job and every job of its reservation stay.
+      seedJob("retry-queued-only", "dead", daysAgo(200));
+      seedAck("retry-queued-only", "audit-retry-queued", daysAgo(100), { action: "admin_sync_job_retry_queued" });
+      seedJob("other-target-only", "dead", daysAgo(200));
+      seedAck("other-target-only", "audit-other-target", daysAgo(100), { targetType: "calendar_sync_jobs" });
+      for (const [suffix, overrides] of [
+        ["action", { action: "admin_sync_job_retry_queued" }],
+        ["target", { targetType: "calendar_sync_jobs" }]
+      ] as const) {
+        seedReservation(`res-near-miss-${suffix}`, "completed", daysAgo(200));
+        seedJob(`near-miss-${suffix}-dead`, "dead", daysAgo(200), { reservationId: `res-near-miss-${suffix}` });
+        seedAck(`near-miss-${suffix}-dead`, `audit-near-miss-${suffix}`, daysAgo(100), overrides);
+        seedJob(`near-miss-${suffix}-sent`, "succeeded", daysAgo(120), {
+          reservationId: `res-near-miss-${suffix}`,
+          templateKey: "reservation_time_changed"
+        });
+      }
+
+      const result = await sweep();
+      if (result.skipped) throw new Error("unexpected skip");
+
+      expect(result.deleted.notification_jobs).toBe(0);
+      for (const id of [
+        "retry-queued-only",
+        "other-target-only",
+        "near-miss-action-dead",
+        "near-miss-action-sent",
+        "near-miss-target-dead",
+        "near-miss-target-sent"
+      ]) {
+        expect(exists("notification_jobs", id)).toBe(true);
+      }
     });
 
     it("keeps every job of a reservation while one of its jobs still needs attention or may still send", async () => {
