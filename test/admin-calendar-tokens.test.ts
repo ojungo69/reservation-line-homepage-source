@@ -251,6 +251,8 @@ describe("admin calendar V2 tokens", () => {
       const lifted = classes.map((c) => /^contrast-more:z-(\d+)$/.exec(c)?.[1]).find(Boolean);
       expect(Number(lifted), "contrast-more z-index of the label").toBeGreaterThan(Number(lines![1]));
       expect(classes).toContain("contrast-more:relative");
+      // Lifted over the slots too, so it must not take their presses.
+      expect(classes).toContain("contrast-more:pointer-events-none");
       expect(classes).toContain("contrast-more:bg-cal-surface");
       expect(contrast(color(theme, "cal-text-secondary"), color(theme, "cal-surface"))).toBeGreaterThanOrEqual(TEXT);
     });

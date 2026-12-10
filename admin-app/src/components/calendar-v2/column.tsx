@@ -249,7 +249,7 @@ export const CalendarColumnView = memo(function CalendarColumnView({
           style={{ top: closure.span.start * pxPerMinute, height: (closure.span.end - closure.span.start) * pxPerMinute }}
         >
           {/* With increased contrast the grid lines (z-1) are dark: lift the label over them on a surface patch. */}
-          <span className="contrast-more:relative contrast-more:z-2 contrast-more:rounded-sm contrast-more:bg-cal-surface contrast-more:px-0.5">
+          <span className="contrast-more:pointer-events-none contrast-more:relative contrast-more:z-2 contrast-more:rounded-sm contrast-more:bg-cal-surface">
             休業{closure.reason ? `（${closure.reason}）` : ""}
           </span>
         </div>

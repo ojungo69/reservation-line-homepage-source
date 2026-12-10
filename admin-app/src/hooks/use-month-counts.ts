@@ -59,7 +59,7 @@ export function useMonthCounts(
   return {
     byDate: new Map((query.data?.days ?? []).map((day) => [day.date, day])),
     loading: query.isPending,
-    paused: query.isPending && query.isPaused,
+    paused: query.isPaused,
     failed: query.isError,
     // The month view is off for this deployment (404 feature_disabled): no retry will help.
     disabled: query.error instanceof ApiError && query.error.status === 404,
