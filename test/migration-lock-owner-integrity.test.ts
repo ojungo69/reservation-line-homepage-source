@@ -87,6 +87,18 @@ describe("0067 lock owner integrity", () => {
     expect(classifyReservationWriteError(errorOf(customerLock("t2", "owner_reservation")))).toBe("customer_time_conflict");
   });
 
+  // A BEFORE INSERT trigger runs before the UNIQUE check, so a lock with no owner on a taken slot reports the
+  // missing owner, not a booking conflict. App writers insert the owner first, so they still get the conflict.
+  it("reports a missing owner before a taken slot or customer time", () => {
+    sqlite.exec(slotLock("l1", "reservation", "owner_reservation"));
+    sqlite.exec(customerLock("t1", "owner_reservation"));
+    for (const sql of [slotLock("l2", "reservation", "missing"), customerLock("t2", "missing")]) {
+      const error = errorOf(sql);
+      expect(error?.message).toBe("lock_owner_missing");
+      expect(classifyReservationWriteError(error)).toBeNull();
+    }
+  });
+
   it("keeps lock owners immutable and other lock columns writable", () => {
     sqlite.exec(slotLock("l1", "reservation", "owner_reservation"));
     sqlite.exec(customerLock("t1", "owner_reservation"));

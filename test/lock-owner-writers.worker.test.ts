@@ -25,7 +25,7 @@ const CALENDAR_ID = "calendar-lock-owner@example.invalid";
 const devSeed = import.meta.glob<string>("../seeds/dev.sql", { eager: true, query: "?raw", import: "default" });
 
 // File-level and unconditional: each test file gets its own storage in this pool, so no id here
-// can collide with another file, and the three writer tests below share these rows on purpose.
+// can collide with another file. The tests below share only these migrated and seeded rows.
 beforeAll(async () => {
   for (const name of Object.keys(hotPathMigrations).sort()) {
     const statements = migrationStatements(hotPathMigrations[name]);
@@ -66,9 +66,6 @@ const runImport = (event: { etag: string; updated: string; start: string; end: s
   });
 
 describe("lock owner triggers with the real lock writers on D1", () => {
-  // Shared by the booking and approval tests: the second one approves what the first one created.
-  let reservationId = "";
-
   it("has the five 0067 triggers on env.DB", async () => {
     const { results } = await env.DB.prepare(
       "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name IN (?, ?, ?, ?, ?) ORDER BY name"
@@ -76,7 +73,8 @@ describe("lock owner triggers with the real lock writers on D1", () => {
     expect(results.map((row) => row.name)).toEqual(LOCK_OWNER_TRIGGERS);
   });
 
-  it("createPublicReservation writes locks owned by the pending reservation", async () => {
+  // One test on purpose: the approval needs the booking, so neither half can run alone.
+  it("createPublicReservation writes locks owned by the pending reservation, and approving keeps that owner", async () => {
     const request: PublicReservationRequest = {
       idempotencyKey: "lock_owner_writer_1",
       storeId: "kyoto",
@@ -91,14 +89,14 @@ describe("lock owner triggers with the real lock writers on D1", () => {
         duplicateReservationWarningVersion: "dup-warning-2026-08-31"
       }
     };
-    const result = await createPublicReservation({
+    const booked = await createPublicReservation({
       db: env.DB,
       request,
       line: { lineUserId: LINE_USER_ID, channelId: "line_channel_id" },
       now: () => Date.parse("2026-05-09T23:00:00.000Z")
     });
-    if (!result.ok) throw new Error(result.reason);
-    reservationId = result.reservationId;
+    if (!booked.ok) throw new Error(booked.reason);
+    const reservationId = booked.reservationId;
 
     await expect(env.DB.prepare("SELECT status FROM reservations WHERE id = ?").bind(reservationId).first())
       .resolves.toEqual({ status: "pending_approval" });
@@ -107,10 +105,7 @@ describe("lock owner triggers with the real lock writers on D1", () => {
       // Same count as the node test: 13 five-minute slots for the 65-minute menu plus buffer.
       expect(await count(sql, reservationId)).toBe(13);
     }
-  });
 
-  it("runAdminReservationAction approve confirms the reservation and keeps the lock owner", async () => {
-    expect(reservationId).not.toBe("");
     // The writer re-reads admin_users when the batch fails, so the admin must exist as a real row.
     await env.DB.prepare(`INSERT INTO admin_users (id, email, access_subject, role, active, is_service_token, updated_at)
       VALUES ('admin_owner_1', 'owner@example.com', 'access-subject-1', 'owner', 1, 0, '2026-05-09T00:00:00.000Z')`).run();
@@ -120,7 +115,7 @@ describe("lock owner triggers with the real lock writers on D1", () => {
       return Response.json({ message: "unexpected test URL" }, { status: 404 });
     }) as unknown as typeof fetch;
 
-    const result = await runAdminReservationAction({
+    const approved = await runAdminReservationAction({
       db: env.DB,
       env: { LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "line_bot_token" },
       admin: { id: "admin_owner_1", email: "owner@example.com", role: "owner", staff_member_id: null, store_id: null },
@@ -130,7 +125,7 @@ describe("lock owner triggers with the real lock writers on D1", () => {
       fetcher,
       now: () => Date.parse("2026-05-09T23:05:00.000Z")
     });
-    expect(result).toMatchObject({ ok: true, status: "confirmed", reservationId });
+    expect(approved).toMatchObject({ ok: true, status: "confirmed", reservationId });
 
     await expect(env.DB.prepare("SELECT status FROM reservations WHERE id = ?").bind(reservationId).first())
       .resolves.toEqual({ status: "confirmed" });
@@ -143,7 +138,14 @@ describe("lock owner triggers with the real lock writers on D1", () => {
     }
   });
 
-  it("processDueGoogleCalendarImportJobs writes slot locks owned by the new external block", async () => {
+  // One test on purpose: the re-import needs the imported block. The nightly full reconcile takes the
+  // re-import branch for every imported event: it updates the block, deletes its locks and inserts them
+  // again in one batch, so the owner row exists for every insert.
+  it("processDueGoogleCalendarImportJobs writes locks owned by a new block, and rewrites them under that owner", async () => {
+    const importJob = (id: string) => env.DB.prepare(`INSERT INTO google_calendar_import_jobs
+        (id, store_id, calendar_id, reason, status, next_run_at, dedupe_key)
+      VALUES (?, 'kyoto', ?, 'full_reconcile', 'queued', '2026-05-09T00:00:00.000Z', ?)`)
+      .bind(id, CALENDAR_ID, `${CALENDAR_ID}:full_reconcile:${id}`);
     await env.DB.batch([
       env.DB.prepare("UPDATE stores SET google_calendar_id = NULL WHERE id <> 'kyoto'"),
       env.DB.prepare("UPDATE stores SET google_calendar_id = ? WHERE id = 'kyoto'").bind(CALENDAR_ID),
@@ -154,43 +156,32 @@ describe("lock owner triggers with the real lock writers on D1", () => {
           resource_id, channel_token_hash, channel_token_hash_alg, sync_token, sync_query_version, status)
         VALUES ('google_channel_lock_owner', 'kyoto', 'calendar_auth_lock_owner', ?, 'google_channel_lock_owner_ch',
           'google_resource_lock_owner', 'token_hash', 'sha256', NULL, 1, 'active')`).bind(CALENDAR_ID),
-      env.DB.prepare(`INSERT INTO google_calendar_import_jobs (id, store_id, calendar_id, reason, status, next_run_at, dedupe_key)
-        VALUES ('google_import_job_lock_owner', 'kyoto', ?, 'full_reconcile', 'queued', '2026-05-09T00:00:00.000Z', ?)`)
-        .bind(CALENDAR_ID, `${CALENDAR_ID}:full_reconcile:test`)
+      importJob("google_import_job_lock_owner_1")
     ]);
-    const result = await runImport({
+    const imported = await runImport({
       etag: "google_busy_etag_lock_owner",
       updated: "2026-06-01T00:00:00.000Z",
       start: "2026-06-01T03:00:00.000Z",
       end: "2026-06-01T04:00:00.000Z"
     }, "sync_token_lock_owner");
-    expect(result).toMatchObject({ processed: 1, succeeded: 1, failed: 0 });
+    expect(imported).toMatchObject({ processed: 1, succeeded: 1, failed: 0 });
 
     const block = await env.DB.prepare("SELECT id FROM external_blocks WHERE google_event_id = 'google_busy_event_lock_owner'")
       .first<{ id: string }>();
     expect(block).not.toBeNull();
+    // 12 five-minute slots in the one-hour event.
     expect(await count(
       "SELECT COUNT(*) AS count FROM slot_locks WHERE owner_type = 'external_block' AND owner_id = ?", block!.id
     )).toBe(12);
-  });
 
-  // The nightly full reconcile takes this branch for every imported event: it updates the block, deletes its
-  // locks and inserts them again in one batch, so the owner row exists for every insert. It reuses the
-  // block the previous test imported, like the approval test reuses the booking.
-  it("processDueGoogleCalendarImportJobs rewrites the locks of an existing block under the same owner", async () => {
-    const block = await env.DB.prepare("SELECT id FROM external_blocks WHERE google_event_id = 'google_busy_event_lock_owner'")
-      .first<{ id: string }>();
-    expect(block).not.toBeNull();
-    await env.DB.prepare(`INSERT INTO google_calendar_import_jobs (id, store_id, calendar_id, reason, status, next_run_at, dedupe_key)
-      VALUES ('google_import_job_lock_owner_2', 'kyoto', ?, 'full_reconcile', 'queued', '2026-05-09T00:00:00.000Z', ?)`)
-      .bind(CALENDAR_ID, `${CALENDAR_ID}:full_reconcile:test-2`).run();
-    const result = await runImport({
+    await importJob("google_import_job_lock_owner_2").run();
+    const reimported = await runImport({
       etag: "google_busy_etag_lock_owner_2",
       updated: "2026-06-01T01:00:00.000Z",
       start: "2026-06-01T05:00:00.000Z",
       end: "2026-06-01T06:00:00.000Z"
     }, "sync_token_lock_owner_2");
-    expect(result).toMatchObject({ processed: 1, succeeded: 1, failed: 0 });
+    expect(reimported).toMatchObject({ processed: 1, succeeded: 1, failed: 0 });
 
     const lockedSlots = await env.DB.prepare(
       "SELECT MIN(slot_at) AS first, COUNT(*) AS count FROM slot_locks WHERE owner_type = 'external_block' AND owner_id = ?"

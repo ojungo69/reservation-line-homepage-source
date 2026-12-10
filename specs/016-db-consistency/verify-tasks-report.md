@@ -207,5 +207,5 @@ Skipped: no one could answer. T042 (WEAK) recorded as a finding only; no disposi
 
 ## Addendum (after this run)
 
-- `test/lock-owner-writers.worker.test.ts` was added under T040 after this verification ran, so the verdicts above do not cover it. It runs the real lock writers on workerd D1 with 0067: the public booking, its approval, and the Google import of a new block and of an existing block. It also checks that D1 refuses a slot lock whose external block is missing. Its own run passed, 6 tests.
-- The full chain was then re-run on the branch, which addresses the T042 WEAK verdict. `cf:types` (no change), `typecheck`, `knip` and `cf:check` passed. Unit: 211 files, 5675 tests. Worker: 9 files, 68 tests.
+- `test/lock-owner-writers.worker.test.ts` was added under T040 after this verification ran, so the verdicts above do not cover it. It runs the real lock writers on workerd D1 with 0067: the public booking, its approval, and the Google import of a new block and of an existing block. It also checks that D1 refuses a slot lock whose external block is missing. Its own run passed, 4 tests (each dependent pair is one test).
+- The full chain was then re-run on the branch, which addresses the T042 WEAK verdict. `cf:types` (no change), `typecheck`, `knip` and `cf:check` passed. After the review fixes, which added one unit test and merged the dependent worker tests, unit was 211 files and 5676 tests, worker was 9 files and 66 tests, and `knip` passed again.
