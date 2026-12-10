@@ -104,14 +104,15 @@
 - [X] T016 （非公開）PR-A と PR-B の公開の commit を 1 つの採用 PR で取り込む（`docs/PUBLIC_SOURCE_OPERATIONS.md` の Import one fixed revision）。`migrations/0065_notification_logs_job_index.sql` をバイトのまま写し、lock の overlay に足し、`.github/workflows/migrations-guard.yml` の上限を 66 にして理由の行を足し、`test/migrations-guard.test.ts` の受け入れと拒否の例を直す
 - [X] T017 （非公開）運用の文書を同じ PR で直す: `docs/policies/data-retention.md`（§2 の通知ログを 90 日、§4 の自動削除の対象と、未確認の失敗を消さないこと）、新しい ADR（通知の保持 90 日の決定。ADR 0003 の決定 5 を置き換える）、`docs/SPEC.md`・`docs/admin-authz-matrix.md`・`docs/README.md` の通知の保持の記述、運用の監視の説明（変わらないことの確認を含む）
   - 2026-12-10: T016 と T017 は非公開側の 1 つの採用 PR でマージした
-- [ ] T018 （非公開）採用 PR を `review-changes` で確かめてマージし、staging への配備を見届ける。次の日次の掃除の前と後に、staging の通知ジョブを状態ごと・90 日を超えたものごとに読み取りで数え、規則のとおりに消え、未確認の失敗と進行中が残り、掃除の日次の印が付いたことを確かめる（quickstart.md の 2）。結果をここに日付つきで書く（件数は書かない）
+- [X] T018 （非公開）採用 PR を `review-changes` で確かめてマージし、staging への配備を見届ける。次の日次の掃除の前と後に、staging の通知ジョブを状態ごと・90 日を超えたものごとに読み取りで数え、規則のとおりに消え、未確認の失敗と進行中が残り、掃除の日次の印が付いたことを確かめる（quickstart.md の 2）。結果をここに日付つきで書く（件数は書かない）
   - 2026-12-10: 採用 PR のマージ、staging への配備、本番への昇格（本番では規則は動かない）を見届け、staging の管理画面を読むだけで開いてコンソールのエラーが無いことを確かめた。次の日次の掃除の前後の数えは未了
+  - 2026-12-11: staging の日次の掃除（01:05 JST）の前と後に、通知のジョブと記録を読み取りだけで数え、掃除の前に控えた id で照らした。規則の対象のジョブと、そのジョブの記録だけが消えた。残すジョブ（未確認の失敗を含む）とその記録は残り、どのジョブにもつながらない記録は無く、掃除の日次の印が付いた。掃除の前に控えた時点の staging には進行中のジョブが無かったので、進行中を残すことは試験（`test/retention-sweep.test.ts`）だけで確かめている（件数は非公開側）
 
 ---
 
 ## Phase 8: PR-C（本番を開く）
 
-- [ ] T019 `src/runtime-config.ts` の `isNotificationRetentionSweepEnabled` に `production` を足し、T012 の試験の本番の期待を真に変える（先に試験を変えて失敗を見る）。`review-changes` → PR-C → マージ
+- [X] T019 `src/runtime-config.ts` の `isNotificationRetentionSweepEnabled` に `production` を足し、T012 の試験の本番の期待を真に変える（先に試験を変えて失敗を見る）。`review-changes` → PR-C → マージ
   - 2026-12-10: 先に試験（`test/retention-sweep.test.ts` の `switches on in staging, local and production (PR-C), and nowhere else` と、`test/sentry-hookup-scheduled.test.ts` の本番の場合）を変え、変更の前に 2 件とも失敗することを見てから、切り替えに `production` を足した。PR-C は T018（staging の初回の掃除の確かめ）の後にマージし、マージのときにこの作業を `[X]` にする
 - [ ] T020 （非公開）PR-C を採用する前に、本番の対象の件数（送信済みで 90 日を超えたもの、確認済みで 90 日を超えた失敗、未確認の失敗）を読み取りで数えて確かめる（quickstart.md の 3）。数えた件数（集計だけ。個人の値と公開側への記載なし）を非公開の PR か issue でオーナーに示し、承認を得てから、採用 PR をマージし、`docs/ENVIRONMENT.md` の Deploy scope and production promotion の手順で本番へ昇格し、返った run ID を最後まで見届ける。次の日次の掃除の後に同じ集計で確かめる。結果をここに日付つきで書く（件数は書かない）
   - 2026-12-10: 本番の対象の件数を読み取りだけで数え、非公開の issue でオーナーに示して、チャットで承認を得た（件数は非公開側）。昇格の直前に、もう一度数える
