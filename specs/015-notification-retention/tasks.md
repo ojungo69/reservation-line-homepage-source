@@ -79,10 +79,12 @@
 
 - [X] T011 [US3] `test/retention-sweep.test.ts` に試験を足す: 対象が 501 件のとき 1 回目に 500 件、翌日に 1 件消える（既存の `caps each table at 500 rows per run and drains the remainder next day` と同じ形）。`deleted` の鍵の順で `notification_jobs` が最後。通知の削除が失敗しても、孤立した確定ロックはその前に解放されている（失敗を注入した D1 で確かめる）。ほかの表の件数が、切り替えの有無で同じ。今のコードで失敗することを見る
 - [X] T012 [US3] 切り替えの試験を `test/retention-sweep.test.ts` に足す: `isNotificationRetentionSweepEnabled` が `staging` と `local` で真、`production` と未設定で偽（公開 source の specs/011 の `isReservationMenuChangeEnabled` の試験と同じ形）
+  - PR-C（T019）で、`production` の期待を真に変えた（本番でも動く）。この作業の文は、PR-B までの決まりのまま残す
 
 ### Implementation for User Story 3
 
 - [X] T013 [US3] `src/runtime-config.ts` に `isNotificationRetentionSweepEnabled(env)` を足す（`ENVIRONMENT` が `staging` か `local` のときだけ真。環境変数の切り替えにしない理由をコメント 1 行）。`src/index.ts` の日次の掃除の呼び出しを `runRetentionSweepPhase1({ db: env.DB, notificationRetention: isNotificationRetentionSweepEnabled(env) })` にする。T011・T012 が通ることを見る
+  - PR-C（T019）で、`production` でも真にした。この作業の文は、PR-B までの決まりのまま残す
 - [X] T014 [US3] `src/retention-sweep.ts` の冒頭の説明、`CALENDAR_SYNC_JOB_RETENTION_DAYS` の上のコメント（「notification_jobs are NOT swept」）、規則の配列の中のコメント（「notification_jobs / notification_logs are deliberately NOT swept here」）を、新しい規則に合わせて直す。規則の上に、リマインドの送る時刻の上限（72 時間）に依存する前提を 1 行で書く（spec.md Edge Cases）
   - 2026-12-10（実装と試験）: 規則は `sweepNotificationJobs` で、既存の規則の配列と孤立した確定ロックの解放の後に、同じ try の中で動く（掃除の結果の鍵の順でも最後）。`cappedDelete` をモジュールの上に移した（中身は同じ）。消した件数は `RETURNING id` の行の数で、workerd の D1 では `meta.changes` が連鎖したログも数えて落ちることを `test/notification-retention.worker.test.ts` で確かめた。同じ予約に進行中か未確認の失敗があれば、その予約のジョブを残す。日次の掃除の呼び出しが切り替えの値を渡すことは `test/sentry-hookup-scheduled.test.ts` で確かめた（staging で真、production で偽）。新しい試験は実装の前に失敗した。変異の確認: 保持を 89 日・91 日にする、時刻の読めない確認を条件から外す、最近の確認の条件を外す、`queued` も消す、規則をロックの解放の前に動かす、同じ予約の未確認の失敗・進行中の条件を外す、件数を `meta.changes` にする、呼び出しで切り替えを渡さない、のどれでも試験が落ちる。レビュー（2026-12-10）の指摘で、`datetime()` が古い日時として読む日付の無い値（`12:00:00`）と数だけの値（`0`）も読めない日時として残すようにした（`updated_at` と確認の時刻の両方。形の確かめを外すとそれぞれ試験が落ちる）。
 
@@ -109,8 +111,8 @@
 
 ## Phase 8: PR-C（本番を開く）
 
-- [X] T019 `src/runtime-config.ts` の `isNotificationRetentionSweepEnabled` に `production` を足し、T012 の試験の本番の期待を真に変える（先に試験を変えて失敗を見る）。`review-changes` → PR-C → マージ
-  - 2026-12-10: 先に試験（`test/retention-sweep.test.ts` の `switches on in staging, local and production (PR-C), and nowhere else` と、`test/sentry-hookup-scheduled.test.ts` の本番の場合）を変え、変更の前に 2 件とも失敗することを見てから、切り替えに `production` を足した。PR-C は T018（staging の初回の掃除の確かめ）の後にマージする
+- [ ] T019 `src/runtime-config.ts` の `isNotificationRetentionSweepEnabled` に `production` を足し、T012 の試験の本番の期待を真に変える（先に試験を変えて失敗を見る）。`review-changes` → PR-C → マージ
+  - 2026-12-10: 先に試験（`test/retention-sweep.test.ts` の `switches on in staging, local and production (PR-C), and nowhere else` と、`test/sentry-hookup-scheduled.test.ts` の本番の場合）を変え、変更の前に 2 件とも失敗することを見てから、切り替えに `production` を足した。PR-C は T018（staging の初回の掃除の確かめ）の後にマージし、マージのときにこの作業を `[X]` にする
 - [ ] T020 （非公開）PR-C を採用する前に、本番の対象の件数（送信済みで 90 日を超えたもの、確認済みで 90 日を超えた失敗、未確認の失敗）を読み取りで数えて確かめる（quickstart.md の 3）。数えた件数（集計だけ。個人の値と公開側への記載なし）を非公開の PR か issue でオーナーに示し、承認を得てから、採用 PR をマージし、`docs/ENVIRONMENT.md` の Deploy scope and production promotion の手順で本番へ昇格し、返った run ID を最後まで見届ける。次の日次の掃除の後に同じ集計で確かめる。結果をここに日付つきで書く（件数は書かない）
   - 2026-12-10: 本番の対象の件数を読み取りだけで数え、非公開の issue でオーナーに示して、チャットで承認を得た（件数は非公開側）。昇格の直前に、もう一度数える
 
