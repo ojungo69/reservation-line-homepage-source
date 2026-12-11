@@ -209,3 +209,85 @@ Skipped: no one could answer. T042 (WEAK) recorded as a finding only; no disposi
 
 - `test/lock-owner-writers.worker.test.ts` was added under T040 after this verification ran, so the verdicts above do not cover it. It runs the real lock writers on workerd D1 with 0067: the public booking, its approval, and the Google import of a new block and of an existing block. It also checks that D1 refuses a slot lock whose external block is missing. Its own run passed, 4 tests (each dependent pair is one test).
 - The full chain was then re-run on the branch, which addresses the T042 WEAK verdict. `cf:types` (no change), `typecheck`, `knip` and `cf:check` passed. After the review fixes, which added one unit test and merged the dependent worker tests, unit was 211 files and 5676 tests, worker was 9 files and 66 tests, and `knip` passed again.
+
+---
+
+# T050 final check (2026-12-11)
+
+- Date: 2026-12-11
+- Scope: `all`, against a tree that is public `main` (`150dd41`) plus the open branches for T051 (migration `0068`), T052 (convention tests) and the task records. The verifier had no implementation context and did not treat the `[X]` marks or the notes in tasks.md as proof.
+- Tasks verified: all 48 `[X]` tasks (T001-T020, T022-T047, T051, T052). T021, T048-T050 and T053 are `[ ]` and were not verified (private process steps, expected to stay open).
+- Hooks: `.specify/extensions.yml` registers an optional `verify-tasks` hook only; nothing mandatory to run.
+
+## Execution evidence gathered this run
+
+- `npx vitest run` (node pool, whole repo): 211 files, 210 passed, 1 failed to load; 5731 tests, all passed. The one file is `test/design-tokens-parity.test.ts`, which stops at load because `admin-app/node_modules/tailwindcss/theme.css` is not installed in this scratch tree. It is an environment gap, not a spec 016 test.
+- `npx vitest run -c vitest.worker.config.ts` on `test/db-integrity-triggers.worker.test.ts`, `test/lock-owner-writers.worker.test.ts`, `test/hot-path-indexes.worker.test.ts` (workerd D1) plus `test/migrations-store-integrity.test.ts`: 3 worker files, 33 tests, exit 0.
+- Not run: `cf:types`, `typecheck`, `knip`, `cf:check` (the scratch tree has no generated worker types, so `tsc` fails on missing `cloudflare:workers` and `D1Database`; that is environment, not a finding), and the rest of the worker suite. The earlier addendum records that chain as passed on the branch.
+
+## Scorecard
+
+| Verdict | Count |
+|---|---|
+| VERIFIED (code, tests and wiring found) | 37 |
+| WEAK (record only; the evidence lives in the private repo) | 11 |
+| PARTIAL (code) | 0 |
+| PARTIAL (record) | 0 |
+| NOT_FOUND | 0 |
+
+No phantom completion found. The earlier flags are closed: T015's task text now matches the code (`julianday(updated_at) IS NULL OR julianday(updated_at) <= julianday(?)`), and T042's full-suite claim is now backed by an execution (above) plus the earlier addendum.
+
+## What was checked in the tree
+
+- US1 (T006-T017): the nine `src` comparisons are wrapped: `import-sync.ts` 1, `daily-ops-summary.ts` 2, `line/notifications.ts` 3 (two claim branches and the claim UPDATE), `google/calendar-sync.ts` 2, `admin/recurring-commit.ts` 1. No bare `available_at <= ?`, `updated_at >= ?` or `last_seen_at >= ?` is left in `src`. The new tests for T007-T010 exist (the `2026-09-01 02:00:00` and `2026-05-09 23:40:00` cases are present) and pass. The convention scan in `test/db-consistency-guards.test.ts` runs and passes. The US1 merge commit touches `src` and tests only, no `migrations/`.
+- US2 (T022-T027): `migrations/0066_reservation_primary_service_guard.sql` holds the two triggers that raise `reservation_primary_service_mismatch`, added by the US2 merge commit as the only migration. `test/migration-reservation-primary-service.test.ts`, the static test in the guards file, the reordered fixtures (`admin-customer-chart`, `admin-operations`, `admin-reservation-menu-change-preview`, `-recovery`) and the workerd test `db-integrity-triggers.worker.test.ts` exist and pass.
+- US3 (T032-T042): `migrations/0067_lock_owner_integrity.sql` holds exactly the five triggers (two insert checks raising `lock_owner_missing`, two immutability checks raising `lock_owner_immutable`, and `trg_reservations_delete_requires_released_locks`). `test/migration-lock-owner-integrity.test.ts`, `test/helpers/lock-owner.ts` (used by 16 test files), and the lock cases in the workerd test exist and pass. `test/retention-sweep.test.ts` drops the two insert triggers in `beforeEach`, as T039 says. `test/google-calendar-sync-owner-serialization.test.ts` has no helper call but was touched by the US3 merge commit and passes with `0067` applied.
+- T051: `migrations/0068_claim_queue_dispatch_expression_index.sql` creates `idx_notification_jobs_status_available_dt` and `idx_calendar_sync_jobs_status_available_dt` on `(status, datetime(available_at))`. `test/helpers/hot-path-indexes.ts` expects `<expr><?` for Q10 and Q11, and both the node and the workerd hot-path tests run `ANALYZE` first. Nothing in `src`, `scripts` or `.github` runs `ANALYZE` or `PRAGMA optimize`.
+- T052: the guards test resolves quoted column names (`"x"`, backticks, `[x]`, quoted qualifiers, quoted keyword aliases) and has `DEFAULT_ONLY_LEGACY` for `notification_jobs.created_at` and `google_calendar_import_jobs.created_at`, with a scan of `src` and migrations. It passes.
+- Public records: T001-T003, T018, T028, T044 point at merge commits that exist (#152, #154, #155, #160) and at report sections for US1 (T006-T017), US2 (T022-T027) and US3 (T032-T042) in this file, as T018, T028 and T044 require.
+
+## Flagged items (WEAK: record only)
+
+These are process steps of the private repo. The public tree holds only the dated note in tasks.md, so no file, test or code can be checked from here. They are not failures; the evidence is in the private repo's PRs and ADR 0005.
+
+| Task | What is missing from the public tree |
+|---|---|
+| T004 | The private ADR (0005, 0003 edit) cannot be read here. |
+| T005 | PF1-PF9 results are kept private on purpose; only the note exists. |
+| T019 | The private overlay tests and the importer run are not visible. |
+| T020 | The pre-promotion PF5-PF8 read is private. |
+| T029 | The byte-identical overlay copy of `0066` and the lock entry are private. |
+| T030 | The staging deploy and the trigger read are private. The note substitutes (a) and (b) for the walkthrough steps 1 and 6, which the note says the owner approved. |
+| T031 | The production promotion and the post-promotion read are private. |
+| T043 | The scratch run of the private suite is private. |
+| T045 | The ops-monitor change (`orphaned_block_lock`) lives in the private repo. |
+| T046 | The adoption PR and the lock entry for `0067` are private. |
+| T047 | The staging deploy, the five-trigger read and the staging walkthrough are private. |
+
+## Notes (not verdict changes)
+
+- T001, T006-T010, T012-T016, T022-T026, T032-T041 carry no dated note; their evidence is the code and tests above, which exist and pass.
+- T038: `google-calendar-sync-owner-serialization.test.ts` needed no helper (it creates reservations through real code), so "same fix" is satisfied by passing under `0067`, not by a helper call.
+
+## Machine-parseable verdicts
+
+| Task | Verdict | Summary |
+|---|---|---|
+| T001-T003 | ✅ VERIFIED | spec files exist; #152 merge commit exists |
+| T004, T005 | ⚠️ WEAK | private record only |
+| T006-T017 | ✅ VERIFIED (by execution) | 9 wraps present, tests present and passing, no migration in the US1 commit |
+| T018 | ✅ VERIFIED | #154 exists; US1 report section present |
+| T019, T020 | ⚠️ WEAK | private record only |
+| T022-T027 | ✅ VERIFIED (by execution) | `0066`, tests, fixtures present and passing |
+| T028 | ✅ VERIFIED | #155 touches `0066` only; US2 report section present |
+| T029-T031 | ⚠️ WEAK | private record only |
+| T032-T042 | ✅ VERIFIED (by execution) | `0067`, helper, fixtures, workerd tests present and passing |
+| T043 | ⚠️ WEAK | private record only |
+| T044 | ✅ VERIFIED | #160 touches `0067` only; US3 report section present (PF1 read is private) |
+| T045-T047 | ⚠️ WEAK | private record only |
+| T051 | ✅ VERIFIED (by execution) | `0068` indexes, Q10/Q11 expectations, `ANALYZE` plan tests pass |
+| T052 | ✅ VERIFIED (by execution) | quoted-name and default-only checks present and pass |
+
+## Walkthrough Log
+
+No non-WEAK flagged items, so no prompts. The 11 WEAK items are process steps whose proof is private; none was demoted or edited. tasks.md untouched.
