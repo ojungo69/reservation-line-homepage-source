@@ -122,6 +122,8 @@ type SqlToken = { text: string; index: number; end: number; args?: SqlToken[] };
 const quotedIdentifier = "\"(?:\"\"|[^\"])*\"|`[^`]*`|\\[[^\\]]*\\]";
 const identifier = `[a-z_]\\w*|${quotedIdentifier}`;
 const bareIdentifier = (text: string) => text.toLowerCase().replace(/["`[\]]/g, "");
+// A schema qualifier (main.t.col) does not change which column a name means.
+const nameParts = (text: string) => bareIdentifier(text).split(/\s*\.\s*/).slice(-2);
 const callName = new RegExp(`^(?:${identifier})$`, "i");
 
 // Keep parenthesized expressions and clock calls together when scanning operands.
@@ -130,7 +132,7 @@ const sqlTokens = (sql: string) => {
   const levels = [tokens];
   const pattern = new RegExp([
     "--[^\\n]*", "/\\*[\\s\\S]*?\\*/", "'(?:''|[^'])*'",
-    `(?:${identifier})(?:\\s*\\.\\s*(?:${identifier}))?`,
+    `(?:${identifier})(?:\\s*\\.\\s*(?:${identifier})){0,2}`,
     "[:@$]\\w+", "\\?\\d*", "\\d+(?:\\.\\d+)?", "<=|>=|<>|!=|==|\\S"
   ].join("|"), "gi");
   for (const { 0: text, index } of sql.matchAll(pattern)) {
@@ -245,7 +247,7 @@ const hasCompatibleFormat = (token: SqlToken, format: string, tables: ReturnType
   if (format !== isoFormat) return false;
   const reference = ungroup(token);
   if (reference.args) return false;
-  const parts = bareIdentifier(reference.text).split(/\s*\.\s*/);
+  const parts = nameParts(reference.text);
   const column = parts.at(-1)!;
   const matchingTables = parts.length === 1
     ? tables
@@ -360,7 +362,7 @@ const boundParameter = /^(?:\?\d*|[:@$][a-z_]\w*)$/i;
 const sqlFragment = "__sql_fragment__";
 
 const columnKind = (text: string, scopes: Scope[]): Operand | undefined => {
-  const parts = bareIdentifier(text).split(/\s*\.\s*/);
+  const parts = nameParts(text);
   const column = parts.at(-1)!;
   if (parts.length > 2 || !timestampName.test(column)) return undefined;
   const lookup = (table: string) => schemaColumns.get(table)?.has(column)
@@ -464,7 +466,8 @@ const insertsMissingIsoColumns = (sql: string) => [...isoWithLegacyDefault].flat
 const writesDefaultOnlyColumn = (sql: string) => {
   const targets = new Map([...DEFAULT_ONLY_LEGACY].map((key) => key.split(".") as [string, string]).concat([[sqlFragment, "created_at"]]));
   const found: string[] = [];
-  const name = (token?: SqlToken) => (token ? bareIdentifier(token.text).split(/\s*\.\s*/).at(-1)! : "");
+  // SQLite also reads a 'quoted' word as a name where only a name can stand, as in a column list.
+  const name = (token?: SqlToken) => (token ? nameParts(token.text.replace(/^'(.*)'$/, "$1")).at(-1)! : "");
   const hits = (table: string, column: SqlToken) => targets.get(table) !== undefined
     && [column, ...(column.args ?? [])].some((token) => [targets.get(table), sqlFragment].includes(name(token)));
   const scan = (tokens: SqlToken[]) => {
@@ -670,6 +673,8 @@ describe("SQL timestamp consistency", () => {
     'SELECT id FROM "notification_jobs" n JOIN "reservations" r ON r.id = n.reservation_id WHERE n."updated_at" > r."start_at"',
     "CREATE TRIGGER t BEFORE UPDATE ON \"notification_jobs\" WHEN NEW.\"locked_until\" > OLD.\"updated_at\" BEGIN SELECT RAISE(ABORT, 'x'); END;",
     'SELECT id FROM audit_logs WHERE ? <= "audit_logs".created_at',
+    'SELECT id FROM audit_logs WHERE ? <= "main".audit_logs.created_at',
+    'SELECT id FROM audit_logs WHERE "main"."audit_logs"."created_at" >= ?',
     'SELECT id FROM audit_logs WHERE created_at >= "datetime"(?)',
     'SELECT id FROM reservations WHERE start_at < "datetime"(?)',
     'SELECT id FROM audit_logs WHERE "datetime"(created_at) >= ?'
@@ -808,6 +813,8 @@ describe("SQL timestamp consistency", () => {
     "CREATE TRIGGER t AFTER INSERT ON x BEGIN UPDATE notification_jobs SET created_at = NEW.at; END;",
     "ALTER TABLE notification_jobs_new RENAME TO notification_jobs",
     "INSERT INTO main.notification_jobs (id, created_at) VALUES (?, ?)",
+    "INSERT INTO main.notification_jobs (id, 'created_at') VALUES (?, ?)",
+    "INSERT INTO notification_jobs ('created_at') VALUES (?)",
     'INSERT INTO "main".notification_jobs (created_at) VALUES (?)',
     "INSERT INTO notification_jobs AS j (id, created_at) VALUES (?, ?)",
     'INSERT INTO "notification_jobs" AS j ("id", "created_at") VALUES (?, ?)',
