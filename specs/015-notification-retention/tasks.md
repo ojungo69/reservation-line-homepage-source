@@ -115,14 +115,16 @@
 
 - [X] T019 `src/runtime-config.ts` の `isNotificationRetentionSweepEnabled` に `production` を足し、T012 の試験の本番の期待を真に変える（先に試験を変えて失敗を見る）。`review-changes` → PR-C → マージ
   - 2026-12-10: 先に試験（`test/retention-sweep.test.ts` の `switches on in staging, local and production (PR-C), and nowhere else` と、`test/sentry-hookup-scheduled.test.ts` の本番の場合）を変え、変更の前に 2 件とも失敗することを見てから、切り替えに `production` を足した。PR-C は T018（staging の初回の掃除の確かめ）の後にマージし、マージのときにこの作業を `[X]` にする
-- [ ] T020 （非公開）PR-C を採用する前に、本番の対象の件数（送信済みで 90 日を超えたもの、確認済みで 90 日を超えた失敗、未確認の失敗）を読み取りで数えて確かめる（quickstart.md の 3）。数えた件数（集計だけ。個人の値と公開側への記載なし）を非公開の PR か issue でオーナーに示し、承認を得てから、採用 PR をマージし、`docs/ENVIRONMENT.md` の Deploy scope and production promotion の手順で本番へ昇格し、返った run ID を最後まで見届ける。次の日次の掃除の後に同じ集計で確かめる。結果をここに日付つきで書く（件数は書かない）
+- [X] T020 （非公開）PR-C を採用する前に、本番の対象の件数（送信済みで 90 日を超えたもの、確認済みで 90 日を超えた失敗、未確認の失敗）を読み取りで数えて確かめる（quickstart.md の 3）。数えた件数（集計だけ。個人の値と公開側への記載なし）を非公開の PR か issue でオーナーに示し、承認を得てから、採用 PR をマージし、`docs/ENVIRONMENT.md` の Deploy scope and production promotion の手順で本番へ昇格し、返った run ID を最後まで見届ける。次の日次の掃除の後に同じ集計で確かめる。結果をここに日付つきで書く（件数は書かない）
   - 2026-12-10: 本番の対象の件数を読み取りだけで数え、非公開の issue でオーナーに示して、チャットで承認を得た（件数は非公開側）。昇格の直前に、もう一度数える
+  - 2026-12-12: 本番の初回の掃除（01:05 JST）の前と後を、ジョブの id で照らした。消えたのは掃除の時点で規則の対象だったものだけで、数は 1 回の上限どおりだった。未確認の失敗と進行中のジョブは残り、残ったジョブの記録は減らず、ジョブの無い記録は無かった（件数は非公開側）。掃除の前の記録で対象を読む SQL が、本番のコードの条件と同じ文字列であることも手元で確かめた。残りの対象は次の晩から消える。2 晩目と 3 晩目は、読み取りで後から照らす
 
 ---
 
 ## Phase 9: Polish
 
-- [ ] T021 `/speckit-verify-tasks` を、実装の文脈を持たない新しいセッションかサブエージェントで、対象を `specs/015-notification-retention` と明示して流す（非公開の `docs/spec-kit/README.md` の注意）
+- [X] T021 `/speckit-verify-tasks` を、実装の文脈を持たない新しいセッションかサブエージェントで、対象を `specs/015-notification-retention` と明示して流す（非公開の `docs/spec-kit/README.md` の注意）
+  - 2026-12-11: `/speckit-verify-tasks` を、実装の文脈を持たないエージェントで T001〜T019 に流した。中身の無い完了は無かった。T004 は試験の一式をその木で流せなかった分、T016〜T018 は非公開側の手順なので、記録の確かめとして扱った。report は `verify-tasks-report.md` の「Run 2026-12-11 (T021)」。T020 は初回の掃除の後に記録した
 - [ ] T022 （非公開）非公開の `CLAUDE.md` の Active feature と、作業の記録を更新する
 
 ---
