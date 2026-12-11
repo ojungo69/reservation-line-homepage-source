@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { processDueLineNotificationJobs } from "../src/line/notifications";
 
-import { hotPathMigrations, hotPathPlans, migrationStatements } from "./helpers/hot-path-indexes";
+import { claimQueueSeed, hotPathMigrations, hotPathPlans, migrationStatements } from "./helpers/hot-path-indexes";
 
 describe("D1 hot path index migration", () => {
   beforeAll(async () => {
@@ -62,5 +62,17 @@ describe("D1 hot path index migration", () => {
       .bind(jobId).first()).resolves.toEqual({ status: expectedStatus, attempts: 1, last_error: reason, locked_until: null });
     await expect(db.prepare("SELECT status, sent_count FROM notification_logs WHERE notification_job_id = ?")
       .bind(jobId).first()).resolves.toEqual({ status: "failed", sent_count: 0 });
+  });
+
+  // Last in this file: the seeded rows and the ANALYZE statistics stay for any later test.
+  it("keeps the claim queues on their expression indexes after ANALYZE", async () => {
+    await env.DB.batch(claimQueueSeed.map((sql) => env.DB.prepare(sql)));
+    await env.DB.prepare("ANALYZE").run();
+    for (const { sql, bindings, indexes } of hotPathPlans.filter(({ name }) => /^Q1[01] /.test(name))) {
+      const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(...bindings).all<{ detail: string }>();
+      const plan = results.map(({ detail }) => detail).join("\n");
+      for (const index of indexes) expect(plan).toContain(index);
+      expect(plan).not.toMatch(/SCAN (notification|calendar_sync)_jobs/);
+    }
   });
 });

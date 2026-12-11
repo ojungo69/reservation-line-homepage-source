@@ -63,7 +63,7 @@
 ## R10. 順番と番号
 
 - **Decision**: 公開側は、spec の PR（文書だけ）→ US1 時刻の PR → US2 メニューの PR（`0066`）→ US3 ロックの PR（`0067`）。非公開側の採用は、公開の merge commit を 1 つずつ、merge の順に。採用が migration を持つときは、`src` を持たない。
-- **Rationale**: US1 のガードが、`0064` より後の migration を調べるので、US2 と US3 の SQL を先に調べられる。US2 は止まる条件が無い。US3 は事前の確認がすべて 0 であること、staging の通し、運用の監視の用意（非公開側）が条件。1 つの PR に migration を 1 つ（憲法 V）。番号は main の最新の次。公開 #38（draft）は `0068` 以降へ番号を変える。
+- **Rationale**: US1 のガードが、`0064` より後の migration を調べるので、US2 と US3 の SQL を先に調べられる。US2 は止まる条件が無い。US3 は事前の確認がすべて 0 であること、staging の通し、運用の監視の用意（非公開側）が条件。1 つの PR に migration を 1 つ（憲法 V）。番号は main の最新の次。T051 の索引が `0068` を使うので、公開 #38（draft）は `0069` 以降へ番号を変える。
 - **競合の見込み**: 公開 #151（spec 015 の掃除の PR）は、US3 が直す `test/retention-sweep.test.ts` を変える。US3 の PR は、#151 の merge の後に rebase する。
 
 ## R11. 事前の確認の SQL（`quickstart.md`）
