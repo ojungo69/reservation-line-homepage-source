@@ -122,6 +122,7 @@ type SqlToken = { text: string; index: number; end: number; args?: SqlToken[] };
 const quotedIdentifier = "\"(?:\"\"|[^\"])*\"|`[^`]*`|\\[[^\\]]*\\]";
 const identifier = `[a-z_]\\w*|${quotedIdentifier}`;
 const bareIdentifier = (text: string) => text.toLowerCase().replace(/["`[\]]/g, "");
+const callName = new RegExp(`^(?:${identifier})$`, "i");
 
 // Keep parenthesized expressions and clock calls together when scanning operands.
 const sqlTokens = (sql: string) => {
@@ -129,8 +130,7 @@ const sqlTokens = (sql: string) => {
   const levels = [tokens];
   const pattern = new RegExp([
     "--[^\\n]*", "/\\*[\\s\\S]*?\\*/", "'(?:''|[^'])*'",
-    `(?:(?:${identifier})\\s*\\.\\s*)?(?:${quotedIdentifier})`,
-    `[a-z_]\\w*(?:\\s*\\.\\s*(?:${identifier}))?`,
+    `(?:${identifier})(?:\\s*\\.\\s*(?:${identifier}))?`,
     "[:@$]\\w+", "\\?\\d*", "\\d+(?:\\.\\d+)?", "<=|>=|<>|!=|==|\\S"
   ].join("|"), "gi");
   for (const { 0: text, index } of sql.matchAll(pattern)) {
@@ -139,7 +139,7 @@ const sqlTokens = (sql: string) => {
     const end = index + text.length;
     if (text === "(") {
       const previous = level.at(-1);
-      const call = previous && /^[a-z_]\w*$/i.test(previous.text) && !queryKeyword.test(previous.text);
+      const call = previous && !previous.args && callName.test(previous.text) && !queryKeyword.test(previous.text);
       const group = call ? level.pop()! : { text, index, end };
       group.args = [];
       level.push(group);
@@ -165,15 +165,15 @@ const clockOrigin = (token: SqlToken): SqlToken | undefined => {
   const expression = ungroup(token);
   const { text, args } = expression;
   if (!args) return rawClock.test(text) || sqliteTimestamp.test(text) ? expression : undefined;
-  if (!clockFunctions.test(text)) return undefined;
-  const timeArg = args[text.toLowerCase() === "strftime" ? 2 : 0];
+  if (!clockFunctions.test(bareIdentifier(text))) return undefined;
+  const timeArg = args[bareIdentifier(text) === "strftime" ? 2 : 0];
   return timeArg ? clockOrigin(timeArg) : expression;
 };
 
 const normalizedFormat = (token: SqlToken) => {
   const { text, args } = ungroup(token);
-  if (!args || !clockFunctions.test(text)) return undefined;
-  const name = text.toLowerCase();
+  const name = bareIdentifier(text);
+  if (!args || !clockFunctions.test(name)) return undefined;
   if (name !== "strftime") return name;
   const format = args[0]?.text;
   return format?.startsWith("'") ? "strftime:" + format : undefined;
@@ -234,9 +234,10 @@ const tableReferences = (tokens: SqlToken[]) => tokens.flatMap(({ text }, index)
   if (!/^(?:FROM|JOIN|UPDATE)$/i.test(text)) return [];
   const table = tokens[index + 1] && bareIdentifier(tokens[index + 1].text);
   if (!table) return [];
-  const alias = tokens[index + 2] && bareIdentifier(tokens[index + 2].text);
-  const qualifier = alias === "as" ? tokens[index + 3] && bareIdentifier(tokens[index + 3].text) : alias;
-  return [{ table, qualifier: qualifier && !queryKeyword.test(qualifier) ? qualifier : table }];
+  const alias = tokens[index + 2];
+  const qualifier = alias && /^as$/i.test(alias.text) ? tokens[index + 3] : alias;
+  // A quoted keyword ("order") is an identifier, so the keyword test reads the raw token.
+  return [{ table, qualifier: qualifier && !queryKeyword.test(qualifier.text) ? bareIdentifier(qualifier.text) : table }];
 });
 
 const hasCompatibleFormat = (token: SqlToken, format: string, tables: ReturnType<typeof tableReferences>) => {
@@ -420,12 +421,12 @@ const unsafeTimestampComparisons = (sql: string) => {
     for (const [index, token] of tokens.entries()) {
       const word = token.text.toUpperCase();
       if (top && word === "TRIGGER" && /^(?:CREATE|TEMP|TEMPORARY)$/i.test(tokens[index - 1]?.text ?? "")) {
-        const table = tokens[tokens.findIndex(({ text }, at) => at > index && /^ON$/i.test(text)) + 1]?.text.toLowerCase() ?? "";
+        const table = bareIdentifier(tokens[tokens.findIndex(({ text }, at) => at > index && /^ON$/i.test(text)) + 1]?.text ?? "");
         statementScope = [{ table, qualifier: "new" }, { table, qualifier: "old" }];
         inTrigger = true;
       }
       if (top && word === "TABLE" && tokens[index - 1]?.text.toUpperCase() === "CREATE") {
-        const table = tokens.slice(index + 1).find(({ text }) => !/^(?:IF|NOT|EXISTS)$/i.test(text))?.text.toLowerCase() ?? "";
+        const table = bareIdentifier(tokens.slice(index + 1).find(({ text }) => !/^(?:IF|NOT|EXISTS)$/i.test(text))?.text ?? "");
         statementScope = [{ table, qualifier: table }];
       }
       if (top && word === "CASE") caseDepth++;
@@ -461,7 +462,7 @@ const insertsMissingIsoColumns = (sql: string) => [...isoWithLegacyDefault].flat
 // Rows of DEFAULT_ONLY_LEGACY tables share one format only while the DEFAULT is the sole writer.
 // A fragment standing for a table or column name is reported too: it cannot be shown safe.
 const writesDefaultOnlyColumn = (sql: string) => {
-  const targets = new Map([...DEFAULT_ONLY_LEGACY].map((key) => key.split(".") as [string, string]));
+  const targets = new Map([...DEFAULT_ONLY_LEGACY].map((key) => key.split(".") as [string, string]).concat([[sqlFragment, "created_at"]]));
   const found: string[] = [];
   const name = (token?: SqlToken) => (token ? bareIdentifier(token.text).split(/\s*\.\s*/).at(-1)! : "");
   const hits = (table: string, column: SqlToken) => targets.get(table) !== undefined
@@ -475,9 +476,11 @@ const writesDefaultOnlyColumn = (sql: string) => {
       if (word === ";") insertInto = "";
       if (word === "INTO" && tokens.slice(Math.max(0, index - 3), index).some(({ text, args }) => !args && /^(?:INSERT|REPLACE)$/i.test(text))) {
         insertInto = name(next(1));
-        // sqlTokens folds "name (" into one call token whose args are the column list.
-        const list = next(1)?.args;
-        if (targets.has(insertInto) && nextWord(2) !== "DEFAULT" && (!list || list.some((column) => hits(insertInto, column)))) {
+        // sqlTokens folds "name (" into one call token whose args are the column list; a
+        // qualified name or an alias is followed by the list as a separate group.
+        const at = nextWord(2) === "AS" ? 3 : 1;
+        const list = next(at)?.args ?? (next(at + 1)?.text === "(" ? next(at + 1).args : undefined);
+        if (targets.has(insertInto) && nextWord(at + 1) !== "DEFAULT" && (!list || list.some((column) => hits(insertInto, column)))) {
           found.push(`INSERT INTO ${insertInto} writes ${targets.get(insertInto)}`);
         }
       }
@@ -488,7 +491,8 @@ const writesDefaultOnlyColumn = (sql: string) => {
         const upsert = nextWord(-1) === "DO";
         const start = upsert || nextWord(1) !== "OR" ? 1 : 3;
         const table = upsert ? insertInto : name(next(start));
-        const set = upsert ? index + 1 : [1, 2, 3].map((offset) => index + start + offset).find((at) => tokens[at]?.text.toUpperCase() === "SET");
+        // INDEXED BY / NOT INDEXED and an alias may sit between the table and SET.
+        const set = upsert ? index + 1 : tokens.findIndex(({ text, args }, at) => at > index + start && !args && /^(?:SET|;)$/i.test(text));
         if (set !== undefined && tokens[set]?.text.toUpperCase() === "SET" && targets.has(table)) {
           for (let at = set + 1; at < tokens.length && !/^(?:WHERE|FROM|RETURNING|;)$/i.test(tokens[at].text); at++) {
             if (/^(?:SET|,)$/i.test(tokens[at - 1].text) && (tokens[at + 1]?.text === "=" || name(tokens[at]) === sqlFragment) && hits(table, tokens[at])) {
@@ -504,6 +508,8 @@ const writesDefaultOnlyColumn = (sql: string) => {
   return found;
 };
 
+// shortcut: each string literal or template is read alone, so SQL joined with + is not checked as one
+// statement; fold the concatenation here if src ever builds SQL that way.
 const sourceSqlStrings = (file: string, text: string) => {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
   const strings: { line: number; sql: string }[] = [];
@@ -579,7 +585,8 @@ describe("SQL timestamp consistency", () => {
     "SELECT id FROM audit_logs WHERE datetime(created_at) < strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
     "SELECT id FROM jobs WHERE expires_at < datetime()",
     "SELECT id FROM jobs WHERE expires_at BETWEEN ? AND date(/* implicit now */)",
-    "UPDATE reservations SET start_at = time()"
+    "UPDATE reservations SET start_at = time()",
+    'SELECT id FROM jobs WHERE expires_at < "datetime"()'
   ])("flags an unnormalized SQL clock in %s", (sql) => {
     expect(unsafeSqlClocks(sql)).toHaveLength(1);
   });
@@ -609,6 +616,7 @@ describe("SQL timestamp consistency", () => {
     "UPDATE jobs SET expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?",
     "UPDATE jobs SET expires_at = COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?) WHERE id = ?",
     "SELECT CAST(strftime('%s', 'now') AS INTEGER) AS now",
+    "SELECT id FROM reservations WHERE start_at < \"strftime\"('%Y-%m-%dT%H:%M:%fZ', 'now')",
     "SELECT id FROM jobs /* CURRENT_TIMESTAMP */ -- datetime('now')"
   ])("allows normalized clocks or comments in %s", (sql) => {
     expect(unsafeSqlClocks(sql)).toEqual([]);
@@ -659,9 +667,22 @@ describe("SQL timestamp consistency", () => {
     "SELECT id FROM audit_logs a WHERE a.[created_at] >= :since",
     'SELECT id FROM reservations WHERE "start_at" < datetime(\'now\')',
     'SELECT id FROM "audit_logs" a WHERE "a"."created_at" >= ?',
-    'SELECT id FROM "notification_jobs" n JOIN "reservations" r ON r.id = n.reservation_id WHERE n."updated_at" > r."start_at"'
+    'SELECT id FROM "notification_jobs" n JOIN "reservations" r ON r.id = n.reservation_id WHERE n."updated_at" > r."start_at"',
+    "CREATE TRIGGER t BEFORE UPDATE ON \"notification_jobs\" WHEN NEW.\"locked_until\" > OLD.\"updated_at\" BEGIN SELECT RAISE(ABORT, 'x'); END;",
+    'SELECT id FROM audit_logs WHERE ? <= "audit_logs".created_at',
+    'SELECT id FROM audit_logs WHERE created_at >= "datetime"(?)',
+    'SELECT id FROM reservations WHERE start_at < "datetime"(?)',
+    'SELECT id FROM audit_logs WHERE "datetime"(created_at) >= ?'
   ])("flags a timestamp comparison that mixes formats in %s", (sql) => {
     expect(unsafeTimestampComparisons(sql)).toHaveLength(1);
+  });
+
+  it.each([
+    "SELECT id FROM reservations AS \"order\" WHERE \"order\".\"start_at\" > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+    'SELECT 1 FROM notification_jobs AS "order" JOIN notification_jobs n ON n.id = ? WHERE "order"."created_at" > n.created_at'
+  ])("resolves a quoted keyword alias in %s", (sql) => {
+    expect(unsafeSqlClocks(sql)).toEqual([]);
+    expect(unsafeTimestampComparisons(sql)).toEqual([]);
   });
 
   it("checks both BETWEEN bounds on a quoted legacy column", () => {
@@ -691,6 +712,8 @@ describe("SQL timestamp consistency", () => {
     'SELECT 1 FROM "notification_jobs" newer JOIN "notification_jobs" eligible ON eligible.id = ? WHERE "newer"."created_at" > "eligible"."created_at"',
     "SELECT id FROM notification_jobs WHERE __sql_fragment__.created_at < created_at",
     "CREATE TABLE x (id TEXT PRIMARY KEY, start_at TEXT NOT NULL, end_at TEXT NOT NULL, CHECK (start_at < end_at))",
+    'SELECT id FROM audit_logs WHERE "datetime"(created_at) >= "datetime"(?)',
+    'SELECT id FROM reservations WHERE start_at < "strftime"(\'%Y-%m-%dT%H:%M:%fZ\', \'now\')',
     "CREATE TRIGGER t BEFORE INSERT ON reservations WHEN EXISTS (SELECT 1 FROM store_closures c WHERE c.starts_at < NEW.end_at AND c.ends_at > NEW.start_at) BEGIN SELECT RAISE(ABORT, 'x'); END;"
   ])("allows a timestamp comparison in one format in %s", (sql) => {
     expect(unsafeTimestampComparisons(sql)).toEqual([]);
@@ -783,7 +806,19 @@ describe("SQL timestamp consistency", () => {
     "INSERT INTO notification_jobs (id) VALUES (?) ON CONFLICT(id) DO UPDATE SET created_at = excluded.created_at",
     "INSERT INTO google_calendar_import_jobs (id) VALUES (?) ON CONFLICT(id) DO UPDATE SET status = ?, `created_at` = ?",
     "CREATE TRIGGER t AFTER INSERT ON x BEGIN UPDATE notification_jobs SET created_at = NEW.at; END;",
-    "ALTER TABLE notification_jobs_new RENAME TO notification_jobs"
+    "ALTER TABLE notification_jobs_new RENAME TO notification_jobs",
+    "INSERT INTO main.notification_jobs (id, created_at) VALUES (?, ?)",
+    'INSERT INTO "main".notification_jobs (created_at) VALUES (?)',
+    "INSERT INTO notification_jobs AS j (id, created_at) VALUES (?, ?)",
+    'INSERT INTO "notification_jobs" AS j ("id", "created_at") VALUES (?, ?)',
+    `INSERT INTO ${sqlFragment} (id, created_at) VALUES (?, ?)`,
+    `INSERT INTO ${sqlFragment} (id, ${sqlFragment}) VALUES (?, ?)`,
+    `INSERT INTO ${sqlFragment} VALUES (?, ?)`,
+    `UPDATE ${sqlFragment} SET created_at = ? WHERE id = ?`,
+    'UPDATE "main".notification_jobs SET created_at = ?',
+    "UPDATE notification_jobs INDEXED BY idx_notification_jobs_status_available SET created_at = ?",
+    "UPDATE notification_jobs AS n NOT INDEXED SET created_at = ?",
+    "UPDATE OR REPLACE notification_jobs INDEXED BY idx SET created_at = ?"
   ])("flags a write of a default-only created_at in %s", (sql) => {
     expect(writesDefaultOnlyColumn(sql)).toHaveLength(1);
   });
@@ -803,7 +838,15 @@ describe("SQL timestamp consistency", () => {
     "CREATE TRIGGER t AFTER UPDATE OF created_at ON notification_jobs BEGIN SELECT 1; END;",
     "CREATE TABLE x (j TEXT REFERENCES notification_jobs(id) ON UPDATE SET NULL)",
     "ALTER TABLE notification_jobs ADD COLUMN extra TEXT",
-    "-- INSERT INTO notification_jobs (created_at) VALUES (?)\nSELECT 1"
+    "-- INSERT INTO notification_jobs (created_at) VALUES (?)\nSELECT 1",
+    'INSERT INTO "notification_jobs" ("id", "status") VALUES (?, ?)',
+    "INSERT INTO main.notification_jobs (id, status) VALUES (?, ?)",
+    'INSERT INTO "main".notification_jobs (id) VALUES (?)',
+    "INSERT INTO notification_jobs AS j (id, status) VALUES (?, ?)",
+    "INSERT INTO notification_jobs AS j DEFAULT VALUES",
+    `INSERT INTO ${sqlFragment} (id, status) VALUES (?, ?)`,
+    `UPDATE ${sqlFragment} SET status = ? WHERE id = ?`,
+    "UPDATE notification_jobs INDEXED BY idx SET status = ? WHERE created_at < ?"
   ])("allows SQL that leaves a default-only created_at to its DEFAULT in %s", (sql) => {
     expect(writesDefaultOnlyColumn(sql)).toEqual([]);
   });
