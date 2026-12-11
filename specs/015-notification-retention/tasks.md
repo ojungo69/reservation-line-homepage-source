@@ -26,7 +26,8 @@
 - [X] T002 [P] 索引の試験を `test/notification-logs-job-index.test.ts` に書く。`node:sqlite` で `migrations/` を順に当て（`test/hot-path-indexes.test.ts` の当て方）、`0065` の後に `idx_notification_logs_job` があること、`EXPLAIN QUERY PLAN SELECT 1 FROM notification_logs WHERE notification_job_id = ?` がこの索引を使うこと、`0065` を 2 回当てても失敗しないことを確かめる。`0065` が無い今は失敗することを見る（data-model.md の notification_logs.notification_job_id）
 - [X] T003 `migrations/0065_notification_logs_job_index.sql` に `CREATE INDEX IF NOT EXISTS idx_notification_logs_job ON notification_logs(notification_job_id);` だけを書く（先頭に 1〜2 行の理由のコメント。`;` を含む行のコメントは書かない）。T002 が通ることを見る
 - [X] T004 migration を全部当てる既存の試験（`test/migrations.test.ts`、`test/migration-behavior.test.ts`、`test/hot-path-indexes.test.ts`、`test/hot-path-indexes.worker.test.ts`）が通ることを確かめ、`npm run cf:types && npm run typecheck && npm run knip && npm test && npm run cf:check` を通す
-- [ ] T005 `review-changes`（OCR と ponytail）→ commit → PR-A → CI とボットの指摘 → `review-changes`（4 つすべて）→ マージ。quality の設定のファイルには触れない
+- [X] T005 `review-changes`（OCR と ponytail）→ commit → PR-A → CI とボットの指摘 → `review-changes`（4 つすべて）→ マージ。quality の設定のファイルには触れない
+  - 2026-12-10: PR-A を公開 #148（`ae01f78`）でマージした。migration は `0065` だけで、試験は `0065` が無い間は失敗することを見てから通した。`review-changes`（OCR、Codex、code-review、CodeRabbit CLI、ponytail）の確かな指摘は、すべて spec の文書の直しで、反映した。CI と Sonar が通り、quality の設定のファイルには触れていない
 
 **Checkpoint**: 公開 main に `0065` が入る。今の Worker の振る舞いは変わらない。
 
