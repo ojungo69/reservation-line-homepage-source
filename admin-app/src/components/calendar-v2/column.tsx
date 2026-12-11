@@ -230,7 +230,7 @@ export const CalendarColumnView = memo(function CalendarColumnView({
   );
   const candidate = propCandidate !== undefined ? propCandidate : (direct?.candidate?.column.key === column.key ? direct.candidate : null);
   return (
-    <div ref={columnRef} data-calendar-column={column.key} className="relative min-w-0 flex-1 border-l border-cal-grid" style={{ height: dayPx }}>
+    <div ref={columnRef} data-calendar-column={column.key} className="relative min-w-0 flex-1 border-l border-cal-grid contrast-more:border-cal-outline" style={{ height: dayPx }}>
       {tint && <div aria-hidden="true" className="absolute inset-0 bg-cal-selected/20" />}
       {closed.map((range) => (
         <div
@@ -248,7 +248,10 @@ export const CalendarColumnView = memo(function CalendarColumnView({
           className="absolute inset-x-0 overflow-hidden bg-cal-text/5 px-1 pt-1 text-xs text-cal-text-secondary dark:bg-cal-outer"
           style={{ top: closure.span.start * pxPerMinute, height: (closure.span.end - closure.span.start) * pxPerMinute }}
         >
-          休業{closure.reason ? `（${closure.reason}）` : ""}
+          {/* With increased contrast the grid lines (z-1) are dark: lift the label over them on a surface patch. */}
+          <span className="contrast-more:pointer-events-none contrast-more:relative contrast-more:z-2 contrast-more:rounded-sm contrast-more:bg-cal-surface">
+            休業{closure.reason ? `（${closure.reason}）` : ""}
+          </span>
         </div>
       ))}
       {slots.map((minute) => (

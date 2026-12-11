@@ -9,6 +9,7 @@ import {
   createAccessSigningKey,
   insertAdminUser,
 } from "./helpers/admin-access";
+import { seedLockOwnerReservation } from "./helpers/lock-owner";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
 // Commit of the menu change (specs/011, T018): what a successful save writes, and
@@ -164,8 +165,14 @@ describe("admin reservation menu change commit", () => {
     return rest;
   };
 
+  // 0067: a lock's owner must exist. Another customer's booking owns the competing locks below.
+  const seedOtherReservation = (startAt: string) => seedLockOwnerReservation(db.sqlite, {
+    id: "other-reservation", customerId: "other-owner-customer", startAt, endAt: new Date(Date.parse(startAt) + 3_600_000).toISOString()
+  });
+
   it("applies a confirmed 60 to 90 minute change and writes only what the data model lists", async () => {
     seedReservation();
+    seedOtherReservation("2026-12-21T05:00:00.000Z");
     db.sqlite.prepare(`
       INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
       VALUES ('other-slot', 'kyoto', ?, '2026-12-21T05:00:00.000Z', 'reservation', 'other-reservation', 'confirmed')
@@ -537,6 +544,7 @@ describe("admin reservation menu change commit", () => {
       let claimed: ReturnType<typeof operations> | undefined;
 
       const response = await commitWhileHeld([COLOR], () => {
+        seedOtherReservation("2026-12-21T02:10:00.000Z");
         db.sqlite.exec(insert);
         before = domainState();
         claimed = operations();

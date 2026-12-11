@@ -29,6 +29,14 @@ const STORE_ID = "kyoto";
 const RESOURCE_ID = "resource_kyoto_calendar";
 const CUSTOMER_ID = "cust_retention_test";
 
+// The rows here stand for history from before 0067, when a lock could name a missing owner.
+// Only the two insert guards go: the sweep must keep working on such rows.
+const dropLockOwnerInsertGuards = (db: SqliteD1Database) => {
+  db.sqlite.exec(
+    "DROP TRIGGER IF EXISTS trg_slot_locks_owner_insert; DROP TRIGGER IF EXISTS trg_customer_time_locks_owner_insert;"
+  );
+};
+
 describe("runRetentionSweepPhase1", () => {
   let d1: SqliteD1Database;
 
@@ -53,6 +61,7 @@ describe("runRetentionSweepPhase1", () => {
   beforeEach(() => {
     vi.mocked(safeCaptureException).mockClear();
     d1 = createMigratedSqliteD1();
+    dropLockOwnerInsertGuards(d1);
     // A customer is required for customer_time_locks (FK ON DELETE CASCADE).
     exec("INSERT INTO customers (id, display_name) VALUES (?, ?)", [
       CUSTOMER_ID,
@@ -767,7 +776,7 @@ describe("runRetentionSweepPhase1", () => {
 
   it("never sweeps notification_jobs unless notification retention is switched on", async () => {
     // specs/015-notification-retention: the 90-day rule runs only when the caller
-    // passes notificationRetention (staging and local until PR-C). A caller that
+    // passes notificationRetention (staging, local and production since PR-C). A caller that
     // does not pass it must leave even long-terminal rows untouched, with no
     // deleted-count key either.
     exec(
@@ -1112,6 +1121,7 @@ describe("runRetentionSweepPhase1", () => {
 
     it("runs last and leaves every other rule's counts unchanged", async () => {
       const other = createMigratedSqliteD1();
+      dropLockOwnerInsertGuards(other);
       for (const db of [d1, other]) {
         db.sqlite
           .prepare(
@@ -1133,10 +1143,11 @@ describe("runRetentionSweepPhase1", () => {
       expect(others).toEqual(withoutRule.deleted);
     });
 
-    it("switches on in staging and local only", () => {
+    it("switches on in staging, local and production (PR-C), and nowhere else", () => {
       expect(isNotificationRetentionSweepEnabled({ ENVIRONMENT: "staging" })).toBe(true);
       expect(isNotificationRetentionSweepEnabled({ ENVIRONMENT: "local" })).toBe(true);
-      expect(isNotificationRetentionSweepEnabled({ ENVIRONMENT: "production" })).toBe(false);
+      expect(isNotificationRetentionSweepEnabled({ ENVIRONMENT: "production" })).toBe(true);
+      expect(isNotificationRetentionSweepEnabled({ ENVIRONMENT: "preview" } as never)).toBe(false);
       expect(isNotificationRetentionSweepEnabled({})).toBe(false);
     });
   });

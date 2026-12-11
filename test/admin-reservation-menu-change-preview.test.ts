@@ -10,6 +10,7 @@ import {
   insertAdminUser,
   type AdminRole,
 } from "./helpers/admin-access";
+import { seedLockOwnerReservation } from "./helpers/lock-owner";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
 // Preview of a menu change (specs/011, contracts section 2). The reservation is
@@ -90,8 +91,13 @@ describe("admin reservation menu change preview", () => {
     });
   };
 
+  // 0067: a lock's owner reservation must exist first. Seeding is a no-op for an owner that exists.
+  const seedOwner = (ownerId: string, customerId: string, startAt: string, endAt: string) =>
+    seedLockOwnerReservation(db.sqlite, { id: ownerId, customerId, startAt, endAt });
+
   // One 5-minute lock per slot of [startAt, endAt), as a saved reservation holds.
   const insertLocks = (ownerId: string, startAt: string, endAt: string, lockStatus = "confirmed", expiresAt: string | null = null) => {
+    seedOwner(ownerId, CUSTOMER_ID, startAt, endAt);
     for (let at = Date.parse(startAt); at < Date.parse(endAt); at += 5 * 60_000) {
       const slotAt = new Date(at).toISOString();
       db.sqlite.prepare(`
@@ -457,6 +463,7 @@ describe("admin reservation menu change preview", () => {
     };
 
     const insertCustomerLocks = (ownerId: string, customerId: string, phoneHash: string, startAt: string, endAt: string) => {
+      seedOwner(ownerId, customerId, startAt, endAt);
       for (let at = Date.parse(startAt); at < Date.parse(endAt); at += 5 * 60_000) {
         const slotAt = new Date(at).toISOString();
         db.sqlite.prepare(`

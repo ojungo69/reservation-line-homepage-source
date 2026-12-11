@@ -25,6 +25,7 @@
 - **Rationale**: `datetime(列)` の比較は、列の範囲の検索を失い、`status` の前置の検索だけが残る。設計の検証で、カレンダー同期の取り出しの実行計画が `status=?` の複数索引の検索になることを見た。待ち行列の `queued`・`retryable` の行は少ないので、`status` で絞れば十分。逆に、`status` の検索も失うと、表の全体を読む。包みの結果が重くなったら、式の索引（`0063` と同じ形）か、ISO の列への移行（R2）で戻す。
 - **既存の問い合わせ**: `Q9 recent dead notification jobs`（`test/helpers/hot-path-indexes.ts`）は、包んだ後の本番の問い合わせに合わせて直す。取り出しの問い合わせの試験は、今は無い（足す）。
 - **統計との関係**: D1 は既定では統計の表（`sqlite_stat1` など）を持たず、その間は、包んだ通知の取り出しの計画が、どちらの枝も `status=?` の索引の検索になる（包む前は `status=? AND available_at<?` の範囲の検索。非公開側で読み取りの `EXPLAIN QUERY PLAN` で確かめ、記録は非公開の ADR に残す）。統計が入ると、計画が表の全体の読み取りに変わりうる（D1 の読み取りの件数に響く）。式の索引を足す条件は、(a) 待ち行列の `queued`・`retryable` の行が大きく増えたとき、(b) `ANALYZE` か `PRAGMA optimize` を流すとき（その前に足す）。足すなら `CREATE INDEX IF NOT EXISTS ... ON notification_jobs(status, datetime(available_at))`（`calendar_sync_jobs` も同じ）で、比べ方と同じ関数を使う。別の migration の PR にする（US1 には migration を入れない）。
+- **その後（T051、2026-12-11）**: `0068` で、上の形の式の索引を足した。Q10・Q11 は `(status=? AND <expr><?)` の検索を期待し、`ANALYZE` の後も同じ索引を使うことを、`node:sqlite` と D1 の試験で固定した。
 
 ## R5. `src/admin/recurring-commit.ts` の包みの証拠
 
@@ -63,7 +64,7 @@
 ## R10. 順番と番号
 
 - **Decision**: 公開側は、spec の PR（文書だけ）→ US1 時刻の PR → US2 メニューの PR（`0066`）→ US3 ロックの PR（`0067`）。非公開側の採用は、公開の merge commit を 1 つずつ、merge の順に。採用が migration を持つときは、`src` を持たない。
-- **Rationale**: US1 のガードが、`0064` より後の migration を調べるので、US2 と US3 の SQL を先に調べられる。US2 は止まる条件が無い。US3 は事前の確認がすべて 0 であること、staging の通し、運用の監視の用意（非公開側）が条件。1 つの PR に migration を 1 つ（憲法 V）。番号は main の最新の次。公開 #38（draft）は `0068` 以降へ番号を変える。
+- **Rationale**: US1 のガードが、`0064` より後の migration を調べるので、US2 と US3 の SQL を先に調べられる。US2 は止まる条件が無い。US3 は事前の確認がすべて 0 であること、staging の通し、運用の監視の用意（非公開側）が条件。1 つの PR に migration を 1 つ（憲法 V）。番号は main の最新の次。T051 の索引が `0068` を使うので、公開 #38（draft）は `0069` 以降へ番号を変える。
 - **競合の見込み**: 公開 #151（spec 015 の掃除の PR）は、US3 が直す `test/retention-sweep.test.ts` を変える。US3 の PR は、#151 の merge の後に rebase する。
 
 ## R11. 事前の確認の SQL（`quickstart.md`）

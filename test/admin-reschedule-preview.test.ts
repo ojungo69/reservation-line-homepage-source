@@ -8,6 +8,7 @@ import {
   insertAdminUser,
   type AdminRole,
 } from "./helpers/admin-access";
+import { seedLockOwnerReservation } from "./helpers/lock-owner";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
 const TEAM_DOMAIN = "https://team.example.cloudflareaccess.com";
@@ -60,7 +61,13 @@ describe("admin reservation reschedule preview", () => {
     }).token;
   };
 
+  // 0067: the lock's owner reservation must exist first. Seeding is a no-op for an owner that exists.
+  const seedOwner = (slotAt: string, ownerId: string, customerId: string) => seedLockOwnerReservation(db.sqlite, {
+    id: ownerId, customerId, startAt: slotAt, endAt: new Date(Date.parse(slotAt) + 3_600_000).toISOString()
+  });
+
   const insertSlotLock = (slotAt: string, ownerId: string, lockStatus = "confirmed", expiresAt: string | null = null) => {
+    seedOwner(slotAt, ownerId, "lock-owner-customer");
     db.sqlite.prepare(`
       INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status, expires_at)
       VALUES (?, 'kyoto', 'resource_kyoto_calendar', ?, 'reservation', ?, ?, ?)
@@ -68,6 +75,7 @@ describe("admin reservation reschedule preview", () => {
   };
 
   const insertCustomerTimeLock = (slotAt: string, ownerId: string, customerId: string, phoneHash: string | null = null) => {
+    seedOwner(slotAt, ownerId, customerId);
     db.sqlite.prepare(`
       INSERT INTO customer_time_locks (id, customer_id, slot_at, owner_type, owner_id, lock_status, phone_hash)
       VALUES (?, ?, ?, 'reservation', ?, 'confirmed', ?)

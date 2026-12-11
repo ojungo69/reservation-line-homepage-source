@@ -9,6 +9,7 @@ import {
   _resetCacheForTesting,
   fetchGoogleBusyIntervals
 } from "../src/google/availability-live-check";
+import { seedLockOwnerReservation } from "./helpers/lock-owner";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
 const NOW_MS = Date.parse("2026-05-09T23:00:00.000Z");
@@ -966,14 +967,19 @@ describe("public availability with Google live check", () => {
   });
 
   it("ignores an expired (TTL-lapsed) pending slot_lock but still blocks a confirmed NULL-TTL lock", async () => {
-    const insertLock = (id: string, slotAt: string, lockStatus: string, expiresAt: string | null) =>
-      d1
+    const insertLock = (id: string, slotAt: string, lockStatus: string, expiresAt: string | null) => {
+      // 0067: the lock's owner (named like the lock) must exist first.
+      seedLockOwnerReservation(d1.sqlite, {
+        id, customerId: "lock-owner-customer", startAt: slotAt, endAt: new Date(Date.parse(slotAt) + 3_600_000).toISOString()
+      });
+      return d1
         .prepare(
           `INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status, expires_at)
            VALUES (?, 'kyoto', 'resource_kyoto_calendar', ?, 'reservation', ?, ?, ?)`,
         )
         .bind(id, slotAt, id, lockStatus, expiresAt)
         .run();
+    };
 
     // Confirmed lock (permanent, expires_at = NULL) must keep blocking 10:00 JST = 01:00 UTC.
     await insertLock("lock_confirmed", "2026-06-01T01:00:00.000Z", "confirmed", null);
@@ -993,6 +999,10 @@ describe("public availability with Google live check", () => {
   it("keeps a confirmed slot_lock busy even when its expires_at is in the past", async () => {
     // Defensive: confirmed locks normally use expires_at=NULL, but a non-NULL past value
     // (data anomaly) must STILL block — only stranded expired PENDING locks are ignored.
+    seedLockOwnerReservation(d1.sqlite, {
+      id: "owner_confirmed_past", customerId: "lock-owner-customer",
+      startAt: "2026-06-01T01:00:00.000Z", endAt: "2026-06-01T02:00:00.000Z"
+    });
     d1.sqlite
       .prepare(
         `INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status, expires_at)

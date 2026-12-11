@@ -419,15 +419,19 @@ describe("scheduled handler Sentry integration", () => {
     expect(runAutoCompleteForCron).toHaveBeenCalledTimes(1);
   });
 
-  // specs/015-notification-retention: 通知の 90 日の掃除は、staging では動き、本番では PR-C まで動かない。
+  // specs/015-notification-retention: 通知の 90 日の掃除は、staging と本番で動く（本番は PR-C から）。
   it.each([
     { environment: "staging", notificationRetention: true },
-    { environment: "production", notificationRetention: false }
+    { environment: "production", notificationRetention: true },
+    { environment: "preview", notificationRetention: false },
+    // Unset must stay off at the call site too, not only in isNotificationRetentionSweepEnabled.
+    { environment: undefined, notificationRetention: false }
   ])("5 16 cron passes notificationRetention=$notificationRetention in $environment", async ({ environment, notificationRetention }) => {
     const { ctx } = createMockCtx();
     await workerHandlers.scheduled(
       { cron: "5 16 * * *", scheduledTime: Date.now(), noRetry: vi.fn() },
-      { ...mockEnv, ENVIRONMENT: environment },
+      // undefined on purpose for the unset case; the bindings type wants a string.
+      { ...mockEnv, ENVIRONMENT: environment as string },
       ctx
     );
 

@@ -51,7 +51,7 @@ Suggested fix: update the T015 and R5 text to say `<=` and NULL-safe. No code ch
 | T008 | VERIFIED (by execution) | Test "counts dead jobs whose SQLite-format updated_at falls inside the 24h window" checks both `dead_notification_jobs_24h` and `dead_calendar_sync_jobs_24h` equal 1; fails on old `src`. |
 | T009 | VERIFIED (by execution) | Test with `available_at = '2026-09-01 02:00:00'` expects `processed` 0 and no fetch; fails on old `src`. Branch A, branch B and the UPDATE are all wrapped in `src`. |
 | T010 | VERIFIED (by execution) | Test "waits for a SQLite-format available_at later on the same UTC day" expects `processed` 0 and status still `queued`; fails on old `src`. The SELECT and UPDATE are both wrapped. |
-| T011 | VERIFIED (by execution) | `test/helpers/hot-path-indexes.ts` adds Q10 (notification claim) and Q11 (calendar claim) with `(status=?)` and a `forbids` SCAN check. Q9 is wrapped; its `target_type` was corrected to `'notification_jobs'`, which matches `NOTIFICATION_ACKNOWLEDGEMENT_SQL` in `src/admin/sync-recovery.ts`. The `forbids` support is added in both `hot-path-indexes.test.ts` and the worker test. Passes on node:sqlite and workerd. |
+| T011 | VERIFIED (by execution) | `test/helpers/hot-path-indexes.ts` adds Q10 (notification claim) and Q11 (calendar claim) with `(status=?)` and a `forbids` SCAN check. Q9 is wrapped; its `target_type` was corrected to `'notification_jobs'`, which matches `NOTIFICATION_ACKNOWLEDGEMENT_SQL` in `src/admin/sync-recovery.ts`. The `forbids` support is added in both `hot-path-indexes.test.ts` and the worker test. Passes on node:sqlite and workerd. Later, T051 (`0068`) changed Q10/Q11 to expect the expression index with `<expr><?`, and Q9 to expect any `idx_notification_jobs_status_*` index. |
 | T012 | VERIFIED | `import-sync.ts:335` has `datetime(last_seen_at) >= datetime(?, 'unixepoch')`. |
 | T013 | VERIFIED | `daily-ops-summary.ts` wraps both `updated_at >= ?` comparisons in `datetime(...)`. |
 | T014 | VERIFIED | `notifications.ts` wraps all 3 places (BRANCH_A, BRANCH_B, `markJobProcessing` UPDATE) in `datetime(...) <= datetime(?)`. |
@@ -120,3 +120,92 @@ No flagged items.
 - Layer 4: the triggers are schema objects fired by writes; the callers are the 3 src writers (public-submit, reservation-create, reservation-menu-change), all of which also write the list.
 - T022 text says "fails 3 without 0066": confirmed exactly. T025 text says 2 of 3 in the note; the file has 4 tests, 2 fail, consistent.
 - Not independently re-run: the CI-only checks outside the T027 command list. The T029 (private adoption) task is `[ ]` and out of scope.
+
+# T032-T042 (US3, lock owners)
+
+- Date: 2026-12-10
+- Scope: all (diff `f049975..HEAD`, the two US3 commits `3c1fc55` and `6dbc0d0`, plus working tree), tasks T032 T033 T034 T035 T036 T037 T038 T039 T040 T041 T042
+- Tasks verified: 11
+- Advisory: run `/speckit-verify-tasks-run` in a separate session from `/speckit-implement`. This run judged the repository only; the `[X]` marks and the evidence notes in tasks.md were not treated as proof.
+
+## Execution evidence gathered this run
+
+- Node 24 (`v24.23.0`).
+- `npx vitest run` on 20 files (the new `test/migration-lock-owner-integrity.test.ts`, the 16 fixture files of T035-T039, `test/migrations.test.ts`, `test/migration-behavior.test.ts`, `test/db-consistency-guards.test.ts`): exit 0, 20 files, 924 tests passed.
+- `npx vitest run -c vitest.worker.config.ts test/db-integrity-triggers.worker.test.ts test/hot-path-indexes.worker.test.ts` (workerd D1): exit 0, 2 files, 26 tests passed.
+- Static: `git diff --name-only f049975 HEAD` has no `src/` entry; the only `migrations/` entry is `0067_lock_owner_integrity.sql`.
+- Not run (out of the allowed scope of this run): `npm run cf:types`, `typecheck`, `knip`, the whole `npm test`, `cf:check`; the pre-`0067` red runs recorded in the T042 note (needs removing the migration; no files may be changed).
+
+## Scorecard
+
+| Verdict | Count |
+|---|---|
+| VERIFIED | 10 |
+| VERIFIED (by execution) | 0 |
+| PARTIAL (code) | 0 |
+| PARTIAL (record) | 0 |
+| WEAK | 1 |
+| NOT_FOUND | 0 |
+| SKIPPED | 0 |
+
+## Flagged items
+
+### T042 - WEAK
+The task claims a chain: all public tests, US1 convention test, `migrations.test.ts`, `migration-behavior.test.ts`, `hot-path-indexes.worker.test.ts`, then `cf:types && typecheck && knip && npm test && cf:check`.
+
+| Layer | Result | Evidence |
+|---|---|---|
+| 1 files | positive | the named test files exist |
+| 2 diff | not_applicable | no new files named |
+| 3 symbols | not_applicable | |
+| 4 dead code | not_applicable | |
+| 5 semantic | positive (interpretive) | Named subset passed in this run (see above). `test/db-consistency-guards.test.ts:683-686` scans every migration numbered above 64, so it covers `0067`. `src/` unchanged and `migrations/` only `0067` (git diff). The full chain (`cf:types`, `typecheck`, `knip`, whole `npm test`, `cf:check`) and the "211 files, 5670 tests" counts were not re-run here. |
+
+Interpretive: the work looks complete; the only gap is that the full-suite claim cannot be confirmed within this run's limits. Not a code gap.
+
+### T032 - VERIFIED, with a note
+The task is a measurement (5 triggers applied to a scratch copy, count failing files). Nothing in the tree records it except the tasks.md note. What the repo does corroborate: the 16 files the task lists are exactly the 16 fixture files changed by T035-T039 (all 16 are in `git diff f049975..HEAD --stat`). The "49 tests, 1 more than design" figure is not reproducible without re-running on a scratch copy. Not flagged as a defect.
+
+## Verified items
+
+| Task | Verdict | Evidence |
+|---|---|---|
+| T032 | VERIFIED | The 16 listed files all exist and all changed in the US3 diff; measurement itself is history only (note above). |
+| T033 | VERIFIED | `test/migration-lock-owner-integrity.test.ts` (182 lines) covers: 5 rejection cases incl. admin_hold and a reservation lock naming a block (:70-80); `classifyReservationWriteError` null (:79); immutability and other columns writable (:90-100); delete refused until both lock tables release, plus slot-lock-only case (:102-123); `external_blocks` delete not guarded (:125-128); rollback via 5 `DROP TRIGGER IF EXISTS` string (:19-20, :130-144); pre-0067 data kept, schema +5, `foreign_key_check` empty, `integrity_check` ok, only new orphan inserts refused (:147-174); existing `slot_unavailable` / `customer_time_conflict` classification (:82-88). Passes now. |
+| T034 | VERIFIED | `test/helpers/lock-owner.ts:5` `seedLockOwnerReservation` (and `:26` `seedLockOwnerBlock`), idempotent; imported by the T033 test (`:6`) and the fixture files (grep counts 2-11 per file). |
+| T035 | VERIFIED | `admin-available-slots`, `admin-create-reservation`, `admin-reschedule-preview`, `admin-reschedule-commit` all changed in the diff and reference the helper; all pass with the `0067` triggers present. |
+| T036 | VERIFIED | `admin-reservation-menu-change-preview` and `-commit` changed, reference the helper, pass. |
+| T037 | VERIFIED | `admin-external-blocks`, `admin-customer-delete`, `all-day-linked-cancellation` changed, reference the helper, pass. |
+| T038 | VERIFIED | `google-calendar-import`, `google-import-resume-checkpoint`, `public-availability-google-live` use the helper; `google-calendar-sync-owner-serialization` (no helper) releases both lock tables before the reservation delete (+3 lines, comment cites 0067). All pass. |
+| T039 | VERIFIED | `reservation-submit`, `app` changed and pass. `test/retention-sweep.test.ts` adds `dropLockOwnerInsertGuards` dropping exactly `trg_slot_locks_owner_insert` and `trg_customer_time_locks_owner_insert`, called in two places (including `other`). Passes. |
+| T040 | VERIFIED | `test/db-integrity-triggers.worker.test.ts:101-189`: orphan `slot_locks` / `customer_time_locks` inside `env.DB.batch` fail and leave no reservation (:128-137); owner update refused for both tables (:146-162); delete with locks refused then allowed after release (:164-179); `classifyReservationWriteError` null (:135, :159, :172); conflict classification kept (:181-188). Runs in workerd D1, 26 tests pass. |
+| T041 | VERIFIED | `migrations/0067_lock_owner_integrity.sql`: the 5 named triggers (:12, :24, :31, :38, :48); header states no existing-row check, PF1 must be 0, messages avoid the classification words, admin_hold always refused (no owner table branch matches it), reason for no `external_blocks` delete guard (:45-47). No `COMMIT`, `LIKE` or `GLOB`; `BEGIN` only as trigger-body keyword. `src/` untouched. T033 and T040 pass. |
+
+## Unassessable items (SKIPPED)
+
+None.
+
+## Machine-parseable verdicts
+
+| Task | Verdict | Summary |
+|---|---|---|
+| T032 | ✅ VERIFIED | 16 listed files exist and changed; measurement history-only |
+| T033 | ✅ VERIFIED | migration test complete and green |
+| T034 | ✅ VERIFIED | helper exists and is used |
+| T035 | ✅ VERIFIED | 4 fixture files fixed, pass |
+| T036 | ✅ VERIFIED | 2 fixture files fixed, pass |
+| T037 | ✅ VERIFIED | 3 fixture files fixed, pass |
+| T038 | ✅ VERIFIED | 4 fixture files fixed, pass |
+| T039 | ✅ VERIFIED | 2 fixture files and retention-sweep drop of 2 guards, pass |
+| T040 | ✅ VERIFIED | workerd D1 lock cases present, pass |
+| T041 | ✅ VERIFIED | 5 triggers and header requirements present |
+| T042 | ⚠️ WEAK | named subset passed here; full chain (cf:types/typecheck/knip/npm test/cf:check) not re-run |
+
+## Walkthrough Log
+
+Skipped: no one could answer. T042 (WEAK) recorded as a finding only; no disposition taken. No file other than this report was changed, tasks.md untouched, nothing committed.
+
+## Addendum (after this run)
+
+- `test/lock-owner-writers.worker.test.ts` was added under T040 after this verification ran, so the verdicts above do not cover it. It runs the real lock writers on workerd D1 with 0067: the public booking, its approval, and the Google import of a new block and of an existing block. It also checks that D1 refuses a slot lock whose external block is missing. Its own run passed, 4 tests (each dependent pair is one test).
+- The full chain was then re-run on the branch, which addresses the T042 WEAK verdict. `cf:types` (no change), `typecheck`, `knip` and `cf:check` passed. After the review fixes, which added one unit test and merged the dependent worker tests, unit was 211 files and 5676 tests, worker was 9 files and 66 tests, and `knip` passed again.

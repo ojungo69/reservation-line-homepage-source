@@ -201,7 +201,8 @@ describe("MenuPage 無効のメニューの表示 (spec 012 US1)", () => {
       "テストネイル｜ジェルの詳細を開く",
     ]);
     const inactiveRow = screen.getByRole("row", { name: "テスト脱毛｜旧コースの詳細を開く" });
-    expect(within(inactiveRow).getByText("無効")).toBeTruthy();
+    // jsdom has no CSS: the 状態 cell copy and the narrow-screen name-cell copy both exist.
+    expect(within(inactiveRow).getAllByText("無効")).toHaveLength(2);
     const activeRow = screen.getByRole("row", { name: "テスト脱毛｜全身の詳細を開く" });
     expect(within(activeRow).getByText("有効")).toBeTruthy();
 
@@ -310,9 +311,35 @@ describe("MenuPage 無効のメニューの表示 (spec 012 US1)", () => {
     render(<MenuPage />);
 
     const mensRow = screen.getByRole("row", { name: "テストメンズ｜施術の詳細を開く" });
-    expect(within(mensRow).getByText("メンズ")).toBeTruthy();
+    expect(within(mensRow).getAllByText("メンズ")).toHaveLength(2);
     const plainRow = screen.getByRole("row", { name: "テスト脱毛｜全身の詳細を開く" });
     expect(within(plainRow).queryByText("メンズ")).toBeNull();
+  });
+
+  it("狭い画面（sm 未満）では、無効の印を名前のセルに出し、状態の列を隠す", async () => {
+    services = [
+      makeService("svc-a", "store-1", { name: "テスト脱毛｜全身" }),
+      makeService("svc-b", "store-1", { name: "テスト脱毛｜旧コース", active: false }),
+      makeService("svc-m", "store-1", { name: "テストメンズ｜施術", mensMenu: true }),
+    ];
+    render(<MenuPage />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("checkbox", { name: /無効のメニューも表示/ }));
+    const inactiveRow = screen.getByRole("row", { name: "テスト脱毛｜旧コースの詳細を開く" });
+    const cells = within(inactiveRow).getAllByRole("cell");
+    const mark = within(cells[0]).getByText("無効");
+    expect(mark.closest(".sm\\:hidden")).not.toBeNull();
+    expect(screen.getByRole("columnheader", { name: "状態" }).className).toContain("max-sm:hidden");
+    expect(cells[cells.length - 1].className).toContain("max-sm:hidden");
+
+    const activeRow = screen.getByRole("row", { name: "テスト脱毛｜全身の詳細を開く" });
+    const activeFirst = within(activeRow).getAllByRole("cell")[0];
+    expect(activeFirst.querySelector(".sm\\:hidden")).toBeNull();
+    expect(activeFirst.textContent).toBe("テスト脱毛｜全身");
+
+    const mensRow = screen.getByRole("row", { name: "テストメンズ｜施術の詳細を開く" });
+    const mensMark = within(within(mensRow).getAllByRole("cell")[0]).getByText("メンズ");
+    expect(mensMark.closest(".sm\\:hidden")).not.toBeNull();
   });
 
   it("隠す条件は有効かどうかだけで、ネイル・フットケアなどの種類の有効なメニューも既定の一覧に出る", () => {
@@ -456,7 +483,7 @@ describe("MenuPage 閉じた後のフォーカス (spec 012 US2)", () => {
     rerender(<MenuPage />);
 
     expect(screen.getByText("panel:svc-a:canEdit=true")).toBeTruthy();
-    expect(within(rowA()).getByText("無効")).toBeTruthy();
+    expect(within(rowA()).getAllByText("無効")).toHaveLength(2);
     expect(closeEvents).toEqual([]);
   });
 
