@@ -1969,7 +1969,10 @@ export async function listAdminAuditLogs(input: {
   const sql = `
         SELECT id, actor_type, actor_id, action, target_type, target_id, metadata_json, created_at,
           -- actor_id is admin_users.id; the activity page shows the staff member's name.
-          (SELECT sm.display_name FROM admin_users au JOIN staff_members sm ON sm.id = au.staff_member_id
+          -- Service Token rows have no staff member, so they show their placeholder
+          -- email (service-token+<Client ID>@internal.invalid, not a secret) instead.
+          (SELECT CASE WHEN au.is_service_token = 1 THEN au.email ELSE sm.display_name END
+             FROM admin_users au LEFT JOIN staff_members sm ON sm.id = au.staff_member_id
             WHERE au.id = audit_logs.actor_id) AS actor_name
         FROM audit_logs
         ${whereClause}

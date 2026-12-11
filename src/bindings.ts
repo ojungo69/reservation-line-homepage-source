@@ -65,6 +65,9 @@ export interface WorkerBindings {
   /** "false" stops drag/resize/range-select direct manipulation on the V2 calendar while keeping V2 UI and versioned form commit active (isAdminCalendarV2DirectManipulationEnabled). */
   ADMIN_CALENDAR_V2_DIRECT_MANIPULATION_ENABLED?: string;
   STAGING_SERVICE_TOKEN_AUTH?: string;
+  PRODUCTION_SERVICE_TOKEN_AUTH?: string;
+  /** "true" (with STAGING_SERVICE_TOKEN_AUTH) widens staging Service Tokens from the machine endpoints to every admin API route. */
+  STAGING_SERVICE_TOKEN_ADMIN_API_AUTH?: string;
   CF_VERSION_METADATA?: WorkerVersionMetadata;
   D1_SESSION_ENABLED?: string;
   RESERVATION_WORKFLOW?: Workflow;
