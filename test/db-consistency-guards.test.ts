@@ -123,6 +123,7 @@ const quotedIdentifier = "\"(?:\"\"|[^\"])*\"|`[^`]*`|\\[[^\\]]*\\]";
 const identifier = `[a-z_]\\w*|${quotedIdentifier}`;
 const bareIdentifier = (text: string) => text.toLowerCase().replace(/["`[\]]/g, "");
 // A schema qualifier (main.t.col) does not change which column a name means.
+// shortcut: a quoted name with a dot in it ("a.b") splits there; split outside quotes if one appears.
 const nameParts = (text: string) => bareIdentifier(text).split(/\s*\.\s*/).slice(-2);
 const callName = new RegExp(`^(?:${identifier})$`, "i");
 
@@ -364,7 +365,7 @@ const sqlFragment = "__sql_fragment__";
 const columnKind = (text: string, scopes: Scope[]): Operand | undefined => {
   const parts = nameParts(text);
   const column = parts.at(-1)!;
-  if (parts.length > 2 || !timestampName.test(column)) return undefined;
+  if (!timestampName.test(column)) return undefined;
   const lookup = (table: string) => schemaColumns.get(table)?.has(column)
     ? { kind: timestampColumns.get(table)?.get(column) ?? "not_instant", name: `${table}.${column}` }
     : undefined;
@@ -841,6 +842,8 @@ describe("SQL timestamp consistency", () => {
     "UPDATE notification_jobs SET payload_json = replace(payload_json, 'created_at = ', '') WHERE id = ?",
     "UPDATE reservations SET created_at = ? WHERE id = ?",
     "UPDATE notification_jobs SET status = ? RETURNING created_at",
+    "INSERT INTO notification_jobs (id) VALUES ('created_at')",
+    "UPDATE notification_jobs SET status = 'created_at' WHERE id = ?",
     "SELECT created_at FROM notification_jobs WHERE id = ?",
     "CREATE TRIGGER t AFTER UPDATE OF created_at ON notification_jobs BEGIN SELECT 1; END;",
     "CREATE TABLE x (j TEXT REFERENCES notification_jobs(id) ON UPDATE SET NULL)",
