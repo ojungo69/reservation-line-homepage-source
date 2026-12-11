@@ -297,10 +297,13 @@ adminApiRoutes.get("/me", async (c) => {
     }, 200, ADMIN_PRIVATE_HEADERS);
   }
 
-  const auth = await authenticateAdmin({
-    token: c.req.header("Cf-Access-Jwt-Assertion") ?? undefined,
-    env: c.env,
-  });
+  const auth = await authenticateAdmin(
+    {
+      token: c.req.header("Cf-Access-Jwt-Assertion") ?? undefined,
+      env: c.env,
+    },
+    { allowServiceToken: true, serviceTokenScope: "admin-api" }
+  );
 
   if (!auth.ok) {
     return c.json({ ok: false, error: auth.reason }, statusForAdminAuthResult(auth), ADMIN_PRIVATE_HEADERS);
@@ -651,10 +654,13 @@ const authenticateAdminRoute = async (
   c: Context<AppEnvironment>,
   headers?: Record<string, string>
 ): Promise<AdminAuthGateResult> => {
-  const auth = await authenticateAdmin({
-    token: c.req.header("Cf-Access-Jwt-Assertion") ?? undefined,
-    env: c.env
-  });
+  const auth = await authenticateAdmin(
+    {
+      token: c.req.header("Cf-Access-Jwt-Assertion") ?? undefined,
+      env: c.env
+    },
+    { allowServiceToken: true, serviceTokenScope: "admin-api" }
+  );
   if (!auth.ok) {
     return {
       ok: false,
@@ -933,7 +939,7 @@ adminApiRoutes.get("/reservations", async (c) => {
 
 // 4. GET /reservations/search — period search (BEFORE /:id parametric!)
 adminApiRoutes.get("/reservations/search", async (c) => {
-  const prep = await prepareAdminPeriodHandler(c);
+  const prep = await prepareAdminPeriodHandler(c, { allowServiceToken: true, serviceTokenScope: "admin-api" });
   if (!prep.ok) return prep.response;
   const { db, filter } = prep;
   const isStaff = prep.admin.role === "staff";

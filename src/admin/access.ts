@@ -536,6 +536,30 @@ const recordPendingBindAudit = async (
 };
 
 /**
+ * Best-effort, throttled last-seen refresh shared by the human and Service Token
+ * paths. Skips the write inside LAST_SEEN_UPDATE_INTERVAL_MS, and a failed write
+ * (e.g. D1 export lock) is logged but never fails authentication.
+ */
+const refreshLastSeen = async (
+  db: D1Database,
+  adminId: string,
+  lastSeenSeconds: number | null,
+  nowIso: string
+): Promise<void> => {
+  const cutoffMs = Date.parse(nowIso) - LAST_SEEN_UPDATE_INTERVAL_MS;
+  if (lastSeenSeconds !== null && lastSeenSeconds * 1000 > cutoffMs) return;
+  try {
+    // Recheck the timestamp in D1 so parallel requests cannot all update it.
+    await db.prepare(`UPDATE admin_users SET last_seen_at = ?, updated_at = ?
+      WHERE id = ? AND (julianday(last_seen_at) IS NULL OR julianday(last_seen_at) <= julianday(?))`)
+      .bind(nowIso, nowIso, adminId, new Date(cutoffMs).toISOString())
+      .run();
+  } catch (error) {
+    console.warn("[access] last-seen write failed", { error: errorText(error) });
+  }
+};
+
+/**
  * Resolves a verified human principal to an admin_users row.
  *
  * Exact (email, access_subject) matches authenticate directly. When no exact match
@@ -551,18 +575,7 @@ export const resolveHumanAdmin = async (
   const exact = await fetchHumanAdmin(db, principal.email, principal.sub);
   if (exact) {
     const { last_seen_seconds: lastSeenSeconds, ...admin } = exact;
-    const cutoffMs = Date.parse(nowIso) - LAST_SEEN_UPDATE_INTERVAL_MS;
-    if (lastSeenSeconds === null || lastSeenSeconds * 1000 <= cutoffMs) {
-      try {
-        // Recheck the timestamp in D1 so parallel requests cannot all update it.
-        await db.prepare(`UPDATE admin_users SET last_seen_at = ?, updated_at = ?
-          WHERE id = ? AND (julianday(last_seen_at) IS NULL OR julianday(last_seen_at) <= julianday(?))`)
-          .bind(nowIso, nowIso, admin.id, new Date(cutoffMs).toISOString())
-          .run();
-      } catch (error) {
-        console.warn("[access] last-seen write failed", { error: errorText(error) });
-      }
-    }
+    await refreshLastSeen(db, admin.id, lastSeenSeconds, nowIso);
     return { ok: true, admin };
   }
   const bound = await bindPendingAdmin(db, principal.email, principal.sub, nowIso);
@@ -575,6 +588,29 @@ export const resolveHumanAdmin = async (
 };
 
 /**
+ * Which kind of caller is asking for the Service Token path:
+ * - "machine": the designated machine endpoints (CSV export, staging drift sweep,
+ *   staging Sentry test).
+ * - "admin-api": the shared chokepoints that front every admin API route.
+ */
+export type ServiceTokenScope = "machine" | "admin-api";
+
+/**
+ * Per-environment, per-scope gate for the Cloudflare Access Service Token path.
+ * - production (both scopes): PRODUCTION_SERVICE_TOKEN_AUTH === "true".
+ * - staging, "machine":       STAGING_SERVICE_TOKEN_AUTH === "true" (legacy contract).
+ * - staging, "admin-api":     STAGING_SERVICE_TOKEN_AUTH === "true" AND
+ *                             STAGING_SERVICE_TOKEN_ADMIN_API_AUTH === "true".
+ * The staging flags never enable production and vice versa. Any other
+ * ENVIRONMENT rejects.
+ */
+const isServiceTokenAuthEnabled = (env: Partial<WorkerBindings>, scope: ServiceTokenScope): boolean => {
+  if (env.ENVIRONMENT === "production") return env.PRODUCTION_SERVICE_TOKEN_AUTH === "true";
+  if (env.ENVIRONMENT !== "staging" || env.STAGING_SERVICE_TOKEN_AUTH !== "true") return false;
+  return scope === "machine" || env.STAGING_SERVICE_TOKEN_ADMIN_API_AUTH === "true";
+};
+
+/**
  * Authenticates an admin request against admin_users.
  *
  * @param input.token - The Cf-Access-Jwt-Assertion header value.
@@ -583,19 +619,39 @@ export const resolveHumanAdmin = async (
  *   When `true`, allows Cloudflare Access Service Token JWTs (empty `email`/`sub`,
  *   `common_name` = Service Token Client ID) to authenticate against admin_users
  *   rows flagged `is_service_token = 1`. Defaults to `false` (human IdP only).
+ * @param options.serviceTokenScope
+ *   `"machine"` (default) for the designated machine endpoints, `"admin-api"` for
+ *   the shared chokepoints that front every admin API route.
  *
  *   OPERATIONAL RULES (do not bypass):
- *   1. `allowServiceToken: true` MUST only appear on staging-only machine endpoints
- *      whose purpose is non-PII bulk processing (e.g. the 25K CSV smoke runner).
- *      It MUST NOT be used on routes that mutate human-scoped data, expose PII,
- *      or run in production traffic patterns.
+ *   1. `allowServiceToken: true` MUST only appear at the admin API's shared
+ *      chokepoints (`authenticateAdminRoute`, `requireAdminContext`,
+ *      `guardConflictAction`, the `/search` caller of `prepareAdminPeriodHandler`,
+ *      and `GET /me`), which MUST pass `serviceTokenScope: "admin-api"`, and at
+ *      the three designated machine endpoints (the CSV export, the staging drift
+ *      sweep, and the staging Sentry test), which use the default `"machine"`
+ *      scope. Do not sprinkle it on
+ *      individual routes outside those sites.
  *   2. Even when `allowServiceToken: true`, the Service Token path is gated again
- *      by `env.ENVIRONMENT === "staging"` and `env.STAGING_SERVICE_TOKEN_AUTH === "true"`.
- *      Production cannot grant access via Service Token regardless of this option.
- *   3. The human path always filters `is_service_token = 0`, so Service Token rows
- *      never satisfy a human-authenticated route.
- *   4. PR review checklist: `grep -rn "allowServiceToken: true" src/` and confirm
- *      every site is a staging-only machine endpoint.
+ *      per environment and scope (see `isServiceTokenAuthEnabled`):
+ *        - production, any scope: `env.PRODUCTION_SERVICE_TOKEN_AUTH === "true"`
+ *        - staging, "machine":    `env.STAGING_SERVICE_TOKEN_AUTH === "true"`
+ *        - staging, "admin-api":  `env.STAGING_SERVICE_TOKEN_AUTH === "true"` AND
+ *                                 `env.STAGING_SERVICE_TOKEN_ADMIN_API_AUTH === "true"`
+ *      Production use of Service Tokens is an explicit exception by owner
+ *      decision (2026-12-11) and requires that per-environment opt-in. Staging
+ *      needs the extra admin-api flag to preserve the legacy contract:
+ *      environments that already set STAGING_SERVICE_TOKEN_AUTH for the machine
+ *      endpoints must not have their existing tokens silently widened
+ *      to every admin route on upgrade. PRODUCTION_SERVICE_TOKEN_AUTH is new, so a
+ *      single flag suffices there. The staging and production flags never enable
+ *      each other's environment, and every other ENVIRONMENT value (local,
+ *      unset, ...) rejects the Service Token path.
+ *   3. The human path always filters `is_service_token = 0` (unchanged), so
+ *      Service Token rows never satisfy a human-authenticated request.
+ *   4. PR review checklist: run `grep -rn "allowServiceToken: true" src/` and
+ *      confirm every site is a shared chokepoint (with `serviceTokenScope:
+ *      "admin-api"`) or a designated machine endpoint.
  */
 export async function authenticateAdmin(
   input: {
@@ -606,6 +662,7 @@ export async function authenticateAdmin(
   },
   options?: {
     allowServiceToken?: boolean;
+    serviceTokenScope?: ServiceTokenScope;
   }
 ): Promise<AdminAuthResult> {
   if (!input.env.DB) {
@@ -628,9 +685,17 @@ export async function authenticateAdmin(
 
   if (jwt.principal.kind === "service_token") {
     // Five layers of defense-in-depth must all hold for the Service Token path:
-    //   1. The caller route explicitly opts in via allowServiceToken.
-    //   2. ENVIRONMENT must be exactly "staging".
-    //   3. STAGING_SERVICE_TOKEN_AUTH must be exactly "true".
+    //   1. The caller explicitly opts in via allowServiceToken (shared admin API
+    //      chokepoints with scope "admin-api", designated machine endpoints with
+    //      the default scope "machine").
+    //   2. ENVIRONMENT must be exactly "staging" or "production".
+    //   3. That environment's flags for the scope must be exactly "true":
+    //      production needs PRODUCTION_SERVICE_TOKEN_AUTH for either scope (owner
+    //      decision 2026-12-11; a new flag, so no legacy contract to preserve);
+    //      staging needs STAGING_SERVICE_TOKEN_AUTH, plus
+    //      STAGING_SERVICE_TOKEN_ADMIN_API_AUTH for "admin-api" so existing
+    //      machine tokens are not silently widened to every admin route.
+    //      Neither environment's flags enable the other environment.
     //   4. The admin_users row must be flagged is_service_token = 1.
     //   5. The human path (below) filters is_service_token = 0, preventing the
     //      same row from satisfying both paths.
@@ -640,23 +705,18 @@ export async function authenticateAdmin(
         reason: "admin_auth_failed"
       };
     }
-    if (input.env.ENVIRONMENT !== "staging") {
-      return {
-        ok: false,
-        reason: "admin_auth_failed"
-      };
-    }
-    if (input.env.STAGING_SERVICE_TOKEN_AUTH !== "true") {
+    if (!isServiceTokenAuthEnabled(input.env, options.serviceTokenScope ?? "machine")) {
       return {
         ok: false,
         reason: "admin_auth_failed"
       };
     }
 
-    const admin = await db
+    const row = await db
       .prepare(
         `
-          SELECT au.id, au.email, au.role, au.staff_member_id, sm.store_id
+          SELECT au.id, au.email, au.role, au.staff_member_id, sm.store_id,
+            unixepoch(au.last_seen_at, 'subsec') AS last_seen_seconds
           FROM admin_users au
           LEFT JOIN staff_members sm ON au.staff_member_id = sm.id
           WHERE au.access_subject = ?
@@ -666,26 +726,17 @@ export async function authenticateAdmin(
         `
       )
       .bind(jwt.principal.commonName)
-      .first<AdminUserRow>();
+      .first<AdminUserRow & { last_seen_seconds: number | null }>();
 
-    if (!admin) {
+    if (!row) {
       return {
         ok: false,
         reason: "admin_not_registered"
       };
     }
 
-    await db
-      .prepare(
-        `
-          UPDATE admin_users
-          SET last_seen_at = ?,
-              updated_at = ?
-          WHERE id = ?
-        `
-      )
-      .bind(nowIso, nowIso, admin.id)
-      .run();
+    const { last_seen_seconds: lastSeenSeconds, ...admin } = row;
+    await refreshLastSeen(db, admin.id, lastSeenSeconds, nowIso);
 
     return {
       ok: true,

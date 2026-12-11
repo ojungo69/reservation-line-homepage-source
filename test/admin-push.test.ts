@@ -475,6 +475,35 @@ describe("admin web push", () => {
         db.sqlite.prepare("SELECT COUNT(*) AS n FROM admin_push_subscriptions").get()
       ).toEqual({ n: 1 });
     });
+
+    // Store alerts skip Service Token rows (loadStoreSubscriptions filters
+    // is_service_token = 0), so such a row must not register a device at all.
+    it("refuses to register a device for a Service Token admin row", async () => {
+      seedAdmin(db, { id: "admin_svc", role: "owner", isServiceToken: 1 });
+
+      expect(await savePushSubscription(db as unknown as D1Database, pushActor("admin_svc"), {
+        endpoint: APPLE_ENDPOINT,
+        p256dh: P256DH,
+        auth: AUTH,
+      })).toEqual({ ok: false, reason: "forbidden" });
+      expect(
+        db.sqlite.prepare("SELECT COUNT(*) AS n FROM admin_push_subscriptions").get()
+      ).toEqual({ n: 0 });
+    });
+
+    it("refuses a test send for a Service Token admin row", async () => {
+      seedAdmin(db, { id: "admin_svc", role: "owner", isServiceToken: 1 });
+      seedSubscription(db, APPLE_ENDPOINT, "admin_svc");
+      const fetcher = vi.fn();
+
+      expect(await sendAdminPushTest(
+        pushEnv(),
+        db as unknown as D1Database,
+        pushActor("admin_svc"),
+        fetcher as unknown as typeof fetch
+      )).toEqual({ ok: false, reason: "forbidden" });
+      expect(fetcher).not.toHaveBeenCalled();
+    });
   });
 
   describe("expiring approvals", () => {

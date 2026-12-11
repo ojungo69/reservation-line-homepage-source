@@ -3095,6 +3095,28 @@ describe("mixed audit timestamp ordering", () => {
     } finally { db.sqlite.close(); }
   });
 
+  it("names a Service Token actor by its placeholder email and keeps unlinked humans unnamed", async () => {
+    const db = createMigratedSqliteD1();
+    try {
+      const serviceTokenEmail = "service-token+audit-runner.access@internal.invalid";
+      db.sqlite.exec(`
+        INSERT INTO admin_users (id, email, access_subject, role, active, is_service_token, updated_at) VALUES
+          ('admin_audit_svc', '${serviceTokenEmail}', 'audit-runner.access', 'owner', 1, 1, '2026-12-11T00:00:00.000Z'),
+          ('admin_audit_human', 'unlinked@example.com', 'unlinked-sub', 'owner', 1, 0, '2026-12-11T00:00:00.000Z');
+        INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id, created_at) VALUES
+          ('audit_svc', 'staff', 'admin_audit_svc', 'test', 'reservation', 'svc', '2026-12-11T01:00:00.000Z'),
+          ('audit_human', 'staff', 'admin_audit_human', 'test', 'reservation', 'human', '2026-12-11T00:00:00.000Z');
+      `);
+
+      const result = await listAdminAuditLogs({ db: db as unknown as D1Database, admin: owner });
+      if (!result.ok) throw new Error("audit request failed");
+      // actorName is returned at runtime but not part of the shared AdminAuditLogItem type.
+      const rows = result.auditLogs as Array<{ id: string; actorName?: string | null }>;
+      const names = Object.fromEntries(rows.map((row) => [row.id, row.actorName]));
+      expect(names).toEqual({ audit_svc: serviceTokenEmail, audit_human: null });
+    } finally { db.sqlite.close(); }
+  });
+
   it("orders reservation audit and both duplicate-consent readers by actual capture time", async () => {
     const db = createMigratedSqliteD1();
     try {

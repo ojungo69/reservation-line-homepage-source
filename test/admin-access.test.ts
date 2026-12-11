@@ -79,6 +79,8 @@ const insertServiceTokenAdmin = (
 type EnvOverrides = {
   ENVIRONMENT?: string;
   STAGING_SERVICE_TOKEN_AUTH?: string;
+  STAGING_SERVICE_TOKEN_ADMIN_API_AUTH?: string;
+  PRODUCTION_SERVICE_TOKEN_AUTH?: string;
 };
 
 const baseEnv = (db: SqliteD1Database, overrides: EnvOverrides = {}): Record<string, unknown> => ({
@@ -86,11 +88,15 @@ const baseEnv = (db: SqliteD1Database, overrides: EnvOverrides = {}): Record<str
   ACCESS_AUD,
   ENVIRONMENT: "staging",
   STAGING_SERVICE_TOKEN_AUTH: "true",
+  STAGING_SERVICE_TOKEN_ADMIN_API_AUTH: undefined,
+  PRODUCTION_SERVICE_TOKEN_AUTH: undefined,
   DB: db,
   ...overrides
 });
 
 describe("authenticateAdmin: Service Token path", () => {
+  // Default scope is "machine": this case also pins that staging + the legacy
+  // STAGING_SERVICE_TOKEN_AUTH flag alone still admits the machine endpoints.
   it("authenticates a Service Token in staging when flag, opt-in, and admin_users row all line up", async () => {
     const db = createMigratedSqliteD1();
     insertServiceTokenAdmin(db);
@@ -159,7 +165,7 @@ describe("authenticateAdmin: Service Token path", () => {
     expect(result).toEqual({ ok: false, reason: "admin_auth_failed" });
   });
 
-  it("rejects the Service Token in production even with opt-in and the flag set", async () => {
+  it("rejects the Service Token in production when only the staging flag is set", async () => {
     const db = createMigratedSqliteD1();
     insertServiceTokenAdmin(db);
     const { token, jwk } = serviceTokenFixture();
@@ -168,6 +174,81 @@ describe("authenticateAdmin: Service Token path", () => {
       {
         token,
         env: baseEnv(db, { ENVIRONMENT: "production" }),
+        fetcher: createAccessJwksFetchMock(TEAM_DOMAIN, jwk)
+      },
+      { allowServiceToken: true }
+    );
+
+    expect(result).toEqual({ ok: false, reason: "admin_auth_failed" });
+  });
+
+  it("authenticates a Service Token in production when PRODUCTION_SERVICE_TOKEN_AUTH is 'true'", async () => {
+    const db = createMigratedSqliteD1();
+    insertServiceTokenAdmin(db);
+    const { token, jwk } = serviceTokenFixture();
+
+    const result = await authenticateAdmin(
+      {
+        token,
+        env: baseEnv(db, { ENVIRONMENT: "production", PRODUCTION_SERVICE_TOKEN_AUTH: "true" }),
+        fetcher: createAccessJwksFetchMock(TEAM_DOMAIN, jwk)
+      },
+      { allowServiceToken: true }
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      admin: { id: "admin_svc_1", email: SERVICE_TOKEN_PLACEHOLDER_EMAIL, role: "staff", staff_member_id: null, store_id: null }
+    });
+  });
+
+  it("rejects the Service Token in production when PRODUCTION_SERVICE_TOKEN_AUTH is unset", async () => {
+    const db = createMigratedSqliteD1();
+    insertServiceTokenAdmin(db);
+    const { token, jwk } = serviceTokenFixture();
+
+    const result = await authenticateAdmin(
+      {
+        token,
+        env: baseEnv(db, { ENVIRONMENT: "production", STAGING_SERVICE_TOKEN_AUTH: "" }),
+        fetcher: createAccessJwksFetchMock(TEAM_DOMAIN, jwk)
+      },
+      { allowServiceToken: true }
+    );
+
+    expect(result).toEqual({ ok: false, reason: "admin_auth_failed" });
+  });
+
+  it("rejects the Service Token in staging when only the production flag is set", async () => {
+    const db = createMigratedSqliteD1();
+    insertServiceTokenAdmin(db);
+    const { token, jwk } = serviceTokenFixture();
+
+    const result = await authenticateAdmin(
+      {
+        token,
+        env: baseEnv(db, { STAGING_SERVICE_TOKEN_AUTH: "", PRODUCTION_SERVICE_TOKEN_AUTH: "true" }),
+        fetcher: createAccessJwksFetchMock(TEAM_DOMAIN, jwk)
+      },
+      { allowServiceToken: true }
+    );
+
+    expect(result).toEqual({ ok: false, reason: "admin_auth_failed" });
+  });
+
+  it("rejects the Service Token in local even when both flags are 'true'", async () => {
+    const db = createMigratedSqliteD1();
+    insertServiceTokenAdmin(db);
+    const { token, jwk } = serviceTokenFixture();
+
+    const result = await authenticateAdmin(
+      {
+        token,
+        env: baseEnv(db, {
+          ENVIRONMENT: "local",
+          STAGING_SERVICE_TOKEN_AUTH: "true",
+          PRODUCTION_SERVICE_TOKEN_AUTH: "true"
+        }),
         fetcher: createAccessJwksFetchMock(TEAM_DOMAIN, jwk)
       },
       { allowServiceToken: true }
@@ -206,6 +287,106 @@ describe("authenticateAdmin: Service Token path", () => {
     );
 
     expect(result).toEqual({ ok: false, reason: "admin_auth_failed" });
+  });
+
+  it("authenticates even when the Service Token last-seen write hits a D1 export write lock", async () => {
+    const db = createMigratedSqliteD1();
+    try {
+      insertServiceTokenAdmin(db);
+      const { token, jwk } = serviceTokenFixture();
+      const prepare = db.prepare.bind(db);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      vi.spyOn(db, "prepare").mockImplementation((sql) => {
+        if (sql.includes("UPDATE admin_users")) throw new Error("Currently processing a long-running export");
+        return prepare(sql);
+      });
+
+      const result = await authenticateAdmin(
+        { token, env: baseEnv(db), fetcher: createAccessJwksFetchMock(TEAM_DOMAIN, jwk) },
+        { allowServiceToken: true }
+      );
+
+      expect(result).toMatchObject({ ok: true, admin: { id: "admin_svc_1" } });
+      expect(warn).toHaveBeenCalledWith("[access] last-seen write failed", expect.anything());
+      warn.mockRestore();
+    } finally {
+      db.sqlite.close();
+    }
+  });
+});
+
+describe("authenticateAdmin: Service Token scope", () => {
+  const authenticateWithScope = (
+    db: SqliteD1Database,
+    overrides: EnvOverrides,
+    serviceTokenScope: "machine" | "admin-api"
+  ) => {
+    const { token, jwk } = serviceTokenFixture();
+    return authenticateAdmin(
+      { token, env: baseEnv(db, overrides), fetcher: createAccessJwksFetchMock(TEAM_DOMAIN, jwk) },
+      { allowServiceToken: true, serviceTokenScope }
+    );
+  };
+
+  const SERVICE_TOKEN_OK = {
+    ok: true,
+    admin: { id: "admin_svc_1", email: SERVICE_TOKEN_PLACEHOLDER_EMAIL, role: "staff", staff_member_id: null, store_id: null }
+  };
+
+  it("rejects admin-api scope in staging when only STAGING_SERVICE_TOKEN_AUTH is set", async () => {
+    const db = createMigratedSqliteD1();
+    insertServiceTokenAdmin(db);
+
+    await expect(authenticateWithScope(db, {}, "admin-api"))
+      .resolves.toEqual({ ok: false, reason: "admin_auth_failed" });
+  });
+
+  it("accepts admin-api scope in staging when STAGING_SERVICE_TOKEN_ADMIN_API_AUTH is also 'true'", async () => {
+    const db = createMigratedSqliteD1();
+    insertServiceTokenAdmin(db);
+
+    await expect(authenticateWithScope(db, { STAGING_SERVICE_TOKEN_ADMIN_API_AUTH: "true" }, "admin-api"))
+      .resolves.toEqual(SERVICE_TOKEN_OK);
+  });
+
+  it("rejects admin-api scope in staging when only STAGING_SERVICE_TOKEN_ADMIN_API_AUTH is set", async () => {
+    const db = createMigratedSqliteD1();
+    insertServiceTokenAdmin(db);
+
+    await expect(authenticateWithScope(
+      db,
+      { STAGING_SERVICE_TOKEN_AUTH: "", STAGING_SERVICE_TOKEN_ADMIN_API_AUTH: "true" },
+      "admin-api"
+    )).resolves.toEqual({ ok: false, reason: "admin_auth_failed" });
+  });
+
+  it("accepts machine scope in staging with only STAGING_SERVICE_TOKEN_AUTH (legacy contract)", async () => {
+    const db = createMigratedSqliteD1();
+    insertServiceTokenAdmin(db);
+
+    await expect(authenticateWithScope(db, {}, "machine")).resolves.toEqual(SERVICE_TOKEN_OK);
+  });
+
+  it("accepts admin-api scope in production with only PRODUCTION_SERVICE_TOKEN_AUTH", async () => {
+    const db = createMigratedSqliteD1();
+    insertServiceTokenAdmin(db);
+
+    await expect(authenticateWithScope(
+      db,
+      { ENVIRONMENT: "production", STAGING_SERVICE_TOKEN_AUTH: "", PRODUCTION_SERVICE_TOKEN_AUTH: "true" },
+      "admin-api"
+    )).resolves.toEqual(SERVICE_TOKEN_OK);
+  });
+
+  it("rejects admin-api scope in production when only the staging flags are set", async () => {
+    const db = createMigratedSqliteD1();
+    insertServiceTokenAdmin(db);
+
+    await expect(authenticateWithScope(
+      db,
+      { ENVIRONMENT: "production", STAGING_SERVICE_TOKEN_ADMIN_API_AUTH: "true" },
+      "admin-api"
+    )).resolves.toEqual({ ok: false, reason: "admin_auth_failed" });
   });
 });
 
