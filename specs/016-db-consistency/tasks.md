@@ -39,6 +39,7 @@
 - [X] T009 [P] [US1] `test/line-notifications-fifo-eligibility.test.ts` に、`available_at` が `2026-09-01 02:00:00`（同じ UTC の日の、まだ先）の待ち状態のジョブを取り出さない試験を足す（data-model.md の `notification_jobs.available_at`。選ぶ 2 つの枝と取り出しの UPDATE の 3 か所を通る）。今のコードで失敗することを見る（FR-009、FR-012）
 - [X] T010 [P] [US1] `test/google-calendar-sync.test.ts` に、`available_at` が `2026-05-09 23:40:00` の待ち状態のジョブが、今が 23:10Z のとき、処理されず待ち状態のまま残る試験を足す（data-model.md の `calendar_sync_jobs.available_at`。取り出しの SELECT と UPDATE の両方）。今のコードで失敗することを見る（FR-009、FR-012）
 - [X] T011 [P] [US1] `test/helpers/hot-path-indexes.ts` の問い合わせの一覧に、通知の取り出しとカレンダー同期の取り出しの、包んだ後の問い合わせを足す（索引 `idx_notification_jobs_status_available` と `idx_calendar_sync_jobs_status_available`、`status=?` の前置の検索を確かめる）。`Q9 recent dead notification jobs` を、包んだ後の本番の問い合わせに直す。`status=?` の確認が今の試験の形（索引の名前が計画に含まれるか）で足りなければ、`test/hot-path-indexes.test.ts` と `test/hot-path-indexes.worker.test.ts` に任意の項目を足す。`node:sqlite` と workerd の両方で通ることを見る（R4 の実行計画）（FR-002、FR-013）
+  - 2026-12-11: T051 の `0068` の後は、Q10・Q11 は式の索引の `<expr><?` の検索を期待し、Q9 は `status` で始まる索引のどれかを期待する。この項目の `status=?` の前置の検索は、式の索引を足す前の形
 
 ### Implementation for User Story 1
 

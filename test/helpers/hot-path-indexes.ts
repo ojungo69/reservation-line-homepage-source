@@ -115,8 +115,9 @@ export const hotPathPlans = [
       AND NOT EXISTS (SELECT 1 FROM audit_logs WHERE target_type = 'notification_jobs'
         AND target_id = notification_jobs.id AND action = 'admin_sync_job_acknowledged')`,
     bindings: [date],
-    // The claim-queue index shares the status prefix, so either index may serve this query.
-    indexes: ["USING INDEX", "(status=?)"],
+    // Every status-led index of notification_jobs gives the same prefix seek here, and the planner
+    // picks among them (since 0068 it takes the claim-queue index), so pin the family, not one name.
+    indexes: ["idx_notification_jobs_status_", "(status=?)"],
     forbids: ["SCAN notification_jobs"]
   },
   // The expression index matches datetime(available_at) exactly, so the claim queue keeps a range seek.
