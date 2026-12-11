@@ -67,8 +67,9 @@
   - 2026-12-10: 公開 #153 と一緒に、非公開側の 1 つの採用 PR でマージした。importer が書かない 3 つの試験の overlay には、公開の差分をそのまま当てた（衝突なし）。migration の番号の上限は変えていない
 - [X] T020 [US1] （非公開）T021 の中で、staging の確認が済んだ後、本番へ昇格するコマンドの直前に、本番で PF5〜PF8 をもう一度流し、すべて 0 であることを確かめる（結果は非公開側だけ）。0 でなければ、昇格せず、オーナーに値の修復の承認を求める
   - 2026-12-10: 本番への昇格の直前に、本番で PF5〜PF8 を読み取りだけで流し、すべて 0 だった（結果は非公開側に記録）
-- [ ] T021 [US1] （非公開）採用 PR を `review-changes` で確かめてマージし、staging への配備を見届ける。staging の確認の後、T020 の再確認がすべて 0 であることを確かめてから、`docs/ENVIRONMENT.md` の Deploy scope and production promotion の手順のコマンドブロックをそのままコピペして本番へ昇格し、返った run ID を最後まで見届ける。昇格の後、Sentry とログが静か、staging の LINE とカレンダーの待ち行列が減る、次の日次のまとめとずれの検知が普通の値、を確かめ、日付つきで書く（件数は書かない）
+- [X] T021 [US1] （非公開）採用 PR を `review-changes` で確かめてマージし、staging への配備を見届ける。staging の確認の後、T020 の再確認がすべて 0 であることを確かめてから、`docs/ENVIRONMENT.md` の Deploy scope and production promotion の手順のコマンドブロックをそのままコピペして本番へ昇格し、返った run ID を最後まで見届ける。昇格の後、Sentry とログが静か、staging の LINE とカレンダーの待ち行列が減る、次の日次のまとめとずれの検知が普通の値、を確かめ、日付つきで書く（件数は書かない）
   - 2026-12-10: 採用 PR をマージし、staging で管理画面からテスト予約を 1 件作った。そのカレンダー同期のジョブが、包んだ取り出しで数秒のうちに `succeeded` になることを確かめてから、本番へ昇格した。昇格の後、Sentry に新しい問題は無い。本番の LINE とカレンダーの取り出しの昇格後の数えと、次の日次のまとめ・ずれの検知の確認は未了
+  - 2026-12-11: 昇格の後に作られた本番の LINE の通知とカレンダー同期は、どちらも `succeeded` になり、期限を過ぎた待ちは無かった。次の日次のまとめ（12-10 と 12-11）はどちらも `succeeded` で、ずれの知らせ（`google_drift_alert`）は作られず、12-10 の全件の照合は誤りなく済んだ（読み取りだけ。件数は非公開側）
 
 **Checkpoint**: US1 が本番で動く。
 
@@ -155,7 +156,8 @@
   - 2026-12-11: 公開 `150dd41`（#160）を、非公開の採用 PR #852（`9ea1100`）で取り込んだ。共有の試験と補助（`test/helpers/lock-owner.ts`）は importer で、`migrations/0067_lock_owner_integrity.sql` は overlay にバイトのまま写して lock の entry を足した。migration の守りの上限を 68 にして `test/migrations-guard.test.ts` を直し、非公開だけの試験の fixture を持ち主を先に作る順に直し、`docs/PHASE2_SMOKE.md` と `docs/SPEC.md` に手順と不変条件を足した。`node scripts/public-source.mjs verify` と非公開側の CI と同じ一式を通してから push した
 - [X] T047 [US3] （非公開）採用 PR を `review-changes` で確かめてマージし、staging への配備を見届ける（US2 が本番に昇格済みであること。T031）。マージの直前（`0067` が staging に当たる前）に staging で PF1 を流して 0 であることを確かめる。配備の後に、もう一度 PF1 が 0 であることと、読み取りの `sqlite_schema` の確認で `trg_slot_locks_owner_%`、`trg_customer_time_locks_owner_%`、`trg_reservations_delete_requires_released_locks` が合計 5 つあることを確かめる。次に、quickstart.md の「3. staging の通し」の全部の経路を、`0067` が入った staging で通し、失敗がなく、Sentry に `lock_owner_missing`、`lock_owner_immutable`、`reservation_has_locks` が出ないことを確かめる。結果を日付つきで書く（FR-005）
   - 2026-12-11: 採用 PR（非公開 #852）のマージの直前に staging で PF1 を流して 0 だった。staging の配備（run 48637028220）で `0067` が当たり、その後も PF1 は 0 で、`trg_slot_locks_owner_%`・`trg_customer_time_locks_owner_%`・`trg_reservations_delete_requires_released_locks` は合計 5 つだった。架空のお客様で、staging の管理画面から、予約の作成、日時の変更、メニューの変更、繰り返しのブロックの作成と取り消し、予約の取り消し、お客様の完全な削除を通し、各段の後にロックを読み取りで確かめた。画面とコンソールのエラーは無く、Sentry に `lock_owner_missing`・`lock_owner_immutable`・`reservation_has_locks` は出なかった。公開の予約（LINE ログインと Turnstile）と承認は、T030 と同じく、`test/lock-owner-writers.worker.test.ts`（workerd の D1 で `0067` 入り）で代えた
-- [ ] T048 [US3] （非公開）昇格の直前に、本番で PF1 をもう一度流し、すべて 0 であることを確かめる。`docs/ENVIRONMENT.md` の Deploy scope and production promotion の手順のコマンドブロックをそのままコピペして本番へ昇格し、返った run ID を最後まで見届ける。本番で 5 つの trigger があり、Sentry が静かで、次の運用の監視が緑で、既存の行が書き換わっていないことを確かめ、日付つきで書く（件数は書かない）（FR-023）
+- [X] T048 [US3] （非公開）昇格の直前に、本番で PF1 をもう一度流し、すべて 0 であることを確かめる。`docs/ENVIRONMENT.md` の Deploy scope and production promotion の手順のコマンドブロックをそのままコピペして本番へ昇格し、返った run ID を最後まで見届ける。本番で 5 つの trigger があり、Sentry が静かで、次の運用の監視が緑で、既存の行が書き換わっていないことを確かめ、日付つきで書く（件数は書かない）（FR-023）
+  - 2026-12-11: 昇格の直前（05:23 JST）に本番で PF1 を流し、すべて 0 だった。`docs/ENVIRONMENT.md` の手順のコマンドブロックで、非公開 main の `9ea1100`（#852）を昇格した（Deploy run 48639390244）。昇格の後、本番の trigger は 5 つで、PF1 はすべて 0、health は `ok`、Sentry に `lock_owner_missing`・`lock_owner_immutable`・`reservation_has_locks` は無い。`0067` は `CREATE TRIGGER` だけで、既存の行は書き換わっていない。昇格の後の運用の監視（run 48795904461。手動で起動した。22:49 JST）はすべて OK で、昇格の後の Google の取り込みはすべて誤りなく済んだ。戻し方は公開の branch `016-us3-rollback-ready`
 
 **Checkpoint**: US3 が本番で動く。
 
