@@ -118,11 +118,21 @@ const queryKeyword = /^(?:AND|AS|BETWEEN|BY|CASE|ELSE|EXISTS|FROM|HAVING|IN|INTO
 
 type SqlToken = { text: string; index: number; end: number; args?: SqlToken[] };
 
+// SQLite quotes an identifier as "x", `x` or [x]; a quoted or unquoted qualifier may precede it.
+const quotedIdentifier = "\"(?:\"\"|[^\"])*\"|`[^`]*`|\\[[^\\]]*\\]";
+const identifier = `[a-z_]\\w*|${quotedIdentifier}`;
+const bareIdentifier = (text: string) => text.toLowerCase().replace(/["`[\]]/g, "");
+
 // Keep parenthesized expressions and clock calls together when scanning operands.
 const sqlTokens = (sql: string) => {
   const tokens: SqlToken[] = [];
   const levels = [tokens];
-  const pattern = /--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|[a-z_]\w*(?:\s*\.\s*[a-z_]\w*)?|[:@$]\w+|\?\d*|\d+(?:\.\d+)?|<=|>=|<>|!=|==|\S/gi;
+  const pattern = new RegExp([
+    "--[^\\n]*", "/\\*[\\s\\S]*?\\*/", "'(?:''|[^'])*'",
+    `(?:(?:${identifier})\\s*\\.\\s*)?(?:${quotedIdentifier})`,
+    `[a-z_]\\w*(?:\\s*\\.\\s*(?:${identifier}))?`,
+    "[:@$]\\w+", "\\?\\d*", "\\d+(?:\\.\\d+)?", "<=|>=|<>|!=|==|\\S"
+  ].join("|"), "gi");
   for (const { 0: text, index } of sql.matchAll(pattern)) {
     if (text.startsWith("--") || text.startsWith("/*")) continue;
     const level = levels.at(-1)!;
@@ -222,10 +232,10 @@ const isoColumns = new Map([...timestampColumns].map(([table, columns]) =>
 
 const tableReferences = (tokens: SqlToken[]) => tokens.flatMap(({ text }, index) => {
   if (!/^(?:FROM|JOIN|UPDATE)$/i.test(text)) return [];
-  const table = tokens[index + 1]?.text.toLowerCase();
+  const table = tokens[index + 1] && bareIdentifier(tokens[index + 1].text);
   if (!table) return [];
-  const alias = tokens[index + 2]?.text.toLowerCase();
-  const qualifier = alias === "as" ? tokens[index + 3]?.text.toLowerCase() : alias;
+  const alias = tokens[index + 2] && bareIdentifier(tokens[index + 2].text);
+  const qualifier = alias === "as" ? tokens[index + 3] && bareIdentifier(tokens[index + 3].text) : alias;
   return [{ table, qualifier: qualifier && !queryKeyword.test(qualifier) ? qualifier : table }];
 });
 
@@ -234,7 +244,7 @@ const hasCompatibleFormat = (token: SqlToken, format: string, tables: ReturnType
   if (format !== isoFormat) return false;
   const reference = ungroup(token);
   if (reference.args) return false;
-  const parts = reference.text.toLowerCase().split(/\s*\.\s*/);
+  const parts = bareIdentifier(reference.text).split(/\s*\.\s*/);
   const column = parts.at(-1)!;
   const matchingTables = parts.length === 1
     ? tables
@@ -349,7 +359,7 @@ const boundParameter = /^(?:\?\d*|[:@$][a-z_]\w*)$/i;
 const sqlFragment = "__sql_fragment__";
 
 const columnKind = (text: string, scopes: Scope[]): Operand | undefined => {
-  const parts = text.toLowerCase().split(/\s*\.\s*/);
+  const parts = bareIdentifier(text).split(/\s*\.\s*/);
   const column = parts.at(-1)!;
   if (parts.length > 2 || !timestampName.test(column)) return undefined;
   const lookup = (table: string) => schemaColumns.get(table)?.has(column)
@@ -447,6 +457,65 @@ const insertsMissingIsoColumns = (sql: string) => [...isoWithLegacyDefault].flat
   [...sql.matchAll(new RegExp(`\\bINTO\\s+${tableNamePattern(table)}\\s*(\\([^)]*\\))?`, "gi"))].flatMap(([, list = ""]) =>
     columns.filter((column) => !new RegExp(`\\b${column}\\b`, "i").test(list))
       .map((column) => `INSERT INTO ${table} omits ${column}`)));
+
+// Rows of DEFAULT_ONLY_LEGACY tables share one format only while the DEFAULT is the sole writer.
+// A fragment standing for a table or column name is reported too: it cannot be shown safe.
+const writesDefaultOnlyColumn = (sql: string) => {
+  const targets = new Map([...DEFAULT_ONLY_LEGACY].map((key) => key.split(".") as [string, string]));
+  const found: string[] = [];
+  const name = (token?: SqlToken) => (token ? bareIdentifier(token.text).split(/\s*\.\s*/).at(-1)! : "");
+  const hits = (table: string, column: SqlToken) => targets.get(table) !== undefined
+    && [column, ...(column.args ?? [])].some((token) => [targets.get(table), sqlFragment].includes(name(token)));
+  const scan = (tokens: SqlToken[]) => {
+    let insertInto = "";
+    for (const [index, token] of tokens.entries()) {
+      const word = token.args ? "" : token.text.toUpperCase();
+      const next = (offset: number) => tokens[index + offset];
+      const nextWord = (offset: number) => (next(offset)?.args ? "" : next(offset)?.text.toUpperCase());
+      if (word === ";") insertInto = "";
+      if (word === "INTO" && tokens.slice(Math.max(0, index - 3), index).some(({ text, args }) => !args && /^(?:INSERT|REPLACE)$/i.test(text))) {
+        insertInto = name(next(1));
+        // sqlTokens folds "name (" into one call token whose args are the column list.
+        const list = next(1)?.args;
+        if (targets.has(insertInto) && nextWord(2) !== "DEFAULT" && (!list || list.some((column) => hits(insertInto, column)))) {
+          found.push(`INSERT INTO ${insertInto} writes ${targets.get(insertInto)}`);
+        }
+      }
+      if (word === "RENAME" && nextWord(1) === "TO" && targets.has(name(next(2)))) {
+        found.push(`RENAME TO ${name(next(2))} rebuilds the table; its created_at must come from the DEFAULT`);
+      }
+      if (word === "UPDATE" && nextWord(-1) !== "ON") {
+        const upsert = nextWord(-1) === "DO";
+        const start = upsert || nextWord(1) !== "OR" ? 1 : 3;
+        const table = upsert ? insertInto : name(next(start));
+        const set = upsert ? index + 1 : [1, 2, 3].map((offset) => index + start + offset).find((at) => tokens[at]?.text.toUpperCase() === "SET");
+        if (set !== undefined && tokens[set]?.text.toUpperCase() === "SET" && targets.has(table)) {
+          for (let at = set + 1; at < tokens.length && !/^(?:WHERE|FROM|RETURNING|;)$/i.test(tokens[at].text); at++) {
+            if (/^(?:SET|,)$/i.test(tokens[at - 1].text) && (tokens[at + 1]?.text === "=" || name(tokens[at]) === sqlFragment) && hits(table, tokens[at])) {
+              found.push(`UPDATE ${table} writes ${targets.get(table)}`);
+            }
+          }
+        }
+      }
+      if (token.args) scan(token.args);
+    }
+  };
+  scan(sqlTokens(sql));
+  return found;
+};
+
+const sourceSqlStrings = (file: string, text: string) => {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+  const strings: { line: number; sql: string }[] = [];
+  const visit = (node: ts.Node) => {
+    const sql = ts.isStringLiteralLike(node) ? node.text : ts.isTemplateExpression(node)
+      ? node.head.text + node.templateSpans.map(({ literal }) => `${sqlFragment}${literal.text}`).join("") : undefined;
+    if (sql !== undefined) strings.push({ line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, sql });
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return strings;
+};
 
 const sourceClockViolations = (file: string, text: string) => {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
@@ -581,9 +650,22 @@ describe("SQL timestamp consistency", () => {
     "SELECT id FROM jobs WHERE updated_at <= ?",
     "SELECT 1 FROM notification_jobs n JOIN notification_jobs m ON m.id = ? WHERE n.updated_at > m.updated_at",
     "SELECT id FROM idempotency_keys WHERE julianday(updated_at) >= ?",
-    "CREATE TRIGGER t BEFORE INSERT ON reservations WHEN EXISTS (SELECT 1 FROM audit_logs a WHERE a.created_at > NEW.start_at) BEGIN SELECT RAISE(ABORT, 'x'); END;"
+    "CREATE TRIGGER t BEFORE INSERT ON reservations WHEN EXISTS (SELECT 1 FROM audit_logs a WHERE a.created_at > NEW.start_at) BEGIN SELECT RAISE(ABORT, 'x'); END;",
+    'SELECT id FROM audit_logs WHERE "created_at" >= ?',
+    "SELECT id FROM audit_logs WHERE `created_at` >= ?",
+    "SELECT id FROM audit_logs WHERE [created_at] >= ?",
+    'SELECT id FROM audit_logs a WHERE a."created_at" >= :since',
+    'SELECT id FROM audit_logs a WHERE "a"."created_at" >= :since',
+    "SELECT id FROM audit_logs a WHERE a.[created_at] >= :since",
+    'SELECT id FROM reservations WHERE "start_at" < datetime(\'now\')',
+    'SELECT id FROM "audit_logs" a WHERE "a"."created_at" >= ?',
+    'SELECT id FROM "notification_jobs" n JOIN "reservations" r ON r.id = n.reservation_id WHERE n."updated_at" > r."start_at"'
   ])("flags a timestamp comparison that mixes formats in %s", (sql) => {
     expect(unsafeTimestampComparisons(sql)).toHaveLength(1);
+  });
+
+  it("checks both BETWEEN bounds on a quoted legacy column", () => {
+    expect(unsafeTimestampComparisons('SELECT id FROM audit_logs WHERE "created_at" BETWEEN ? AND ?')).toHaveLength(2);
   });
 
   it("checks both BETWEEN bounds on a legacy column", () => {
@@ -603,6 +685,10 @@ describe("SQL timestamp consistency", () => {
     "SELECT id FROM notification_jobs WHERE updated_at = ?",
     "SELECT id FROM customer_visits WHERE CASE WHEN length(visited_at) = 10 THEN visited_at <= date(?) ELSE visited_at < ? END",
     "SELECT id FROM jobs WHERE attempts < ?",
+    'SELECT id FROM audit_logs WHERE datetime("created_at") >= datetime(?)',
+    'SELECT id FROM reservations WHERE "start_at" < ? AND "end_at" > ?',
+    'SELECT id FROM "reservations" r WHERE r."start_at" < strftime(\'%Y-%m-%dT%H:%M:%fZ\', \'now\')',
+    'SELECT 1 FROM "notification_jobs" newer JOIN "notification_jobs" eligible ON eligible.id = ? WHERE "newer"."created_at" > "eligible"."created_at"',
     "SELECT id FROM notification_jobs WHERE __sql_fragment__.created_at < created_at",
     "CREATE TABLE x (id TEXT PRIMARY KEY, start_at TEXT NOT NULL, end_at TEXT NOT NULL, CHECK (start_at < end_at))",
     "CREATE TRIGGER t BEFORE INSERT ON reservations WHEN EXISTS (SELECT 1 FROM store_closures c WHERE c.starts_at < NEW.end_at AND c.ends_at > NEW.start_at) BEGIN SELECT RAISE(ABORT, 'x'); END;"
@@ -678,6 +764,63 @@ describe("SQL timestamp consistency", () => {
       return tables.filter((table) => writesTable(sql, table)).map((table) => `${file} writes ${table}`);
     });
     expect(writers).toEqual([]);
+  });
+
+  it.each([
+    "INSERT INTO notification_jobs (id, created_at) VALUES (?, ?)",
+    'INSERT OR IGNORE INTO "notification_jobs" ("id", "created_at") VALUES (?, ?)',
+    "INSERT INTO main.google_calendar_import_jobs (id, `created_at`) VALUES (?, ?)",
+    "REPLACE INTO notification_jobs ([created_at]) VALUES (?)",
+    "INSERT INTO notification_jobs VALUES (?, ?)",
+    "INSERT INTO notification_jobs SELECT * FROM notification_jobs_old",
+    "INSERT INTO notification_jobs (id, ${cols}) VALUES (?, ?)".replace("${cols}", sqlFragment),
+    "UPDATE notification_jobs SET created_at = ? WHERE id = ?",
+    "UPDATE notification_jobs SET status = ?,\n  created_at = datetime('now')\nWHERE id = ?",
+    'UPDATE OR REPLACE "notification_jobs" AS n SET n."created_at" = ? WHERE id = ?',
+    "UPDATE google_calendar_import_jobs j SET status = ?, [j].[created_at] = ?",
+    "UPDATE notification_jobs SET (status, created_at) = (?, ?)",
+    `UPDATE notification_jobs SET ${sqlFragment} WHERE id = ?`,
+    "INSERT INTO notification_jobs (id) VALUES (?) ON CONFLICT(id) DO UPDATE SET created_at = excluded.created_at",
+    "INSERT INTO google_calendar_import_jobs (id) VALUES (?) ON CONFLICT(id) DO UPDATE SET status = ?, `created_at` = ?",
+    "CREATE TRIGGER t AFTER INSERT ON x BEGIN UPDATE notification_jobs SET created_at = NEW.at; END;",
+    "ALTER TABLE notification_jobs_new RENAME TO notification_jobs"
+  ])("flags a write of a default-only created_at in %s", (sql) => {
+    expect(writesDefaultOnlyColumn(sql)).toHaveLength(1);
+  });
+
+  it.each([
+    "INSERT INTO notification_jobs (id, status) VALUES (?, ?)",
+    "INSERT INTO notification_jobs DEFAULT VALUES",
+    "INSERT INTO google_calendar_import_jobs (id, next_run_at) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET next_run_at = ?",
+    "INSERT INTO notification_logs (id, created_at) VALUES (?, ?)",
+    "INSERT INTO audit_logs SELECT * FROM audit_logs_old",
+    "UPDATE notification_jobs SET status = ?, updated_at = ? WHERE created_at < ?",
+    "UPDATE notification_jobs SET status = (SELECT created_at FROM notification_jobs WHERE id = ?) WHERE id = ?",
+    "UPDATE notification_jobs SET payload_json = replace(payload_json, 'created_at = ', '') WHERE id = ?",
+    "UPDATE reservations SET created_at = ? WHERE id = ?",
+    "UPDATE notification_jobs SET status = ? RETURNING created_at",
+    "SELECT created_at FROM notification_jobs WHERE id = ?",
+    "CREATE TRIGGER t AFTER UPDATE OF created_at ON notification_jobs BEGIN SELECT 1; END;",
+    "CREATE TABLE x (j TEXT REFERENCES notification_jobs(id) ON UPDATE SET NULL)",
+    "ALTER TABLE notification_jobs ADD COLUMN extra TEXT",
+    "-- INSERT INTO notification_jobs (created_at) VALUES (?)\nSELECT 1"
+  ])("allows SQL that leaves a default-only created_at to its DEFAULT in %s", (sql) => {
+    expect(writesDefaultOnlyColumn(sql)).toEqual([]);
+  });
+
+  it("writes notification_jobs.created_at and google_calendar_import_jobs.created_at only through their DEFAULT", () => {
+    const sourceFiles = readdirSync("src", { encoding: "utf8", recursive: true }).filter((file) => file.endsWith(".ts")).sort();
+    const migrationFiles = readdirSync("migrations").filter((file) => /^\d{4}_.*\.sql$/.test(file));
+    const sourceWriters = sourceFiles.flatMap((file) => {
+      const path = join("src", file);
+      return sourceSqlStrings(path, readFileSync(path, "utf8"))
+        .flatMap(({ line, sql }) => writesDefaultOnlyColumn(sql).map((problem) => `${path}:${line} ${problem}`));
+    });
+    const migrationWriters = migrationFiles.flatMap((file) =>
+      writesDefaultOnlyColumn(readFileSync(join("migrations", file), "utf8")).map((problem) => `${file} ${problem}`));
+    expect(sourceFiles.length).toBeGreaterThan(0);
+    expect(migrationFiles.length).toBeGreaterThan(0);
+    expect([...sourceWriters, ...migrationWriters]).toEqual([]);
   });
 
   it("checks migrations after 0064 for clock writes and mixed-format comparisons", () => {
