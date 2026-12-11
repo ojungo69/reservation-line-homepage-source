@@ -43,6 +43,7 @@
 - [X] T009 [P] [US1] `test/line-notifications-fifo-eligibility.test.ts` に、`available_at` が `2026-09-01 02:00:00`（同じ UTC の日の、まだ先）の待ち状態のジョブを取り出さない試験を足す（data-model.md の `notification_jobs.available_at`。選ぶ 2 つの枝と取り出しの UPDATE の 3 か所を通る）。今のコードで失敗することを見る（FR-009、FR-012）
 - [X] T010 [P] [US1] `test/google-calendar-sync.test.ts` に、`available_at` が `2026-05-09 23:40:00` の待ち状態のジョブが、今が 23:10Z のとき、処理されず待ち状態のまま残る試験を足す（data-model.md の `calendar_sync_jobs.available_at`。取り出しの SELECT と UPDATE の両方）。今のコードで失敗することを見る（FR-009、FR-012）
 - [X] T011 [P] [US1] `test/helpers/hot-path-indexes.ts` の問い合わせの一覧に、通知の取り出しとカレンダー同期の取り出しの、包んだ後の問い合わせを足す（索引 `idx_notification_jobs_status_available` と `idx_calendar_sync_jobs_status_available`、`status=?` の前置の検索を確かめる）。`Q9 recent dead notification jobs` を、包んだ後の本番の問い合わせに直す。`status=?` の確認が今の試験の形（索引の名前が計画に含まれるか）で足りなければ、`test/hot-path-indexes.test.ts` と `test/hot-path-indexes.worker.test.ts` に任意の項目を足す。`node:sqlite` と workerd の両方で通ることを見る（R4 の実行計画）（FR-002、FR-013）
+  - 2026-12-11: T051 の `0068` の後は、Q10・Q11 は式の索引の `<expr><?` の検索を期待し、Q9 は `status` で始まる索引のどれかを期待する。この項目の `status=?` の前置の検索は、式の索引を足す前の形
 
 ### Implementation for User Story 1
 
@@ -169,9 +170,11 @@
   - 2026-12-11: `/speckit-converge` を、T051・T052 の PR と、この記録の branch を合わせた木で流した。spec と plan にあって作業の無いものは無く、`tasks.md` に足す作業は無かった（収束）
 - [X] T050 すべての story の後の最後の確認として、`/speckit-verify-tasks` を、実装の文脈を持たない新しいセッションかサブエージェントで、対象を `specs/016-db-consistency` と明示して流す（story ごとの確認は T018・T028・T044 で済ませる）（非公開の `docs/spec-kit/README.md` の注意）。指摘は 1 件ずつコードで確かめて直し、report をこの PR に含める
   - 2026-12-11: `/speckit-verify-tasks` を、実装の文脈を持たないエージェントで、`[X]` のすべての項目に流した。中身の無い完了は無かった。非公開側の手順の項目（T004、T005、T019、T020、T029〜T031、T043、T045〜T047）は、公開の木では記録しか見られないので、記録の確かめとして扱った。report は `verify-tasks-report.md` の「T050 final check (2026-12-11)」
-- [ ] T051 取り出しの 2 つの問い合わせ（`notification_jobs` と `calendar_sync_jobs` の `datetime(available_at)`）に、比べ方と同じ式の索引を足す migration（`0068` 以降。1 つの PR に 1 つ）。`test/helpers/hot-path-indexes.ts` の Q10・Q11 で式の検索（`<expr><?`）を期待し、`ANALYZE` の後の計画も試す。足すまでは、本番で `ANALYZE`・`PRAGMA optimize` を流さない（research.md の R4。US1 の採用のレビュー、2026-12-10）
-- [ ] T052 規約の試験の穴を塞ぐ。引用符付きの列名（`"created_at" >= ?` など）も比べ方を調べる。既定値だけで書かれる 2 列（`notification_jobs.created_at`、`google_calendar_import_jobs.created_at`）を書く INSERT・UPDATE が `src` と migration に無いことを、試験で確かめる（US1 の採用のレビュー、2026-12-10）
-- [ ] T051 （非公開）「#623（非公開）」の完了の項目を、PR へのリンクつきで 1 つずつ確かめて済みにする（メニューの正本の文書化は ADR-0005 の merge、`service_id` の不整合の防止は US2 の昇格の後、owner の存在確認は US3 の昇格の後、時刻の項目は US1 の merge の後）。非公開の `CLAUDE.md` の Active feature の段落を書き換える。US3 の本番の確認と T050 の後に、「#623（非公開）」を閉じる
+- [X] T051 取り出しの 2 つの問い合わせ（`notification_jobs` と `calendar_sync_jobs` の `datetime(available_at)`）に、比べ方と同じ式の索引を足す migration（`0068` 以降。1 つの PR に 1 つ）。`test/helpers/hot-path-indexes.ts` の Q10・Q11 で式の検索（`<expr><?`）を期待し、`ANALYZE` の後の計画も試す。足すまでは、本番で `ANALYZE`・`PRAGMA optimize` を流さない（research.md の R4。US1 の採用のレビュー、2026-12-10）
+  - 2026-12-11: `0068` で `notification_jobs` と `calendar_sync_jobs` の `(status, datetime(available_at))` の式の索引を足した。Q10・Q11 は `<expr><?` の検索を期待し、`ANALYZE` の後も同じ索引を使うことを SQLite と D1 の両方で試験した。Q9 は同じ `status` の前置の索引のどちらでもよいことにした。
+- [X] T052 規約の試験の穴を塞ぐ。引用符付きの列名（`"created_at" >= ?` など）も比べ方を調べる。既定値だけで書かれる 2 列（`notification_jobs.created_at`、`google_calendar_import_jobs.created_at`）を書く INSERT・UPDATE が `src` と migration に無いことを、試験で確かめる（US1 の採用のレビュー、2026-12-10）
+  - 2026-12-11: 規約の検査は、引用符付きの列名（`"x"`、`` `x` ``、`[x]`）と、引用符付きの修飾（`t."x"`）・表名も、引用符なしと同じに判定する。既定値だけで書かれる 2 列を書く INSERT・UPDATE（列名の一覧、`ON CONFLICT ... DO UPDATE SET`、列の一覧のない INSERT、表を作り直す `RENAME TO` を含む）が `src` と migration に無いことを、`test/db-consistency-guards.test.ts` で確かめる。許可リストへの追加はなし。
+- [ ] T053 （非公開）「#623（非公開）」の完了の項目を、PR へのリンクつきで 1 つずつ確かめて済みにする（メニューの正本の文書化は ADR-0005 の merge、`service_id` の不整合の防止は US2 の昇格の後、owner の存在確認は US3 の昇格の後、時刻の項目は US1 の merge の後）。非公開の `CLAUDE.md` の Active feature の段落を書き換える。US3 の本番の確認と T050 の後に、「#623（非公開）」を閉じる
 
 ---
 

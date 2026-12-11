@@ -115,16 +115,19 @@ export const hotPathPlans = [
       AND NOT EXISTS (SELECT 1 FROM audit_logs WHERE target_type = 'notification_jobs'
         AND target_id = notification_jobs.id AND action = 'admin_sync_job_acknowledged')`,
     bindings: [date],
-    indexes: ["idx_notification_jobs_status_updated", "(status=?)"]
+    // Every status-led index of notification_jobs gives the same prefix seek here, and the planner
+    // picks among them (since 0068 it takes the claim-queue index), so pin the family, not one name.
+    indexes: ["idx_notification_jobs_status_", "(status=?)"],
+    forbids: ["SCAN notification_jobs"]
   },
-  // datetime(available_at) cannot use a range seek, so the status prefix must still narrow the scan.
+  // The expression index matches datetime(available_at) exactly, so the claim queue keeps a range seek.
   {
     name: "Q10 LINE notification claim queue",
     sql: `SELECT id FROM notification_jobs WHERE recipient_type IN ('customer', 'owner')
       AND ((status IN ('queued', 'retryable') AND datetime(available_at) <= datetime(?))
         OR (status = 'processing' AND locked_until < ? AND attempts < ?))`,
     bindings: [date, date, 5],
-    indexes: ["USING INDEX", "(status=?)"],
+    indexes: ["idx_notification_jobs_status_available_dt", "<expr><?"],
     forbids: ["SCAN notification_jobs"]
   },
   {
@@ -133,8 +136,22 @@ export const hotPathPlans = [
       WHERE ((status IN ('queued', 'retryable') AND datetime(available_at) <= datetime(?))
         OR (status = 'processing' AND locked_until < ? AND attempts < ?))`,
     bindings: [date, date, 5],
-    indexes: ["USING INDEX", "(status=?)"],
+    indexes: ["idx_calendar_sync_jobs_status_available_dt", "<expr><?"],
     forbids: ["SCAN calendar_sync_jobs"]
   }
 ];
 
+
+// Mostly finished rows, so ANALYZE sees a skewed status column like the real queues.
+const seedQueue = (table: string, columns: string, values: string) => `
+  WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300)
+  INSERT INTO ${table} (id, dedupe_key, ${columns}, status, available_at)
+  SELECT '${table}-' || i, '${table}-' || i, ${values},
+    CASE WHEN i <= 250 THEN 'succeeded' WHEN i <= 270 THEN 'dead' WHEN i <= 285 THEN 'queued'
+      WHEN i <= 295 THEN 'retryable' ELSE 'processing' END,
+    '2026-07-' || printf('%02d', 1 + i % 28) || 'T00:00:00.000Z'
+  FROM n`;
+export const claimQueueSeed = [
+  seedQueue("notification_jobs", "template_key, recipient_type, recipient_id", "'t', 'customer', 'r'"),
+  seedQueue("calendar_sync_jobs", "owner_type, owner_id, google_action", "'reservation', 'o' || i, 'insert'")
+];
