@@ -3,7 +3,6 @@ import type { AdminUser } from "./access";
 import { errorText } from "../logging";
 import {
   buildCreateContext,
-  expiredSettingsIdempotencyStatement,
   MAX_ID_LENGTH,
   MAX_IDEMPOTENCY_KEY_LENGTH,
   MAX_NAME_LENGTH,
@@ -11,14 +10,12 @@ import {
   guardImmutableStore,
   isActorTypeBatchError,
   isAdminPrivileged,
-  recoverFromCreateBatchFailure,
   sha256Hex,
-  startedIdempotencyStatement,
   storeExists,
-  succeededIdempotencyStatement,
   trimAndCap,
   type IdempotencyRow
 } from "./settings-common";
+import { commitSettingsCreate } from "./settings-create";
 
 // Tier C.3 4c — staff_members editor. role gate + audit_logs +
 // idempotency_keys for POST. No future-reservation guard: reservations
@@ -319,7 +316,8 @@ export const createAdminStaff = async (input: {
   }
   const requestHash = await createStaffRequestHash(input.request);
   // Derive the idempotency clock before the TTL read so the read, the expires_at write, and the catch re-read share one injected now (B8).
-  const { nowIso, expiresAt, idempotencyId } = buildCreateContext(input.now);
+  const context = buildCreateContext(input.now);
+  const { nowIso } = context;
   const existingIdempotency = await fetchAdminActionIdempotency(input.db, input.request.idempotencyKey, nowIso);
   const idempotencyResult = resolveCreateIdempotency(existingIdempotency, requestHash);
   if (idempotencyResult) return idempotencyResult;
@@ -330,25 +328,24 @@ export const createAdminStaff = async (input: {
   const id = input.staffId ?? crypto.randomUUID();
   const activeInt = input.request.active ? 1 : 0;
 
-  try {
-    await input.db.batch([
-      adminWriteGuard(input.db, input.admin),
-      expiredSettingsIdempotencyStatement({
-        db: input.db,
-        key: input.request.idempotencyKey,
-        requestHash,
-        targetType: "staff_member",
-        nowIso
-      }),
-      startedIdempotencyStatement({
-        db: input.db,
-        id: idempotencyId,
-        key: input.request.idempotencyKey,
-        requestHash,
-        expiresAt,
-        nowIso
-      }),
-      input.db
+  const failed = await commitSettingsCreate({
+    db: input.db,
+    admin: input.admin,
+    context,
+    key: input.request.idempotencyKey,
+    requestHash,
+    targetType: "staff_member",
+    targetId: id,
+    auditAction: "settings.staff.create",
+    auditMetadata: {
+      staffId: id,
+      storeId: input.request.storeId,
+      displayName: input.request.displayName,
+      role: input.request.role,
+      active: input.request.active
+    },
+    errorLabel: "createAdminStaff",
+    insert: () => input.db
         .prepare(
           `INSERT INTO staff_members (
              id, store_id, display_name, role, active, created_at, updated_at
@@ -363,46 +360,9 @@ export const createAdminStaff = async (input: {
           nowIso,
           nowIso
         ),
-      input.db
-        .prepare(
-          `INSERT INTO audit_logs (
-             id, actor_type, actor_id, action, target_type, target_id, metadata_json
-           ) VALUES (?, 'staff', ?, 'settings.staff.create', 'staff_member', ?, ?)`
-        )
-        .bind(
-          crypto.randomUUID(),
-          input.admin.id,
-          id,
-          JSON.stringify({
-            staffId: id,
-            storeId: input.request.storeId,
-            displayName: input.request.displayName,
-            role: input.request.role,
-            active: input.request.active,
-            adminRole: input.admin.role
-          })
-        ),
-      succeededIdempotencyStatement({
-        db: input.db,
-        idempotencyId,
-        targetType: "staff_member",
-        targetId: id,
-        nowIso
-      })
-    ]);
-  } catch (error) {
-    if (await adminWriteWasRevoked(input.db, input.admin, error)) {
-      return { ok: false, error: "forbidden" };
-    }
-    return recoverFromCreateBatchFailure({
-      db: input.db,
-      idempotencyKey: input.request.idempotencyKey,
-      error,
-      errorLabel: "createAdminStaff",
-      nowIso,
-      resolveReplay: (row) => resolveCreateIdempotency(row, requestHash)
-    });
-  }
+    resolveReplay: (row) => resolveCreateIdempotency(row, requestHash)
+  });
+  if (failed) return failed;
 
   return { ok: true, staffId: id, replayed: false };
 };

@@ -58,7 +58,7 @@ function deepScrub(value: unknown, key: string = "", toEnd?: () => void): unknow
   // because the Sentry path walks arbitrary capture context shapes — any
   // misuse putting a customer email under a nested `calendar_id` key would
   // leak through. Calendar IDs hitting the Google-service or IAM exempt
-  // domains in EMAIL_PATTERN still pass through redactEmailsInString; only
+  // service domains still pass through redactEmailsInString; only
   // Gmail-shaped primary calendar IDs (e.g. `store@gmail.com`) get redacted
   // to [REDACTED_EMAIL] in Sentry events. The typed input flow through
   // src/logging.ts retains the SERVICE_IDENTIFIER_KEY_PATTERN bypass because
@@ -298,7 +298,11 @@ function edgeOnNumber(part: string, end = false): boolean {
  * hears of each that hides a value with no raw end.
  */
 function heldIn(part: string, text = part, toEnd?: () => void, layers = LAYERS): boolean {
-  return readingsOf(part, text, layers).filter((reading) => holdsPiiOrKey(reading, false, toEnd)).length > 0;
+  let held = false;
+  for (const reading of readingsOf(part, text, layers)) {
+    if (holdsPiiOrKey(reading, false, toEnd)) held = true;
+  }
+  return held;
 }
 
 /** A URL part, or "[REDACTED]" when it is held (see heldIn) or escaped deeper than it is read. */

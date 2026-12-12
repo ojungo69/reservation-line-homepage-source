@@ -1496,67 +1496,22 @@ adminApiRoutes.get("/customers/:id", async (c) => {
 // 8b. GET /customers/:id/visits?offset=N — 来店履歴の続き。顧客詳細が返すのは先頭
 // 50 件だけなので、それより古い施術メモはここから引く (issue #650)。認可は
 // getAdminCustomerDetail と同じ (Access → staff は自店舗のみ)。
-adminApiRoutes.get("/customers/:id/visits", async (c) => {
+const listCustomerHistory = async (
+  c: Context<AppEnvironment>,
+  customerId: string,
+  list: typeof listAdminCustomerVisits | typeof listAdminCustomerReservations | typeof listAdminCustomerConsents
+) => {
   const authGate = await authenticateAdminRoute(c);
   if (!authGate.ok) return authGate.response;
   if (!c.env.DB) return c.json(MISSING_DB_BODY, 500, ADMIN_PRIVATE_HEADERS);
 
   const rawOffset = c.req.query("offset");
-  const offset = rawOffset === undefined ? 0 : Number(rawOffset);
-
-  const result = await listAdminCustomerVisits({
+  const result = await list({
     db: c.env.DB,
-    customerId: c.req.param("id"),
-    offset,
-    admin: authGate.admin
-  });
-
-  let status: ContentfulStatusCode = 404;
-  if (result.ok) {
-    status = 200;
-  } else if (result.reason === "forbidden") {
-    status = 403;
-  } else if (result.reason === "invalid_request") {
-    status = 400;
-  }
-  return c.json(result, status, ADMIN_PRIVATE_HEADERS);
-});
-
-adminApiRoutes.get("/customers/:id/reservations", async (c) => {
-  const authGate = await authenticateAdminRoute(c);
-  if (!authGate.ok) return authGate.response;
-  if (!c.env.DB) return c.json(MISSING_DB_BODY, 500, ADMIN_PRIVATE_HEADERS);
-  const rawOffset = c.req.query("offset");
-  const result = await listAdminCustomerReservations({
-    db: c.env.DB,
-    customerId: c.req.param("id"),
+    customerId,
     offset: rawOffset === undefined ? 0 : Number(rawOffset),
     admin: authGate.admin
   });
-  let status: ContentfulStatusCode = 404;
-  if (result.ok) {
-    status = 200;
-  } else if (result.reason === "forbidden") {
-    status = 403;
-  } else if (result.reason === "invalid_request") {
-    status = 400;
-  }
-  return c.json(result, status, ADMIN_PRIVATE_HEADERS);
-});
-
-adminApiRoutes.get("/customers/:id/consents", async (c) => {
-  const authGate = await authenticateAdminRoute(c);
-  if (!authGate.ok) return authGate.response;
-  if (!c.env.DB) return c.json(MISSING_DB_BODY, 500, ADMIN_PRIVATE_HEADERS);
-
-  const rawOffset = c.req.query("offset");
-  const offset = rawOffset === undefined ? 0 : Number(rawOffset);
-  const result = await listAdminCustomerConsents({
-    db: c.env.DB,
-    customerId: c.req.param("id"),
-    offset,
-    admin: authGate.admin
-  });
 
   let status: ContentfulStatusCode = 404;
   if (result.ok) {
@@ -1567,7 +1522,11 @@ adminApiRoutes.get("/customers/:id/consents", async (c) => {
     status = 400;
   }
   return c.json(result, status, ADMIN_PRIVATE_HEADERS);
-});
+};
+
+adminApiRoutes.get("/customers/:id/visits", (c) => listCustomerHistory(c, c.req.param("id"), listAdminCustomerVisits));
+adminApiRoutes.get("/customers/:id/reservations", (c) => listCustomerHistory(c, c.req.param("id"), listAdminCustomerReservations));
+adminApiRoutes.get("/customers/:id/consents", (c) => listCustomerHistory(c, c.req.param("id"), listAdminCustomerConsents));
 
 // 9-10. POST /customers/:id/block, /customers/:id/unblock
 const handleCustomerBlockAction = async (c: Context<AppEnvironment>, action: "block" | "unblock") => {

@@ -23,7 +23,7 @@ describe("menu change request reader: preview", () => {
   it("is synchronous and takes the body only", () => {
     const result = parseMenuChangePreviewRequest(PREVIEW);
     expect(result).not.toBeInstanceOf(Promise);
-    expect(parseMenuChangePreviewRequest.length).toBe(1);
+    expect(parseMenuChangePreviewRequest).toHaveLength(1);
   });
 
   it("rejects a non-object body", () => {

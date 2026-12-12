@@ -217,6 +217,26 @@ const validateConflictForAllDay = (conflict: ConflictRow | null): ConflictValida
 const validateConflictForReservationDelete = (conflict: ConflictRow | null): ConflictValidation =>
   validateConflictType(conflict, "reservation_event_deleted");
 
+const prepareConflictRejection = async (
+  input: { db: D1Database; conflictId: string; now?: () => number },
+  action: "all_day_reject" | "reservation_delete_reject",
+  idempotencyKey: string,
+  rejectReason: string | null
+) => {
+  const requestHash = await createRequestHash({ action, conflictId: input.conflictId, reason: rejectReason });
+  const nowMs = (input.now ?? Date.now)();
+  const nowIso = new Date(nowMs).toISOString();
+  const replay = await checkRejectIdempotency(input.db, idempotencyKey, requestHash, nowIso);
+  if (replay) return { result: replay };
+
+  const conflict = await fetchConflict(input.db, input.conflictId);
+  const error = action === "all_day_reject"
+    ? validateConflictForAllDay(conflict)
+    : validateConflictForReservationDelete(conflict);
+  if (error) return { result: { ok: false as const, reason: error } };
+  return { validConflict: conflict as ConflictRow, requestHash, nowMs, nowIso };
+};
+
 const revertConflictTo = async (
   db: D1Database,
   conflictId: string,
@@ -562,24 +582,9 @@ export async function rejectAllDayConflict(input: {
     ? null
     : trimAndCap(input.request.reason, 500);
 
-  const requestHash = await createRequestHash({
-    action: "all_day_reject",
-    conflictId: input.conflictId,
-    reason: rejectReason
-  });
-
-  // Derive the idempotency clock before the TTL read so read + write + catch
-  // re-read share one injected `now` (B8).
-  const nowMs = (input.now ?? Date.now)();
-  const nowIso = new Date(nowMs).toISOString();
-
-  const idempotencyResult = await checkRejectIdempotency(input.db, idempotencyKey, requestHash, nowIso);
-  if (idempotencyResult) return idempotencyResult;
-
-  const conflict = await fetchConflict(input.db, input.conflictId);
-  const validationError = validateConflictForAllDay(conflict);
-  if (validationError) return { ok: false, reason: validationError };
-  const validConflict = conflict as ConflictRow;
+  const rejection = await prepareConflictRejection(input, "all_day_reject", idempotencyKey, rejectReason);
+  if (rejection.result) return rejection.result;
+  const { validConflict, requestHash, nowMs, nowIso } = rejection;
 
   const { expiresAt, idempotencyId } = buildCreateContext(() => nowMs);
 
@@ -987,24 +992,9 @@ export async function rejectReservationDeleteConflict(input: {
     ? null
     : trimAndCap(input.request.reason, 500);
 
-  const requestHash = await createRequestHash({
-    action: "reservation_delete_reject",
-    conflictId: input.conflictId,
-    reason: rejectReason
-  });
-
-  // Derive the idempotency clock before the TTL read so read + write + catch
-  // re-read share one injected `now` (B8).
-  const nowMs = (input.now ?? Date.now)();
-  const nowIso = new Date(nowMs).toISOString();
-
-  const idempotencyResult = await checkRejectIdempotency(input.db, idempotencyKey, requestHash, nowIso);
-  if (idempotencyResult) return idempotencyResult;
-
-  const conflict = await fetchConflict(input.db, input.conflictId);
-  const validationError = validateConflictForReservationDelete(conflict);
-  if (validationError) return { ok: false, reason: validationError };
-  const validConflict = conflict as ConflictRow;
+  const rejection = await prepareConflictRejection(input, "reservation_delete_reject", idempotencyKey, rejectReason);
+  if (rejection.result) return rejection.result;
+  const { validConflict, requestHash, nowMs, nowIso } = rejection;
 
   const { expiresAt, idempotencyId } = buildCreateContext(() => nowMs);
 

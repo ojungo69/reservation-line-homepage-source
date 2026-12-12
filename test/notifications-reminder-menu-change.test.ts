@@ -241,7 +241,7 @@ describe("reminder sender after a menu change", () => {
 
       await send(d1, fetcher);
 
-      expect(vi.mocked(fetcher).mock.calls.length).toBe(sends ? 1 : 0);
+      expect(fetcher).toHaveBeenCalledTimes(sends ? 1 : 0);
       expect(readJob(d1, RESERVATION_ID)).toEqual(
         sends
           ? { status: "succeeded", last_error: null }
