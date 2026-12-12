@@ -1,0 +1,134 @@
+import { describe, expect, it } from "vitest";
+import { planOutboundDay } from "../src/minimo/outbound";
+
+const date = "2026-09-29";
+const at = (time: string) => `${date}T${time}:00.000Z`;
+const account = {
+  storeId: "osaka", salonId: "salon-osaka", password: "synthetic", intervalMinutes: 30,
+  staff: [{ rimaUserId: "artist-1", resourceId: "resource-osaka", maxDurationMinutes: 90 }]
+};
+const schedule = {
+  date,
+  entries: [
+    { staffId: "artist-1", openSlots: [at("01:00"), at("03:00")], reservations: [] },
+    { staffId: "unmapped", openSlots: [at("01:00")], reservations: [] }
+  ]
+};
+const now = Date.parse(at("00:00"));
+const inputs = {
+  intervals: [{ resourceId: "resource-osaka", startAt: at("02:00"), endAt: at("03:00") }],
+  hours: [{ opensAt: "10:00", closesAt: "20:00" }]
+};
+
+describe("Minimo availability ownership", () => {
+  it("closes a 90-minute start overlapping busy time and reopens only its own closure", () => {
+    const closed = planOutboundDay(account, schedule, inputs, null, now);
+    expect(closed.schedule.entries[0].openSlots).toEqual([at("03:00")]);
+    expect(closed.schedule.entries[1].openSlots).toEqual([at("01:00")]);
+    expect(closed.owned).toEqual({ "artist-1": [at("01:00")] });
+    expect(closed.closed).toBe(1);
+    const reopened = planOutboundDay(account, closed.schedule, { ...inputs, intervals: [] },
+      { snapshot: closed.schedule, owned: closed.owned }, now);
+    expect(reopened.schedule.entries[0].openSlots).toEqual([at("01:00"), at("03:00")]);
+    expect(reopened.reopened).toBe(1);
+    expect(reopened.owned).toEqual({});
+  });
+
+  it("does not reopen a manually closed start or a slot occupied by a new remote booking", () => {
+    const manual = { ...schedule, entries: [{ staffId: "artist-1", openSlots: [at("03:00")], reservations: [] }] };
+    expect(planOutboundDay(account, manual, { ...inputs, intervals: [] }, null, now)
+      .schedule.entries[0].openSlots).toEqual([at("03:00")]);
+    const closed = planOutboundDay(account, schedule, inputs, null, now);
+    const booked = { ...closed.schedule, entries: closed.schedule.entries.map((entry) => entry.staffId === "artist-1"
+      ? { ...entry, reservations: [{ id: "remote-new", staffId: "artist-1", status: "confirmed" as const, startAt: at("01:30"), endAt: at("02:30") }] }
+      : entry) };
+    const plan = planOutboundDay(account, booked, { ...inputs, intervals: [] },
+      { snapshot: closed.schedule, owned: closed.owned }, now);
+    expect(plan.reopened).toBe(0);
+    expect(plan.schedule.entries[0].openSlots).toEqual([at("03:00")]);
+  });
+
+  // A remote edit used to throw and stop every later closure of the day; it now plans close-only.
+  it("plans close-only after a remote availability edit and rejects missing mapped staff", () => {
+    const closed = planOutboundDay(account, schedule, inputs, null, now);
+    const previous = { snapshot: closed.schedule, owned: closed.owned };
+    // Someone reopened the owned 01:00 by hand: it closes again only because it is locally busy.
+    expect(planOutboundDay(account, schedule, inputs, previous, now)).toMatchObject({
+      diverged: true, closed: 1, reopened: 0, owned: {},
+      schedule: { entries: [{ openSlots: [at("03:00")] }, { openSlots: [at("01:00")] }] }
+    });
+    // An unmapped staff edit also diverges; the owned 01:00 stays closed although nothing local occupies it now.
+    const edited = { ...closed.schedule, entries: [closed.schedule.entries[0], { staffId: "unmapped", openSlots: [], reservations: [] }] };
+    expect(planOutboundDay(account, edited, { ...inputs, intervals: [] }, previous, now)).toMatchObject({
+      diverged: true, changed: false, reopened: 0, schedule: { entries: [{ openSlots: [at("03:00")] }, { openSlots: [] }] }
+    });
+    expect(() => planOutboundDay(account, { date, entries: [] }, inputs, null, now))
+      .toThrow("minimo_staff_missing");
+  });
+
+  it("keeps a blocked day close-only even when its availability matches the owned baseline", () => {
+    const closed = planOutboundDay(account, schedule, inputs, null, now);
+    const previous = { snapshot: closed.schedule, owned: closed.owned };
+    const busyLater = { ...inputs, intervals: [{ resourceId: "resource-osaka", startAt: at("03:30"), endAt: at("04:00") }] };
+    expect(planOutboundDay(account, closed.schedule, busyLater, previous, now, true)).toMatchObject({
+      diverged: false, closed: 1, reopened: 0, owned: {}, schedule: { entries: [{ openSlots: [] }, { openSlots: [at("01:00")] }] }
+    });
+  });
+
+  it("stops the day when a mapped staff reservation has an unknown or missing status", () => {
+    const withReservation = (staffId: string) => ({ ...schedule, entries: schedule.entries.map((entry) => entry.staffId === staffId
+      ? { ...entry, reservations: [{ id: "remote-unknown", staffId, status: "ignored" as const, startAt: null, endAt: null }] }
+      : entry) });
+    expect(() => planOutboundDay(account, withReservation("artist-1"), { ...inputs, intervals: [] }, null, now))
+      .toThrow("minimo_unknown_reservation_status");
+    expect(planOutboundDay(account, withReservation("unmapped"), { ...inputs, intervals: [] }, null, now).changed).toBe(false);
+  });
+
+  it("keeps negotiating and treated reservations busy without stopping the day's other writes", () => {
+    const closed = planOutboundDay(account, schedule, inputs, null, now);
+    const previous = { snapshot: closed.schedule, owned: closed.owned };
+    const held = (startAt: string | null, endAt: string | null) => ({ ...closed.schedule, entries: closed.schedule.entries.map((entry) =>
+      entry.staffId === "artist-1"
+        ? { ...entry, reservations: [{ id: "remote-held", staffId: "artist-1", status: "held" as const, startAt, endAt }] }
+        : entry) });
+    const busyLater = { ...inputs, intervals: [{ resourceId: "resource-osaka", startAt: at("03:30"), endAt: at("04:00") }] };
+    const plan = planOutboundDay(account, held(at("01:30"), at("02:30")), busyLater, previous, now);
+    expect(plan.reopened).toBe(0);
+    expect(plan.closed).toBe(1);
+    expect(plan.schedule.entries[0].openSlots).toEqual([]);
+    expect(() => planOutboundDay(account, held(null, null), busyLater, previous, now))
+      .toThrow("minimo_unknown_reservation_status");
+    expect(() => planOutboundDay(account, held(at("01:00"), at("03:00")), busyLater, previous, now))
+      .toThrow("minimo_duration_exceeds_mapping");
+  });
+
+  it("treats a local Minimo-origin reservation as busy unless the staff's Minimo schedule shows a booking over it", () => {
+    const labeled = { ...inputs, intervals: [{ resourceId: "resource-osaka", startAt: at("03:00"), endAt: at("04:00"), minimoOrigin: true }] };
+    expect(planOutboundDay(account, schedule, labeled, null, now)).toMatchObject({ closed: 1,
+      schedule: { entries: [{ openSlots: [at("01:00")] }, { openSlots: [at("01:00")] }] } });
+    const booked = { ...schedule, entries: schedule.entries.map((entry) => entry.staffId === "artist-1"
+      ? { ...entry, reservations: [{ id: "remote", staffId: "artist-1", status: "held" as const, startAt: at("03:00"), endAt: at("04:00") }] }
+      : entry) };
+    // Re-entered from that Minimo booking, it only keeps a closed slot closed, as an imported block does.
+    expect(planOutboundDay(account, booked, labeled, null, now).closed).toBe(0);
+  });
+
+  it("counts a Minimo-labeled reservation as Minimo's own only over the part a Minimo booking covers", () => {
+    const hour = { ...account, staff: [{ ...account.staff[0], maxDurationMinutes: 60 }] };
+    const day = { date, entries: [{ staffId: "artist-1", openSlots: [at("03:30"), at("05:00")],
+      reservations: [{ id: "remote", staffId: "artist-1", status: "confirmed" as const, startAt: at("04:00"), endAt: at("04:30") }] }] };
+    const labeled = { ...inputs, intervals: [{ resourceId: "resource-osaka", startAt: at("04:00"), endAt: at("06:00"), minimoOrigin: true }] };
+    // Local 13:00-15:00 JST, Minimo's booking only 13:00-13:30: 14:00 lies where nothing on Minimo occupies the
+    // stylist, so it closes. 12:30 reaches only the covered half hour and stays open, as for an imported block.
+    expect(planOutboundDay(hour, day, labeled, null, now)).toMatchObject({ closed: 1,
+      schedule: { entries: [{ openSlots: [at("03:30")] }] } });
+  });
+
+  it("honors closed days and ignores another resource's busy interval", () => {
+    expect(planOutboundDay(account, schedule, { intervals: [], hours: [] }, null, now).closed).toBe(2);
+    expect(planOutboundDay(account, schedule,
+      { ...inputs, intervals: [{ ...inputs.intervals[0], resourceId: "different-resource" }] }, null, now).closed).toBe(0);
+    expect(planOutboundDay(account, schedule,
+      { ...inputs, intervals: [{ ...inputs.intervals[0], resourceId: null }] }, null, now).closed).toBe(1);
+  });
+});

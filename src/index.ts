@@ -11,6 +11,7 @@ import {
   pruneGoogleEventHistory
 } from "./google/import-sync";
 import { processDueLineNotificationJobs } from "./line/notifications";
+import { runMinimoSync } from "./minimo/sync";
 import { notifyLowLineQuota, refreshLineQuotaSnapshot } from "./line/quota";
 import {
   CLAIM_TASK_TIMEOUT_MS,
@@ -1313,6 +1314,22 @@ const scheduled: ExportedHandler<WorkerBindings>["scheduled"] = (controller, env
           withTaskTimeout(
             "line_notifications",
             processDueLineNotificationJobs({ db: env.DB, env, maxJobs: lineMaxJobs }),
+            CLAIM_TASK_TIMEOUT_MS
+          ),
+          withTaskTimeout(
+            "minimo_sync",
+            cronSpec === "*/10 * * * *" && env.MINIMO_SYNC_MODE && env.MINIMO_SYNC_MODE !== "off"
+              ? runMinimoSync({ db: env.DB, env }).then((result) => {
+                console.info("minimo_sync_complete", result);
+                // Only a failed store run fails the tick. Hold and wait states (attention, or a partial sweep
+                // carrying an error) persist by design until an operator acts, so they stay a Sentry event
+                // instead of holding the shared monitor red, as admin_push_expiring does above.
+                if (result.stores.some((store) => store.outcome === "failed")) throw new Error("minimo_sync_incomplete");
+                if (result.stores.some((store) => store.outcome === "attention" || (store.outcome === "partial" && Boolean(store.error)))) {
+                  safeCaptureException(new Error("minimo_sync_incomplete"), { tags: { cron: cronSpec, task: "minimo_sync" } });
+                }
+              })
+              : Promise.resolve(),
             CLAIM_TASK_TIMEOUT_MS
           )
         ]);
