@@ -321,6 +321,19 @@ describe("Minimo HTTP boundary", () => {
     expect(client.sessionCookie).toBe("minimo_salontool=renewed");
   });
 
+  it.each([
+    [202, { "x-amzn-waf-action": "challenge" }, "challenge"],
+    [405, { "x-amzn-waf-action": "captcha" }, "challenge"],
+    [202, {}, "auth_failed"]
+  ] as const)("checks the WAF action on login status %i (%j) before sending credentials", async (status, headers, code) => {
+    const sent: string[] = [];
+    const client = testClient({ account: { ...account, intervalMinutes: 30 },
+      fetchImpl: async () => new Response(null, { status, headers }) }, sent);
+    await expect(client.getAccount()).rejects.toMatchObject({ code, status });
+    await expect(client.getAccount()).rejects.toMatchObject({ code, status });
+    expect(sent).toEqual(["GET /salontool/login"]);
+  });
+
   it("stops on a challenge 401 instead of logging in again", async () => {
     const requests: Request[] = [];
     const client = testClient({ account: { ...account, intervalMinutes: 30 },
