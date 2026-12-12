@@ -125,6 +125,7 @@ const bareIdentifier = (text: string) => text.toLowerCase().replace(/["`[\]]/g, 
 // A schema qualifier (main.t.col) does not change which column a name means.
 // shortcut: a quoted name with a dot in it ("a.b") splits there; split outside quotes if one appears.
 const nameParts = (text: string) => bareIdentifier(text).split(/\s*\.\s*/).slice(-2);
+const sqlTableName = (text = "") => nameParts(text).at(-1) ?? "";
 const callName = new RegExp(`^(?:${identifier})$`, "i");
 
 // Keep parenthesized expressions and clock calls together when scanning operands.
@@ -235,7 +236,7 @@ const isoColumns = new Map([...timestampColumns].map(([table, columns]) =>
 
 const tableReferences = (tokens: SqlToken[]) => tokens.flatMap(({ text }, index) => {
   if (!/^(?:FROM|JOIN|UPDATE)$/i.test(text)) return [];
-  const table = tokens[index + 1] && bareIdentifier(tokens[index + 1].text);
+  const table = sqlTableName(tokens[index + 1]?.text);
   if (!table) return [];
   const alias = tokens[index + 2];
   const qualifier = alias && /^as$/i.test(alias.text) ? tokens[index + 3] : alias;
@@ -424,12 +425,12 @@ const unsafeTimestampComparisons = (sql: string) => {
     for (const [index, token] of tokens.entries()) {
       const word = token.text.toUpperCase();
       if (top && word === "TRIGGER" && /^(?:CREATE|TEMP|TEMPORARY)$/i.test(tokens[index - 1]?.text ?? "")) {
-        const table = bareIdentifier(tokens[tokens.findIndex(({ text }, at) => at > index && /^ON$/i.test(text)) + 1]?.text ?? "");
+        const table = sqlTableName(tokens[tokens.findIndex(({ text }, at) => at > index && /^ON$/i.test(text)) + 1]?.text);
         statementScope = [{ table, qualifier: "new" }, { table, qualifier: "old" }];
         inTrigger = true;
       }
       if (top && word === "TABLE" && tokens[index - 1]?.text.toUpperCase() === "CREATE") {
-        const table = bareIdentifier(tokens.slice(index + 1).find(({ text }) => !/^(?:IF|NOT|EXISTS)$/i.test(text))?.text ?? "");
+        const table = sqlTableName(tokens.slice(index + 1).find(({ text }) => !/^(?:IF|NOT|EXISTS)$/i.test(text))?.text);
         statementScope = [{ table, qualifier: table }];
       }
       if (top && word === "CASE") caseDepth++;
@@ -671,6 +672,7 @@ describe("SQL timestamp consistency", () => {
     "SELECT id FROM audit_logs a WHERE a.[created_at] >= :since",
     'SELECT id FROM reservations WHERE "start_at" < datetime(\'now\')',
     'SELECT id FROM "audit_logs" a WHERE "a"."created_at" >= ?',
+    'SELECT id FROM "main"."audit_logs" AS a WHERE a.created_at >= ?',
     'SELECT id FROM "notification_jobs" n JOIN "reservations" r ON r.id = n.reservation_id WHERE n."updated_at" > r."start_at"',
     "CREATE TRIGGER t BEFORE UPDATE ON \"notification_jobs\" WHEN NEW.\"locked_until\" > OLD.\"updated_at\" BEGIN SELECT RAISE(ABORT, 'x'); END;",
     'SELECT id FROM audit_logs WHERE ? <= "audit_logs".created_at',
@@ -685,7 +687,8 @@ describe("SQL timestamp consistency", () => {
 
   it.each([
     "SELECT id FROM reservations AS \"order\" WHERE \"order\".\"start_at\" > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
-    'SELECT 1 FROM notification_jobs AS "order" JOIN notification_jobs n ON n.id = ? WHERE "order"."created_at" > n.created_at'
+    'SELECT 1 FROM notification_jobs AS "order" JOIN notification_jobs n ON n.id = ? WHERE "order"."created_at" > n.created_at',
+    'SELECT 1 FROM "main"."notification_jobs" AS n JOIN [main].[notification_jobs] AS m ON m.id = ? WHERE n.created_at > m.created_at'
   ])("resolves a quoted keyword alias in %s", (sql) => {
     expect(unsafeSqlClocks(sql)).toEqual([]);
     expect(unsafeTimestampComparisons(sql)).toEqual([]);
@@ -862,13 +865,16 @@ describe("SQL timestamp consistency", () => {
   });
 
   it("writes notification_jobs.created_at and google_calendar_import_jobs.created_at only through their DEFAULT", () => {
-    const sourceFiles = readdirSync("src", { encoding: "utf8", recursive: true }).filter((file) => file.endsWith(".ts")).sort();
+    const sourceFiles = ["src", "scripts"].flatMap((directory) =>
+      readdirSync(directory, { encoding: "utf8", recursive: true })
+        .filter((file) => /\.(?:[cm]?js|ts)$/.test(file))
+        .map((file) => join(directory, file))
+    ).sort();
     const migrationFiles = readdirSync("migrations").filter((file) => /^\d{4}_.*\.sql$/.test(file));
-    const sourceWriters = sourceFiles.flatMap((file) => {
-      const path = join("src", file);
-      return sourceSqlStrings(path, readFileSync(path, "utf8"))
-        .flatMap(({ line, sql }) => writesDefaultOnlyColumn(sql).map((problem) => `${path}:${line} ${problem}`));
-    });
+    const sourceWriters = sourceFiles.flatMap((path) =>
+      sourceSqlStrings(path, readFileSync(path, "utf8"))
+        .flatMap(({ line, sql }) => writesDefaultOnlyColumn(sql).map((problem) => `${path}:${line} ${problem}`))
+    );
     const migrationWriters = migrationFiles.flatMap((file) =>
       writesDefaultOnlyColumn(readFileSync(join("migrations", file), "utf8")).map((problem) => `${file} ${problem}`));
     expect(sourceFiles.length).toBeGreaterThan(0);

@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { processDueLineNotificationJobs } from "../src/line/notifications";
 
-import { claimQueueSeed, hotPathMigrations, hotPathPlans, migrationStatements } from "./helpers/hot-path-indexes";
+import { claimQueuePlans, claimQueueSeed, deadNotificationIndexColumns, hotPathMigrations, hotPathPlans, migrationStatements } from "./helpers/hot-path-indexes";
 
 describe("D1 hot path index migration", () => {
   beforeAll(async () => {
@@ -64,15 +64,21 @@ describe("D1 hot path index migration", () => {
       .bind(jobId).first()).resolves.toEqual({ status: "failed", sent_count: 0 });
   });
 
-  // Last in this file: the seeded rows and the ANALYZE statistics stay for any later test.
-  it("keeps the claim queues on their expression indexes after ANALYZE", async () => {
+  it("has the status and updated-at index for Q9", async () => {
+    const { results } = await env.DB.prepare(deadNotificationIndexColumns).all<{ name: string }>();
+    expect(results.map(({ name }) => name)).toEqual(["status", "updated_at"]);
+  });
+
+  it("Q10 and Q11 seek by availability on the full dispatcher SQL without optimizer statistics", async () => {
     await env.DB.batch(claimQueueSeed.map((sql) => env.DB.prepare(sql)));
-    await env.DB.prepare("ANALYZE").run();
-    for (const { sql, bindings, indexes } of hotPathPlans.filter(({ name }) => /^Q1[01] /.test(name))) {
+    const plans = await claimQueuePlans();
+    expect(plans.map(({ table }) => table)).toEqual(["notification_jobs", "notification_jobs", "calendar_sync_jobs"]);
+    for (const { table, sql, bindings, branches } of plans) {
       const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(...bindings).all<{ detail: string }>();
-      const plan = results.map(({ detail }) => detail).join("\n");
-      for (const index of indexes) expect(plan).toContain(index);
-      expect(plan).not.toMatch(/SCAN (notification|calendar_sync)_jobs/);
+      const details = results.map(({ detail }) => String(detail));
+      const rangeSeek = `SEARCH ${table} USING INDEX idx_${table}_status_available_dt (status=? AND <expr><?)`;
+      expect(details.filter((detail) => detail.includes(rangeSeek))).toHaveLength(branches);
+      expect(details.join("\n")).not.toContain(`SCAN ${table}`);
     }
   });
 });
