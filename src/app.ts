@@ -166,6 +166,7 @@ export function createApp() {
       // Request boundary: a D1 export-lock here is a RAW 500 a customer/admin
       // sees right now, not unattended background noise — opt out of the
       // transient-D1 suppression so it stays visible. Sentry RESERVATION-LINE-HOMEPAGE-D.
+      alreadyLogged: true, // logUnhandledApplicationError below owns the Workers event.
       captureTransientD1: true
     });
     logUnhandledApplicationError(error);

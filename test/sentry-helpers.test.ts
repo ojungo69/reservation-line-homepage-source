@@ -18,7 +18,40 @@ import { dropSdkWorkflowEvent, safeCaptureException } from "../src/sentry-helper
 
 describe("safeCaptureException", () => {
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.clearAllMocks();
+  });
+
+  it("reports only a fresh call-site stack to Workers even if the SDK throws", () => {
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(Sentry.captureException).mockImplementationOnce(() => { throw new Error("sdk"); });
+    safeCaptureException(new Error("private payload"), {
+      tags: { route: "private route" }, contexts: { request: { body: "private body" } }
+    });
+    expect(report).toHaveBeenCalledExactlyOnceWith(expect.any(Error));
+    const [issue] = report.mock.calls[0];
+    expect(issue.message).toBe("reservation_handled_failure");
+    expect(issue.stack).toContain("sentry-helpers.test");
+    expect(issue.stack).not.toContain("private");
+    expect(issue.cause).toBeUndefined();
+  });
+
+  it("keeps transient failures out of Workers Issues and avoids a duplicate HTTP report", () => {
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    safeCaptureException(new Error("D1_ERROR: Currently processing a long-running export."), {});
+    safeCaptureException(new Error("D1_ERROR: Network connection lost"), {});
+    safeCaptureException(new Error("HTTP"), { alreadyLogged: true });
+    expect(warn).toHaveBeenCalledWith("reservation_d1_retryable");
+    expect(report).not.toHaveBeenCalled();
+    expect(Sentry.captureException).toHaveBeenLastCalledWith(expect.any(Error), {});
+  });
+
+  it("retains SDK reporting when the console throws", () => {
+    vi.spyOn(console, "error").mockImplementation(() => { throw new Error("logger"); });
+    const failure = new Error("failure");
+    safeCaptureException(failure, {});
+    expect(Sentry.captureException).toHaveBeenCalledWith(failure, {});
   });
 
   it("skips the transient D1 long-running-export error (no capture)", () => {
