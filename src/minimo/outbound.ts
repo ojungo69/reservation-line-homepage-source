@@ -1,5 +1,6 @@
 import { parseDateJstToUtcIso } from "../date-parse";
 import { compareMinimoIds, type MinimoAccount } from "./config";
+import { GOOGLE_MINIMO_COPY_SQL } from "./inbound";
 import type { MinimoSchedule } from "./schedule";
 
 type BusyInterval = { resourceId: string | null; startAt: string; endAt: string; reopenOnly?: boolean; minimoOrigin?: boolean };
@@ -122,11 +123,12 @@ export async function loadAvailabilityInputs(
     db.prepare(`SELECT resource_id AS resourceId, start_at AS startAt, end_at AS endAt,
         reservation_origin = 'minimo' AS minimoOrigin FROM reservations
       WHERE store_id = ? AND start_at < ? AND end_at > ?
-        AND (status = 'confirmed' OR (status = 'pending_approval' AND pending_expires_at > ?))
+        AND (status = 'confirmed' OR (status = 'pending_approval'
+          AND (pending_expires_at IS NULL OR julianday(pending_expires_at) > julianday(?))))
       ORDER BY resource_id, start_at, end_at`)
       .bind(account.storeId, end, start, new Date(nowMs).toISOString()),
     db.prepare(`SELECT resource_id AS resourceId, start_at AS startAt, end_at AS endAt,
-        source = 'minimo' AS reopenOnly FROM external_blocks
+        source = 'minimo' AS reopenOnly, (${GOOGLE_MINIMO_COPY_SQL}) AS minimoOrigin FROM external_blocks
       WHERE store_id = ? AND status = 'active' AND start_at < ? AND end_at > ?
       ORDER BY resource_id, start_at, end_at`).bind(account.storeId, end, start),
     db.prepare(`SELECT NULL AS resourceId, starts_at AS startAt, ends_at AS endAt FROM store_closures

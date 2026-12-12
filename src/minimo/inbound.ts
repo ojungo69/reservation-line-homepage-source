@@ -4,6 +4,9 @@ import type { MinimoAccount } from "./config";
 import type { MinimoReservation, MinimoSchedule } from "./schedule";
 import { fencedBatch, recordSyncConflict, syncConflictAudit, type StoreLease } from "./state";
 
+export const GOOGLE_MINIMO_COPY_SQL = `source = 'google_calendar'
+  AND (title_snapshot LIKE '%minimo%' OR title_snapshot LIKE '%ミニモ%')`;
+
 type ImportedBlock = {
   id: string; resource_id: string; minimo_staff_id: string; start_at: string; end_at: string; status: string;
   locks: number; interval_locks: number;
@@ -208,8 +211,7 @@ async function coveredByManualCopy(
       UNION ALL
       SELECT id, 'external_block' AS kind FROM external_blocks
       WHERE store_id = ? AND resource_id = ? AND start_at <= ? AND end_at >= ?
-        AND source = 'google_calendar' AND status = 'active'
-        AND (title_snapshot LIKE '%minimo%' OR title_snapshot LIKE '%ミニモ%')
+        AND status = 'active' AND ${GOOGLE_MINIMO_COPY_SQL}
     ) AS manual
     WHERE (SELECT COUNT(*) FROM slot_locks WHERE store_id = ? AND resource_id = ?
       AND slot_at >= ? AND slot_at < ? AND owner_type = manual.kind AND owner_id = manual.id) = ?

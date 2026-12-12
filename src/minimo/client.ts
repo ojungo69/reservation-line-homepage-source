@@ -34,6 +34,10 @@ export function createMinimoRequestPacer(): MinimoRequestPacer {
   };
 }
 
+export function isDurationMismatchError(error: unknown): boolean {
+  return error instanceof Error && error.message === "minimo_duration_mismatch";
+}
+
 export class MinimoClientError extends Error {
   constructor(readonly code: string, readonly status: number, readonly retryAfterMs: number | null = null) {
     super(code);

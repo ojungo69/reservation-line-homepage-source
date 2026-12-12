@@ -1049,6 +1049,16 @@ export function surfaceMaintenanceCronRejections(
 
 // ── extracted handlers (named const for withSentry compat) ──────────
 
+async function runMinimoTask(env: WorkerBindings, cronSpec: string): Promise<void> {
+  if (!env.MINIMO_SYNC_MODE || env.MINIMO_SYNC_MODE === "off") return;
+  const result = await runMinimoSync({ db: env.DB, env });
+  console.info("minimo_sync_complete", result);
+  if (result.stores.some(store => store.outcome === "failed")) throw new Error("minimo_sync_incomplete");
+  if (result.stores.some(store => store.outcome === "attention" || (store.outcome === "partial" && store.error))) {
+    safeCaptureException(new Error("minimo_sync_incomplete"), { tags: { cron: cronSpec, task: "minimo_sync" } });
+  }
+}
+
 const scheduled: ExportedHandler<WorkerBindings>["scheduled"] = (controller, env, ctx) => {
   const cronSpec = controller.cron;
   const monitorEntry = CRON_MONITOR_CONFIG[cronSpec];
@@ -1073,15 +1083,7 @@ const scheduled: ExportedHandler<WorkerBindings>["scheduled"] = (controller, env
 
   // Separate invocation so availability sweeps cannot consume the D1 budget for reminders and LINE jobs.
   if (cronSpec === "7,17,27,37,47,57 * * * *") {
-    if (env.MINIMO_SYNC_MODE && env.MINIMO_SYNC_MODE !== "off") {
-      tasks.push(withTaskTimeout("minimo_sync", runMinimoSync({ db: env.DB, env }).then((result) => {
-        console.info("minimo_sync_complete", result);
-        if (result.stores.some(store => store.outcome === "failed")) throw new Error("minimo_sync_incomplete");
-        if (result.stores.some(store => store.outcome === "attention" || (store.outcome === "partial" && store.error))) {
-          safeCaptureException(new Error("minimo_sync_incomplete"), { tags: { cron: cronSpec, task: "minimo_sync" } });
-        }
-      }), CLAIM_TASK_TIMEOUT_MS));
-    }
+    tasks.push(withTaskTimeout("minimo_sync", runMinimoTask(env, cronSpec), CLAIM_TASK_TIMEOUT_MS));
   } else if (cronSpec === "0 11 * * *") {
     tasks.push(
       (async () => {

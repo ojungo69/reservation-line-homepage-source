@@ -406,3 +406,7 @@ The four-store synthetic run imports 1,200 bookings across successive ticks with
 - The dedicated trigger stops Minimo competing with reminder and LINE jobs for the same invocation's D1 calls. The original ten-minute maintenance trigger and the daily jobs skip this sync. The operator adds the separate trigger in the deployment configuration.
 - The new regressions failed on the old scheduler, transient-response handling and identifier order. The two covered Google-copy cases also failed by treating a complete manual copy as a conflict. Partial coverage, an unrelated event and removal of the copy are covered separately.
 - Type checking, Knip, 606 targeted unit tests, 26 native Worker tests and a Wrangler dry-run build passed. Private setup and live rollout evidence stay in the operator's records.
+
+## Review of e337ba7
+
+Five new assertions reproduced two availability problems. A Minimo-labelled Google copy now follows the same per-slot remote coverage test as a locally entered Minimo booking. The import path still requires complete lock coverage. Pending approvals with no expiry or a future expiry stay busy. Expiry comparison uses the approval guard's Julian date conversion so SQLite timestamps and UTC ISO timestamps agree. The Minimo trigger and shared duration mismatch test are separate from cron dispatch and recovery decisions.

@@ -1,4 +1,4 @@
-import { MinimoClient } from "./client";
+import { isDurationMismatchError, MinimoClient } from "./client";
 import { compareMinimoIds, type MinimoAccount } from "./config";
 import { applyInboundDay, type InboundResult } from "./inbound";
 import type { MinimoReservationIndex } from "./reservations";
@@ -111,7 +111,7 @@ async function applyIndexed(context: PollContext, row: MinimoReservationIndex | 
     row = { ...row, staffId: retained.staffId };
   }
   const observed = await reservationSnapshot(context, row, days).catch((error: unknown) => {
-    if (error instanceof Error && error.message === "minimo_duration_mismatch") return "minimo_duration_mismatch" as const;
+    if (isDurationMismatchError(error)) return "minimo_duration_mismatch" as const;
     throw error;
   });
   if (observed === "minimo_duration_mismatch") return { ...result, error: observed };

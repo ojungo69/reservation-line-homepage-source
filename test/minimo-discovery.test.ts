@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { loadAvailabilityInputs } from "../src/minimo/outbound";
 import { runMinimoSync } from "../src/minimo/sync";
 import { claimStoreLease } from "../src/minimo/state";
 import { addForeignMinimoLock, createMinimoFixture } from "./helpers/minimo";
@@ -920,6 +921,10 @@ describe("Minimo catalogue reconciliation", () => {
       (id,store_id,resource_id,source,start_at,end_at,status,google_event_id,title_snapshot)
       VALUES ('copy','kyoto',?,'google_calendar','2026-09-29T01:00:00.000Z','2026-09-29T03:00:00.000Z','active','google-copy',?)`)
       .run(resource, label);
+    const inputs = await loadAvailabilityInputs(f.db, f.accounts[0], "2026-09-29", f.now());
+    expect(inputs.intervals).toContainEqual(expect.objectContaining({
+      resourceId: resource, minimoOrigin: label !== "Other event", reopenOnly: false
+    }));
     for (let n = 0; n < slots; n++) {
       f.sqlite.prepare(`INSERT INTO slot_locks (id,store_id,resource_id,slot_at,owner_type,owner_id,lock_status)
         VALUES (?,'kyoto',?,?,'external_block','copy','confirmed')`)

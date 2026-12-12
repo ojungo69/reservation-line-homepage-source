@@ -3,7 +3,7 @@ import { adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
 import { sha256Hex } from "../crypto-utils";
 import { parseDateJstToUtcIso } from "../date-parse";
 import { MINIMO_STORE_IDS, parseMinimoConfig, type MinimoAccount } from "../minimo/config";
-import { MinimoClient, MinimoClientError, type MinimoRequestPacer } from "../minimo/client";
+import { isDurationMismatchError, MinimoClient, MinimoClientError, type MinimoRequestPacer } from "../minimo/client";
 import { availabilityKey } from "../minimo/outbound";
 import type { MinimoSchedule } from "../minimo/schedule";
 import { openSession, sealSession } from "../minimo/session";
@@ -185,7 +185,7 @@ async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryR
     ], row);
     return { ok: true as const, action: request.action, storeId: request.storeId };
   } catch (error) {
-    if (error instanceof Error && error.message === "minimo_duration_mismatch") {
+    if (isDurationMismatchError(error)) {
       return { ok: false as const, reason: "minimo_provider_error", providerReason: "duration_mismatch" };
     }
     if (!(error instanceof MinimoClientError)) throw error;
