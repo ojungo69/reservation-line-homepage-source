@@ -23,9 +23,10 @@ export function safeCaptureException(
     // they retry unattended (cron/queue) or return a structured error the user
     // sees (admin write_failed), so the export-lock is expected noise to drop.
     captureTransientD1?: boolean;
+    alreadyLogged?: boolean;
   }
 ): void {
-  const { captureTransientD1, ...sentryContext } = context;
+  const { captureTransientD1, alreadyLogged, ...sentryContext } = context;
   // A long-running D1 export (the backup-verify workflow's weekly `wrangler d1
   // export`) makes EVERY D1 write reject for the export's duration. That is an
   // expected, transient infra condition — not an actionable fault. Suppress it at
@@ -53,6 +54,15 @@ export function safeCaptureException(
   // Sentry RESERVATION-LINE-HOMEPAGE-12/13/16/17/K/Q.
   const retryableD1 =
     !captureTransientD1 && readErrorMessage(error).includes("D1_ERROR") && isRetryableD1Error(error);
+  // Workers records the capture site. The original error and its context can contain customer data.
+  if (!alreadyLogged) {
+    try {
+      if (retryableD1) console.warn("reservation_d1_retryable");
+      else console.error(new Error("reservation_handled_failure"));
+    } catch {
+      // A failed console sink must not interrupt the other reporter.
+    }
+  }
   try {
     if (retryableD1) {
       // Capture a wrapper, not `error`: the SDK marks a captured object and drops every
