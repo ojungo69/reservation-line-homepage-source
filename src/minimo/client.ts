@@ -49,6 +49,10 @@ function transientStatus(status: number): boolean {
   return status === 408 || status === 425 || status >= 500;
 }
 
+function isChallenge(error: unknown): boolean {
+  return error instanceof MinimoClientError && error.code === "challenge";
+}
+
 function plainResponseError(status: number, cooldown: number | null): MinimoClientError | null {
   if (status === 429) return new MinimoClientError("rate_limited", status, cooldown);
   if (status === 401) return new MinimoClientError("auth_failed", status);
@@ -56,9 +60,9 @@ function plainResponseError(status: number, cooldown: number | null): MinimoClie
 }
 
 function retryAfter(value: string | null, now: number): number {
-  const seconds = value && /^\d{1,12}$/.test(value.trim()) ? Number(value) : null;
+  const seconds = value && /^\d+$/.test(value.trim()) ? Number(value) : null;
   const date = seconds === null && value ? Date.parse(value) : Number.NaN;
-  const delay = seconds !== null ? seconds * 1000 : date - now;
+  const delay = seconds !== null ? Math.min(seconds * 1000, 8_640_000_000_000_000) : date - now;
   // Preserve longer upstream cooldowns; a 24-hour cap could trigger an early retry.
   return Math.max(600_000, Number.isFinite(delay) ? delay : 0);
 }
@@ -293,7 +297,7 @@ export class MinimoClient {
     } catch (error) {
       void response?.body?.cancel().catch(() => {});
       // A 429 or a 401 keeps its meaning however its page fails (cut off, slow, aborted, late); only a challenge outranks it.
-      if (plain && plain.code !== "server_error" && !(error instanceof MinimoClientError && error.code === "challenge")) throw plain;
+      if (plain && (plain.code !== "server_error" || plain.retryAfterMs !== null) && !isChallenge(error)) throw plain;
       throw this.requestError(error, response, signal, deadlineLimited);
     }
   }

@@ -750,6 +750,21 @@ describe("Minimo catalogue reconciliation", () => {
     f.sqlite.close();
   });
 
+  it("rejects oversized multibyte cursor data before binding it to D1", async () => {
+    const f = fixture();
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (!url.pathname.endsWith("/reservations")) return f.fetchImpl(input, init);
+      const current = Number(url.searchParams.get("page"));
+      const reservations = Array.from({ length: 100 }, (_, n) => index("界".repeat(123) + String(current * 100 + n)));
+      return Response.json({ reservations, _page: { current_page: current, entities: 2000, entities_by_page: 100, max_page: 20 } });
+    };
+    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0])
+      .toMatchObject({ outcome: "attention", error: "minimo_catalogue_too_large" });
+    expect(f.sqlite.prepare("SELECT inbound_pass_json FROM minimo_sync_state").get()).toEqual({ inbound_pass_json: null });
+    f.sqlite.close();
+  });
+
   it("fails a catalogue too large to page within one segment with its own error, not a timeout behind the provider cooldown", async () => {
     const f = fixture();
     let lists = 0;
@@ -851,7 +866,7 @@ describe("Minimo catalogue reconciliation", () => {
     f.sqlite.close();
   });
 
-  it("still holds outbound while an unfinished inbound pass carries an error", async () => {
+  it.each([false, true])("keeps an inbound conflict visible across a partial pass (interrupted: %s)", async interrupted => {
     const f = fixture();
     await runMinimoSync(f);
     // A complete inbound pass ten minutes before outbound is due again keeps the inbound time fresh.
@@ -868,12 +883,14 @@ describe("Minimo catalogue reconciliation", () => {
       if (url.pathname.endsWith("/recruitment/menus")) outbound = true;
       if (url.pathname.endsWith("/reservations")) return Response.json({ reservations: rows,
         _page: { current_page: 1, entities: rows.length, entities_by_page: 100, max_page: 1 } });
+      if (interrupted && url.searchParams.get("date") === "2026-10-02") f.advance(35_000);
       const row = rows.find(item => item.visit_datetime.startsWith(url.searchParams.get("date") ?? "-"));
       if (url.pathname.endsWith("/schedule") && row) return Response.json({ entries: [{ staff: { rima_user_id: "artist-kyoto" },
         schedule: [], reservation: [{ ...row, new_menu_entity: { time_required: 60 } }] }] });
       return f.fetchImpl(input, init);
     };
     expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({ outcome: "partial", error: "minimo_inbound_conflict" });
+    expect(f.sqlite.prepare("SELECT inbound_error FROM minimo_sync_state").get()).toEqual({ inbound_error: "minimo_inbound_conflict" });
     expect(outbound).toBe(false);
     f.sqlite.close();
   });

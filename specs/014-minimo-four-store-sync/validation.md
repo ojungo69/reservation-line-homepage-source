@@ -410,3 +410,7 @@ The four-store synthetic run imports 1,200 bookings across successive ticks with
 ## Review of e337ba7
 
 Five new assertions reproduced two availability problems. A Minimo-labelled Google copy now follows the same per-slot remote coverage test as a locally entered Minimo booking. The import path still requires complete lock coverage. Pending approvals with no expiry or a future expiry stay busy. Expiry comparison uses the approval guard's Julian date conversion so SQLite timestamps and UTC ISO timestamps agree. The Minimo trigger and shared duration mismatch test are separate from cron dispatch and recovery decisions.
+
+## Final availability review
+
+The pre-POST check now includes edits during marker persistence. If the lease was lost, the pending day still requires an explicit operator read. A schedule matching an uncertain plan cannot grant new reopening rights. A new connection must complete its own inbound pass. Regression tests cover these cases, an interrupted pass after a conflict, byte-bounded cursors, read failures carrying a provider cooldown, and isolated lease release failures. The high-volume test checks the inbound query budget directly, with independent time for SQLite fixtures on a loaded runner.

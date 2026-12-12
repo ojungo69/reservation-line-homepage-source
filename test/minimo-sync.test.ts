@@ -316,17 +316,31 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
+  it("keeps the committed counts and other stores running when releasing a store lease fails", async () => {
+    const f = fixture("apply");
+    f.db.sqlite.exec(`CREATE TRIGGER reject_release BEFORE UPDATE OF locked_until ON job_leases
+      WHEN OLD.lease_key='minimo:kyoto' AND NEW.locked_until < OLD.locked_until
+      BEGIN SELECT RAISE(ABORT, 'release failed'); END`);
+    const result = await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
+    expect(result.stores[0]).toMatchObject({ outcome: "failed", imported: 1, error: "minimo_lease_release_failed" });
+    expect(result.stores.slice(1).map(store => store.outcome)).toEqual(["complete", "complete", "complete"]);
+    f.db.sqlite.close();
+  });
+
   it("takes a Minimo server error as the store's cooldown without a hold on every account", async () => {
     const f = fixture("apply");
-    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify(f.accounts.slice(0, 2));
     let calls = 0;
     const fetchImpl: typeof fetch = async (input, init) => {
+      if (!new Headers(init?.headers).get("cookie")?.includes("salon-kyoto")) return f.fetchImpl(input, init);
       calls += 1;
       return String(input).includes("/api/") ? new Response("maintenance", { status: 503 }) : f.fetchImpl(input, init);
     };
-    expect((await runMinimoSync({ ...f, fetchImpl, db: f.db as unknown as D1Database })).stores[0])
+    const first = await runMinimoSync({ ...f, fetchImpl, db: f.db as unknown as D1Database });
+    expect(first.stores[1]).toMatchObject({ outcome: "complete" });
+    expect(first.stores[0])
       .toMatchObject({ outcome: "failed", error: "server_error" });
-    expect(f.db.sqlite.prepare("SELECT paused_reason, consecutive_failures, next_attempt_at FROM minimo_sync_state").get())
+    expect(f.db.sqlite.prepare("SELECT paused_reason, consecutive_failures, next_attempt_at FROM minimo_sync_state WHERE store_id='kyoto'").get())
       .toEqual({ paused_reason: null, consecutive_failures: 1, next_attempt_at: new Date(f.now() + 30 * 60_000).toISOString() });
     // A tick one minute before the cooldown ends sends nothing: only a phase's due time allows for a run's length.
     const sent = calls;
@@ -676,6 +690,45 @@ describe("Minimo four-store synchronization", () => {
     expect((await runMinimoSync({ ...f, db })).stores[0]).toMatchObject({ storeId: "kyoto", error: "minimo_write_review_required" });
     expect(kyotoPosts(f)).toBe(1);
     expect(day()).toEqual({ status: "pending" });
+    f.db.sqlite.close();
+  });
+
+  it.each(["free", "inactive"])("does not POST if the resource becomes %s while saving the marker", async change => {
+    const f = fixture("apply");
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+    f.booking("10:00", 1, false);
+    let changed = false;
+    const db = { prepare: f.db.prepare.bind(f.db), batch: async (statements: D1PreparedStatement[]) => {
+      const result = await f.db.batch(statements);
+      if (!changed && f.db.sqlite.prepare("SELECT 1 FROM minimo_schedule_state WHERE status='pending'").get()) {
+        changed = true;
+        if (change === "free") f.db.sqlite.exec("UPDATE external_blocks SET status='cancelled' WHERE source='admin_block'");
+        else f.db.sqlite.prepare("UPDATE store_resources SET active=0 WHERE id=?").run(f.accounts[0].staff[0].resourceId);
+      }
+      return result;
+    } } as unknown as D1Database;
+    await runMinimoSync({ ...f, db });
+    expect(changed).toBe(true);
+    expect(kyotoPosts(f)).toBe(0);
+    if (change === "free") expect(f.db.sqlite.prepare("SELECT count(*) AS n FROM minimo_schedule_state").get()).toEqual({ n: 0 });
+    f.db.sqlite.close();
+  });
+
+  it("requires an inbound pass for the current connection even when only outbound is due", async () => {
+    const f = fixture("apply");
+    const db = f.db as unknown as D1Database;
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([{ ...f.accounts[0], inboundIntervalMinutes: 20, intervalMinutes: 10 }]);
+    f.booking("10:00", 1, false);
+    f.db.sqlite.exec("UPDATE external_blocks SET status='cancelled'");
+    await runMinimoSync({ ...f, db });
+    f.advance(10 * 60_000);
+    f.db.sqlite.exec("UPDATE minimo_sync_state SET config_hash='old', staff_json=NULL");
+    const before = f.requests.length;
+    await runMinimoSync({ ...f, db });
+    expect(f.requests).toHaveLength(before);
+    f.advance(10 * 60_000);
+    expect((await runMinimoSync({ ...f, db })).stores[0].outcome).toBe("complete");
+    expect(f.requests.length).toBeGreaterThan(before);
     f.db.sqlite.close();
   });
 
@@ -1120,6 +1173,8 @@ describe("Minimo four-store synchronization", () => {
     const ticking = { ...f, now: () => { f.advance(1); return f.now(); } };
     const first = await runMinimoSync({ ...ticking, db: f.db as unknown as D1Database });
     expect(first.stores[0]).toMatchObject({ outcome: "failed", error: "challenge" });
+    expect(f.db.sqlite.prepare("SELECT rate_limited_until FROM minimo_sync_state").get())
+      .toEqual({ rate_limited_until: new Date(8_640_000_000_000_000).toISOString() });
     const count = f.requests.length;
     const second = await runMinimoSync({ ...ticking, db: f.db as unknown as D1Database });
     expect(allStores(second).every((store) => store.outcome === "attention" && store.error === "provider_paused")).toBe(true);

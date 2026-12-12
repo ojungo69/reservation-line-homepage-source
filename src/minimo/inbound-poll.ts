@@ -8,6 +8,7 @@ import { fencedBatch, type StoreLease } from "./state";
 type PollContext = {
   db: D1Database; account: MinimoAccount; client: MinimoClient; lease: StoreLease;
   mode: "preview" | "apply"; now: () => number; deadline: number;
+  result: { error?: string };
   cursor: string | null; sweepError: string | null; pass: string | null; shouldYield: () => boolean;
 };
 
@@ -129,6 +130,8 @@ async function applyIndexed(context: PollContext, row: MinimoReservationIndex | 
 async function saveCursor(context: PollContext, cursor: string | null, error: string | undefined,
   pass: PassEntry[] | null = null): Promise<void> {
   const saved = pass && JSON.stringify({ savedAt: new Date(context.now()).toISOString(), entries: pass });
+  // Leave room for the encrypted session and staff mapping in the same D1 row.
+  if (saved && new TextEncoder().encode(saved).byteLength > 1_500_000) throw new Error("minimo_catalogue_too_large");
   await fencedBatch(context.db, context.lease, [context.db.prepare(`UPDATE minimo_sync_state
     SET next_inbound_id = ?, inbound_sweep_error = ?, inbound_pass_json = COALESCE(?, inbound_pass_json) WHERE store_id = ?`)
     .bind(cursor, error ?? null, saved, context.account.storeId)], context.now());
@@ -162,6 +165,8 @@ export async function pollMinimoInbound(context: PollContext): Promise<PollResul
     }
     await saveCursor(context, entry.id, result.error, unsaved);
     unsaved = null;
+    // A request aborted during the next GET must still report the saved pass's first conflict.
+    context.result.error = result.error;
     const applied = await applyIndexed(context, entry.row ?? undefined, retained.get(entry.id), days);
     for (const key of ["imported", "updated", "cancelled", "conflicts"] as const) result[key] += applied[key];
     result.error = applied.error ?? result.error;

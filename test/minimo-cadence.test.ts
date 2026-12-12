@@ -120,6 +120,12 @@ describe("Minimo cadence for four busy stores", { timeout: 20_000 }, () => {
       for (let tick = 0; tick < 44 && imported() < 1200; tick += 1) {
         if (tick) f.advance(10 * 60_000);
         const { result, requests } = await run();
+        if (tick === 0) {
+          expect(f.db.sqlite.prepare("SELECT COUNT(*) AS n FROM minimo_sync_state WHERE next_inbound_id IS NOT NULL").get())
+            .toEqual({ n: 1 });
+          expect(requests).toBeGreaterThanOrEqual(350);
+          expect(requests).toBeLessThan(380);
+        }
         peak = Math.max(peak, requests);
         yielded ||= result.stores.some(store => store.outcome === "partial");
         expect(result.stores.some(store => store.outcome === "failed")).toBe(false);

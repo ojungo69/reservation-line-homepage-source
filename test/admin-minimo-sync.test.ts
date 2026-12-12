@@ -74,6 +74,19 @@ describe("Minimo operator recovery", () => {
     f.db.sqlite.close();
   });
 
+  it("does not claim reopening rights from a matching manual closure after an uncertain POST", async () => {
+    const { f, input } = await fixture();
+    f.db.sqlite.exec(`UPDATE minimo_schedule_state SET status='pending', pending_snapshot_json=snapshot_json,
+      pending_owned_json=owned_json, owned_json='{}'`);
+    f.advance(31 * 60_000);
+    const day = (await status(input)).stores[0].days[0];
+    expect(await recoverAdminMinimoSync({ ...input, request: { action: "reconcile", storeId: "kyoto", date: day.date,
+      expectedToken: day.token, confirm: true } })).toMatchObject({ ok: true });
+    expect(f.db.sqlite.prepare("SELECT status, owned_json FROM minimo_schedule_state").get())
+      .toEqual({ status: "verified", owned_json: "{}" });
+    f.db.sqlite.close();
+  });
+
   it("reconciles a pending write that never reached Minimo without discarding the ownership it kept", async () => {
     const { f, input } = await fixture();
     const owned = f.db.sqlite.prepare("SELECT owned_json FROM minimo_schedule_state").get();

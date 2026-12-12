@@ -422,6 +422,12 @@ describe("Minimo HTTP boundary", () => {
     } }), { status, headers });
   }) as typeof fetch;
 
+  it("respects a 503 delay even if its body is cut off", async () => {
+    const fetchImpl = cutOff(503, new Error("disconnected"), { "Retry-After": "86400" });
+    await expect(testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=test", fetchImpl })
+      .getSchedule("2026-10-01")).rejects.toMatchObject({ status: 503, retryAfterMs: 86_400_000 });
+  });
+
   it("reports a body cut off mid-read as network_error, but keeps a complete body that is not UTF-8 a hold", async () => {
     const options = (fetchImpl: typeof fetch) => ({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=test", fetchImpl });
     // Node's fetch reports a dropped connection as TypeError("terminated"); workerd's error is not a TypeError.
@@ -654,7 +660,8 @@ describe("Minimo HTTP boundary", () => {
   });
 
   it.each([
-    ["120", 600_000], ["172800", 172_800_000],
+    ["120", 600_000], ["172800", 172_800_000], ["0000000086400", 86_400_000],
+    ["9".repeat(400), 8_640_000_000_000_000],
     ["Thu, 01 Oct 2026 03:00:00 GMT", 10_800_000], ["invalid", 600_000]
   ])("preserves Retry-After %s and stops subsequent requests", async (header, delay) => {
     const sent: string[] = [];

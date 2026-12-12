@@ -21,7 +21,12 @@ describe("Minimo imported bookings", () => {
       const day = { date: "2026-09-29", entries: [{ staffId: "artist", openSlots: [], reservations: [booking] }] };
       const first = await applyInboundDay(db as unknown as D1Database, account, day, lease, "apply", () => now);
       expect(first.imported).toBe(1);
-      expect((await applyInboundDay(db as unknown as D1Database, account, day, lease, "apply", () => now)).imported).toBe(0);
+      const writes = () => db.sqlite.prepare(`SELECT (SELECT count(*) FROM slot_lock_history) AS history,
+        (SELECT count(*) FROM calendar_sync_jobs) AS jobs, total_changes() AS writes`).get();
+      const before = writes();
+      expect(await applyInboundDay(db as unknown as D1Database, account, day, lease, "apply", () => now))
+        .toMatchObject({ imported: 0, updated: 0, cancelled: 0, conflicts: 0 });
+      expect(writes()).toEqual(before);
       const moved = { ...day, entries: [{ ...day.entries[0], reservations: [{ ...booking,
         startAt: "2026-09-29T03:00:00.000Z", endAt: "2026-09-29T04:30:00.000Z" }] }] };
       expect((await applyInboundDay(db as unknown as D1Database, account, moved, lease, "apply", () => now)).updated).toBe(1);

@@ -117,6 +117,10 @@ async function initializeState(
   await fencedBatch(db, lease, [db.prepare(`INSERT INTO minimo_sync_state
     (store_id, config_hash, staff_json, sweep_mode, next_attempt_at, last_attempt_at) VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(store_id) DO UPDATE SET
+      last_inbound_success_at = CASE WHEN config_hash = excluded.config_hash THEN last_inbound_success_at ELSE NULL END,
+      last_inbound_preview_at = CASE WHEN config_hash = excluded.config_hash THEN last_inbound_preview_at ELSE NULL END,
+      last_success_at = CASE WHEN config_hash = excluded.config_hash THEN last_success_at ELSE NULL END,
+      last_preview_at = CASE WHEN config_hash = excluded.config_hash THEN last_preview_at ELSE NULL END,
       session_ciphertext = CASE WHEN config_hash = excluded.config_hash THEN session_ciphertext ELSE NULL END,
       session_expires_at = CASE WHEN config_hash = excluded.config_hash THEN session_expires_at ELSE NULL END,
       next_date = CASE WHEN config_hash = excluded.config_hash AND sweep_mode = excluded.sweep_mode THEN next_date ELSE NULL END,
@@ -225,6 +229,17 @@ async function updateAvailability(context: StoreContext, schedule: MinimoSchedul
   await writeAvailabilityPlan(context, schedule, inputs, plan, closeOnly, Boolean(row));
 }
 
+async function undoUnsent(context: StoreContext, date: string, closeOnly: boolean, hadState: boolean) {
+  const { db, account } = context;
+  const previousStatus = closeOnly ? "blocked" : "verified";
+  const restore = hadState
+    ? db.prepare(`UPDATE minimo_schedule_state SET status = ?, pending_snapshot_json = NULL, pending_owned_json = NULL
+      WHERE store_id = ? AND date = ? AND status = 'pending'`).bind(previousStatus, account.storeId, date)
+    : db.prepare("DELETE FROM minimo_schedule_state WHERE store_id = ? AND date = ? AND status = 'pending'")
+      .bind(account.storeId, date);
+  await fencedBatch(db, context.lease, [restore], context.now());
+}
+
 async function writeAvailabilityPlan(
   context: StoreContext, schedule: MinimoSchedule, inputs: AvailabilityInputs,
   plan: ReturnType<typeof planOutboundDay>, closeOnly: boolean, hadState: boolean
@@ -244,15 +259,14 @@ async function writeAvailabilityPlan(
   if (!await renewStoreLease(db, context.lease, context.now()) || context.now() >= context.lease.expiresAt) {
     throw new Error("minimo_lease_lost");
   }
-  // Recording the marker can use up the store's time; a POST that never started is undone, so the next run plans the day again.
-  if (Math.min(context.deadline, context.lease.expiresAt) - context.now() < WRITE_MS) {
-    const previousStatus = closeOnly ? "blocked" : "verified";
-    const restore = hadState
-      ? db.prepare(`UPDATE minimo_schedule_state SET status = ?, pending_snapshot_json = NULL, pending_owned_json = NULL
-        WHERE store_id = ? AND date = ? AND status = 'pending'`).bind(previousStatus, account.storeId, schedule.date)
-      : db.prepare("DELETE FROM minimo_schedule_state WHERE store_id = ? AND date = ? AND status = 'pending'")
-        .bind(account.storeId, schedule.date);
-    await fencedBatch(db, context.lease, [restore], context.now());
+  // UI edits do not take the Minimo lease. Recheck the active resource and the day after saving the marker.
+  const windowDays = await storeWindow(db, account);
+  const latest = await loadAvailabilityInputs(db, account, schedule.date, context.now());
+  const changed = JSON.stringify(freshInputs) !== JSON.stringify(latest)
+    || !sweepDates(windowDays, context.now()).includes(schedule.date);
+  if (changed || Math.min(context.deadline, context.lease.expiresAt) - context.now() < WRITE_MS) {
+    await undoUnsent(context, schedule.date, closeOnly, hadState);
+    if (changed) throw new Error("minimo_local_changed");
     result.outcome = "partial";
     return;
   }
@@ -437,6 +451,8 @@ async function runStore(input: RunStoreInput): Promise<MinimoStoreResult> {
   try {
     const windowDays = await storeWindow(db, account);
     const configHash = await minimoConnectionHash(account);
+    // Only inbound may switch to a new connection. A previous salon's recent pass cannot authorize writes.
+    if (phase === "outbound" && state?.config_hash !== configHash) return { ...result, error: "inbound_not_ready" };
     const cookie = await cachedSession(state, input.sessionKey, configHash, account.storeId, now());
     const client = new MinimoClient({ account, cookie, fetchImpl: input.fetchImpl, pace: input.pace, now, signal: input.signal });
     context = { ...input, lease, client, configHash, savedCookie: cookie ?? null, result };
@@ -447,7 +463,13 @@ async function runStore(input: RunStoreInput): Promise<MinimoStoreResult> {
   } catch (error) {
     await recordStoreError(input, lease, result, context, error);
   } finally {
-    await releaseStoreLease(db, lease, now());
+    try {
+      await releaseStoreLease(db, lease, now());
+    } catch {
+      // This lease expires on its own. Keep the committed counts and any provider restriction.
+      result.error ??= "minimo_lease_release_failed";
+      result.outcome = "failed";
+    }
   }
   return result;
 }
