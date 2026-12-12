@@ -165,9 +165,9 @@ export async function recordMinimoLocalFailure(input: {
 }): Promise<void> {
   const { db, lease, account, code, nowMs, runStartMs, phase, outboundStalls, aborted } = input;
   // `aborted` is passed apart from `code`, which can be an error the sweep carries.
-  const next = new Date(aborted || code === "minimo_outbound_stalled" ? nowMs + 5 * 60_000
-    : runStartMs + (phase === "inbound" ? account.inboundIntervalMinutes ?? MINIMO_DEFAULT_INBOUND_MINUTES : account.intervalMinutes) * 60_000)
-    .toISOString();
+  const interval = phase === "inbound" ? account.inboundIntervalMinutes ?? MINIMO_DEFAULT_INBOUND_MINUTES : account.intervalMinutes;
+  const next = new Date(aborted || code === "minimo_outbound_stalled"
+    ? nowMs + 5 * 60_000 : runStartMs + interval * 60_000).toISOString();
   const [error, due] = phase === "inbound" ? ["inbound_error", "next_inbound_at"] : ["last_error", "next_outbound_at"];
   // A store's first run can stop before its row exists; the row is then created, with no cooldown, so the error shows.
   await fencedBatch(db, { ...lease, resourceIds: [] }, [db.prepare(`INSERT INTO minimo_sync_state

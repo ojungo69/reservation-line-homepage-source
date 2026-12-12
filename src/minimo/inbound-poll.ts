@@ -45,7 +45,8 @@ function resumePass(context: PollContext): PassEntry[] | null {
   if (!context.cursor) return null;
   try {
     const saved = JSON.parse(context.pass ?? "null") as { savedAt: string; entries: PassEntry[] };
-    if (!(context.now() - Date.parse(saved.savedAt) <= PASS_MAX_WAIT_MS)) return null;
+    const waited = context.now() - Date.parse(saved.savedAt);
+    if (Number.isNaN(waited) || waited > PASS_MAX_WAIT_MS) return null;
     const start = saved.entries.findIndex((entry) => entry.id === context.cursor);
     return start < 0 ? null : saved.entries.slice(start);
   } catch {
@@ -67,8 +68,8 @@ async function startPass(context: PollContext, retained: Map<string, Retained>):
     const startAt = retained.get(id)?.startAt;
     return [id, indexed.get(id)?.date ?? (startAt ? new Date(Date.parse(startAt) + 9 * 3_600_000).toISOString().slice(0, 10) : "")];
   }));
-  return ids.sort((a, b) => days.get(a)!.localeCompare(days.get(b)!) || a.localeCompare(b))
-    .map(id => ({ id, row: indexed.get(id) ?? null }));
+  ids.sort((a, b) => days.get(a)!.localeCompare(days.get(b)!) || a.localeCompare(b));
+  return ids.map(id => ({ id, row: indexed.get(id) ?? null }));
 }
 
 async function reservationSnapshot(context: PollContext, row: MinimoReservationIndex,
@@ -147,6 +148,7 @@ export async function pollMinimoInbound(context: PollContext): Promise<PollResul
     error: resumed ? context.sweepError ?? undefined : undefined };
   const days = new Map<string, MinimoSchedule>();
   let unsaved: PassEntry[] | null = resumed ? null : entries;
+  // Persist the cursor before applying each reservation, in the same order the next run resumes.
   for (const [index, entry] of entries.entries()) {
     if (context.shouldYield() || now() + 5000 >= deadline) {
       // What remains is saved again with this time, so a pass that keeps making progress never counts as waiting;

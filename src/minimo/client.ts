@@ -41,6 +41,13 @@ export class MinimoClientError extends Error {
   }
 }
 
+function plainResponseError(status: number, cooldown: number | null): MinimoClientError | null {
+  if (status === 429) return new MinimoClientError("rate_limited", status, cooldown);
+  if (status === 401) return new MinimoClientError("auth_failed", status);
+  return status >= 500 ? new MinimoClientError("server_error", status) : null;
+}
+
+
 function retryAfter(value: string | null, now: number): number {
   const seconds = value && /^\d{1,12}$/.test(value.trim()) ? Number(value) : null;
   const date = seconds === null && value ? Date.parse(value) : Number.NaN;
@@ -239,6 +246,10 @@ export class MinimoClient {
     return new MinimoClientError(response ? "invalid_response" : "network_error", response?.status ?? 0);
   }
 
+  private ensureWithinDeadline(deadlineMs: number | undefined, status: number): void {
+    if (deadlineMs !== undefined && this.now() >= deadlineMs) throw new MinimoClientError("aborted", status);
+  }
+
   private async request(path: string, init: RequestInit, login = false, deadlineMs?: number): Promise<{ response: Response; text: string }> {
     const remaining = deadlineMs === undefined ? 10_000 : deadlineMs - this.now();
     if (!Number.isFinite(remaining) || remaining < 1) throw new MinimoClientError("aborted", 0);
@@ -252,21 +263,19 @@ export class MinimoClient {
       signal.throwIfAborted();
       await this.pace(signal);
       signal.throwIfAborted();
-      if (deadlineMs !== undefined && this.now() >= deadlineMs) throw new MinimoClientError("aborted", 0);
+      this.ensureWithinDeadline(deadlineMs, 0);
       response = await this.fetchImpl(`${origin}${path}`, { ...init, redirect: "manual", signal });
       const status = response.status;
       const cooldown = status === 429 ? retryAfter(response.headers.get("retry-after"), this.now()) : null;
       this.validateStatus(response, init.method, login, cooldown);
-      plain = status === 429 ? new MinimoClientError("rate_limited", 429, cooldown)
-        : status === 401 ? new MinimoClientError("auth_failed", 401)
-        : status >= 500 ? new MinimoClientError("server_error", status) : null;
+      plain = plainResponseError(status, cooldown);
       const text = await boundedText(response, login ? 262_144 : 1_048_576, signal).catch((error: unknown) => {
         // An error page too large or not UTF-8 cannot be searched for a challenge, but it is still a plain error.
         const unreadable = error instanceof TypeError || (error instanceof MinimoClientError && error.code === "body_too_large");
         throw plain && !signal.aborted && unreadable ? plain : error;
       });
       signal.throwIfAborted();
-      if (deadlineMs !== undefined && this.now() >= deadlineMs) throw new MinimoClientError("aborted", response.status);
+      this.ensureWithinDeadline(deadlineMs, response.status);
       validateChallenge(response, text, login, cooldown);
       // A plain server error (maintenance, overload) takes the store's cooldown, not a hold on every account.
       if (plain) throw plain;

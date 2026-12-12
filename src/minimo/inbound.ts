@@ -138,7 +138,7 @@ async function writeImport(
 }
 
 async function applyReservation(context: ImportContext, reservation: MinimoReservation): Promise<keyof InboundResult | null> {
-  const { db, account, mode, now } = context;
+  const { db, account, now } = context;
   // Only confirmed and cancelled rows import or release; held and unknown rows never change imports.
   if (reservation.status !== "confirmed" && reservation.status !== "cancelled") return null;
   const mapping = account.staff.find((staff) => staff.rimaUserId === reservation.staffId);
@@ -160,6 +160,13 @@ async function applyReservation(context: ImportContext, reservation: MinimoReser
   const nowIso = new Date(now()).toISOString();
   if (reservation.status === "cancelled") return cancelImport(context, existing, nowIso);
   if (!mapping) return null;
+  return applyConfirmedReservation(context, reservation, existing, mapping.resourceId, nowIso);
+}
+
+async function applyConfirmedReservation(
+  context: ImportContext, reservation: MinimoReservation, existing: ImportedBlock | null, resourceId: string, nowIso: string
+): Promise<keyof InboundResult | null> {
+  const { db, account, mode, now } = context;
   const slots = reservation.startAt && reservation.endAt ? generateSlotTimesForRange(
     new Date(reservation.startAt), new Date(reservation.endAt), SLOT_LOCK_INTERVAL_MINUTES,
     { maxDurationMs: 720 * 60_000 }
@@ -168,35 +175,41 @@ async function applyReservation(context: ImportContext, reservation: MinimoReser
   // Unchanged only while the block holds exactly this interval's locks for this stylist; a partial set left by a
   // conflict, or a stylist move at the same time, tries again.
   if (existing?.status === "active" && existing.start_at === reservation.startAt && existing.end_at === reservation.endAt
-    && existing.minimo_staff_id === reservation.staffId && existing.resource_id === mapping.resourceId
+    && existing.minimo_staff_id === reservation.staffId && existing.resource_id === resourceId
     && existing.locks === slots.length && existing.interval_locks === slots.length) return null;
   // A time that has already ended cannot conflict with availability, so an active block follows the booking there in one
   // fenced batch that releases its locks and takes none. The poller never newly imports an ended booking.
   if (existing?.status === "active" && Date.parse(reservation.endAt!) <= now()) {
-    return mode === "preview" ? "updated" : writeImport(context, reservation, existing, mapping.resourceId, [], nowIso);
+    return mode === "preview" ? "updated" : writeImport(context, reservation, existing, resourceId, [], nowIso);
   }
-  // A booking the operator re-entered locally before its first import (origin 'minimo', covering it on the mapped
-  // resource with its own locks) already occupies its time. An imported block cannot move onto such a reservation,
-  // and a partial overlap may be a different booking, so both stay conflicts.
-  const mirror = existing?.status === "active" ? null : await db.prepare(`SELECT id FROM reservations
-    WHERE store_id = ? AND resource_id = ? AND status = 'confirmed' AND reservation_origin = 'minimo'
-      AND start_at <= ? AND end_at >= ? AND (SELECT COUNT(*) FROM slot_locks WHERE store_id = reservations.store_id
-        AND resource_id = reservations.resource_id AND owner_type = 'reservation' AND owner_id = reservations.id
-        AND slot_at >= ? AND slot_at < ?) = ? LIMIT 1`)
-    .bind(account.storeId, mapping.resourceId, reservation.startAt, reservation.endAt,
-      reservation.startAt, reservation.endAt, slots.length).first();
-  if (mirror) {
-    if (mode === "apply") await recordSyncConflict(db, context.lease, "mirror_covered", reservation.id, now());
+  if (existing?.status !== "active" && await coveredByLocalReservation(context, reservation, resourceId, slots.length)) {
     return null;
   }
   const conflict = await db.prepare(`SELECT id FROM slot_locks
     WHERE store_id = ? AND resource_id = ? AND slot_at >= ? AND slot_at < ?
       AND NOT (owner_type = 'external_block' AND owner_id = ?) LIMIT 1`)
-    .bind(account.storeId, mapping.resourceId, reservation.startAt, reservation.endAt, existing?.id ?? "")
+    .bind(account.storeId, resourceId, reservation.startAt, reservation.endAt, existing?.id ?? "")
     .first<{ id: string }>();
-  if (conflict) return conflictImport(context, reservation, existing, mapping.resourceId, slots, nowIso);
+  if (conflict) return conflictImport(context, reservation, existing, resourceId, slots, nowIso);
   if (mode === "preview") return existing ? "updated" : "imported";
-  return writeImport(context, reservation, existing, mapping.resourceId, slots, nowIso);
+  return writeImport(context, reservation, existing, resourceId, slots, nowIso);
+}
+
+
+// A local Minimo-origin reservation with its own locks can mirror a booking at its first import.
+async function coveredByLocalReservation(
+  { db, account, mode, lease, now }: ImportContext, reservation: MinimoReservation, resourceId: string, slotCount: number
+): Promise<boolean> {
+  const mirror = await db.prepare(`SELECT id FROM reservations
+    WHERE store_id = ? AND resource_id = ? AND status = 'confirmed' AND reservation_origin = 'minimo'
+      AND start_at <= ? AND end_at >= ? AND (SELECT COUNT(*) FROM slot_locks WHERE store_id = reservations.store_id
+        AND resource_id = reservations.resource_id AND owner_type = 'reservation' AND owner_id = reservations.id
+        AND slot_at >= ? AND slot_at < ?) = ? LIMIT 1`)
+    .bind(account.storeId, resourceId, reservation.startAt, reservation.endAt,
+      reservation.startAt, reservation.endAt, slotCount).first();
+  if (!mirror) return false;
+  if (mode === "apply") await recordSyncConflict(db, lease, "mirror_covered", reservation.id, now());
+  return true;
 }
 
 export async function applyInboundDay(

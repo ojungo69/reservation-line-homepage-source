@@ -75,8 +75,7 @@ export function planOutboundDay(
     if (!mapping) return entry;
     const current = new Set(entry.openSlots);
     const priorSlots = Object.hasOwn(previousOwned, entry.staffId) ? previousOwned[entry.staffId] : [];
-    const candidates = new Set([...current, ...priorSlots]);
-    const openSlots: string[] = [];
+    const candidates = [...new Set([...current, ...priorSlots])].sort((a, b) => a.localeCompare(b));
     const retained: string[] = [];
     const remote = entry.reservations.flatMap((reservation) => (reservation.status === "confirmed" || reservation.status === "held")
       && reservation.startAt && reservation.endAt ? [{ resourceId: mapping.resourceId, startAt: reservation.startAt, endAt: reservation.endAt }] : []);
@@ -85,26 +84,23 @@ export function planOutboundDay(
     const reopenOnly = (interval: BusyInterval, start: number, end: number) => interval.reopenOnly
       || (interval.minimoOrigin === true && remote.some((booking) => Date.parse(booking.startAt) <= Math.max(start, Date.parse(interval.startAt))
         && Date.parse(booking.endAt) >= Math.min(end, Date.parse(interval.endAt))));
-    for (const slot of [...candidates].sort((a, b) => a.localeCompare(b))) {
+    const openSlots = candidates.flatMap((slot) => {
       const start = Date.parse(slot);
+      if (start <= nowMs) return current.has(slot) ? [slot] : [];
       const end = start + mapping.maxDurationMinutes * 60_000;
-      if (start <= nowMs) {
-        if (current.has(slot)) openSlots.push(slot);
-        continue;
-      }
       const available = hours.some((hour) => start >= hour.start && end <= hour.end)
         && !inputs.intervals.some((interval) =>
           (!reopenOnly(interval, start, end) || !current.has(slot))
           && (interval.resourceId === null || interval.resourceId === mapping.resourceId) && overlaps(start, end, interval));
       const remoteBusy = !current.has(slot) && remote.some((booking) => overlaps(start, end, booking));
       if (available && !remoteBusy) {
-        openSlots.push(slot);
         reopened += Number(!current.has(slot));
-      } else {
-        retained.push(slot);
-        closed += Number(current.has(slot));
+        return [slot];
       }
-    }
+      retained.push(slot);
+      closed += Number(current.has(slot));
+      return [];
+    });
     if (retained.length && !closeOnly) owned[entry.staffId] = retained;
     return { ...entry, openSlots };
   });

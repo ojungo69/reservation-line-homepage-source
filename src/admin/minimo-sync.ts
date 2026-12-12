@@ -5,6 +5,7 @@ import { parseDateJstToUtcIso } from "../date-parse";
 import { MINIMO_STORE_IDS, minimoConnectionHash, parseMinimoConfig, type MinimoAccount } from "../minimo/config";
 import { MinimoClient, MinimoClientError, type MinimoRequestPacer } from "../minimo/client";
 import { availabilityKey } from "../minimo/outbound";
+import type { MinimoSchedule } from "../minimo/schedule";
 import { openSession, sealSession } from "../minimo/session";
 import { safeCaptureException } from "../sentry-helpers";
 import { claimStoreLease, fencedBatch, leaseFence, recordMinimoFailure, releaseStoreLease,
@@ -124,6 +125,22 @@ async function readRecoverySchedule(context: RecoveryContext, row: DayState, acc
   return observed;
 }
 
+function recoveredDayState(
+  row: DayState, observed: MinimoSchedule, discardOwnership: boolean
+): [status: "verified" | "blocked", snapshot: string, owned: string] | null {
+  if (discardOwnership) return ["verified", JSON.stringify(observed), "{}"];
+  // Open slots per staff decide whether a pending write landed; reservations can change on their own.
+  const observedKey = availabilityKey(observed);
+  const matches = (json: string | null) => json !== null && observedKey === availabilityKey(JSON.parse(json));
+  if (matches(row.pending_snapshot_json)) {
+    // A close-only write owns nothing; keep the day blocked on its reviewed baseline.
+    return row.pending_owned_json === null
+      ? ["blocked", row.snapshot_json, row.owned_json] : ["verified", JSON.stringify(observed), row.pending_owned_json];
+  }
+  // If the pending write never landed, keep the verified ownership.
+  return matches(row.snapshot_json) ? ["verified", JSON.stringify(observed), row.owned_json] : null;
+}
+
 async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryRequest, { action: "reconcile" }>) {
   const { db, state, lease, now } = context;
   const row = await db.prepare("SELECT * FROM minimo_schedule_state WHERE store_id = ? AND date = ?")
@@ -155,16 +172,8 @@ async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryR
   state.next_outbound_at = nextOutboundAt;
   try {
     const observed = await readRecoverySchedule(context, row, account, config.sessionKey);
-    // Open slots per staff member decide, as for the planner's baseline; reservations may change on their own.
-    const matches = (json: string | null) => json !== null && availabilityKey(observed) === availabilityKey(JSON.parse(json));
-    let next: [status: string, snapshot: string, owned: string];
-    if (request.discardOwnership) next = ["verified", JSON.stringify(observed), "{}"];
-    // The pending write landed. A close-only one owns nothing, so its day stays blocked on the reviewed baseline.
-    else if (matches(row.pending_snapshot_json)) next = row.pending_owned_json === null
-      ? ["blocked", row.snapshot_json, row.owned_json] : ["verified", JSON.stringify(observed), row.pending_owned_json];
-    // Nothing changed since the verified snapshot, so a write that never reached Minimo keeps its ownership.
-    else if (matches(row.snapshot_json)) next = ["verified", JSON.stringify(observed), row.owned_json];
-    else return { ok: false as const, reason: "minimo_remote_changed" };
+    const next = recoveredDayState(row, observed, request.discardOwnership);
+    if (!next) return { ok: false as const, reason: "minimo_remote_changed" };
     if (account.staff.some((staff) => !observed.entries.some((entry) => entry.staffId === staff.rimaUserId))) {
       return { ok: false as const, reason: "minimo_config_changed" };
     }
@@ -209,10 +218,10 @@ export async function recoverAdminMinimoSync(input: RecoveryInput) {
   } catch (error) {
     return { ok: false as const, reason: await adminWriteWasRevoked(db, admin, error) ? "forbidden" : "write_failed" };
   } finally {
-    // An unreleased lease expires on its own (90 s); a failed release must not replace the result or skip the other lease.
-    for (const held of [lease, runner]) {
-      if (held) await releaseStoreLease(db, held, now()).catch((error) =>
-        safeCaptureException(error, { tags: { component: "minimo-recovery", outcome: "lease_release_failed" } }));
-    }
+    // A failed release must leave the result intact and must not strand the runner lease.
+    const release = (held: StoreLease) => releaseStoreLease(db, held, now()).catch((error) =>
+      safeCaptureException(error, { tags: { component: "minimo-recovery", outcome: "lease_release_failed" } }));
+    if (lease) await release(lease);
+    await release(runner);
   }
 }
