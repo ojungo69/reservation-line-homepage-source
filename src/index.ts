@@ -1,3 +1,4 @@
+import { timeInvocation } from "./worker-timing";
 import * as Sentry from "@sentry/cloudflare";
 import type { ErrorEvent, TransactionEvent } from "@sentry/core";
 
@@ -438,7 +439,9 @@ async function handleFetch(
     const isSentinelPath = new URL(request.url).pathname === D1_DR_FREEZE_SENTINEL_PATH;
     return applyHsts(buildD1DrFreezeResponse(isSentinelPath));
   }
-  return applyHsts(await routeRequest(request, env, ctx));
+  const route = () => routeRequest(request, env, ctx);
+  const rate = getBaseSampleRate(new URL(request.url).pathname);
+  return applyHsts(await (rate > 0 && Math.random() < rate ? timeInvocation("http", route) : route()));
 }
 
 // /admin-next was the transitional SPA mount during the /admin canonical migration
@@ -830,6 +833,7 @@ export const buildSentryOptions = (env: WorkerBindings) => {
   const override = parseTracesSampleRateOverride(env.SENTRY_TRACES_SAMPLE_RATE_OVERRIDE);
   return {
     dsn: env.SENTRY_DSN,
+    enabled: Boolean(env.SENTRY_DSN?.trim()),
     environment: env.ENVIRONMENT,
     tracesSampler: (samplingContext: { name: string }) => {
       const baseRate = getBaseSampleRate(samplingContext.name);
@@ -1059,7 +1063,10 @@ async function runMinimoTask(env: WorkerBindings, cronSpec: string): Promise<voi
   }
 }
 
-const scheduled: ExportedHandler<WorkerBindings>["scheduled"] = (controller, env, ctx) => {
+const scheduled: ExportedHandler<WorkerBindings>["scheduled"] = (controller, env, ctx) =>
+  timeInvocation("scheduled", () => runScheduled(controller, env, ctx));
+
+function runScheduled(controller: ScheduledController, env: WorkerBindings, ctx: ExecutionContext) {
   const cronSpec = controller.cron;
   const monitorEntry = CRON_MONITOR_CONFIG[cronSpec];
   if (isD1DrFreezeMaintenanceMode(env)) {
@@ -1370,7 +1377,7 @@ const scheduled: ExportedHandler<WorkerBindings>["scheduled"] = (controller, env
     : aggregateTasks();
   ctx.waitUntil(aggregated);
   return aggregated;
-};
+}
 
 const queue: ExportedHandler<WorkerBindings>["queue"] = async (batch, env) => {
   try {

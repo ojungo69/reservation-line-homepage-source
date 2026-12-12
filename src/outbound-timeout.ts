@@ -1,3 +1,5 @@
+import { timeOutbound } from "./worker-timing";
+
 /**
  * Outbound fetch timeout wrapper.
  *
@@ -128,12 +130,12 @@ export const withOutboundTimeout = (
   fetcher: typeof fetch,
   timeoutMs: number = DEFAULT_OUTBOUND_TIMEOUT_MS
 ): typeof fetch => {
-  return (input, init) => {
+  return (input, init) => timeOutbound(() => {
     if (init?.signal) {
       return fetcher(input, init);
     }
     return fetcher(input, { ...init, signal: AbortSignal.timeout(timeoutMs) });
-  };
+  });
 };
 
 // One identity per isolate lets fetcher-scoped credential caches survive later dispatches.
