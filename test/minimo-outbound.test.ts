@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planOutboundDay } from "../src/minimo/outbound";
+import { availabilityKey, planOutboundDay, scheduleKey } from "../src/minimo/outbound";
 
 const date = "2026-09-29";
 const at = (time: string) => `${date}T${time}:00.000Z`;
@@ -21,6 +21,13 @@ const inputs = {
 };
 
 describe("Minimo availability ownership", () => {
+  it("orders canonically equivalent but distinct provider ids consistently", () => {
+    const entries = schedule.entries.map((entry, index) => ({ ...entry, staffId: index ? "e\u0301" : "é" }));
+    const reversed = { date, entries: [...entries].reverse() };
+    expect(availabilityKey({ date, entries })).toBe(availabilityKey(reversed));
+    expect(scheduleKey({ date, entries })).toBe(scheduleKey(reversed));
+  });
+
   it("closes a 90-minute start overlapping busy time and reopens only its own closure", () => {
     const closed = planOutboundDay(account, schedule, inputs, null, now);
     expect(closed.schedule.entries[0].openSlots).toEqual([at("03:00")]);

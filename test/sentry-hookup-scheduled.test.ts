@@ -166,7 +166,18 @@ describe("scheduled handler Sentry integration", () => {
     vi.restoreAllMocks();
   });
 
-  // Holds and waits persist by design until an operator acts, so they must not keep the shared monitor red.
+  it("keeps the separate Minimo trigger idle when credentials are absent or the operator stops it", async () => {
+    const { ctx } = createMockCtx();
+    for (const mode of [undefined, "off"]) {
+      await workerHandlers.scheduled(
+        { cron: "7,17,27,37,47,57 * * * *", scheduledTime: Date.now(), noRetry: vi.fn() },
+        { ...mockEnv, MINIMO_SYNC_MODE: mode }, ctx
+      );
+    }
+    expect(runMinimoSync).not.toHaveBeenCalled();
+    expect(ensureGoogleCalendarWatchChannels).not.toHaveBeenCalled();
+  });
+
   it.each([
     { outcome: "partial" as const, error: "minimo_write_review_required" },
     { outcome: "attention" as const, error: "provider_paused" }
@@ -176,16 +187,16 @@ describe("scheduled handler Sentry integration", () => {
     }] });
     const { ctx } = createMockCtx();
     await workerHandlers.scheduled(
-      { cron: "*/10 * * * *", scheduledTime: Date.now(), noRetry: vi.fn() },
+      { cron: "7,17,27,37,47,57 * * * *", scheduledTime: Date.now(), noRetry: vi.fn() },
       { ...mockEnv, MINIMO_SYNC_MODE: "apply" }, ctx
     );
     expect(Sentry.captureException).toHaveBeenCalledWith(
       expect.objectContaining({ message: "minimo_sync_incomplete" }),
-      expect.objectContaining({ tags: { cron: "*/10 * * * *", task: "minimo_sync" } })
+      expect.objectContaining({ tags: { cron: "7,17,27,37,47,57 * * * *", task: "minimo_sync" } })
     );
   });
 
-  it.each([["*/10 * * * *", 1], ["3 19 * * *", 0]])("runs Minimo sync only on the */10 cron (%s)", async (cron, calls) => {
+  it.each([["7,17,27,37,47,57 * * * *", 1], ["*/10 * * * *", 0], ["3 19 * * *", 0]])("runs Minimo sync only on its dedicated cron (%s)", async (cron, calls) => {
     vi.mocked(runMinimoSync).mockClear();
     const { ctx } = createMockCtx();
     await workerHandlers.scheduled({ cron, scheduledTime: Date.now(), noRetry: vi.fn() },
@@ -200,7 +211,7 @@ describe("scheduled handler Sentry integration", () => {
     }] });
     const { ctx } = createMockCtx();
     await expect(workerHandlers.scheduled(
-      { cron: "*/10 * * * *", scheduledTime: Date.now(), noRetry: vi.fn() },
+      { cron: "7,17,27,37,47,57 * * * *", scheduledTime: Date.now(), noRetry: vi.fn() },
       { ...mockEnv, MINIMO_SYNC_MODE: "apply" }, ctx
     )).rejects.toThrow("minimo_sync_incomplete");
   });

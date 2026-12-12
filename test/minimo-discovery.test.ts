@@ -908,6 +908,60 @@ describe("Minimo catalogue reconciliation", () => {
     f.sqlite.close();
   });
 
+  it.each([
+    { label: "ミニモ予約", slots: 18, covered: true },
+    { label: "Minimo booking", slots: 18, covered: true },
+    { label: "ミニモ予約", slots: 17, covered: false },
+    { label: "Other event", slots: 18, covered: false }
+  ])("preserves a manual Google copy and checks all of its locks ($label, $slots)", async ({ label, slots, covered }) => {
+    const f = fixture();
+    const resource = f.accounts[0].staff[0].resourceId;
+    f.sqlite.prepare(`INSERT INTO external_blocks
+      (id,store_id,resource_id,source,start_at,end_at,status,google_event_id,title_snapshot)
+      VALUES ('copy','kyoto',?,'google_calendar','2026-09-29T01:00:00.000Z','2026-09-29T03:00:00.000Z','active','google-copy',?)`)
+      .run(resource, label);
+    for (let n = 0; n < slots; n++) {
+      f.sqlite.prepare(`INSERT INTO slot_locks (id,store_id,resource_id,slot_at,owner_type,owner_id,lock_status)
+        VALUES (?,'kyoto',?,?,'external_block','copy','confirmed')`)
+        .run(`copy-${n}`, resource, new Date(Date.parse("2026-09-29T01:00:00Z") + n * 300_000).toISOString());
+    }
+    expect((await runMinimoSync(f)).stores[0]).toMatchObject({ imported: 0, conflicts: covered ? 0 : 1 });
+    expect(f.sqlite.prepare("SELECT count(*) AS n FROM external_blocks WHERE source='minimo'").get()).toEqual({ n: covered ? 0 : 1 });
+    expect(f.sqlite.prepare("SELECT status FROM external_blocks WHERE id='copy'").get()).toEqual({ status: "active" });
+    if (covered) {
+      expect(f.sqlite.prepare("SELECT count(*) AS n FROM calendar_sync_jobs").get()).toEqual({ n: 0 });
+      f.sqlite.exec("DELETE FROM slot_locks WHERE owner_id='copy'; UPDATE external_blocks SET status='cancelled' WHERE id='copy'");
+      f.advance(11 * 60_000);
+      expect((await runMinimoSync(f)).stores[0]).toMatchObject({ imported: 1, conflicts: 0 });
+    }
+    f.sqlite.close();
+  });
+
+  it("keeps other days moving when a confirmed booking reports two different durations", async () => {
+    const f = fixture();
+    const dates: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const reply = await f.fetchImpl(input, init);
+      if (url.pathname.endsWith("/schedule") && init?.method === "GET") {
+        const date = url.searchParams.get("date")!;
+        dates.push(date);
+        if (date === "2026-09-29") {
+          const body = await reply.json() as { entries: { reservation: { time_required: number }[] }[] };
+          body.entries[0].reservation[0].time_required = 45;
+          return Response.json(body);
+        }
+      }
+      return reply;
+    };
+    expect((await runMinimoSync({ ...f, fetchImpl })).stores[0]).toMatchObject({
+      outcome: "attention", error: "minimo_duration_mismatch", imported: 0
+    });
+    expect(dates).toContain("2026-09-30");
+    expect(f.sqlite.prepare("SELECT count(*) AS n FROM external_blocks WHERE source='minimo'").get()).toEqual({ n: 0 });
+    f.sqlite.close();
+  });
+
   it("keeps outbound errors and pending writes when a later inbound poll succeeds", async () => {
     const f = fixture();
     await runMinimoSync(f);

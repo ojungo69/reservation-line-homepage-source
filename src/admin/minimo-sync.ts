@@ -2,13 +2,13 @@ import type { AdminUser } from "./access";
 import { adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
 import { sha256Hex } from "../crypto-utils";
 import { parseDateJstToUtcIso } from "../date-parse";
-import { MINIMO_STORE_IDS, minimoConnectionHash, parseMinimoConfig, type MinimoAccount } from "../minimo/config";
+import { MINIMO_STORE_IDS, parseMinimoConfig, type MinimoAccount } from "../minimo/config";
 import { MinimoClient, MinimoClientError, type MinimoRequestPacer } from "../minimo/client";
 import { availabilityKey } from "../minimo/outbound";
 import type { MinimoSchedule } from "../minimo/schedule";
 import { openSession, sealSession } from "../minimo/session";
 import { safeCaptureException } from "../sentry-helpers";
-import { claimStoreLease, fencedBatch, leaseFence, recordMinimoFailure, releaseStoreLease,
+import { claimStoreLease, minimoConnectionHash, fencedBatch, leaseFence, recordMinimoFailure, releaseStoreLease,
   type StoreLease, type SyncState } from "../minimo/state";
 
 type Environment = Parameters<typeof parseMinimoConfig>[0];
@@ -185,6 +185,9 @@ async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryR
     ], row);
     return { ok: true as const, action: request.action, storeId: request.storeId };
   } catch (error) {
+    if (error instanceof Error && error.message === "minimo_duration_mismatch") {
+      return { ok: false as const, reason: "minimo_provider_error", providerReason: "duration_mismatch" };
+    }
     if (!(error instanceof MinimoClientError)) throw error;
     await recordMinimoFailure({ db, lease, account, state, error, nowMs: now() });
     return { ok: false as const, reason: error.code === "rate_limited" ? "rate_limited" : "minimo_provider_error", providerReason: error.code };

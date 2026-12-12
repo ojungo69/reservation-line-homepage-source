@@ -1,13 +1,13 @@
 import { parseDateJstToUtcIso } from "../date-parse";
 import { createMinimoRequestPacer, MinimoClient, MinimoClientError, type MinimoRequestPacer } from "./client";
-import { MINIMO_DEFAULT_INBOUND_MINUTES, minimoConnectionHash, minimoStaffPairs, parseMinimoConfig, type MinimoAccount,
+import { MINIMO_DEFAULT_INBOUND_MINUTES, minimoStaffPairs, parseMinimoConfig, type MinimoAccount,
   type MinimoStaffPair } from "./config";
 import type { InboundResult } from "./inbound";
 import { pollMinimoInbound } from "./inbound-poll";
 import { loadAvailabilityInputs, planOutboundDay, scheduleKey, type AvailabilityInputs, type ScheduleOwnership } from "./outbound";
 import type { MinimoSchedule } from "./schedule";
 import { openSession, sealSession } from "./session";
-import { claimStoreLease, fencedBatch, meterMinimoD1, recordSyncConflict, releaseStoreLease, renewStoreLease, recordMinimoFailure,
+import { claimStoreLease, minimoConnectionHash, fencedBatch, meterMinimoD1, recordSyncConflict, releaseStoreLease, renewStoreLease, recordMinimoFailure,
   recordMinimoLocalFailure, MINIMO_RESTRICTION_CODES, type SyncState, type ScheduleState, type StoreLease } from "./state";
 
 type SyncEnvironment = Parameters<typeof parseMinimoConfig>[0];
@@ -23,7 +23,7 @@ type StoreContext = {
 
 const SESSION_MS = 6 * 60 * 60_000;
 const RUN_MS = 180_000;
-// Leave room for outbound after busy imports, and for the other tasks sharing the Cron invocation.
+// Reserve room for outbound after busy imports and for finishing a checkpoint before releasing leases.
 const INBOUND_D1_PAUSE_AT = 350;
 const TOTAL_D1_PAUSE_AT = 550;
 // A POST and its read-back each take up to one 10-second request timeout, pacing included, plus the local writes.
@@ -36,7 +36,7 @@ const safeCodes = new Set(["minimo_remote_changed", "minimo_staff_missing", "min
   "minimo_duration_exceeds_mapping", "minimo_catalogue_changed", "minimo_reservation_unresolved",
   "minimo_resource_invalid", "minimo_invalid_state", "minimo_local_changed", "minimo_lease_lost",
   "minimo_write_review_required", "minimo_inbound_conflict", "minimo_write_unverified",
-  "minimo_unknown_reservation_status", "minimo_catalogue_too_large"]);
+  "minimo_unknown_reservation_status", "minimo_catalogue_too_large", "minimo_duration_mismatch"]);
 
 function safeError(error: unknown): string {
   if (error instanceof MinimoClientError) return error.code;
@@ -269,12 +269,12 @@ async function writeAvailabilityPlan(
 }
 
 async function processDay(context: StoreContext, date: string): Promise<void> {
-  const schedule = await context.client.getSchedule(date, Math.min(context.deadline, context.lease.expiresAt));
-  await saveSession(context);
-  for (const mapping of context.account.staff) {
-    if (!schedule.entries.some((entry) => entry.staffId === mapping.rimaUserId)) throw new Error("minimo_staff_missing");
-  }
   try {
+    const schedule = await context.client.getSchedule(date, Math.min(context.deadline, context.lease.expiresAt));
+    await saveSession(context);
+    for (const mapping of context.account.staff) {
+      if (!schedule.entries.some((entry) => entry.staffId === mapping.rimaUserId)) throw new Error("minimo_staff_missing");
+    }
     await updateAvailability(context, schedule);
   } catch (error) {
     const code = safeError(error);

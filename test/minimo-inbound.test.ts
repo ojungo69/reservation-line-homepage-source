@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { addForeignMinimoLock } from "./helpers/minimo";
 import { createMigratedSqliteD1 } from "./helpers/sqlite-d1";
-import { minimoConnectionHash, minimoStaffPairs } from "../src/minimo/config";
+import { minimoStaffPairs } from "../src/minimo/config";
 import { applyInboundDay } from "../src/minimo/inbound";
-import { claimStoreLease } from "../src/minimo/state";
+import { claimStoreLease, minimoConnectionHash } from "../src/minimo/state";
 
 const now = Date.parse("2026-09-29T00:00:00Z");
 const booking = { id: "shared-id", staffId: "artist", status: "confirmed" as const,
@@ -126,10 +126,10 @@ describe("Minimo imported bookings", () => {
 
   it("reports the conflict again after a conflicted move to another stylist and back", async () => {
     const db = createMigratedSqliteD1();
-    db.sqlite.exec(`INSERT INTO store_resources (id, store_id, name, resource_type)
-      VALUES ('resource_osaka_second', 'osaka', 'Second calendar', 'staff_calendar')`);
     const { id: resourceA } = db.sqlite.prepare("SELECT id FROM store_resources WHERE store_id = 'osaka' AND active = 1 LIMIT 1")
       .get() as { id: string };
+    db.sqlite.exec(`INSERT INTO store_resources (id, store_id, name, resource_type)
+      VALUES ('resource_osaka_second', 'osaka', 'Second calendar', 'staff_calendar')`);
     const resourceB = "resource_osaka_second";
     const account = { storeId: "osaka", salonId: "salon-osaka", password: "synthetic", intervalMinutes: 30,
       staff: [{ rimaUserId: "artist", resourceId: resourceA, maxDurationMinutes: 90 },
@@ -181,10 +181,10 @@ describe("Minimo imported bookings", () => {
 
   it("refuses to move an import when only the configured resource of its stylist changed", async () => {
     const db = createMigratedSqliteD1();
-    db.sqlite.exec(`INSERT INTO store_resources (id, store_id, name, resource_type)
-      VALUES ('resource_osaka_second', 'osaka', 'Second calendar', 'staff_calendar')`);
     const { id: resourceId } = db.sqlite.prepare("SELECT id FROM store_resources WHERE store_id = 'osaka' AND active = 1 LIMIT 1")
       .get() as { id: string };
+    db.sqlite.exec(`INSERT INTO store_resources (id, store_id, name, resource_type)
+      VALUES ('resource_osaka_second', 'osaka', 'Second calendar', 'staff_calendar')`);
     const account = (resource: string) => ({ storeId: "osaka", salonId: "salon-osaka", password: "synthetic", intervalMinutes: 30,
       staff: [{ rimaUserId: "artist", resourceId: resource, maxDurationMinutes: 90 }] });
     const lease = (await claimStoreLease(db as unknown as D1Database, "osaka", [resourceId, "resource_osaka_second"], now))!;

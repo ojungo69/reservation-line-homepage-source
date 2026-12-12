@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { getAdminMinimoStatus } from "../src/admin/minimo-sync";
 import { runMinimoSync } from "../src/minimo/sync";
-import { minimoConnectionHash } from "../src/minimo/config";
+import { minimoConnectionHash } from "../src/minimo/state";
 import { claimStoreLease, recordMinimoLocalFailure } from "../src/minimo/state";
 import { createMinimoFixture as fixture } from "./helpers/minimo";
 

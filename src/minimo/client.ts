@@ -41,12 +41,15 @@ export class MinimoClientError extends Error {
   }
 }
 
+function transientStatus(status: number): boolean {
+  return status === 408 || status === 425 || status >= 500;
+}
+
 function plainResponseError(status: number, cooldown: number | null): MinimoClientError | null {
   if (status === 429) return new MinimoClientError("rate_limited", status, cooldown);
   if (status === 401) return new MinimoClientError("auth_failed", status);
-  return status >= 500 ? new MinimoClientError("server_error", status) : null;
+  return transientStatus(status) ? new MinimoClientError("server_error", status, cooldown) : null;
 }
-
 
 function retryAfter(value: string | null, now: number): number {
   const seconds = value && /^\d{1,12}$/.test(value.trim()) ? Number(value) : null;
@@ -232,7 +235,7 @@ export class MinimoClient {
     if (response.status === 403) throw new MinimoClientError("forbidden", 403);
     if (response.redirected) throw new MinimoClientError("redirect", response.status);
     if (response.status >= 300 && response.status < 400) validateLoginRedirect(response, method, login);
-    else if (response.status === 401 || response.status >= 500) return;
+    else if (response.status === 401 || transientStatus(response.status)) return;
     // A schedule POST may answer 204, or 200 as the salon tool's other writes do; postSchedule checks the
     // 200 body, and the day's read-back, not the status, decides whether the write applied.
     else if (response.status !== 200 && !(response.status === 204 && method === "POST" && !login)) {
@@ -266,7 +269,9 @@ export class MinimoClient {
       this.ensureWithinDeadline(deadlineMs, 0);
       response = await this.fetchImpl(`${origin}${path}`, { ...init, redirect: "manual", signal });
       const status = response.status;
-      const cooldown = status === 429 ? retryAfter(response.headers.get("retry-after"), this.now()) : null;
+      const retryHeader = response.headers.get("retry-after");
+      const cooldown = status === 429 || (transientStatus(status) && retryHeader !== null)
+        ? retryAfter(retryHeader, this.now()) : null;
       this.validateStatus(response, init.method, login, cooldown);
       plain = plainResponseError(status, cooldown);
       const text = await boundedText(response, login ? 262_144 : 1_048_576, signal).catch((error: unknown) => {
@@ -403,7 +408,11 @@ export class MinimoClient {
     try {
       if (!parseDateJstToUtcIso(date)) throw new MinimoClientError("invalid_response", 0);
       return await this.readProtocol(`${schedulePath}?date=${encodeURIComponent(date)}`, value => parseMinimoSchedule(value, date), deadlineMs);
-    } catch (error) { return this.fail(error); }
+    } catch (error) {
+      // A disagreement between two duration fields is local to this day's schedule.
+      if (error instanceof MinimoClientError && error.code === "duration_mismatch") throw new Error("minimo_duration_mismatch");
+      return this.fail(error);
+    }
   }
 
   async postSchedule(schedule: MinimoSchedule, deadlineMs?: number): Promise<void> {

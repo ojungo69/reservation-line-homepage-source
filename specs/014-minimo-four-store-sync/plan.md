@@ -17,3 +17,10 @@ The source graph index predates this base. An exact impact lookup could resolve 
 Run generated Worker types and typecheck, focused Minimo/authorization/cancellation/Google/cron tests, populated native-D1/workerd checks, public installation fixtures, Knip and bundle dry-run. Review source and security boundaries and preserve the original implementation except where current integration requires adjustment. Record actual commands, counts and any unavailable checks in validation.md.
 
 Keep the public PR in draft until the remaining review and operator decisions are resolved. Private adoption, secret synchronization, provider preview and deployment use the separate operational workflow. Stopping the runtime preserves the existing imports, locks and ownership.
+
+## Release verification
+
+- Isolate the ten-minute sync from notification jobs in its own scheduled invocation. The operator registers the trigger. A missing mode is already off at both entry points.
+- Keep provider restrictions global and the default 20/30 minute intervals. Defer ambiguous slot ownership and releases to explicit operator review. Honor long cooldowns, including a provider's 503 Retry-After. A disagreement between two reported durations stalls only the affected date.
+- Keep real configuration and verification counts in private operations. Validate the production schema against 0068, preserve all existing associations in 0069, deploy with sync disabled, and verify one store before extending the rollout.
+- Verify manually entered Google copies using their label, same-store resource, covered time and complete lock ownership before skipping a duplicate import.

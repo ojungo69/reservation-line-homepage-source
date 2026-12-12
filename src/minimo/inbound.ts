@@ -182,7 +182,7 @@ async function applyConfirmedReservation(
   if (existing?.status === "active" && Date.parse(reservation.endAt!) <= now()) {
     return mode === "preview" ? "updated" : writeImport(context, reservation, existing, resourceId, [], nowIso);
   }
-  if (existing?.status !== "active" && await coveredByLocalReservation(context, reservation, resourceId, slots.length)) {
+  if (existing?.status !== "active" && await coveredByManualCopy(context, reservation, resourceId, slots.length)) {
     return null;
   }
   const conflict = await db.prepare(`SELECT id FROM slot_locks
@@ -196,17 +196,24 @@ async function applyConfirmedReservation(
 }
 
 
-// A local Minimo-origin reservation with its own locks can mirror a booking at its first import.
-async function coveredByLocalReservation(
+// A manual copy may stand in only while that one owner holds the entire interval.
+async function coveredByManualCopy(
   { db, account, mode, lease, now }: ImportContext, reservation: MinimoReservation, resourceId: string, slotCount: number
 ): Promise<boolean> {
-  const mirror = await db.prepare(`SELECT id FROM reservations
-    WHERE store_id = ? AND resource_id = ? AND status = 'confirmed' AND reservation_origin = 'minimo'
-      AND start_at <= ? AND end_at >= ? AND (SELECT COUNT(*) FROM slot_locks WHERE store_id = reservations.store_id
-        AND resource_id = reservations.resource_id AND owner_type = 'reservation' AND owner_id = reservations.id
-        AND slot_at >= ? AND slot_at < ?) = ? LIMIT 1`)
-    .bind(account.storeId, resourceId, reservation.startAt, reservation.endAt,
-      reservation.startAt, reservation.endAt, slotCount).first();
+  const scope = [account.storeId, resourceId, reservation.startAt, reservation.endAt];
+  const mirror = await db.prepare(`SELECT 1 FROM (
+      SELECT id, 'reservation' AS kind FROM reservations
+      WHERE store_id = ? AND resource_id = ? AND start_at <= ? AND end_at >= ?
+        AND status = 'confirmed' AND reservation_origin = 'minimo'
+      UNION ALL
+      SELECT id, 'external_block' AS kind FROM external_blocks
+      WHERE store_id = ? AND resource_id = ? AND start_at <= ? AND end_at >= ?
+        AND source = 'google_calendar' AND status = 'active'
+        AND (title_snapshot LIKE '%minimo%' OR title_snapshot LIKE '%ミニモ%')
+    ) AS manual
+    WHERE (SELECT COUNT(*) FROM slot_locks WHERE store_id = ? AND resource_id = ?
+      AND slot_at >= ? AND slot_at < ? AND owner_type = manual.kind AND owner_id = manual.id) = ?
+    LIMIT 1`).bind(...scope, ...scope, ...scope, slotCount).first();
   if (!mirror) return false;
   if (mode === "apply") await recordSyncConflict(db, lease, "mirror_covered", reservation.id, now());
   return true;

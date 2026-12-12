@@ -1,6 +1,10 @@
 import { sha256Hex } from "../crypto-utils";
-import { MINIMO_DEFAULT_INBOUND_MINUTES, minimoConnectionHash, type MinimoAccount } from "./config";
+import { MINIMO_DEFAULT_INBOUND_MINUTES, minimoStaffPairs, type MinimoAccount, type MinimoStaffPair } from "./config";
 import type { MinimoClientError } from "./client";
+
+export function minimoConnectionHash(account: { salonId: string; staff: MinimoStaffPair[] }): Promise<string> {
+  return sha256Hex(JSON.stringify({ salonId: account.salonId, staff: minimoStaffPairs(account.staff) }));
+}
 
 /** Count requests across the Minimo run. Preparing and binding statements are local. */
 export function meterMinimoD1(database: D1Database) {

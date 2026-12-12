@@ -1,5 +1,5 @@
 import { parseDateJstToUtcIso } from "../date-parse";
-import type { MinimoAccount } from "./config";
+import { compareMinimoIds, type MinimoAccount } from "./config";
 import type { MinimoSchedule } from "./schedule";
 
 type BusyInterval = { resourceId: string | null; startAt: string; endAt: string; reopenOnly?: boolean; minimoOrigin?: boolean };
@@ -12,15 +12,15 @@ export type ScheduleOwnership = { snapshot: MinimoSchedule; owned: Record<string
 export function availabilityKey(schedule: MinimoSchedule): string {
   return JSON.stringify(schedule.entries.map((entry) => ({
     staffId: entry.staffId, openSlots: [...entry.openSlots].sort((a, b) => a.localeCompare(b))
-  })).sort((a, b) => a.staffId.localeCompare(b.staffId)));
+  })).sort((a, b) => compareMinimoIds(a.staffId, b.staffId)));
 }
 
 export function scheduleKey(schedule: MinimoSchedule): string {
   return JSON.stringify({ date: schedule.date, entries: schedule.entries.map((entry) => ({
     staffId: entry.staffId,
     openSlots: [...entry.openSlots].sort((a, b) => a.localeCompare(b)),
-    reservations: [...entry.reservations].sort((a, b) => a.id.localeCompare(b.id))
-  })).sort((a, b) => a.staffId.localeCompare(b.staffId)) });
+    reservations: [...entry.reservations].sort((a, b) => compareMinimoIds(a.id, b.id))
+  })).sort((a, b) => compareMinimoIds(a.staffId, b.staffId)) });
 }
 
 function overlaps(start: number, end: number, interval: BusyInterval): boolean {

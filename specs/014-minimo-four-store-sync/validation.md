@@ -399,3 +399,10 @@ Not changed:
 Migration 0069 is applied after 0068. Populated SQLite and native D1 checks exercise closure and Google references, the hot-path index and the lock-owner guard. A separate checkout of the previous application ran its original production code against the candidate schema (230 SQLite/Worker-logic and 20 workerd cases); its historical 0059→0060 test fixture was limited to migrations below 0060 to keep later migrations out of the earlier schema.
 
 The four-store synthetic run imports 1,200 bookings across successive ticks with fewer than 600 Minimo D1 requests per tick. Native workerd verifies that the meter counts a D1 batch as a single request and passes its original bound statements to D1. The ordinary-cadence fixture verifies all four changed days are written in eight ticks. The shared cron's other tasks, live provider compatibility and staging preview remain to be verified before activation.
+
+## Release review against the December 12 application
+
+- Reviewed the replacement of the block table and the five closure triggers alongside the lock-owner guard. SQLite and workerd both exercise a populated upgrade, failure rollback, preservation of links, and two-way cancellation. The historical fixture stops at the migration it actually tests.
+- The dedicated trigger stops Minimo competing with reminder and LINE jobs for the same invocation's D1 calls. The original ten-minute maintenance trigger and the daily jobs skip this sync. The operator adds the separate trigger in the deployment configuration.
+- The new regressions failed on the old scheduler, transient-response handling and identifier order. The two covered Google-copy cases also failed by treating a complete manual copy as a conflict. Partial coverage, an unrelated event and removal of the copy are covered separately.
+- Type checking, Knip, 606 targeted unit tests, 26 native Worker tests and a Wrangler dry-run build passed. Private setup and live rollout evidence stay in the operator's records.

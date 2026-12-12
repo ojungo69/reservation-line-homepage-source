@@ -1,5 +1,5 @@
 import { MinimoClient } from "./client";
-import type { MinimoAccount } from "./config";
+import { compareMinimoIds, type MinimoAccount } from "./config";
 import { applyInboundDay, type InboundResult } from "./inbound";
 import type { MinimoReservationIndex } from "./reservations";
 import type { MinimoReservation, MinimoSchedule } from "./schedule";
@@ -68,7 +68,7 @@ async function startPass(context: PollContext, retained: Map<string, Retained>):
     const startAt = retained.get(id)?.startAt;
     return [id, indexed.get(id)?.date ?? (startAt ? new Date(Date.parse(startAt) + 9 * 3_600_000).toISOString().slice(0, 10) : "")];
   }));
-  ids.sort((a, b) => days.get(a)!.localeCompare(days.get(b)!) || a.localeCompare(b));
+  ids.sort((a, b) => days.get(a)!.localeCompare(days.get(b)!) || compareMinimoIds(a, b));
   return ids.map(id => ({ id, row: indexed.get(id) ?? null }));
 }
 
@@ -110,7 +110,11 @@ async function applyIndexed(context: PollContext, row: MinimoReservationIndex | 
     // An explicit cancellation frees the block whichever stylist Minimo last showed it under.
     row = { ...row, staffId: retained.staffId };
   }
-  const observed = await reservationSnapshot(context, row, days);
+  const observed = await reservationSnapshot(context, row, days).catch((error: unknown) => {
+    if (error instanceof Error && error.message === "minimo_duration_mismatch") return "minimo_duration_mismatch" as const;
+    throw error;
+  });
+  if (observed === "minimo_duration_mismatch") return { ...result, error: observed };
   if (!observed) return { ...result, error: "minimo_catalogue_changed" };
   // An ended booking is not newly imported, but an active block still follows it, freeing the time Minimo no longer shows.
   if (observed.endAt && Date.parse(observed.endAt) <= context.now() && retained?.status !== "active") return result;

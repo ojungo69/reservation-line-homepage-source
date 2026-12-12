@@ -1,5 +1,3 @@
-import { sha256Hex } from "../crypto-utils";
-
 export type MinimoStaffMapping = {
   rimaUserId: string;
   resourceId: string;
@@ -92,16 +90,14 @@ export function parseMinimoConfig(env: {
 
 export type MinimoStaffPair = Pick<MinimoStaffMapping, "rimaUserId" | "resourceId">;
 
-export function minimoStaffPairs(staff: MinimoStaffPair[]): MinimoStaffPair[] {
-  return staff.map(({ rimaUserId, resourceId }) => ({ rimaUserId, resourceId }))
-    // localeCompare ties canonically equivalent IDs, so a code-unit tie-break keeps the hash independent of input order.
-    .sort((a, b) => {
-      const order = a.rimaUserId.localeCompare(b.rimaUserId);
-      if (order || a.rimaUserId === b.rimaUserId) return order;
-      return a.rimaUserId < b.rimaUserId ? -1 : 1;
-    });
+// localeCompare can tie distinct identifiers with equivalent Unicode spellings.
+export function compareMinimoIds(a: string, b: string): number {
+  const order = a.localeCompare(b);
+  if (order || a === b) return order;
+  return a < b ? -1 : 1;
 }
 
-export function minimoConnectionHash(account: { salonId: string; staff: MinimoStaffPair[] }): Promise<string> {
-  return sha256Hex(JSON.stringify({ salonId: account.salonId, staff: minimoStaffPairs(account.staff) }));
+export function minimoStaffPairs(staff: MinimoStaffPair[]): MinimoStaffPair[] {
+  return staff.map(({ rimaUserId, resourceId }) => ({ rimaUserId, resourceId }))
+    .sort((a, b) => compareMinimoIds(a.rimaUserId, b.rimaUserId));
 }

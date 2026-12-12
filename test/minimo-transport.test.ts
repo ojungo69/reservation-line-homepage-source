@@ -376,6 +376,14 @@ describe("Minimo HTTP boundary", () => {
     await expect(client.getSchedule("2026-10-01")).rejects.toMatchObject({ code: "challenge", status: 429, retryAfterMs: 600_000 });
   });
 
+  it.each([408, 425, 503])("respects Retry-After on transient HTTP %s without a global hold", async status => {
+    const fetchImpl: typeof fetch = async () => new Response("busy", { status, headers: { "Retry-After": "86400" } });
+    const client = testClient({ account: { ...account, intervalMinutes: 30 }, cookie: "minimo_salontool=test", fetchImpl });
+    await expect(client.getSchedule("2026-10-01")).rejects.toMatchObject({
+      code: "server_error", status, retryAfterMs: 86_400_000
+    });
+  });
+
   it("reports a plain server error as server_error, on a read and on the login page, but a challenge page served as one as a challenge", async () => {
     const answer = (body: string, headers: Record<string, string> = {}) =>
       (async () => new Response(body, { status: 503, headers })) as typeof fetch;
