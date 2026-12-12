@@ -36,6 +36,9 @@ vi.mock("../src/app", () => ({
 vi.mock("../src/google/channel-watch", () => ({
   ensureGoogleCalendarWatchChannels: vi.fn(async () => {})
 }));
+vi.mock("../src/minimo/sync", () => ({
+  runMinimoSync: vi.fn(async () => ({ mode: "off", stores: [] }))
+}));
 vi.mock("../src/google/calendar-sync", () => ({
   processDueCalendarSyncJobs: vi.fn(async () => {})
 }));
@@ -77,6 +80,7 @@ vi.mock("../src/line/quota", () => ({
 }));
 
 import * as Sentry from "@sentry/cloudflare";
+import { runMinimoSync } from "../src/minimo/sync";
 import { dispatchDailyOpsSummary } from "../src/notifications/daily-ops-summary";
 import { dispatchReservationReminders } from "../src/notifications/reminder-dispatcher";
 import { processDueLineNotificationJobs } from "../src/line/notifications";
@@ -160,6 +164,56 @@ describe("scheduled handler Sentry integration", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("keeps the separate Minimo trigger idle when credentials are absent or the operator stops it", async () => {
+    const { ctx } = createMockCtx();
+    for (const mode of [undefined, "off"]) {
+      await workerHandlers.scheduled(
+        { cron: "7,17,27,37,47,57 * * * *", scheduledTime: Date.now(), noRetry: vi.fn() },
+        { ...mockEnv, MINIMO_SYNC_MODE: mode }, ctx
+      );
+    }
+    expect(runMinimoSync).not.toHaveBeenCalled();
+    expect(ensureGoogleCalendarWatchChannels).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { outcome: "partial" as const, error: "minimo_write_review_required" },
+    { outcome: "attention" as const, error: "provider_paused" }
+  ])("reports an unresolved Minimo $outcome store as a Sentry event without failing the tick", async ({ outcome, error }) => {
+    vi.mocked(runMinimoSync).mockResolvedValueOnce({ mode: "apply", stores: [{
+      storeId: "kyoto", outcome, error, dates: 30, imported: 0, updated: 0, cancelled: 0, conflicts: 0, closed: 0, reopened: 0
+    }] });
+    const { ctx } = createMockCtx();
+    await workerHandlers.scheduled(
+      { cron: "7,17,27,37,47,57 * * * *", scheduledTime: Date.now(), noRetry: vi.fn() },
+      { ...mockEnv, MINIMO_SYNC_MODE: "apply" }, ctx
+    );
+    expect(Sentry.captureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "minimo_sync_incomplete" }),
+      expect.objectContaining({ tags: { cron: "7,17,27,37,47,57 * * * *", task: "minimo_sync" } })
+    );
+  });
+
+  it.each([["7,17,27,37,47,57 * * * *", 1], ["*/10 * * * *", 0], ["3 19 * * *", 0]])("runs Minimo sync only on its dedicated cron (%s)", async (cron, calls) => {
+    vi.mocked(runMinimoSync).mockClear();
+    const { ctx } = createMockCtx();
+    await workerHandlers.scheduled({ cron, scheduledTime: Date.now(), noRetry: vi.fn() },
+      { ...mockEnv, MINIMO_SYNC_MODE: "apply" }, ctx);
+    expect(runMinimoSync).toHaveBeenCalledTimes(calls);
+  });
+
+  it("fails the tick when a Minimo store's run failed", async () => {
+    vi.mocked(runMinimoSync).mockResolvedValueOnce({ mode: "apply", stores: [{
+      storeId: "kyoto", outcome: "failed", error: "forbidden",
+      dates: 0, imported: 0, updated: 0, cancelled: 0, conflicts: 0, closed: 0, reopened: 0
+    }] });
+    const { ctx } = createMockCtx();
+    await expect(workerHandlers.scheduled(
+      { cron: "7,17,27,37,47,57 * * * *", scheduledTime: Date.now(), noRetry: vi.fn() },
+      { ...mockEnv, MINIMO_SYNC_MODE: "apply" }, ctx
+    )).rejects.toThrow("minimo_sync_incomplete");
   });
 
   // D5: scheduled handler returns aggregated promise
