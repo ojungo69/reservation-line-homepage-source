@@ -1,3 +1,4 @@
+import { trackBackground } from "../worker-timing";
 import type { AdminUser } from "../admin/access";
 import { adminWriteGuard, adminWriteWasRevoked, assertAdminWriteCurrent } from "../admin/write-authorization";
 import type { Context } from "hono";
@@ -387,7 +388,7 @@ export const notifyAdminPush = (
     });
 
   try {
-    c.executionCtx.waitUntil(promise);
+    c.executionCtx.waitUntil(trackBackground(promise));
   } catch {
     promise.catch(() => {});
   }
