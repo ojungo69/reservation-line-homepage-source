@@ -11,29 +11,9 @@
 export const LINE_USER_ID_PATTERN = /U[0-9a-fA-F]{32}/g;
 const LINE_USER_ID_LENGTH = 33;
 
-// Conservative email pattern. Domain section uses atomic segment alternation
-// `[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}` to avoid catastrophic
-// backtracking the `[A-Za-z0-9.-]+` form would allow when given malicious
-// "a@...........1" input. The local part is still retried from every start,
-// so the work is quadratic in the input; the REDACTOR_INPUT_MAX_LEN cut in
-// scanLimit bounds it (about 8M steps for 4096 characters).
-export const EMAIL_PATTERN =
-  /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
+const EMAIL_DOMAIN = /[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/y;
 
-/**
- * Maximum string length the email redactor scans. EMAIL_PATTERN still
- * backtracks quadratically on a long run of local-part characters with no
- * `@`, so longer text is cut here (scanLimit moves the cut back to the start
- * of an address that crosses it) and the rest is dropped behind
- * TRUNCATED_MARK. Every caller truncates its result far below this length
- * (logging.ts MAX_STRING_LENGTH), so nothing that would be logged is lost,
- * and a replacement in front cannot pull unscanned text into the part that
- * is logged. The choice of 4096 covers Cloudflare Logs default line length,
- * normal exception messages, and Sentry event payload fields while leaving
- * CPU budget intact (≈10ms worst-case on the chosen patterns). Phone
- * redaction scans in linear time, up to this length and the rest of a number
- * that crosses it.
- */
+/** Bound the amount of diagnostic text we redact before adding the truncation marker. */
 export const REDACTOR_INPUT_MAX_LEN = 4096;
 export const TRUNCATED_MARK = "…(truncated)";
 
@@ -423,7 +403,12 @@ const EMAIL_EXEMPT_DOMAINS: ReadonlySet<string> = new Set([
  */
 export function redactEmailsInString(value: string, label: string): string {
   const cut = scanLimit(value);
-  const redacted = value.slice(0, cut).replace(new RegExp(EMAIL_PATTERN), (match) => (isExemptEmail(match) ? match : label));
+  const head = value.slice(0, cut);
+  const spans: Span[] = [];
+  for (const { start, end, exempt } of emailMatches(head, false)) {
+    if (!exempt) spans.push({ start, end, label });
+  }
+  const redacted = replaceSpans(head, spans);
   return cut < value.length ? redacted + TRUNCATED_MARK : redacted;
 }
 
@@ -445,8 +430,8 @@ function scanLimit(text: string): number {
     while (end < text.length && ADDRESS_CHAR.test(text[end])) end++;
     if (text.slice(start, end).includes("@")) cut = start;
   }
-  const before = text.charCodeAt(cut - 1);
-  if (before >= 0xd800 && before <= 0xdbff) cut--;
+  const before = text.codePointAt(cut - 1) ?? 0;
+  if (before >= 0x10000 || (before >= 0xd800 && before <= 0xdbff)) cut--;
   return cut;
 }
 
@@ -454,9 +439,23 @@ function scanLimit(text: string): number {
 // domains or digits run into ("…@x.co.jp09012345678.iam.gserviceaccount.com") is no service account.
 const SERVICE_ACCOUNT_DOMAIN = /^[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$/;
 
-function isExemptEmail(match: string): boolean {
-  const domain = match.slice(match.lastIndexOf("@") + 1).toLowerCase();
-  return EMAIL_EXEMPT_DOMAINS.has(domain) || SERVICE_ACCOUNT_DOMAIN.test(domain);
+// Try each complete local part once. Retrying its suffixes would find the same @ and domain.
+function* emailMatches(text: string, extendDomain: boolean) {
+  const localParts = /[A-Za-z0-9._%+-]+/g;
+  const domain = new RegExp(EMAIL_DOMAIN);
+  for (let local = localParts.exec(text); local; local = localParts.exec(text)) {
+    if (text[localParts.lastIndex] !== "@") continue;
+    const domainStart = localParts.lastIndex + 1;
+    domain.lastIndex = domainStart;
+    const match = domain.exec(text);
+    if (!match) continue;
+
+    const end = extendDomain ? addressEnd(text, domain.lastIndex) : domain.lastIndex;
+    const name = match[0].toLowerCase();
+    const exempt = end === domain.lastIndex && (EMAIL_EXEMPT_DOMAINS.has(name) || SERVICE_ACCOUNT_DOMAIN.test(name));
+    localParts.lastIndex = end;
+    yield { start: local.index, end, domainStart, exempt };
+  }
 }
 
 /**
@@ -502,15 +501,9 @@ function emailAndPhoneSpans(text: string, cut: number, emailLabel: string, phone
   const spans: Span[] = [];
   const ids: Array<{ start: number; end: number }> = [];
   const head = text.slice(0, cut);
-  const addresses = new RegExp(EMAIL_PATTERN);
-  for (let match = addresses.exec(head); match !== null; match = addresses.exec(head)) {
-    const end = addressEnd(head, addresses.lastIndex);
-    if (end === addresses.lastIndex && isExemptEmail(match[0])) {
-      ids.push({ start: match.index + match[0].lastIndexOf("@") + 1, end });
-    } else {
-      spans.push({ start: match.index, end, label: emailLabel });
-    }
-    addresses.lastIndex = end;
+  for (const { start, end, domainStart, exempt } of emailMatches(head, true)) {
+    if (exempt) ids.push({ start: domainStart, end });
+    else spans.push({ start, end, label: emailLabel });
   }
   const scanned = text.slice(0, phoneScanEnd(text, cut));
   for (const match of scanned.matchAll(UUID_PATTERN)) ids.push({ start: match.index, end: match.index + match[0].length });
@@ -547,11 +540,11 @@ function blankRanges(text: string, ranges: readonly Range[]): string {
   return out + text.slice(copied);
 }
 
-// More domains glued to an address, each read as EMAIL_PATTERN reads one.
+// More domains glued to an address, each using the same pattern as the first domain.
 const GLUED_DOMAINS = /(?:@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})+/y;
 
 /**
- * Where an address that EMAIL_PATTERN read up to `end` ends, once it takes what its label would otherwise
+ * Where an address matched up to `end` ends, once it takes what its label would otherwise
  * leave behind without the shape the later passes look for: more domains glued to it
  * ("09012345678@b.com@zq.org"), then a push endpoint whose scheme its last label ran into
  * ("…@x.comhttps://fcm…"). An address that takes either is no service identifier.
@@ -634,7 +627,7 @@ export const isPushServiceHost = (hostname: string): boolean =>
 // is an identifier, so a phone-shaped number in it is not redacted, which
 // would leave the endpoint unrecognised.
 const PUSH_ORIGIN_PATTERN = new RegExp(
-  String.raw`https://[a-z0-9.-]*(?:${[...PUSH_SERVICE_HOSTS, PUSH_SERVICE_HOST_SUFFIX.slice(1)]
+  `https://[a-z0-9.-]*(?:${[...PUSH_SERVICE_HOSTS, PUSH_SERVICE_HOST_SUFFIX.slice(1)]
     .map((host) => host.replaceAll(".", String.raw`\.`))
     .join("|")})`,
   "gi"

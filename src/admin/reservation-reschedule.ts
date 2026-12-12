@@ -1037,12 +1037,14 @@ const resolveChangeOperation = async (
   return undefined;
 };
 
+const NO_UNDO_CONDITION = { sql: "", bindings: [] } as const;
+
 // Every operation-row write re-checks the current actor and the reservation's store (ADR 0001 invariant 7).
 // `extra` carries a time-change undo's source condition; the menu change (spec 011) has none.
 export const changeWriteAuthorization = (
   admin: AdminUser,
   reservation: Pick<ReservationRow, "id" | "store_id">,
-  extra: { sql: string; bindings: readonly (string | number)[] } = { sql: "", bindings: [] }
+  extra: { sql: string; bindings: readonly (string | number)[] } = NO_UNDO_CONDITION
 ) => {
   const actor = adminWriteSnapshot(admin);
   return {

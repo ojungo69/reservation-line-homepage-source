@@ -375,16 +375,17 @@ function escapedJsonStringEnd(value: string, quote: number, escapes: number): nu
  */
 function jsonContainerEnd(value: string, start: number, escapes: number): number {
   const closers: string[] = [];
-  for (let index = start; index < value.length; index += 1) {
+  let index = start;
+  while (index < value.length) {
     if (value[index] === "\\" || value[index] === '"') {
       let quote = index;
       while (value[quote] === "\\") quote += 1;
       if (value[quote] !== '"') {
-        index = quote - 1;
+        index = quote;
         continue;
       }
       if (quote - index !== escapes) return value.length;
-      index = (escapes === 0 ? jsonStringEnd(value, quote) : escapedJsonStringEnd(value, quote, escapes)) - 1;
+      index = (escapes === 0 ? jsonStringEnd(value, quote) : escapedJsonStringEnd(value, quote, escapes));
       continue;
     }
     // A full-width bracket outside a string is read as the bracket it becomes once normalised. A full-width
@@ -396,6 +397,7 @@ function jsonContainerEnd(value: string, start: number, escapes: number): number
       if (closers.pop() !== char) return value.length;
       if (closers.length === 0) return index + 1;
     }
+    index += 1;
   }
   // A truncated/malformed sensitive value must not expose its remaining text.
   return value.length;
@@ -419,10 +421,19 @@ function redactJsonFields(value: string, untilEnd = false, toEnd?: () => void): 
     if (end < value.length) end = Math.max(end, keyEnd(value, fields.lastIndex, end));
     // What follows the value must end it (a comma or a closing bracket), past spaces and, in escaped JSON,
     // escaped line breaks and tabs: an ambiguous suffix can still belong to the secret in malformed diagnostics.
-    const gap = escape ? /(?:\s|\\+[nrt])*/y : /\s*/y;
-    gap.lastIndex = end;
-    gap.exec(value);
-    if (gap.lastIndex < value.length && !",]}".includes(value[gap.lastIndex])) end = value.length;
+    let next = end;
+    while (next < value.length) {
+      if (/\s/u.test(value[next])) {
+        next += 1;
+        continue;
+      }
+      if (!escape || value[next] !== "\\") break;
+      let marker = next + 1;
+      while (value[marker] === "\\") marker += 1;
+      if (!/[nrt]/.test(value.charAt(marker))) break;
+      next = marker + 1;
+    }
+    if (next < value.length && !",]}".includes(value[next])) end = value.length;
     if (end === value.length) toEnd?.();
     parts.push(value.slice(copiedUntil, match.index), `${escape}"[REDACTED]${escape}":${escape}"[REDACTED]${escape}"`);
     copiedUntil = end;
