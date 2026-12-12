@@ -237,7 +237,10 @@ export class MinimoClient {
 
   private validateStatus(response: Response, method: string | undefined, login: boolean, cooldown: number | null): void {
     // A challenge needs operator review, so it outranks a rate limit; a 429's cooldown still applies after that review.
-    if (response.headers.get("cf-mitigated") === "challenge") throw new MinimoClientError("challenge", response.status, cooldown);
+    const wafAction = response.headers.get("x-amzn-waf-action")?.toLowerCase();
+    if (response.headers.get("cf-mitigated") === "challenge" || wafAction === "challenge" || wafAction === "captcha") {
+      throw new MinimoClientError("challenge", response.status, cooldown);
+    }
     // A rate limit, a 401 or a server error is read below, so a challenge page served as one still stops every account.
     if (response.status === 429) return;
     if (response.status === 403) throw new MinimoClientError("forbidden", 403);
