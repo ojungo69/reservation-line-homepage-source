@@ -7,7 +7,10 @@
  * reservation id + template + version so:
  *
  *   1. Repeated cron ticks are idempotent (INSERT OR IGNORE on dedupe_key).
- *   2. A reservation edit (version bump) re-triggers a fresh reminder.
+ *   2. A reservation edit (version bump) re-triggers a fresh reminder, unless
+ *      only succeeded menu changes raised the version (spec 011): the reminder
+ *      reads the date and store, which a menu change keeps, so the earlier
+ *      revision's job stays the one to send, as if the menu had not changed.
  *
  * The dispatcher is gated by RESERVATION_REMINDER_DISPATCH_ENABLED and by the
  * per-store offset being non-null / > 0.
@@ -15,6 +18,7 @@
 
 import { safeCaptureException } from "../sentry-helpers";
 import { mapConcurrent } from "../concurrency";
+import { errorText } from "../logging";
 
 export type ReminderDispatchResult = {
   scanned: number;
@@ -34,14 +38,29 @@ const DEFAULT_MAX_CANDIDATES = 500;
 
 type ReminderCandidateRow = {
   reservation_id: string;
-  line_identity_id: string | null;
   store_id: string;
-  version: number;
 };
 
 /**
- * Find confirmed reservations within each store's reminder window.
- *
+ * True when succeeded menu changes alone raised the reservation from version
+ * `revisionSql` to `versionSql` (spec 011, research.md D7), so a reminder job of
+ * that earlier revision is still the one to send. The sender's eligibility and
+ * this dispatcher share it. DISTINCT keeps two rows of one version from hiding
+ * a time change. The arguments are SQL expressions from code, never request
+ * input; the fragment binds nothing, so it fits statements with fixed binds.
+ */
+export const raisedOnlyByMenuChangesSql = (reservationIdSql: string, revisionSql: string, versionSql: string): string => `
+  (${revisionSql} < ${versionSql}
+    AND (SELECT COUNT(DISTINCT menu_only.applied_version) FROM reservation_menu_change_operations menu_only
+      WHERE menu_only.reservation_id = ${reservationIdSql} AND menu_only.status = 'succeeded'
+        AND menu_only.applied_version > ${revisionSql} AND menu_only.applied_version <= ${versionSql})
+      = ${versionSql} - ${revisionSql})`;
+
+// A reminder's dedupe_key is this prefix followed by the version it was made for.
+const REMINDER_KEY_PREFIX_SQL = "'reservation:' || r.id || ':template:reservation_reminder:revision:'";
+const EARLIER_REVISION_SQL = `CAST(substr(earlier.dedupe_key, length(${REMINDER_KEY_PREFIX_SQL}) + 1) AS INTEGER)`;
+
+/**
  * A reservation is eligible when:
  *   - status = 'confirmed'
  *   - The store has a non-null, positive reservation_reminder_offset_minutes
@@ -52,6 +71,46 @@ type ReminderCandidateRow = {
  *   - No notification_jobs row already exists for this reservation+template+version
  *     (NOT EXISTS pre-filter avoids re-touching rows already enqueued by
  *     prior cron ticks; INSERT OR IGNORE is the second line of defense).
+ *   - No reminder job of an earlier revision is still the one to send: one
+ *     that only succeeded menu changes separate from the current version and
+ *     that was not closed as superseded. A delivered, suppressed or dead job
+ *     counts too, so a menu change neither repeats nor revives a reminder.
+ *     Reservations without a succeeded menu change skip this through the
+ *     menu-change index; the earlier jobs are read through the dedupe_key
+ *     index range (';' sorts right after ':'), never a notification_jobs scan.
+ *
+ * `r` is the reservation and `ss` its store_settings row. The candidate SELECT
+ * and the INSERT share this text, so the INSERT checks again what the SELECT saw.
+ */
+const ELIGIBLE_RESERVATION_SQL = `
+    r.status = 'confirmed'
+    AND r.line_identity_id IS NOT NULL
+    AND ss.reservation_reminder_offset_minutes IS NOT NULL
+    AND ss.reservation_reminder_offset_minutes > 0
+    AND r.start_at > ?
+    AND datetime(r.start_at, '-' || ss.reservation_reminder_offset_minutes || ' minutes') <= datetime(?)
+    AND NOT EXISTS (
+      SELECT 1 FROM notification_jobs nj
+      WHERE nj.dedupe_key = ${REMINDER_KEY_PREFIX_SQL} || r.version
+    )
+    AND NOT (
+      EXISTS (
+        SELECT 1 FROM reservation_menu_change_operations menu_change
+        WHERE menu_change.reservation_id = r.id AND menu_change.status = 'succeeded'
+      )
+      AND EXISTS (
+        SELECT 1 FROM notification_jobs earlier
+        WHERE earlier.dedupe_key >= ${REMINDER_KEY_PREFIX_SQL}
+          AND earlier.dedupe_key < 'reservation:' || r.id || ':template:reservation_reminder:revision;'
+          AND earlier.template_key = 'reservation_reminder'
+          AND NOT (earlier.status = 'succeeded' AND earlier.last_error IS 'superseded_by_reservation_state')
+          AND ${raisedOnlyByMenuChangesSql("r.id", EARLIER_REVISION_SQL, "r.version")}
+      )
+    )
+`;
+
+/**
+ * Find confirmed reservations within each store's reminder window.
  *
  * SQLite datetime arithmetic handles the per-store offset comparison
  * without pulling all rows to JS. ORDER BY r.start_at ASC + LIMIT ?
@@ -63,21 +122,10 @@ type ReminderCandidateRow = {
 const FIND_ELIGIBLE_SQL = `
   SELECT
     r.id AS reservation_id,
-    r.line_identity_id AS line_identity_id,
-    r.store_id AS store_id,
-    r.version AS version
+    r.store_id AS store_id
   FROM reservations r
   JOIN store_settings ss ON ss.store_id = r.store_id
-  WHERE r.status = 'confirmed'
-    AND r.line_identity_id IS NOT NULL
-    AND ss.reservation_reminder_offset_minutes IS NOT NULL
-    AND ss.reservation_reminder_offset_minutes > 0
-    AND r.start_at > ?
-    AND datetime(r.start_at, '-' || ss.reservation_reminder_offset_minutes || ' minutes') <= datetime(?)
-    AND NOT EXISTS (
-      SELECT 1 FROM notification_jobs nj
-      WHERE nj.dedupe_key = 'reservation:' || r.id || ':template:reservation_reminder:revision:' || r.version
-    )
+  WHERE ${ELIGIBLE_RESERVATION_SQL}
   ORDER BY r.start_at ASC
   LIMIT ?
 `;
@@ -87,6 +135,12 @@ const FIND_ELIGIBLE_SQL = `
  * (from a prior cron tick or a test double-invoke), the row is silently
  * skipped. The `:revision:` segment in the dedupe_key means that if the
  * reservation is edited (version bumps), a new reminder will be enqueued.
+ *
+ * The key's version and the recipient come from the reservation as this
+ * statement reads it, and the eligibility is checked again in the same
+ * statement: a change after the SELECT (a menu change, a cancellation) yields
+ * one job for the current version, or none, never a job for the version the
+ * SELECT saw. Overlapping dispatchers compute the same key, so one job stays.
  */
 const ENQUEUE_SQL = `
   INSERT OR IGNORE INTO notification_jobs (
@@ -97,11 +151,13 @@ const ENQUEUE_SQL = `
     recipient_id,
     reservation_id,
     status
-  ) VALUES (?, ?, 'reservation_reminder', 'customer', ?, ?, 'queued')
+  )
+  SELECT ?, ${REMINDER_KEY_PREFIX_SQL} || r.version, 'reservation_reminder', 'customer', r.line_identity_id, r.id, 'queued'
+  FROM store_settings ss
+  JOIN reservations r ON r.store_id = ss.store_id
+  WHERE ${ELIGIBLE_RESERVATION_SQL}
+    AND r.id = ?
 `;
-
-const buildDedupeKey = (reservationId: string, version: number): string =>
-  `reservation:${reservationId}:template:reservation_reminder:revision:${version}`;
 
 export async function dispatchReservationReminders(
   db: D1Database,
@@ -122,23 +178,14 @@ export async function dispatchReservationReminders(
   };
 
   await mapConcurrent(candidates, async (row) => {
-    // line_identity_id is guaranteed non-null by the SQL WHERE clause, but
-    // the D1 type system returns string | null. Guard defensively.
-    if (!row.line_identity_id) return;
-
-    const dedupeKey = buildDedupeKey(row.reservation_id, row.version);
     try {
       const insertResult = await db
         .prepare(ENQUEUE_SQL)
-        .bind(
-          crypto.randomUUID(),
-          dedupeKey,
-          row.line_identity_id,
-          row.reservation_id
-        )
+        .bind(crypto.randomUUID(), nowIso, nowIso, row.reservation_id)
         .run();
       // D1 meta.changes is 1 when the row was inserted, 0 when OR IGNORE
-      // triggered (dedupe_key already exists).
+      // triggered (dedupe_key already exists) or the reservation stopped
+      // being eligible after the SELECT.
       if (Number(insertResult.meta?.changes ?? 0) > 0) {
         result.enqueued += 1;
       }
@@ -147,7 +194,7 @@ export async function dispatchReservationReminders(
       console.error("reservation_reminder_enqueue_failed", {
         reservation_id: row.reservation_id,
         store_id: row.store_id,
-        error: error instanceof Error ? error.message : String(error)
+        error: errorText(error)
       });
       // B1: per-row enqueue failure — no PII in contexts (line_identity_id excluded)
       safeCaptureException(error, {

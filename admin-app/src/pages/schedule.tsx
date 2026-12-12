@@ -19,6 +19,7 @@ import { ExternalBlockCreateDialog } from "@/components/schedule/external-block-
 import { PendingConfirmDialog } from "@/components/ui/pending-confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/hooks/use-auth";
+import { usePageReservationMenuChange } from "@/providers/reservation-menu-change-provider";
 import { useMediaQuery, NARROW_QUERY } from "@/hooks/use-media-query";
 import { useTimelineDensity } from "@/hooks/use-timeline-density";
 import type { ExternalBlock, Reservation, Store } from "@/types/api";
@@ -28,6 +29,8 @@ export default function SchedulePage() {
   // One-off external blocks are owner/system_admin only (the backend rejects
   // staff), so only privileged users get the create action.
   const { isPrivileged, user } = useAuth();
+  const menuChange = usePageReservationMenuChange();
+  const heldReservationId = menuChange?.change.busy ? menuChange.change.reservationId : undefined;
   const location = useLocation();
   const navigate = useNavigate();
   const scope = JSON.stringify([user.email, user.role, user.storeId, selectedStoreId]);
@@ -286,6 +289,7 @@ export default function SchedulePage() {
   const overlays = (
     <>
       <ReservationDetailPanel
+        menuChange={menuChange}
         onOpenChart={(customerId, reservationId) => {
           const viewport = scheduleRef.current?.querySelector<HTMLElement>("[data-schedule-scroll]");
           navigate(".", { replace: true, state: { scheduleContext: {
@@ -346,6 +350,7 @@ export default function SchedulePage() {
         <PendingApprovalsCard
           selectedStoreId={selectedStoreId}
           onSelect={handlePendingSelect}
+          heldReservationId={heldReservationId}
         />
         {/* 週の各日の予約失敗は WeekView 内で表示する。 */}
         {(settingsError || blocksError) && renderDataStatus()}
@@ -368,6 +373,7 @@ export default function SchedulePage() {
       <PendingApprovalsCard
         selectedStoreId={selectedStoreId}
         onSelect={handlePendingSelect}
+        heldReservationId={heldReservationId}
       />
       {/* 取得失敗を「予約ゼロの日」と区別し、空き枠クリックも止める (issue #467)。 */}
       {renderDataStatus()}
@@ -517,7 +523,7 @@ function WeekView({
               onClick={() => onDayClick(d)}
               aria-label={`${formatFullJstDate(d)}の日表示を開く`}
               aria-current={isToday ? "date" : undefined}
-              className={`sticky top-0 z-10 w-full border-b px-2 py-1.5 text-center text-xs font-medium transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${isToday ? "bg-blue-50 dark:bg-blue-950" : "bg-muted/50"}`}
+              className={`sticky top-0 z-10 w-full border-b px-2 py-1.5 text-center text-xs font-medium transition-colors hover:bg-accent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${isToday ? "bg-blue-50 dark:bg-blue-950" : "bg-muted/50"}`}
             >
               <div>{weekdays[i]}</div>
               <div className={isToday ? "font-bold text-blue-600 dark:text-blue-400" : ""}>

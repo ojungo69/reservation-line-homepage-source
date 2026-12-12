@@ -541,11 +541,27 @@ export const dispatchExpiringApprovalPush = async (
 
 type AdminPushMutationResult = { ok: true } | { ok: false; reason: "forbidden" };
 
+// Service Token admin rows can never receive store alerts: loadStoreSubscriptions
+// filters `is_service_token = 0`, mirroring the human login query. Letting such a
+// row register a device or test-send would leave a subscription that only ever
+// hears the test push, so registration and test sends are refused for it (this
+// check is the pair of that filter). Deleting stays allowed so stale rows can be
+// cleaned up. `.all()` + an explicit column check keeps unknown/revoked ids on the
+// normal write-guard path below.
+const isServiceTokenAdmin = async (db: D1Database, adminId: string): Promise<boolean> => {
+  const { results } = await db
+    .prepare("SELECT is_service_token FROM admin_users WHERE id = ? LIMIT 1")
+    .bind(adminId)
+    .all<{ is_service_token: number }>();
+  return results?.[0]?.is_service_token === 1;
+};
+
 export const savePushSubscription = async (
   db: D1Database,
   admin: AdminUser,
   input: { endpoint: string; p256dh: string; auth: string }
 ): Promise<AdminPushMutationResult> => {
+  if (await isServiceTokenAdmin(db, admin.id)) return { ok: false, reason: "forbidden" };
   // Re-registering the same device — or handing the shared shop tablet to a
   // different admin — rebinds the row to whoever is signed in now.
   //
@@ -628,6 +644,8 @@ export const sendAdminPushTest = async (
   admin: AdminUser,
   fetcher?: typeof fetch
 ): Promise<({ ok: true; devices: number; sent: number }) | { ok: false; reason: "forbidden" }> => {
+  // Service Token rows never receive store alerts (see isServiceTokenAdmin).
+  if (await isServiceTokenAdmin(db, admin.id)) return { ok: false, reason: "forbidden" };
   const { results } = await db
     .prepare(
       `SELECT endpoint, admin_user_id, p256dh, auth FROM admin_push_subscriptions

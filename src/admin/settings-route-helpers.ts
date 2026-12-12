@@ -64,10 +64,13 @@ export const isAdminMutationRateLimited = async (
 export const requireAdminContext = async (
   c: Context
 ): Promise<AdminSettingsContext | SettingsRouteFailure> => {
-  const auth = await authenticateAdmin({
-    token: c.req.header("Cf-Access-Jwt-Assertion") ?? undefined,
-    env: c.env as Record<string, unknown>
-  });
+  const auth = await authenticateAdmin(
+    {
+      token: c.req.header("Cf-Access-Jwt-Assertion") ?? undefined,
+      env: c.env as Record<string, unknown>
+    },
+    { allowServiceToken: true, serviceTokenScope: "admin-api" }
+  );
   if (!auth.ok) {
     return failure(c, 403, "forbidden");
   }

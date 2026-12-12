@@ -5,7 +5,7 @@ import { logGoogleEvent } from "../logging";
 import type { GoogleErrorClass } from "../logging";
 import { parseDateJstToUtcIso } from "../date-parse";
 import { safeCaptureException } from "../sentry-helpers";
-import { defaultOutboundFetcher, isTransientAbortError, isTransientD1Error } from "../outbound-timeout";
+import { cancelUnreadBody, defaultOutboundFetcher, isTransientAbortError, isTransientD1Error } from "../outbound-timeout";
 import { generateSlotTimesForRange } from "../reservations/slot-times";
 import { CUSTOMER_TIME_LOCK_PHONE_HASH_SQL } from "../reservations/transitions";
 import { WEEKDAY_MAP } from "../time-utils";
@@ -332,7 +332,7 @@ export const computeCalendarDrift = async (input: {
       `SELECT COUNT(*) AS c FROM google_calendar_events
        WHERE store_id = ?
          AND calendar_id = ?
-         AND last_seen_at >= datetime(?, 'unixepoch')`
+         AND datetime(last_seen_at) >= datetime(?, 'unixepoch')`
     )
     .bind(input.storeId, input.calendarId, thresholdSeconds)
     .first<{ c: number }>();
@@ -858,6 +858,8 @@ const fetchEventsListPage = async (input: {
         }
       }
     );
+
+    if (!response.ok) await cancelUnreadBody(response);
 
     if (response.status === 410 && input.syncToken) {
       return {

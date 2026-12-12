@@ -7,7 +7,7 @@ import { pollMinimoInbound } from "./inbound-poll";
 import { loadAvailabilityInputs, planOutboundDay, scheduleKey, type ScheduleOwnership } from "./outbound";
 import type { MinimoSchedule } from "./schedule";
 import { openSession, sealSession } from "./session";
-import { claimStoreLease, fencedBatch, recordSyncConflict, releaseStoreLease, renewStoreLease, recordMinimoFailure,
+import { claimStoreLease, fencedBatch, meterMinimoD1, recordSyncConflict, releaseStoreLease, renewStoreLease, recordMinimoFailure,
   recordMinimoLocalFailure, MINIMO_RESTRICTION_CODES, type SyncState, type ScheduleState, type StoreLease } from "./state";
 
 type SyncEnvironment = Parameters<typeof parseMinimoConfig>[0];
@@ -18,11 +18,14 @@ export type MinimoStoreResult = InboundResult & {
 type StoreContext = {
   db: D1Database; account: MinimoAccount; lease: StoreLease; client: MinimoClient;
   mode: "preview" | "apply"; now: () => number; sessionKey: string; configHash: string;
-  savedCookie: string | null; result: MinimoStoreResult; deadline: number; runStart: number;
+  savedCookie: string | null; result: MinimoStoreResult; deadline: number; runStart: number; shouldYield: () => boolean;
 };
 
 const SESSION_MS = 6 * 60 * 60_000;
 const RUN_MS = 180_000;
+// Leave room for outbound after busy imports, and for the other tasks sharing the Cron invocation.
+const INBOUND_D1_PAUSE_AT = 350;
+const TOTAL_D1_PAUSE_AT = 550;
 // A POST and its read-back each take up to one 10-second request timeout, pacing included, plus the local writes.
 const WRITE_MS = 25_000;
 const ISO = (ms: number) => new Date(ms).toISOString();
@@ -276,7 +279,7 @@ async function processDay(context: StoreContext, date: string): Promise<void> {
 async function runSweep(context: StoreContext, dates: string[], cursor: string | null): Promise<void> {
   const remaining = cursor ? dates.filter((date) => date >= cursor) : dates;
   for (const date of remaining) {
-    if (context.now() + 10_000 >= context.deadline) {
+    if (context.shouldYield() || context.now() + 10_000 >= context.deadline) {
       context.result.outcome = "partial";
       return;
     }
@@ -307,7 +310,7 @@ function countStall(result: MinimoStoreResult, stalls: number): number {
 /** `stalls` is the store's count of earlier outbound runs in a row that ended partial without completing a date. */
 async function finishStore(context: StoreContext, stalls: number): Promise<void> {
   const partial = context.result.outcome === "partial";
-  const count = countStall(context.result, stalls);
+  const count = partial && context.shouldYield() && context.result.dates === 0 ? stalls : countStall(context.result, stalls);
   const next = partial ? context.now() + 5 * 60_000 : context.runStart + context.account.intervalMinutes * 60_000;
   await fencedBatch(context.db, context.lease, [context.db.prepare(`UPDATE minimo_sync_state SET
     next_outbound_at = ?, next_date = CASE WHEN ? THEN next_date ELSE NULL END,
@@ -333,7 +336,7 @@ type Phase = "inbound" | "outbound";
 type RunStoreInput = {
   db: D1Database; account: MinimoAccount; state: SyncState | undefined; mode: "preview" | "apply";
   sessionKey: string; fetchImpl?: typeof fetch; pace: MinimoRequestPacer; now: () => number;
-  deadline: number; runStart: number; signal: AbortSignal; phase: Phase;
+  deadline: number; runStart: number; signal: AbortSignal; phase: Phase; shouldYield: () => boolean;
 };
 
 // A complete pass records its time even with a per-booking error, which stays visible in inbound_error.
@@ -364,7 +367,7 @@ async function runOutbound(context: StoreContext, state: SyncState | undefined, 
     // One read, with a login and the one re-login, ends within a fresh lease, so its failure can still be recorded.
     if (!await renewStoreLease(context.db, context.lease, context.now())) throw new Error("minimo_lease_lost");
     // A read cut off by the store's own time would count as a provider failure; end the run as partial instead.
-    if (context.now() + 10_000 >= Math.min(context.deadline, context.lease.expiresAt)) {
+    if (context.shouldYield() || context.now() + 10_000 >= Math.min(context.deadline, context.lease.expiresAt)) {
       context.result.outcome = "partial";
       await finishStore(context, stalls);
       return;
@@ -474,6 +477,7 @@ async function runPhase(input: Omit<RunStoreInput, "account" | "state"> & {
   const skip = (account: MinimoAccount) => input.stop.reason ?? providerBlock(states, now())
     ?? skipReason(states.get(account.storeId), phase, input.mode, now(), deadline);
   for (const [index, account] of accounts.entries()) {
+    if (input.shouldYield()) return;
     const state = states.get(account.storeId);
     const reason = skip(account);
     if (reason) {
@@ -506,16 +510,18 @@ export async function runMinimoSync(input: {
   const deadline = runStart + RUN_MS;
   const signal = AbortSignal.timeout(RUN_MS);
   // ponytail: one bounded run lease for four salons; partition only if that scale changes.
-  const sweepLease = await claimStoreLease(input.db, "runner", [], now(), RUN_MS + 30_000);
+  const { db, requests } = meterMinimoD1(input.db);
+  const sweepLease = await claimStoreLease(db, "runner", [], now(), RUN_MS + 30_000);
   if (!sweepLease) return { mode: config.mode, stores: config.accounts.map((account) => ({ ...emptyResult(account.storeId), error: "leased" })) };
   try {
-    const rows = await input.db.prepare("SELECT * FROM minimo_sync_state").all<SyncState>();
+    const rows = await db.prepare("SELECT * FROM minimo_sync_state").all<SyncState>();
     const states = new Map(rows.results.map((state) => [state.store_id, state]));
     const results = new Map(config.accounts.map(account => [account.storeId, emptyResult(account.storeId)]));
     const stop = { reason: null as string | null };
     for (const phase of ["inbound", "outbound"] as const) {
-      await runPhase({ ...input, pace, phase, mode: config.mode, sessionKey: config.sessionKey, now,
-        runStart, deadline, signal, accounts: config.accounts, states, results, stop });
+      const pauseAt = phase === "inbound" ? INBOUND_D1_PAUSE_AT : TOTAL_D1_PAUSE_AT;
+      await runPhase({ ...input, db, shouldYield: () => requests() >= pauseAt, pace, phase, mode: config.mode,
+        sessionKey: config.sessionKey, now, runStart, deadline, signal, accounts: config.accounts, states, results, stop });
     }
     const stores = [...results.values()].map(result => {
       const state = states.get(result.storeId);
@@ -525,6 +531,6 @@ export async function runMinimoSync(input: {
     });
     return { mode: config.mode, stores };
   } finally {
-    await releaseStoreLease(input.db, sweepLease, now());
+    await releaseStoreLease(db, sweepLease, now());
   }
 }

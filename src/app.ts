@@ -154,7 +154,9 @@ export function createApp() {
     // routes → `:id`, admin SPA deep-links → `/admin/*`); Sentry tags are NOT
     // run through the beforeSend PII scrubber, so a genuinely untemplated path
     // is dropped rather than leaking a raw UUID/token into telemetry. The
-    // scrubbed request.url still carries the full path for those cases.
+    // scrubbed request.url still carries the full path for those cases,
+    // unless the scrubber hides a value in it to the end of the URL: then
+    // only its web scheme is kept (see scrubSentryRequest).
     const routeTemplate = matchPathnameTemplate(c.req.path);
     safeCaptureException(error, {
       tags: {
@@ -198,7 +200,7 @@ export function createApp() {
     };
 
     const db = c.env.DB as D1Database | undefined;
-    // Same defensive guard as d1SessionMiddleware: skip probe when binding absent
+    // Skip the probe when the binding is absent
     // (unit tests / local stubs without DB still get 200).
     if (db && typeof db.prepare === "function") {
       try {
@@ -225,7 +227,9 @@ export function createApp() {
     });
   });
 
-  app.use("*", d1SessionMiddleware());
+  const publicReadSession = d1SessionMiddleware();
+  app.use("/api/public/reservation-options", publicReadSession);
+  app.use("/api/public/availability", publicReadSession);
 
   app.route("/api/public", publicRoutes);
   app.route("/api/line", lineRoutes);

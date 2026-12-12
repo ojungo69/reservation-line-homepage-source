@@ -34,6 +34,19 @@ const timeoutError = () => {
 };
 
 describe("fetchEventsListPage transient-timeout handling", () => {
+  it.each([
+    { status: 410, syncToken: "incremental", pageToken: null, reason: "google-sync-token-expired" },
+    { status: 410, syncToken: null, pageToken: "next", reason: "google-page-token-invalid" },
+    { status: 400, syncToken: null, pageToken: "next", reason: "google-page-token-invalid" },
+    { status: 503, syncToken: null, pageToken: null, reason: "google-events-list-http-503" }
+  ])("cancels the unread events.list body for $reason ($status)", async ({ status, syncToken, pageToken, reason }) => {
+    const cancel = vi.fn();
+    const fetcher = (async () => new Response(new ReadableStream({ cancel }), { status })) as typeof fetch;
+    await expect(fetchEventsListPage({ ...baseInput, syncToken, pageToken, fetcher }))
+      .resolves.toMatchObject({ ok: false, reason });
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it("converts a TimeoutError abort into a soft {ok:false} retry (no throw)", async () => {
     const fetcher = vi.fn(() => Promise.reject(timeoutError())) as unknown as typeof fetch;
     const page = await fetchEventsListPage({ ...baseInput, fetcher });

@@ -5,6 +5,7 @@ import {
   cancelAdminExternalBlock,
   createAdminExternalBlock
 } from "../src/admin/external-blocks";
+import { seedLockOwnerReservation } from "./helpers/lock-owner";
 import { createMigratedSqliteD1 as createBaseD1 } from "./helpers/sqlite-d1";
 
 const OWNER_ADMIN: AdminUser = {
@@ -127,6 +128,11 @@ describe("createAdminExternalBlock expired pending locks", () => {
   it("reclaims an expired pending slot_lock before creating the external block", async () => {
     const db = createMigratedSqliteD1();
     try {
+      // 0067: the lock's owner reservation must exist first.
+      seedLockOwnerReservation(db.sqlite, {
+        id: "expired_pending_reservation", customerId: "lock-owner-customer", status: "pending_approval",
+        startAt: BASE_CREATE_REQUEST.startAt, endAt: BASE_CREATE_REQUEST.endAt
+      });
       db.sqlite
         .prepare(
           `INSERT INTO slot_locks (
@@ -171,6 +177,11 @@ describe("createAdminExternalBlock expired pending locks", () => {
   it("rejects an unexpired pending slot_lock and preserves the lock", async () => {
     const db = createMigratedSqliteD1();
     try {
+      // 0067: the lock's owner reservation must exist first.
+      seedLockOwnerReservation(db.sqlite, {
+        id: "unexpired_pending_reservation", customerId: "lock-owner-customer", status: "pending_approval",
+        startAt: BASE_CREATE_REQUEST.startAt, endAt: BASE_CREATE_REQUEST.endAt
+      });
       db.sqlite
         .prepare(
           `INSERT INTO slot_locks (

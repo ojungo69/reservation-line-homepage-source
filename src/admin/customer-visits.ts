@@ -10,6 +10,7 @@ import {
   type IdempotencyRow,
 } from "./settings-common";
 import { adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
+import { errorText } from "../logging";
 
 export type AdminAddCustomerVisitRequest = {
   idempotencyKey: string;
@@ -619,7 +620,7 @@ export async function deleteAdminCustomerVisit(input: {
       contexts: { visit: { visitId: input.visitId, storeId: visit.store_id } }
     });
     console.error("deleteAdminCustomerVisit batch failed", {
-      error: error instanceof Error ? error.message : String(error),
+      error: errorText(error),
     });
     return { ok: false, reason: "write_failed" };
   }

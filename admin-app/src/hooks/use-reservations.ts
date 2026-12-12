@@ -25,9 +25,10 @@ export function reservationsQuery(date: string) {
   // 無駄に再発行してしまうため、キーは date のみにする。
   return queryOptions({
     queryKey: ["reservations", date],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       api.get<ReservationsResponse>(
         `/api/admin/reservations?range=date&date=${date}`,
+        { signal },
       ),
     staleTime: 30_000,
     refetchInterval: 30_000,
@@ -43,8 +44,8 @@ export function useReservations(date: string) {
 export function usePendingReservations() {
   return useQuery({
     queryKey: ["reservations", "pending"],
-    queryFn: () =>
-      api.get<PendingReservationsResponse>("/api/admin/reservations/pending"),
+    queryFn: ({ signal }) =>
+      api.get<PendingReservationsResponse>("/api/admin/reservations/pending", { signal }),
     staleTime: 30_000,
     // 全予約承認制ではこの一覧が Web 予約の唯一の受付窓口 (既存客の承認待ちは
     // LINE 通知なし・24h で自動失効)。開きっぱなしの画面でも新着に気づけるよう
@@ -222,9 +223,10 @@ export function useAvailableSlots(
       excludeReservationId,
       customerId,
     ],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       api.get<AvailableSlotsResponse>(
         `/api/admin/reservations/available-slots?${params.toString()}`,
+        { signal },
       ),
     enabled: !!storeId && !!date,
     staleTime: 15_000,

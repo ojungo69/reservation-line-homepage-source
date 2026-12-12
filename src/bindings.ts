@@ -60,9 +60,14 @@ export interface WorkerBindings {
   /** Secret kill switch managed only by the emergency runtime override workflow. */
   EMERGENCY_D1_FREEZE?: string;
   DAILY_OPS_SUMMARY_DISPATCH_ENABLED?: string;
-  /** "true" shows the redesigned admin calendar, in staging and local only (isAdminCalendarV2Enabled). */
+  /** Redesigned admin calendar (specs/008): enabled in production unless set to "false"; staging and local require "true" (isAdminCalendarV2Enabled). */
   ADMIN_CALENDAR_V2_ENABLED?: string;
+  /** "false" stops drag/resize/range-select direct manipulation on the V2 calendar while keeping V2 UI and versioned form commit active (isAdminCalendarV2DirectManipulationEnabled). */
+  ADMIN_CALENDAR_V2_DIRECT_MANIPULATION_ENABLED?: string;
   STAGING_SERVICE_TOKEN_AUTH?: string;
+  PRODUCTION_SERVICE_TOKEN_AUTH?: string;
+  /** "true" (with STAGING_SERVICE_TOKEN_AUTH) widens staging Service Tokens from the machine endpoints to every admin API route. */
+  STAGING_SERVICE_TOKEN_ADMIN_API_AUTH?: string;
   CF_VERSION_METADATA?: WorkerVersionMetadata;
   D1_SESSION_ENABLED?: string;
   RESERVATION_WORKFLOW?: Workflow;

@@ -305,7 +305,8 @@ describe("GET /api/admin/reservations/month-counts", () => {
   it.each([
     ["staging", "false"],
     ["staging", undefined],
-    ["production", "true"]
+    ["production", "false"],
+    [undefined, "true"]
   ])("is 404 feature_disabled when the calendar switch is off (%s, %s), only after authentication, and reads nothing", async (environment, flag) => {
     seedReservation({ id: "k1", startAt: "2026-06-10T01:00:00.000Z" });
     const bindings = { ENVIRONMENT: environment, ADMIN_CALENDAR_V2_ENABLED: flag };
@@ -321,6 +322,18 @@ describe("GET /api/admin/reservations/month-counts", () => {
     // Even a malformed query gets feature_disabled, not a validation answer.
     const malformed = await get(ownerToken, "?from=nope", bindings);
     expect(malformed.status).toBe(404);
+  });
+
+  it("allows production month-counts by default when ADMIN_CALENDAR_V2_ENABLED is unset", async () => {
+    seedReservation({ id: "k1", startAt: "2026-06-10T01:00:00.000Z" });
+    const response = await get(ownerToken, "?from=2026-06-10&to=2026-06-10", {
+      ENVIRONMENT: "production",
+      ADMIN_CALENDAR_V2_ENABLED: undefined
+    });
+    expect(response.status).toBe(200);
+    expect(await daysOf(response)).toEqual([
+      { date: "2026-06-10", count: 1, byStatus: { confirmed: 1 } }
+    ]);
   });
 
   it("is registered before /:id (not read as a reservation id) and writes nothing", async () => {

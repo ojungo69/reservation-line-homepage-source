@@ -8,6 +8,7 @@ import { reservationOriginLabel, reservationSourceLabel } from "@/lib/reservatio
 import { ArrowLeft, CalendarDays, Phone, Users, TriangleAlert, ChevronDown } from "lucide-react";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { ReservationDetailPanel } from "@/components/schedule/reservation-detail-panel";
+import type { ReservationMenuChange } from "@/hooks/use-reservation-menu-change";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
@@ -72,6 +73,8 @@ type Props = {
   onSwitchCustomer?: (customerId: string, reservationId: string) => void;
   // This chart opened from such a press (a new customer opens a new chart), so focus goes back to the column.
   focusToday?: boolean;
+  // The page's menu change (spec 011), handed to the booking opened from the chart.
+  menuChange?: { disabled: boolean; change: ReservationMenuChange };
 };
 
 // The chart with the today column on its left from lg up. Without a column it adds nothing.
@@ -188,7 +191,7 @@ function CustomerAdminActions({
   );
 }
 
-export function CustomerDetailPanel({ customerId, onClose, originReservationId = null, returnToSchedule = false, look, onSwitchCustomer, focusToday = false }: Readonly<Props>) {
+export function CustomerDetailPanel({ customerId, onClose, originReservationId = null, returnToSchedule = false, look, onSwitchCustomer, focusToday = false, menuChange }: Readonly<Props>) {
   const { isPrivileged } = useAuth();
   const v2 = look === "calendar-v2";
   const primary = v2 ? V2_PRIMARY : undefined;
@@ -550,7 +553,8 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
   }, [isArchived]);
 
   const onEscape = useEffectEvent((event: KeyboardEvent) => {
-    if (event.key !== "Escape" || event.defaultPrevented || !customerId ||
+    if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.repeat ||
+        event.defaultPrevented || !customerId ||
         document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
     if (hasUnsavedDraft()) setDiscardDraftNext("close"); else onClose();
   });
@@ -1423,7 +1427,7 @@ export function CustomerDetailPanel({ customerId, onClose, originReservationId =
           )}
         </div>
       </section></ChartShell>}
-      <ReservationDetailPanel look={look} onOpenChart={() => setSelectedReservationId(null)} reservationId={selectedReservationId} onClose={() => setSelectedReservationId(null)} />
+      <ReservationDetailPanel look={look} menuChange={menuChange} onOpenChart={() => setSelectedReservationId(null)} reservationId={selectedReservationId} onClose={() => setSelectedReservationId(null)} />
 
       <PendingConfirmDialog
         open={!!blockConfirm}

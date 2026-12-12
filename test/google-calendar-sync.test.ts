@@ -373,6 +373,34 @@ describe("Google Calendar outbound sync", () => {
     );
   });
 
+  it("waits for a SQLite-format available_at later on the same UTC day", async () => {
+    // trg_store_closures_cancel_linked_block (0060) copies CURRENT_TIMESTAMP into available_at.
+    const reservationId = await createReservationWithGoogleJob();
+    d1.sqlite.prepare("UPDATE calendar_sync_jobs SET status = 'succeeded' WHERE owner_id = ?").run(reservationId);
+    d1.sqlite
+      .prepare(
+        `INSERT INTO calendar_sync_jobs (id, dedupe_key, owner_type, owner_id, google_action, status, available_at)
+         VALUES ('job_sqlite_later', ?, 'reservation', ?, 'upsert', 'queued', '2026-05-09 23:40:00')`
+      )
+      .run(`reservation:${reservationId}:google:upsert:revision:sqlite-later`, reservationId);
+    const fetchMock = vi.fn();
+
+    const result = await processDueCalendarSyncJobs({
+      db: d1 as unknown as D1Database,
+      env: {
+        GOOGLE_SERVICE_ACCOUNT_EMAIL: "calendar-sync@example.iam.gserviceaccount.com",
+        GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: "unused"
+      },
+      fetcher: fetchMock,
+      accessTokenProvider: async () => "google_access_token",
+      now: () => ACTIVE_SYNC_NOW_MS
+    });
+
+    expect(result.processed).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(d1.sqlite.prepare("SELECT status FROM calendar_sync_jobs WHERE id = 'job_sqlite_later'").get()).toEqual({ status: "queued" });
+  });
+
   it("caps bulk-backfill jobs at 3 per run so regular sync jobs keep their slots", async () => {
     const reservationId = await createReservationWithGoogleJob();
     d1.sqlite

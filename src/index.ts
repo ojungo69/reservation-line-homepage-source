@@ -41,6 +41,7 @@ import {
   isDailyOpsSummaryDispatchEnabled,
   isD1DrFreezeMaintenanceMode,
   isGoogleImportEnabled,
+  isNotificationRetentionSweepEnabled,
   isReservationReminderDispatchEnabled
 } from "./runtime-config";
 import {
@@ -55,6 +56,7 @@ import { scrubSentryEvent, scrubSentryBreadcrumb, scrubSentryRequest } from "./s
 import { isPushServiceHost, isSensitiveContextKey, redactPushEndpoints } from "./pii-normalize";
 
 import type { WorkerBindings } from "./bindings";
+import { errorText } from "./logging";
 
 const app = createApp();
 const GOOGLE_SYNC_QUEUE_NAME = "reservation-google-sync";
@@ -824,7 +826,7 @@ export const normalizeThenScrubErrorEvent = (event: ErrorEvent): ErrorEvent | nu
   scrubSentryEvent(normalizeEventRoutePaths(event));
 
 // ── Sentry SDK options builder ───────────────────────────────────────
-const buildSentryOptions = (env: WorkerBindings) => {
+export const buildSentryOptions = (env: WorkerBindings) => {
   const override = parseTracesSampleRateOverride(env.SENTRY_TRACES_SAMPLE_RATE_OVERRIDE);
   return {
     dsn: env.SENTRY_DSN,
@@ -834,6 +836,11 @@ const buildSentryOptions = (env: WorkerBindings) => {
       return baseRate * override;
     },
     sendDefaultPii: false,
+    // Never add sentry-trace/baggage to outgoing fetches. Left undefined, the fetch
+    // integration adds them to every URL, and every outgoing request here goes to a
+    // third party (Google, LINE, GitHub, Minimo); baggage carries the DSN public key,
+    // the org id and the environment.
+    tracePropagationTargets: [],
     // Disable request BODY + COOKIE capture at the source. Two distinct
     // @sentry/cloudflare default integrations attach request PII regardless of
     // sendDefaultPii, so BOTH must be neutralized:
@@ -1016,14 +1023,14 @@ export function surfaceMaintenanceCronRejections(
       event: "transient_d1",
       cron: cronSpec,
       subtasks: transientD1.length,
-      reasons: transientD1.map((r) => readErrorMessage(r.reason))
+      reasons: transientD1.map((r) => errorText(r.reason, { read: "plain" }))
     });
   }
   if (genuine.length === 0) return;
   if (genuine.length > 1) {
     console.error("maintenance_cron_multiple_subtask_failures", {
       count: genuine.length,
-      reasons: genuine.map((r) => readErrorMessage(r.reason))
+      reasons: genuine.map((r) => errorText(r.reason, { read: "plain" }))
     });
     for (const rejection of genuine.slice(1)) {
       safeCaptureException(
@@ -1092,7 +1099,7 @@ const scheduled: ExportedHandler<WorkerBindings>["scheduled"] = (controller, env
           } catch (error) {
             // B2: daily_ops_summary dispatcher-level failure
             console.error("daily_ops_summary_dispatch_failed", {
-              error: error instanceof Error ? error.message : String(error)
+              error: errorText(error)
             });
             safeCaptureException(error, {
               tags: { cron: cronSpec, dispatcher: "daily_ops_summary" }
@@ -1149,7 +1156,10 @@ const scheduled: ExportedHandler<WorkerBindings>["scheduled"] = (controller, env
       ),
       withTaskTimeout(
         "retention_sweep",
-        runRetentionSweepPhase1({ db: env.DB }).then(() => undefined),
+        runRetentionSweepPhase1({
+          db: env.DB,
+          notificationRetention: isNotificationRetentionSweepEnabled(env)
+        }).then(() => undefined),
         DAILY_TASK_TIMEOUT_MS
       ),
       withTaskTimeout(
@@ -1213,7 +1223,7 @@ const scheduled: ExportedHandler<WorkerBindings>["scheduled"] = (controller, env
             // this tick's entire queue drain. Stash it and re-throw after the
             // fan-out so the cron still goes red without costing the siblings.
             console.error("reservation_reminder_dispatch_failed", {
-              error: error instanceof Error ? error.message : String(error)
+              error: errorText(error)
             });
             safeCaptureException(error, {
               tags: { cron: cronSpec, dispatcher: "reservation_reminder" }

@@ -393,3 +393,9 @@ Not changed:
 - Thread 13 was wrong: unmapped staff are written back unchanged, so an unknown status on them does not need to hold the day.
 - Thread 20 was wrong: the unordered `LIMIT 1` returns the seed resource first (rowid order on the store index), so the tests compare two different resources.
 - A Minimo cancellation of an import whose stylist is mapped to another resource than the block's waits for the remap review (mapping_changed) instead of releasing the block; that order is the remap review gate, and whether a cancellation should pass it is left to the owner.
+
+## December 12 current-main follow-up
+
+Migration 0069 is applied after 0068. Populated SQLite and native D1 checks exercise closure and Google references, the hot-path index and the lock-owner guard. A separate checkout of the previous application ran its original production code against the candidate schema (230 SQLite/Worker-logic and 20 workerd cases); its historical 0059→0060 test fixture was limited to migrations below 0060 to keep later migrations out of the earlier schema.
+
+The four-store synthetic run imports 1,200 bookings across successive ticks with fewer than 600 Minimo D1 requests per tick. Native workerd verifies that the meter counts a D1 batch as a single request and passes its original bound statements to D1. The ordinary-cadence fixture verifies all four changed days are written in eight ticks. The shared cron's other tasks, live provider compatibility and staging preview remain to be verified before activation.

@@ -1,8 +1,10 @@
+import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
 import { MinimoClient } from "../src/minimo/client";
 import type { MinimoAccount } from "../src/minimo/config";
 import { openSession, sealSession } from "../src/minimo/session";
+import { meterMinimoD1 } from "../src/minimo/state";
 
 const account: MinimoAccount = {
   storeId: "kyoto", salonId: "salon-worker-test", password: "password-worker-test", intervalMinutes: 30,
@@ -10,6 +12,17 @@ const account: MinimoAccount = {
 };
 
 describe("Minimo transport on workerd", () => {
+  it("counts native D1 executions and passes original statements to a batch", async () => {
+    const { db, requests } = meterMinimoD1(env.DB);
+    const bound = db.prepare("SELECT ? AS value").bind(3);
+    const unbound = db.prepare("SELECT 4 AS value");
+    expect(requests()).toBe(0);
+    expect((await db.batch([bound, unbound])).map(result => result.results)).toEqual([[{ value: 3 }], [{ value: 4 }]]);
+    expect(requests()).toBe(1);
+    await expect(bound.first("value")).resolves.toBe(3);
+    expect(requests()).toBe(2);
+  });
+
   it("encrypts fresh sessions with native AES-GCM and authenticates store context", async () => {
     const key = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
     const cookie = "minimo_salontool=worker-session";

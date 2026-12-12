@@ -1,4 +1,5 @@
 import { mocks } from "@/test-utils/hook-mocks";
+import { ReservationMenuChangeProvider } from "@/providers/reservation-menu-change-provider";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -19,6 +20,7 @@ vi.mock("@/hooks/use-auth", () => ({
     isPrivileged: auth.privileged,
     user: { role: auth.privileged ? "owner" : "staff", email: "owner@example.invalid", storeId: null },
     calendarV2: true,
+    calendarV2DirectManipulation: true,
   }),
 }));
 vi.mock("@/hooks/use-stores", () => ({
@@ -91,6 +93,7 @@ function respond(url: string, options?: { signal?: AbortSignal }) {
   if (parsed.pathname === "/api/admin/settings") {
     return Promise.resolve({
       ok: true,
+      calendarV2DirectManipulation: true,
       settings: {
         stores: STORES,
         resources: [{ id: "r1", storeId: "s1", name: "席", resourceType: "chair", active: true }],
@@ -118,7 +121,7 @@ function renderPage(shell?: ShellV2) {
   const client = createTestQueryClient();
   const tree = (
     <QueryClientProvider client={client}>
-      <MemoryRouter><PagesUnderTest /></MemoryRouter>
+      <MemoryRouter><ReservationMenuChangeProvider><PagesUnderTest /></ReservationMenuChangeProvider></MemoryRouter>
     </QueryClientProvider>
   );
   return render(shell ? <ShellV2Context.Provider value={shell}>{tree}</ShellV2Context.Provider> : tree);
@@ -131,7 +134,7 @@ const fakeShell = (): ShellV2 & { sidebarSlots: { top: HTMLElement; end: HTMLEle
     return element;
   };
   return {
-    showMenuButton: true, menuButtonRef: { current: null }, menuOpen: false, openMenu: vi.fn(), closeMenu: vi.fn(),
+    showMenuButton: true, menuButtonRef: { current: null }, menuOpen: false, paletteOpen: false, openMenu: vi.fn(), closeMenu: vi.fn(),
     sidebarSlots: { top: slot(), end: slot() }, openPalette: vi.fn(), setOwnTopBar: vi.fn(), setPaletteBlocked: vi.fn(),
   };
 };

@@ -2,7 +2,6 @@ import { adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
 import type { AdminUser } from "./access";
 import {
   buildCreateContext,
-  expiredSettingsIdempotencyStatement,
   MAX_ID_LENGTH,
   MAX_IDEMPOTENCY_KEY_LENGTH,
   MAX_NAME_LENGTH,
@@ -10,15 +9,14 @@ import {
   guardImmutableStore,
   isActorTypeBatchError,
   isAdminAllowedForStoreSettings,
-  recoverFromCreateBatchFailure,
   sha256Hex,
-  startedIdempotencyStatement,
   storeExists,
-  succeededIdempotencyStatement,
   trimAndCap,
   type IdempotencyRow
 } from "./settings-common";
+import { commitSettingsCreate } from "./settings-create";
 import { SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
+import { errorText } from "../logging";
 
 // Tier C.3 4b — first slice of the settings editor stack. PR #63 shipped
 // the read-only services display in the settings tab; this module adds
@@ -420,7 +418,7 @@ async function handleServiceUpdateBatchError(
   // the route layer so the operator sees a documented error code, not 500.
   console.error("updateAdminService batch failed", {
     serviceId,
-    error: error instanceof Error ? error.message : String(error)
+    error: errorText(error)
   });
   return { ok: false, error: "write_failed" };
 }
@@ -448,7 +446,8 @@ export const createAdminService = async (input: {
   }
   const requestHash = await createServiceRequestHash(input.request);
   // Derive the idempotency clock before the TTL read so the read, the expires_at write, and the catch re-read share one injected now (B8).
-  const { nowIso, expiresAt, idempotencyId } = buildCreateContext(input.now);
+  const context = buildCreateContext(input.now);
+  const { nowIso } = context;
   const existingIdempotency = await fetchAdminActionIdempotency(input.db, input.request.idempotencyKey, nowIso);
   const idempotencyResult = resolveCreateIdempotency(existingIdempotency, requestHash);
   if (idempotencyResult) return idempotencyResult;
@@ -463,25 +462,31 @@ export const createAdminService = async (input: {
   const comboPriceAmount = input.request.comboPriceAmount ?? null;
   const comboWithPrefix = input.request.comboWithPrefix ?? null;
 
-  try {
-    await input.db.batch([
-      adminWriteGuard(input.db, input.admin),
-      expiredSettingsIdempotencyStatement({
-        db: input.db,
-        key: input.request.idempotencyKey,
-        requestHash,
-        targetType: "service",
-        nowIso
-      }),
-      startedIdempotencyStatement({
-        db: input.db,
-        id: idempotencyId,
-        key: input.request.idempotencyKey,
-        requestHash,
-        expiresAt,
-        nowIso
-      }),
-      input.db
+  const failed = await commitSettingsCreate({
+    db: input.db,
+    admin: input.admin,
+    context,
+    key: input.request.idempotencyKey,
+    requestHash,
+    targetType: "service",
+    targetId: id,
+    auditAction: "settings.services.create",
+    auditMetadata: {
+      serviceId: id,
+      storeId: input.request.storeId,
+      name: input.request.name,
+      priceLabel: input.request.priceLabel,
+      priceAmount,
+      comboPriceAmount,
+      comboWithPrefix,
+      durationMinutes: input.request.durationMinutes,
+      bufferBeforeMinutes: input.request.bufferBeforeMinutes,
+      bufferAfterMinutes: input.request.bufferAfterMinutes,
+      active: input.request.active,
+      mensMenu: mensMenuInt === 1
+    },
+    errorLabel: "createAdminService",
+    insert: () => input.db
         .prepare(
           `INSERT INTO services (
              id, store_id, name, price_label, price_amount, combo_price_amount, combo_with_prefix,
@@ -504,53 +509,9 @@ export const createAdminService = async (input: {
           nowIso,
           nowIso
         ),
-      input.db
-        .prepare(
-          `INSERT INTO audit_logs (
-             id, actor_type, actor_id, action, target_type, target_id, metadata_json
-           ) VALUES (?, 'staff', ?, 'settings.services.create', 'service', ?, ?)`
-        )
-        .bind(
-          crypto.randomUUID(),
-          input.admin.id,
-          id,
-          JSON.stringify({
-            serviceId: id,
-            storeId: input.request.storeId,
-            name: input.request.name,
-            priceLabel: input.request.priceLabel,
-            priceAmount,
-            comboPriceAmount,
-            comboWithPrefix,
-            durationMinutes: input.request.durationMinutes,
-            bufferBeforeMinutes: input.request.bufferBeforeMinutes,
-            bufferAfterMinutes: input.request.bufferAfterMinutes,
-            active: input.request.active,
-            mensMenu: mensMenuInt === 1,
-            adminRole: input.admin.role
-          })
-        ),
-      succeededIdempotencyStatement({
-        db: input.db,
-        idempotencyId,
-        targetType: "service",
-        targetId: id,
-        nowIso
-      })
-    ]);
-  } catch (error) {
-    if (await adminWriteWasRevoked(input.db, input.admin, error)) {
-      return { ok: false, error: "forbidden" };
-    }
-    return recoverFromCreateBatchFailure({
-      db: input.db,
-      idempotencyKey: input.request.idempotencyKey,
-      error,
-      errorLabel: "createAdminService",
-      nowIso,
-      resolveReplay: (row) => resolveCreateIdempotency(row, requestHash)
-    });
-  }
+    resolveReplay: (row) => resolveCreateIdempotency(row, requestHash)
+  });
+  if (failed) return failed;
 
   return { ok: true, serviceId: id, replayed: false };
 };
@@ -779,7 +740,7 @@ export const softDeleteAdminService = async (input: {
     }
     console.error("softDeleteAdminService batch failed", {
       serviceId: input.serviceId,
-      error: error instanceof Error ? error.message : String(error)
+      error: errorText(error)
     });
     return { ok: false, error: "write_failed" };
   }

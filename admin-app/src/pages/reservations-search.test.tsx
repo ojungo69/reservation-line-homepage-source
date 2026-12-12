@@ -1,3 +1,4 @@
+import { ReservationMenuChangeProvider } from "@/providers/reservation-menu-change-provider";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, api } from "@/lib/api-client";
@@ -52,7 +53,7 @@ const response: ReservationSearchResponse = {
 
 function renderSearch() {
   const client = createTestQueryClient();
-  render(<ReservationsPage />, { wrapper: createQueryWrapper(client) });
+  render(<ReservationMenuChangeProvider><ReservationsPage /></ReservationMenuChangeProvider>, { wrapper: createQueryWrapper(client) });
   return client;
 }
 

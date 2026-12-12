@@ -2,7 +2,7 @@ import type { WorkerBindings } from "../bindings";
 import { trackEvent } from "../analytics/metrics";
 import { isGoogleLiveAvailabilityEnabled } from "../runtime-config";
 import { fetchGoogleBusyIntervals } from "../google/availability-live-check";
-import { ensureBusinessTime } from "./business-hours";
+import { ensureBusinessTime, MENS_MENU_WINDOW_STORE_ID } from "./business-hours";
 import {
   buildBookingContext,
   bookingCatalogGuard,
@@ -24,6 +24,7 @@ import { sha256Hex } from "../crypto-utils";
 import { toIso, addMinutes } from "../time-utils";
 import { safeCaptureException } from "../sentry-helpers";
 import { classifyReservationWriteError } from "./write-error";
+import { errorText } from "../logging";
 
 export type PublicReservationRequest = {
   idempotencyKey: string;
@@ -117,6 +118,8 @@ type BookingContext = {
   resourceId: string;
   resourceStoreId: string;
   bookingWindowDays: number;
+  hasMensMenu: boolean;
+  googleCalendarId: string | null;
 };
 
 export type ExistingLineIdentity = {
@@ -205,6 +208,7 @@ const fetchBookingContext = async (
         SELECT
           stores.id AS storeId,
           stores.timezone AS timezone,
+          stores.google_calendar_id AS googleCalendarId,
           COALESCE(store_settings.booking_window_days, ${DEFAULT_BOOKING_WINDOW_DAYS_FALLBACK}) AS bookingWindowDays,
           store_resources.id AS resourceId,
           store_resources.store_id AS resourceStoreId
@@ -221,17 +225,10 @@ const fetchBookingContext = async (
       `
     )
     .bind(resourceId, storeId)
-    .first<Omit<BookingContext, "serviceId" | "serviceIds" | "services" | "durationMinutes">>();
+    .first<Omit<BookingContext, "serviceId" | "serviceIds" | "services" | "durationMinutes" | "hasMensMenu">>();
 
   const built = await buildBookingContext(db, storeId, serviceIds, context);
   return built.ok ? built.context : built;
-};
-
-const mapBookingCatalogFailure = (
-  current: BookingContext | PublicReservationFailure | undefined
-): PublicReservationFailure | undefined => {
-  if (!current) return undefined;
-  return "ok" in current ? current : { ok: false, reason: "service_not_available" };
 };
 
 export const getExistingLineIdentity = async (
@@ -496,8 +493,7 @@ const createIdempotencyStorageKey = async (
 
 const readReservationResult = async (
   db: D1Database,
-  reservationId: string,
-  replayed: boolean
+  reservationId: string
 ): Promise<PublicReservationResult> => {
   const row = await db
     .prepare(
@@ -525,7 +521,7 @@ const readReservationResult = async (
     storeId: row.store_id,
     startAt: row.start_at,
     endAt: row.end_at,
-    replayed
+    replayed: true
   };
 };
 
@@ -607,7 +603,7 @@ const resolvePublicIdempotency = async (
     };
   }
   if (idempotency.status === "succeeded" && idempotency.target_id) {
-    return readReservationResult(db, idempotency.target_id, true);
+    return readReservationResult(db, idempotency.target_id);
   }
   return {
     ok: false,
@@ -618,6 +614,8 @@ const resolvePublicIdempotency = async (
 const resolvePublicCatalogWriteFailure = async (input: {
   db: D1Database;
   context: BookingContext;
+  checkedGoogleCalendarId?: string;
+  startAt: Date;
   idempotencyStorageKey: string;
   requestHash: string;
   nowIso: string;
@@ -632,7 +630,18 @@ const resolvePublicCatalogWriteFailure = async (input: {
   const current = await fetchBookingContext(
     input.db, input.context.storeId, input.context.serviceIds, input.context.resourceId
   ).catch(() => undefined);
-  return mapBookingCatalogFailure(current);
+  if (!current || "ok" in current) return current;
+  if (current.storeId === MENS_MENU_WINDOW_STORE_ID && current.hasMensMenu !== input.context.hasMensMenu) {
+    const failure = await ensureBusinessTime(
+      input.db, current.storeId, current.timezone, input.startAt,
+      addMinutes(input.startAt, current.durationMinutes), current.hasMensMenu
+    ).catch((): PublicReservationFailure => ({ ok: false, reason: "write_failed" }));
+    if (failure) return failure;
+  }
+  if (input.checkedGoogleCalendarId !== undefined && current.googleCalendarId !== input.checkedGoogleCalendarId) {
+    return { ok: false, reason: "slot_unavailable" };
+  }
+  return { ok: false, reason: "service_not_available" };
 };
 
 const buildPublicReservationStatements = (input: {
@@ -640,6 +649,7 @@ const buildPublicReservationStatements = (input: {
   request: ResolvedPublicReservationRequest;
   line: VerifiedLineContext;
   context: BookingContext;
+  checkedGoogleCalendarId?: string;
   existingLineIdentity: ExistingLineIdentity | null;
   checkedAt: string;
   normalizedPhone: string;
@@ -665,8 +675,15 @@ const buildPublicReservationStatements = (input: {
   duplicateConsent: DuplicateConsentEvidence | null;
 }) => {
   const statements: D1PreparedStatement[] = [
-    bookingCatalogGuard({ db: input.db, storeId: input.context.storeId,
-      resourceId: input.context.resourceId, services: input.context.services, nowIso: input.checkedAt }),
+    bookingCatalogGuard({
+      db: input.db,
+      storeId: input.context.storeId,
+      resourceId: input.context.resourceId,
+      services: input.context.services,
+      nowIso: input.checkedAt,
+      hasMensMenu: input.context.storeId === MENS_MENU_WINDOW_STORE_ID ? input.context.hasMensMenu : undefined,
+      googleCalendarId: input.checkedGoogleCalendarId
+    }),
     // Reclaim any EXPIRED idempotency row for this key before inserting the new
     // `started` row. The resolver's TTL filter hides expired rows from the READ,
     // but such a row still occupies UNIQUE(scope, idempotency_key); without this
@@ -1249,7 +1266,7 @@ export async function createPublicReservation(input: {
     context.timezone,
     startAt,
     endAt,
-    context.serviceIds
+    context.hasMensMenu
   );
   if (businessTimeError) {
     return businessTimeError;
@@ -1311,7 +1328,7 @@ export async function createPublicReservation(input: {
     } catch (error) {
       console.error("getUpcomingReservations failed during public submit", {
         customerId: existingLineIdentity.customer_id,
-        error: error instanceof Error ? error.message : String(error)
+        error: errorText(error)
       });
       return { ok: false, reason: "write_failed" };
     }
@@ -1381,12 +1398,9 @@ export async function createPublicReservation(input: {
 
   // Google live availability check (fail-closed on submit)
   const env = input.env ?? {};
+  let checkedGoogleCalendarId: string | undefined;
   if (isGoogleLiveAvailabilityEnabled(env)) {
-    const storeRow = await input.db
-      .prepare("SELECT google_calendar_id FROM stores WHERE id = ? LIMIT 1")
-      .bind(context.storeId)
-      .first<{ google_calendar_id: string | null }>();
-    const calendarId = storeRow?.google_calendar_id;
+    const calendarId = context.googleCalendarId;
     if (!calendarId) {
       return { ok: false, reason: "slot_unavailable" };
     }
@@ -1413,6 +1427,7 @@ export async function createPublicReservation(input: {
         return { ok: false, reason: "slot_unavailable" };
       }
     }
+    checkedGoogleCalendarId = calendarId;
   }
 
   const reservationId = crypto.randomUUID();
@@ -1428,6 +1443,7 @@ export async function createPublicReservation(input: {
     request,
     line: input.line,
     context,
+    checkedGoogleCalendarId,
     existingLineIdentity,
     checkedAt,
     normalizedPhone,
@@ -1455,7 +1471,8 @@ export async function createPublicReservation(input: {
     await input.db.batch(statements);
   } catch (error) {
     const recovered = await resolvePublicCatalogWriteFailure({
-      db: input.db, context, idempotencyStorageKey, requestHash, nowIso: checkedAt, error
+      db: input.db, context, checkedGoogleCalendarId, startAt,
+      idempotencyStorageKey, requestHash, nowIso: checkedAt, error
     });
     if (recovered?.ok) return recovered;
     const failure = recovered ?? mapBatchError(error);
@@ -1485,5 +1502,13 @@ export async function createPublicReservation(input: {
     });
   }
 
-  return readReservationResult(input.db, reservationId, false);
+  return {
+    ok: true,
+    reservationId,
+    status,
+    storeId: context.storeId,
+    startAt: toIso(startAt),
+    endAt: endAtIso,
+    replayed: false
+  };
 }

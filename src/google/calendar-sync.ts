@@ -3,7 +3,7 @@ import { INSTANCE_CONFIG } from "../instance-config";
 import { calculateGoogleRetryDelayMs } from "./retry-backoff";
 import { buildEventHistoryInsert } from "./event-history";
 import { logGoogleEvent } from "../logging";
-import { defaultOutboundFetcher } from "../outbound-timeout";
+import { cancelUnreadBody, defaultOutboundFetcher } from "../outbound-timeout";
 import { CONTROL_CHARS_PATTERN, sanitizeCustomerNameForCalendarSummary } from "../pii-normalize";
 import { sha256Hex } from "../crypto-utils";
 import { safeCaptureException } from "../sentry-helpers";
@@ -342,7 +342,7 @@ const fetchNextCalendarSyncJob = async (
     : "";
   const claimCondition = claim
     ? "calendar_sync_jobs.status = 'processing' AND calendar_sync_jobs.attempts = ? AND calendar_sync_jobs.locked_until = ?"
-    : `((calendar_sync_jobs.status IN ('queued', 'retryable') AND calendar_sync_jobs.available_at <= ?)
+    : `((calendar_sync_jobs.status IN ('queued', 'retryable') AND datetime(calendar_sync_jobs.available_at) <= datetime(?))
         OR (calendar_sync_jobs.status = 'processing' AND calendar_sync_jobs.locked_until < ? AND calendar_sync_jobs.attempts < ?))`;
   const sql = `
         SELECT
@@ -578,7 +578,7 @@ const markJobProcessing = async (db: D1Database, row: CalendarSyncJobRow, nowMs:
         WHERE id = ? AND attempts = ?
           AND NOT EXISTS (${OTHER_ACTIVE_OWNER_CLAIM_SQL})
           AND (
-            (status IN ('queued', 'retryable') AND available_at <= ?)
+            (status IN ('queued', 'retryable') AND datetime(available_at) <= datetime(?))
             OR
             (status = 'processing' AND locked_until < ? AND attempts < ?)
           )
@@ -770,6 +770,7 @@ const fetchOwnerMarkerPage = async (
   }
 
   if (!response.ok) {
+    await cancelUnreadBody(response);
     return { ok: false, reason: `google-http-${response.status}` };
   }
 
@@ -1049,6 +1050,7 @@ const writeGoogleEvent = async (
   }
 
   if (!response.ok) {
+    await cancelUnreadBody(response);
     return {
       ok: false as const,
       reason: `google-http-${response.status}`
@@ -1157,6 +1159,8 @@ const deleteGoogleEvent = async (
       reason: "google-fetch-failed"
     };
   }
+
+  await cancelUnreadBody(response);
 
   // 404 Not Found and 410 Gone both mean the event is already absent — the
   // delete goal is met. Google Calendar returns 410 for already-deleted events

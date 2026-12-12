@@ -1,11 +1,14 @@
 import { mocks } from "@/test-utils/hook-mocks";
-import { StrictMode, useState } from "react";
+import { ReservationMenuChangeProvider } from "@/providers/reservation-menu-change-provider";
+import { StrictMode, use, useState, type ComponentProps } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider, notifyManager } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, focusManager, notifyManager, onlineManager } from "@tanstack/react-query";
 import { MemoryRouter, Outlet, Route, Routes, useLocation, useNavigate, type NavigateFunction } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestQueryClient } from "@/test-utils/query-client";
+import { ApiOutcomeUnknownError } from "@/lib/api-client";
+import type { ReservationMenuChange } from "@/hooks/use-reservation-menu-change";
 import { FRAME_MS, frameAt } from "@/components/calendar-v2/swipe";
 import { HOUR_PX, PX_PER_MINUTE } from "@/components/calendar-v2/geometry";
 import { calendarReturnScope, calendarReturnState } from "@/components/calendar-v2/return-context";
@@ -15,7 +18,7 @@ import { DOCKED_QUERY } from "@/hooks/use-media-query";
 import { addDays, formatJstDate } from "@/lib/timeline";
 import type { ExternalBlock, Reservation } from "@/types/api";
 
-const auth = vi.hoisted(() => ({ privileged: true, email: "owner@example.invalid" }));
+const auth = vi.hoisted(() => ({ privileged: true, email: "owner@example.invalid", menuChange: undefined as boolean | undefined, directManipulation: true }));
 const storeState = vi.hoisted(() => ({
   selected: "s1" as string | null,
   stores: [] as Array<{ id: string; name: string }>,
@@ -27,12 +30,15 @@ const captured = vi.hoisted(() => ({
   detail: null as null | {
     reservationId: string | null;
     onClose: () => void;
+    onRebook?: ComponentProps<typeof import("@/components/schedule/reservation-detail-panel").ReservationDetailPanel>["onRebook"];
     onOpenChart?: (customerId: string, reservationId: string) => void;
+    menuChange?: { disabled: boolean; change: unknown };
     layout?: string;
     look?: string;
     anchor?: { current: { getBoundingClientRect: () => DOMRect } | null };
   },
   create: null as null | Record<string, unknown>,
+  createLoading: null as Promise<void> | null,
 }));
 
 vi.mock("@/hooks/use-auth", () => ({
@@ -40,6 +46,8 @@ vi.mock("@/hooks/use-auth", () => ({
     isPrivileged: auth.privileged,
     user: { role: auth.privileged ? "owner" : "staff", email: auth.email, storeId: null },
     calendarV2: true,
+    calendarV2DirectManipulation: auth.directManipulation,
+    menuChange: auth.menuChange,
   }),
 }));
 vi.mock("@/hooks/use-stores", () => ({
@@ -69,6 +77,7 @@ vi.mock("@/components/schedule/reservation-detail-panel", () => ({
 }));
 vi.mock("@/components/schedule/reservation-create-panel", () => ({
   ReservationCreatePanel: (props: Record<string, unknown>) => {
+    if (captured.createLoading) use(captured.createLoading);
     captured.create = props;
     return <div role="dialog" aria-label="予約を追加" />;
   },
@@ -78,14 +87,19 @@ vi.mock("@/components/schedule/pending-approvals-card", () => ({
     onSelect,
     selectedStoreId,
     listCapped,
+    heldReservationId,
   }: {
     onSelect: (id: string) => void;
     selectedStoreId: string | null;
     listCapped?: boolean;
+    heldReservationId?: string;
   }) => (
-    <button type="button" data-list-capped={String(Boolean(listCapped))} onClick={() => onSelect("res-b")}>
-      承認待ちの予約（{selectedStoreId ?? "全店舗"}）
-    </button>
+    <>
+      <button type="button" data-list-capped={String(Boolean(listCapped))} onClick={() => onSelect("res-b")}>
+        承認待ちの予約（{selectedStoreId ?? "全店舗"}）
+      </button>
+      <button type="button" disabled={heldReservationId === "res-b"}>承認</button>
+    </>
   ),
 }));
 
@@ -183,7 +197,7 @@ function respond(url: string) {
     return Promise.resolve({ ok: true, externalBlocks: blocksByDay[day] ?? [], truncated: truncatedBlockDays.has(day) });
   }
   if (parsed.pathname === "/api/admin/settings") {
-    return settingsFail ? Promise.reject(new Error("network")) : Promise.resolve({ ok: true, settings: settings() });
+    return settingsFail ? Promise.reject(new Error("network")) : Promise.resolve({ ok: true, calendarV2DirectManipulation: true, settings: settings() });
   }
   if (parsed.pathname === "/api/admin/reservations/pending") {
     return Promise.resolve({
@@ -216,6 +230,8 @@ function LocationProbe() {
 // Renders the pages again as a store switch or a /me read does: the useStores and
 // useAuth mocks are read while rendering, by the shell's reset too.
 let refreshPage = () => {};
+// What AppRoutes is told about a write whose key the page holds (it keeps the page while one is held).
+const commitSession = vi.fn<(open: boolean) => void>();
 // The shell's switch as the shell has it: the pick lands and the pages render again. Off (a no-op)
 // except where a test turns it on, since LoginChangeReset also picks, once on mount.
 const switchStores = () => {
@@ -236,7 +252,7 @@ function PagesUnderTest() {
     <>
       <Routes>
         <Route element={<><LoginChangeReset /><Outlet /></>}>
-          <Route path="/" element={<ScheduleV2Page />} />
+          <Route path="/" element={<ScheduleV2Page onCommitSessionChange={commitSession} />} />
           <Route path="/customers" element={<p>顧客カルテ</p>} />
         </Route>
       </Routes>
@@ -258,7 +274,9 @@ function renderPage({
   const tree = (
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={entries}>
-        {shell ? <ShellV2Context.Provider value={shell}>{page}</ShellV2Context.Provider> : page}
+        <ReservationMenuChangeProvider>
+          {shell ? <ShellV2Context.Provider value={shell}>{page}</ShellV2Context.Provider> : page}
+        </ReservationMenuChangeProvider>
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -292,6 +310,7 @@ const fakeShell = (): ShellV2 & {
     showMenuButton: true,
     menuButtonRef: { current: null },
     menuOpen: false,
+    paletteOpen: false,
     openMenu: vi.fn(),
     closeMenu: vi.fn(),
     sidebarSlots: { top: sidebarSlot(), end: sidebarSlot() },
@@ -314,6 +333,9 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
   auth.privileged = true;
   auth.email = "owner@example.invalid";
+  auth.menuChange = undefined;
+  commitSession.mockClear();
+  mocks.api.post.mockReset();
   storeState.selected = "s1";
   storeState.stores = STORES.slice(0, 2);
   storeState.selectCalls = [];
@@ -360,6 +382,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  onlineManager.setOnline(true);
+  focusManager.setFocused(undefined);
   vi.useRealTimers();
   vi.unstubAllGlobals();
   for (const slot of slotElements.splice(0)) slot.remove();
@@ -564,6 +588,47 @@ describe("ScheduleV2Page の取得失敗と件数の上限 (UX-21)", () => {
     expect(slotsIn("2026-11-19:s1")).toBe(0);
   });
 
+  it("オフラインで先読みしていない週へ移ると、読み込めないことと通信が戻ると読み込むことを文字で示し、戻ると読み込む", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await eventButton(/^山田 花子、/);
+    act(() => onlineManager.setOnline(false));
+    expect(screen.queryByText(/オフラインのため/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "次の週" }));
+    expect(screen.queryByText(/オフラインのため/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "次の週" }));
+    const notice = await screen.findByText(
+      "オフラインのため、11月30日（月）・12月1日（火）・12月2日（水）・12月3日（木）・12月4日（金）・12月5日（土）・12月6日（日）の予定を読み込めません。通信が回復すると読み込みます。",
+    );
+    expect(notice.closest("output")).not.toBeNull();
+    expect(notice.closest('[role="alert"]')).toBeNull();
+    expect(screen.queryByRole("button", { name: "再読み込み" })).toBeNull();
+    expect(screen.getByRole("button", { name: "12月4日（金）の日表示を開く（読み込み中）" })).toBeTruthy();
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(screen.queryByText(/オフラインのため/)).toBeNull());
+    await waitFor(() => expect(screen.queryAllByRole("button", { name: /（読み込み中）$/ })).toHaveLength(0));
+    expect(mocks.api.get.mock.calls.some(([url]) => String(url).includes("date=2026-12-04"))).toBe(true);
+  });
+
+  it("オンラインのまま止まった取得（タブが隠れている間の再試行）はオフラインと言わず、その間に接続が切れたら言う", async () => {
+    failingDays.add("2026-11-20");
+    focusManager.setFocused(false);
+    const { client } = renderPage({ client: retryOnce() });
+    await waitFor(() => expect(client.getQueryState(["reservations", "2026-11-20"])?.fetchStatus).toBe("paused"));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(screen.getByRole("button", { name: "11月20日（金）の日表示を開く（読み込み中）" })).toBeTruthy();
+    expect(screen.queryByText(/オフラインのため/)).toBeNull();
+    act(() => onlineManager.setOnline(false));
+    expect(await screen.findByText("オフラインのため、11月20日（金）の予定を読み込めません。通信が回復すると読み込みます。")).toBeTruthy();
+    failingDays.clear();
+    act(() => {
+      onlineManager.setOnline(true);
+      focusManager.setFocused(undefined);
+    });
+  });
+
   it("店舗設定が読めないと、どの日にも空き枠を出さない", async () => {
     settingsFail = true;
     renderPage();
@@ -680,7 +745,167 @@ describe("ScheduleV2Page の予約と外部予定", () => {
   });
 });
 
+describe("ScheduleV2Page のメニュー変更の入口（011 T031）", () => {
+  it("/me の menuChange が true なら、開いた詳細へ menuChange（disabled が false で change を持つ）を渡す", async () => {
+    auth.menuChange = true;
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await eventButton(/^山田 花子、/));
+    expect(captured.detail?.reservationId).toBe("res-a");
+    expect(captured.detail?.menuChange).toEqual({ disabled: false, change: expect.anything() });
+  });
+
+  it.each([false, undefined])("/me の menuChange が %s（欠けている場合を含む）なら、詳細へ menuChange を渡さず今と同じ", async (menuChange) => {
+    auth.menuChange = menuChange;
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await eventButton(/^山田 花子、/));
+    expect(captured.detail?.reservationId).toBe("res-a");
+    expect(captured.detail?.menuChange).toBeUndefined();
+  });
+});
+
+describe("ScheduleV2Page: メニュー変更の保存が済んでいない間（011 PR-B review）", () => {
+  const CONTRACT = "reservation-menu-change-v1";
+  const snapshot = { services: [], treatmentMinutes: 55, occupancyMinutes: 60, startAt: jst("2026-11-20", "10:00"), endAt: jst("2026-11-20", "11:00") };
+  const menu = () => (captured.detail?.menuChange as { change: ReservationMenuChange }).change;
+  let finishCommit: (response: unknown) => void;
+
+  async function holdMenuKey(outcome: "committing" | "unknown", target = { id: "res-a", name: /^山田 花子、/ }) {
+    auth.menuChange = true;
+    mocks.api.post.mockImplementation(async (path: string) => {
+      if (path === `/api/admin/reservations/${target.id}/menu-change/preview`) {
+        return { ok: true, contractVersion: CONTRACT, reservationId: target.id, version: 3, before: snapshot, after: snapshot, lockPlan: "unchanged", previewFingerprint: "0123456789abcdef".repeat(4) };
+      }
+      if (outcome === "unknown") throw new ApiOutcomeUnknownError(new Error("lost"));
+      return new Promise((resolve) => { finishCommit = resolve; });
+    });
+    const user = userEvent.setup();
+    const shell = fakeShell();
+    const view = renderPage({ shell });
+    await user.click(await eventButton(target.name));
+    await act(async () => { await menu().preview({ id: target.id, version: 3 }, ["svc"]); });
+    await act(async () => { menu().confirm(); });
+    await waitFor(() => expect(menu().state.kind).toBe(outcome));
+    return { view, shell };
+  }
+
+  it.each(["committing", "unknown"] as const)("%s の間は詳細の次回予約から作成画面を開かない", async (outcome) => {
+    await holdMenuKey(outcome);
+    const user = userEvent.setup();
+    await user.click(await eventButton(/^佐藤 一郎、/));
+    expect(captured.detail?.reservationId).toBe("res-b");
+    expect(captured.detail?.onRebook).toBeDefined();
+    act(() => captured.detail?.onRebook?.({ customerName: "佐藤 一郎", serviceIds: ["svc"] }));
+    expect(screen.queryByRole("dialog", { name: "予約を追加" })).toBeNull();
+  });
+
+  it("承認待ちのシートでメニュー変更が保留中の予約の承認を無効にする", async () => {
+    const user = userEvent.setup();
+    await holdMenuKey("unknown", { id: "res-b", name: /^佐藤 一郎、/ });
+    act(() => captured.detail?.onClose());
+    await user.click(await screen.findByRole("button", { name: "承認待ち 1件" }));
+
+    const sheet = within(screen.getByRole("dialog", { name: "承認待ち" }));
+    expect(sheet.getByRole("button", { name: "承認" })).toHaveProperty("disabled", true);
+  });
+
+  it.each(["committing", "unknown"] as const)("%s の間は、詳細を閉じても、予約を動かす操作（ハンドル）とパレットを止めたままにする", async (outcome) => {
+    const { shell } = await holdMenuKey(outcome);
+    act(() => captured.detail?.onClose());
+    await eventButton(/^山田 花子、/);
+    expect(shell.calls.blocked.at(-1)).toBe(true);
+    expect(screen.queryByRole("button", { name: "予約を移動" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "施術終了時刻を変更" })).toBeNull();
+  });
+
+  it.each(["committing", "unknown"] as const)("%s の間は、予定表を表示している画面の保持を AppRoutes に知らせ、終わったら離す", async (outcome) => {
+    await holdMenuKey(outcome);
+    expect(commitSession).toHaveBeenLastCalledWith(true);
+    if (outcome === "committing") {
+      await act(async () => { finishCommit({ ok: true, contractVersion: CONTRACT, replayed: false }); });
+    } else {
+      // A check that finds it saved ends the hold as well.
+      mocks.api.post.mockImplementation(async () => ({ ok: true, contractVersion: CONTRACT, replayed: true }));
+      await act(async () => { menu().check?.(); });
+    }
+    await waitFor(() => expect(menu().state.kind).toBe("idle"));
+    // The open detail still shows "メニューを変更しました": the screen stays until it is left.
+    expect(menu().notice?.text).toBe("メニューを変更しました");
+    expect(commitSession).toHaveBeenLastCalledWith(true);
+    act(() => captured.detail?.onClose());
+    expect(commitSession).toHaveBeenLastCalledWith(false);
+  });
+
+  it("メニューの確認画面が開いている間（保存の前）も、保持を AppRoutes に知らせ、詳細を閉じたら離す", async () => {
+    auth.menuChange = true;
+    mocks.api.post.mockImplementation(async () => (
+      { ok: true, contractVersion: CONTRACT, reservationId: "res-a", version: 3, before: snapshot, after: snapshot, lockPlan: "unchanged", previewFingerprint: "0123456789abcdef".repeat(4) }
+    ));
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await eventButton(/^山田 花子、/));
+    await act(async () => { await menu().preview({ id: "res-a", version: 3 }, ["svc"]); });
+    expect(menu().state.kind).toBe("confirming");
+    expect(commitSession).toHaveBeenLastCalledWith(true);
+    act(() => captured.detail?.onClose());
+    expect(commitSession).toHaveBeenLastCalledWith(false);
+  });
+
+  it("結果不明のまま詳細を閉じたら、鍵を持っていても、フォーカスを開いた予約へ戻す", async () => {
+    await holdMenuKey("unknown");
+    const opener = await eventButton(/^山田 花子、/);
+    // Whatever a closing dialog left behind: focus is on <body>, not on the booking.
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    expect(document.activeElement).not.toBe(opener);
+    act(() => captured.detail?.onClose());
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
+
+  it("画面を離れるときも、保持を離す", async () => {
+    const { view } = await holdMenuKey("unknown");
+    expect(commitSession).toHaveBeenLastCalledWith(true);
+    view.unmount();
+    expect(commitSession).toHaveBeenLastCalledWith(false);
+  });
+
+  it("メニュー変更の保持がないときは、AppRoutes に何も知らせない", async () => {
+    auth.menuChange = true;
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await eventButton(/^山田 花子、/));
+    expect(commitSession).not.toHaveBeenCalledWith(true);
+  });
+});
+
 describe("ScheduleV2Page の作成の入口", () => {
+  it("Enter を押し続けても読み込み中の予約作成シートを閉じない", async () => {
+    let finishLoading!: () => void;
+    captured.createLoading = new Promise<void>((resolve) => { finishLoading = resolve; });
+    const user = userEvent.setup();
+    const shell = fakeShell();
+    try {
+      renderPage({ shell });
+      const create = await within(shell.sidebarSlots.top).findByRole("button", { name: "予約を追加" });
+      create.focus();
+
+      await user.keyboard("{Enter>}");
+      const loadingSheet = await screen.findByRole("dialog", { name: "予約を作成" });
+      expect(within(loadingSheet).getByText("読み込み中…")).toBeTruthy();
+      const close = within(loadingSheet).getByRole("button", { name: "閉じる" });
+      expect(document.activeElement).toBe(close);
+      // jsdom doesn't perform the button's default click for a dispatched keydown.
+      expect(fireEvent.keyDown(close, { key: "Enter", repeat: true })).toBe(false);
+      expect(screen.queryByRole("dialog", { name: "予約を作成" })).toBe(loadingSheet);
+
+      await user.keyboard("{/Enter}{Enter}");
+      expect(screen.queryByRole("dialog", { name: "予約を作成" })).toBeNull();
+    } finally {
+      captured.createLoading = null;
+      await act(async () => { finishLoading(); });
+    }
+  });
+
   it("サイドバーの「予約を追加」は、表示中の店舗と日で作成画面を開き、閉じたらそのボタンへ戻る", async () => {
     const shell = fakeShell();
     const user = userEvent.setup();
@@ -4234,7 +4459,11 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
         release();
         await later;
       });
-      await waitFor(() => expect(mocks.api.get).toHaveBeenCalledWith(expect.stringContaining("/api/admin/reservations")));
+      await waitFor(() =>
+        expect(mocks.api.get).toHaveBeenCalledWith(expect.stringContaining("/api/admin/reservations"), {
+          signal: expect.any(AbortSignal),
+        }),
+      );
       // Only the shell's reset for the new login picked (its home store); the old target was not picked over it.
       expect(storeState.selectCalls).toEqual([null]);
       await eventButton(/^山田 花子、/);

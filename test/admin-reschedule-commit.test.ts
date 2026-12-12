@@ -9,6 +9,7 @@ import {
   insertAdminUser,
   type AdminRole,
 } from "./helpers/admin-access";
+import { seedLockOwnerReservation } from "./helpers/lock-owner";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
 const TEAM_DOMAIN = "https://team.example.cloudflareaccess.com";
@@ -471,7 +472,7 @@ describe("admin reservation reschedule commit", () => {
       await expect(response.json()).resolves.toEqual({ ok: false, reason: "forbidden" });
       await expectError(await post(endpoint, request, { token }), 403, "forbidden");
     }
-    await expectError(await post("", legacy, { token }), 400, "forbidden");
+    await expectError(await post("", legacy, { token }), 403, "forbidden");
     expect(domainState()).toEqual(before);
     expect(operations()).toEqual(saved);
   });
@@ -623,7 +624,7 @@ describe("admin reservation reschedule commit", () => {
       firstLookup.release();
     }
     expect(await readSuccess(await retry)).toEqual({ ...saved, replayed: true });
-    expect(withSession).toHaveBeenCalledWith("stale-bookmark");
+    expect(withSession).not.toHaveBeenCalled();
     expect(replicaPrepare).not.toHaveBeenCalled();
     expect(domainState().notification_jobs).toHaveLength(1);
   });
@@ -674,6 +675,9 @@ describe("admin reservation reschedule commit", () => {
     expect(result.effects.calendar).toMatchObject({ jobId: original.effects.calendar.jobId, status: "retryable" });
     expect(domainState()).toEqual(before);
     expect(operations()).toEqual(afterOperations);
+    // 0067: a reservation with locks cannot be deleted, so release them first.
+    db.sqlite.prepare("DELETE FROM slot_locks WHERE owner_type = 'reservation' AND owner_id = ?").run(RESERVATION);
+    db.sqlite.prepare("DELETE FROM customer_time_locks WHERE owner_type = 'reservation' AND owner_id = ?").run(RESERVATION);
     db.sqlite.prepare("DELETE FROM reservations WHERE id = ?").run(RESERVATION);
     expect(operations()).toEqual([]);
     await expectError(await post("/commit?mode=check", request), 404, "not_found");
@@ -769,6 +773,12 @@ describe("admin reservation reschedule commit", () => {
     db.sqlite.exec(`
       INSERT INTO customers (id, display_name, phone_normalized, phone_hash, block_status)
         VALUES ('other-customer', 'Other customer', '0750000001', 'commit-phone', 'active');
+    `);
+    seedLockOwnerReservation(db.sqlite, {
+      id: "other-reservation", customerId: "other-customer",
+      startAt: "2026-06-01T01:35:00.000Z", endAt: "2026-06-01T02:35:00.000Z"
+    });
+    db.sqlite.exec(`
       INSERT INTO customer_time_locks (id, customer_id, slot_at, owner_type, owner_id, lock_status, phone_hash)
         VALUES ('other-customer-slot', 'other-customer', '2026-06-01T01:35:00.000Z',
           'reservation', 'other-reservation', 'confirmed', 'commit-phone');
@@ -789,6 +799,10 @@ describe("admin reservation reschedule commit", () => {
     await held.entered;
     let before;
     try {
+      seedLockOwnerReservation(db.sqlite, {
+        id: "other-reservation", customerId: "other-owner-customer",
+        startAt: "2026-06-01T01:35:00.000Z", endAt: "2026-06-01T02:35:00.000Z"
+      });
       db.sqlite.exec(`
         INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
         VALUES ('taken-slot', 'kyoto', 'resource_kyoto_calendar', '2026-06-01T01:35:00.000Z',
@@ -828,6 +842,10 @@ describe("admin reservation reschedule commit", () => {
       const later = await confirm({ kind: "resize", treatmentMinutes: 65 }, 4);
       await readSuccess(await post("/commit", later));
     } else if (cause === "occupied original slot") {
+      seedLockOwnerReservation(db.sqlite, {
+        id: "other-reservation", customerId: "other-owner-customer",
+        startAt: "2026-06-01T01:45:00.000Z", endAt: "2026-06-01T02:45:00.000Z"
+      });
       db.sqlite.exec(`
         INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
         VALUES ('undo-taken-slot', 'kyoto', 'resource_kyoto_calendar', '2026-06-01T01:45:00.000Z',
@@ -954,5 +972,111 @@ describe("admin reservation reschedule commit", () => {
     await expectError(await post("/commit", request), 500, "write_failed");
     expect(domainState()).toEqual(before);
     expect(operations()).toEqual([expect.objectContaining({ status: "started" })]);
+  });
+
+  it("allows production commit by default and enforces API-25 when ADMIN_CALENDAR_V2_ENABLED is false", async () => {
+    const prodBindings = { ENVIRONMENT: "production", ADMIN_CALENDAR_V2_ENABLED: undefined };
+    const request = await confirm(MOVE, 3, { bindings: prodBindings });
+    const saved = await readSuccess(await post("/commit", request, { bindings: prodBindings }));
+    expect(saved.reservation).toMatchObject({ id: RESERVATION, version: 4 });
+
+    const prodOffBindings = { ENVIRONMENT: "production", ADMIN_CALENDAR_V2_ENABLED: "false" };
+    const nextRequest = await confirm({ kind: "resize", treatmentMinutes: 65 }, 4, { bindings: prodBindings });
+    await expectError(await post("/commit", nextRequest, { bindings: prodOffBindings }), 404, "feature_disabled");
+    expect(await readSuccess(await post("/commit?mode=check", request, { bindings: prodOffBindings }))).toEqual({
+      ...saved,
+      replayed: true,
+    });
+  });
+
+  it("gates unsent direct commit when DIRECT_MANIPULATION is false, while preserving replays, checks, forms and Undo", async () => {
+    const prodBindings = { ENVIRONMENT: "production" };
+    const directHeaders = { "X-Calendar-Interaction": "direct" };
+    const first = await confirm(MOVE, 3, { bindings: prodBindings, headers: directHeaders });
+    const unsentWhileHeld = await confirm({ kind: "resize", treatmentMinutes: 65 }, 3, {
+      bindings: prodBindings,
+      headers: directHeaders,
+    });
+
+    const directOff = {
+      bindings: {
+        ENVIRONMENT: "production",
+        ADMIN_CALENDAR_V2_DIRECT_MANIPULATION_ENABLED: "false",
+      },
+      headers: directHeaders,
+    };
+
+    const held = holdNextBatch();
+    const pendingFirst = post("/commit", first, { bindings: prodBindings, headers: directHeaders });
+    try {
+      await held.entered;
+      await expectError(await post("/commit", first, directOff), 409, "idempotency_in_progress");
+      await expectError(await post("/commit?mode=check", { ...first, expectedVersion: 2 }, directOff), 409, "idempotency_conflict");
+      await expectError(await post("/commit", unsentWhileHeld, directOff), 404, "direct_manipulation_disabled");
+    } finally {
+      held.release();
+    }
+
+    const saved = await readSuccess(await pendingFirst);
+    expect(await readSuccess(await post("/commit", first, directOff))).toEqual({ ...saved, replayed: true });
+    expect(await readSuccess(await post("/commit?mode=check", first, directOff))).toEqual({ ...saved, replayed: true });
+
+    const unsentDirect = await confirm({ kind: "resize", treatmentMinutes: 65 }, 4, {
+      bindings: prodBindings,
+      headers: directHeaders,
+    });
+    const formHeaders = { "X-Calendar-Interaction": "form" };
+    const formRequest = await confirm({ kind: "resize", treatmentMinutes: 65 }, 4, {
+      bindings: prodBindings,
+      headers: formHeaders,
+    });
+
+    const before = domainState();
+    const beforeOps = operations();
+    await expectError(await post("/commit", unsentDirect, directOff), 404, "direct_manipulation_disabled");
+    // Omitted header (pre-deploy open tab) is also blocked on new commits when direct manipulation is disabled.
+    await expectError(await post("/commit", unsentDirect, { bindings: directOff.bindings }), 404, "direct_manipulation_disabled");
+    await expectError(
+      await post("/commit", formRequest, { ...directOff, headers: { "X-Calendar-Interaction": "bogus" } }),
+      400,
+      "invalid_request",
+    );
+    expect(domainState()).toEqual(before);
+    expect(operations()).toEqual(beforeOps);
+
+    // ?mode=check settles missing (prior === null) and started direct operations to operation_not_applied.
+    const startedHeld = holdNextBatch();
+    const pendingDirect = post("/commit", unsentDirect, { bindings: prodBindings, headers: directHeaders });
+    await startedHeld.entered;
+    try {
+      await expectError(await post("/commit?mode=check", unsentDirect, directOff), 409, "operation_not_applied");
+    } finally {
+      startedHeld.release();
+    }
+    await expectError(await pendingDirect, 409, "operation_not_applied");
+    expect(domainState()).toEqual(before);
+
+    const missingDirect = await confirm({ kind: "resize", treatmentMinutes: 70 }, 4, {
+      bindings: prodBindings,
+      headers: directHeaders,
+    });
+    await expectError(await post("/commit?mode=check", missingDirect, directOff), 409, "operation_not_applied");
+    const missingPreDeploy = await confirm({ kind: "resize", treatmentMinutes: 75 }, 4, { bindings: prodBindings });
+    await expectError(
+      await post("/commit?mode=check", missingPreDeploy, { bindings: directOff.bindings }),
+      409,
+      "operation_not_applied",
+    );
+    expect(domainState()).toEqual(before);
+
+    // Explicit form and Undo requests continue normally while direct manipulation is stopped.
+    const formSaved = await readSuccess(await post("/commit", formRequest, { bindings: directOff.bindings, headers: formHeaders }));
+    expect(formSaved.reservation).toMatchObject({ version: 5 });
+    const undoRequest = await confirm({ kind: "undo", inverseOfOperationId: formSaved.operationId }, 5, {
+      bindings: directOff.bindings,
+      headers: formHeaders,
+    });
+    const undone = await readSuccess(await post("/commit", undoRequest, { bindings: directOff.bindings, headers: formHeaders }));
+    expect(undone.reservation).toMatchObject({ version: 6 });
   });
 });

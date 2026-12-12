@@ -2,6 +2,41 @@ import { sha256Hex } from "../crypto-utils";
 import { MINIMO_DEFAULT_INBOUND_MINUTES, minimoConnectionHash, type MinimoAccount } from "./config";
 import type { MinimoClientError } from "./client";
 
+/** Count requests across the Minimo run. Preparing and binding statements are local. */
+export function meterMinimoD1(database: D1Database) {
+  let requests = 0;
+  const original = new WeakMap<D1PreparedStatement, D1PreparedStatement>();
+  const meterStatement = (statement: D1PreparedStatement): D1PreparedStatement => {
+    const counted = new Proxy(statement, {
+      get(target, property) {
+        if (property === "bind") return (...values: unknown[]) => meterStatement(target.bind(...values));
+        if (property === "all" || property === "first" || property === "raw" || property === "run") {
+          return (...args: unknown[]) => {
+            requests += 1;
+            return Reflect.apply(target[property], target, args);
+          };
+        }
+        return Reflect.get(target, property, target);
+      }
+    });
+    original.set(counted, statement);
+    return counted;
+  };
+
+  const db = new Proxy(database, {
+    get(target, property) {
+      if (property === "prepare") return (sql: string) => meterStatement(target.prepare(sql));
+      if (property === "batch") return (statements: D1PreparedStatement[]) => {
+        // D1 counts a batch as one request. Pass its native statements through.
+        requests += 1;
+        return target.batch(statements.map(statement => original.get(statement) ?? statement));
+      };
+      return Reflect.get(target, property, target);
+    }
+  });
+  return { db, requests: () => requests };
+}
+
 export type SyncState = {
   store_id: string; config_hash: string; staff_json: string | null; session_ciphertext: string | null; session_expires_at: string | null;
   next_attempt_at: string; next_date: string | null; last_attempt_at: string | null;

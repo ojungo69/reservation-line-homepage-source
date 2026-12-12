@@ -1,11 +1,17 @@
-import { applyD1Migrations, env, type D1Migration } from "cloudflare:test";
+import { applyD1Migrations, env } from "cloudflare:test";
 import { expect, it } from "vitest";
 import { claimStoreLease, fencedBatch } from "../src/minimo/state";
 import { applyInboundDay } from "../src/minimo/inbound";
+import { hotPathMigrations, migrationStatements } from "./helpers/hot-path-indexes";
+
+const minimoMigration = "0069_minimo_four_store_sync.sql";
+const migrations = Object.entries(hotPathMigrations)
+  .sort(([a], [b]) => a.localeCompare(b))
+  .map(([file, sql]) => ({ name: file.slice(file.lastIndexOf("/") + 1), queries: migrationStatements(sql) }));
 
 it("atomically preserves paired closures, references and both cancellation directions on native D1", async () => {
-  const { DB: db, MINIMO_TEST_MIGRATIONS: migrations } = env as unknown as { DB: D1Database; MINIMO_TEST_MIGRATIONS: D1Migration[] };
-  await applyD1Migrations(db, migrations.filter(migration => migration.name < "0062"));
+  const { DB: db } = env;
+  await applyD1Migrations(db, migrations.filter(migration => migration.name < minimoMigration));
   await db.batch([
     db.prepare("INSERT INTO stores (id,name) VALUES ('kyoto','Synthetic Kyoto'),('osaka','Synthetic Osaka')"),
     db.prepare("INSERT INTO store_resources (id,store_id,name) VALUES ('linked_resource','kyoto','Synthetic resource')"),
@@ -51,15 +57,15 @@ it("atomically preserves paired closures, references and both cancellation direc
   const schema = (await db.prepare(schemaSql).all()).results;
   const closureSchema = (await db.prepare("SELECT type,name,sql FROM sqlite_schema WHERE tbl_name='store_closures' ORDER BY name").all()).results;
   const foreignKeys = (await db.prepare("PRAGMA foreign_key_list(store_closures)").all()).results;
-  const migration = migrations.find(item => item.name === "0062_minimo_four_store_sync.sql")!;
+  const migration = migrations.find(item => item.name === minimoMigration)!;
   const dropIndex = migration.queries.findIndex(query => /^DROP TABLE external_blocks;?$/.test(query.trim()));
   expect(dropIndex).toBeGreaterThan(0);
   const failing = { ...migration, queries: [...migration.queries] };
-  failing.queries.splice(dropIndex + 1, 0, "INSERT INTO _0062_closure_links SELECT * FROM _0062_closure_links");
+  failing.queries.splice(dropIndex + 1, 0, "INSERT INTO _0069_closure_links SELECT * FROM _0069_closure_links");
   for (const recursive of [0, 1]) {
     await db.prepare(`PRAGMA recursive_triggers = ${recursive}`).run();
     expect(await db.prepare("PRAGMA recursive_triggers").first()).toEqual({ recursive_triggers: recursive });
-    await expect(applyD1Migrations(db, [failing])).rejects.toThrow("UNIQUE constraint failed: _0062_closure_links.id");
+    await expect(applyD1Migrations(db, [failing])).rejects.toThrow("UNIQUE constraint failed: _0069_closure_links.id");
     expect((await db.prepare(schemaSql).all()).results).toEqual(schema);
     for (const table of tables) expect((await db.prepare(`SELECT * FROM ${table} ORDER BY id`).all()).results).toEqual(before.get(table));
   }
@@ -69,7 +75,9 @@ it("atomically preserves paired closures, references and both cancellation direc
     expect((await db.prepare(`SELECT * FROM ${table} ORDER BY id`).all()).results).toEqual(table === "external_blocks"
       ? before.get(table)!.map(row => ({ ...row, minimo_reservation_id: null, minimo_staff_id: null })) : before.get(table));
   }
-  expect((await db.prepare("SELECT type,name,sql FROM sqlite_schema WHERE tbl_name='store_closures' ORDER BY name").all()).results).toEqual(closureSchema);
+  expect((await db.prepare("SELECT type,name,sql FROM sqlite_schema WHERE tbl_name='store_closures' ORDER BY name").all()).results).toEqual(closureSchema.map(row => row.name === "trg_store_closures_cancel_linked_block"
+        ? { ...row, sql: String(row.sql).replace("updated_at = CURRENT_TIMESTAMP", "updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')") }
+        : row));
   expect((await db.prepare("PRAGMA foreign_key_list(store_closures)").all()).results).toEqual(foreignKeys);
   await expect(db.prepare("UPDATE store_closures SET reason='reject_fixture' WHERE id='legacy_unlinked'").run()).rejects.toThrow("unrelated_fixture");
   await expect(db.prepare("DELETE FROM external_blocks WHERE id='linked_delete'").run()).rejects.toThrow();
@@ -106,5 +114,5 @@ it("atomically preserves paired closures, references and both cancellation direc
   expect(await db.prepare("SELECT COUNT(*) AS n FROM slot_locks").first()).toEqual({ n: 18 });
   expect((await db.prepare("PRAGMA foreign_key_check").all()).results).toEqual([]);
   // D1 rejects integrity_check; the populated SQLite migration suite checks it.
-  expect((await db.prepare("SELECT name FROM sqlite_schema WHERE name LIKE '_0062_%'").all()).results).toEqual([]);
+  expect((await db.prepare("SELECT name FROM sqlite_schema WHERE name LIKE '_0069_%'").all()).results).toEqual([]);
 });

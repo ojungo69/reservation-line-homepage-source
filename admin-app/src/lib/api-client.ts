@@ -15,7 +15,8 @@ export class ApiOutcomeUnknownError extends Error {
   }
 }
 
-type RequestOptions = Omit<RequestInit, "body"> & {
+type RequestOptions = Omit<RequestInit, "body" | "headers"> & {
+  headers?: Record<string, string>;
   body?: unknown;
   // A POST that only reads: read deadline, and a lost response is a plain failure.
   read?: boolean;
@@ -27,7 +28,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 
   const headers: Record<string, string> = {
     Accept: "application/json",
-    ...(extraHeaders as Record<string, string>),
+    ...extraHeaders,
   };
 
   if (body !== undefined) {
@@ -82,7 +83,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 
 export const api = {
   get: <T>(path: string, options?: Pick<RequestOptions, "signal">) => request<T>(path, options),
-  post: <T>(path: string, body?: unknown, options?: Pick<RequestOptions, "signal" | "read">) =>
+  post: <T>(path: string, body?: unknown, options?: Pick<RequestOptions, "signal" | "read" | "headers">) =>
     request<T>(path, { ...options, method: "POST", body }),
   put: <T>(path: string, body?: unknown) => request<T>(path, { method: "PUT", body }),
   patch: <T>(path: string, body?: unknown) => request<T>(path, { method: "PATCH", body }),

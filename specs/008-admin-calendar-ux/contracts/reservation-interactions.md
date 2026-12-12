@@ -280,7 +280,7 @@ Undoの入口は画面仕様に従う。現在の版と業務制約が一致す�
 | --- | --- |
 | 入力 | クエリ `from`・`to`（日本時間の `YYYY-MM-DD`、両端を含む）。任意で `storeId`。月表示の6週×月曜始まりの格子に合わせ、期間は最大42日 |
 | 認証 | 他の管理APIと同じ（Cloudflare Access、DB で照合した管理者、回数制限）。staff は DB で照合した現在の `staff_members.store_id` の店舗に固定し、`storeId` が付いていても使わない（`GET /reservations/search` と同じ）。店舗に紐付かない staff は 403 `forbidden`。owner・system_admin は `storeId` があればその店舗、なければ見られる店舗の合計 |
-| 切り替え | `ADMIN_CALENDAR_V2_ENABLED` がオフ、または本番のときは、認証と staff の店舗確認の後、入力の検証より前に 404 `feature_disabled` を返し、予約の表を読まない |
+| 切り替え | `ADMIN_CALENDAR_V2_ENABLED` がオフ（本番は `"false"` または不正値、staging/local は `"true"` 以外）のときは、認証と staff の店舗確認の後、入力の検証より前に 404 `feature_disabled` を返し、予約の表を読まない。また、`ADMIN_CALENDAR_V2_DIRECT_MANIPULATION_ENABLED` が `"false"`（または不正値）のときは、`X-Calendar-Interaction` が `form` 以外（`direct` またはヘッダー未送出の旧タブ）の `/reschedule/preview` および新規 `/reschedule/commit` を 404 `direct_manipulation_disabled` で拒否し、`X-Calendar-Interaction: form` のフォーム変更・Undo、既存の冪等記録の replay および `?mode=check` は継続する（`direct` / `form` 以外の不正なヘッダー値は 400 `invalid_request`） |
 | 成功（200） | `{ "ok": true, "from", "to", "days": [{ "date", "count", "byStatus" }] }`。`days` は `from` から `to` まで、日ごとに1件（予約がない日は `count: 0`、`byStatus: {}`）。`byStatus` は件数が1以上の状態だけを `pending_approval`・`confirmed`・`checked_in`・`completed` の名前で持つ（`checked_in` は日表示と同じく、来店済みの `confirmed`） |
 | 数える予約 | 日表示・週表示が描く予約と同じ。`cancelled_by_admin`・`cancelled_by_customer`・`rejected`・`no_show`・`expired` を除く。外部ブロックは数えない。日は予約の `start_at` を日本時間に直した日 |
 | エラー | 400 `invalid_date`（日付の形・存在しない日）、400 `invalid_range`（`from` が `to` より後）、400 `range_too_large`（42日を超える）、400 `invalid_filter`（`storeId` の形）、403 認証gateの既存reason と `forbidden`、404 `feature_disabled`、429 `rate_limited`、500 `missing_database` |

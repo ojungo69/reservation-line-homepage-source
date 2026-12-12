@@ -611,6 +611,7 @@ const mutationCases = [
         windowEnd: "2026-08-31",
         durationMinutes: 60,
       },
+      { read: true },
     ],
     invalidates: [],
     response: {
@@ -700,7 +701,7 @@ describe("shared settings queries", () => {
     );
 
     expect(mocks.api.get).toHaveBeenCalledTimes(1);
-    expect(mocks.api.get).toHaveBeenCalledWith("/api/admin/settings");
+    expect(mocks.api.get).toHaveBeenCalledWith("/api/admin/settings", { signal: expect.any(AbortSignal) });
     expect(
       client.getQueryCache().getAll().map((query) => query.queryKey),
     ).toEqual([["settings"]]);
@@ -864,7 +865,7 @@ describe("shared settings queries", () => {
 
     await waitFor(() => expect(result.current.isPending).toBe(false));
     expect(result.current.offsets).toEqual([]);
-    expect(mocks.api.get).toHaveBeenCalledWith("/api/admin/settings");
+    expect(mocks.api.get).toHaveBeenCalledWith("/api/admin/settings", { signal: expect.any(AbortSignal) });
   });
 
   it.each([
@@ -892,6 +893,7 @@ describe("shared settings queries", () => {
       );
       expect(mocks.api.get).toHaveBeenCalledWith(
         "/api/admin/settings",
+        { signal: expect.any(AbortSignal) },
       );
       expect(
         client.getQueryCache().getAll().map((query) => query.queryKey),
@@ -1002,7 +1004,7 @@ describe("useStores shared selection", () => {
     });
 
     await waitFor(() => expect(result.current.stores).toHaveLength(2));
-    expect(mocks.api.get).toHaveBeenCalledWith("/api/admin/settings");
+    expect(mocks.api.get).toHaveBeenCalledWith("/api/admin/settings", { signal: expect.any(AbortSignal) });
     expect(
       client.getQueryCache().find({
         queryKey: ["settings"],
@@ -1039,7 +1041,7 @@ describe("useStores shared selection", () => {
     });
 
     await waitFor(() => expect(result.current.stores).toHaveLength(1));
-    expect(mocks.api.get).toHaveBeenCalledWith("/api/admin/settings");
+    expect(mocks.api.get).toHaveBeenCalledWith("/api/admin/settings", { signal: expect.any(AbortSignal) });
     expect(result.current).toEqual({
       stores: [store1],
       isPending: false,
@@ -1047,6 +1049,43 @@ describe("useStores shared selection", () => {
       selectStore: staffSelection.selectStore,
       isStoreFixed: true,
     });
+  });
+
+  it("aborts an in-flight background settings fetch when refetch cancels and replaces it", async () => {
+    const signals: AbortSignal[] = [];
+    mocks.api.get
+      .mockResolvedValueOnce(settingsResponse)
+      .mockImplementationOnce((_path: string, options?: { signal?: AbortSignal }) => {
+        const signal = options?.signal;
+        if (signal) signals.push(signal);
+        return new Promise<SettingsResponse>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+        });
+      })
+      .mockImplementationOnce(async (_path: string, options?: { signal?: AbortSignal }) => {
+        if (options?.signal) signals.push(options.signal);
+        return settingsResponse;
+      });
+    const client = createClient();
+    const { result } = renderHook(() => useSettings(), { wrapper: createWrapper(client) });
+    await waitFor(() => expect(result.current.data).toBe(settingsResponse));
+
+    let pendingPoll: Promise<unknown> | undefined;
+    act(() => {
+      pendingPoll = result.current.refetch();
+    });
+    await waitFor(() => expect(signals).toHaveLength(1));
+    expect(signals[0].aborted).toBe(false);
+
+    await act(async () => {
+      await result.current.refetch();
+      await pendingPoll?.catch(() => undefined);
+    });
+
+    expect(signals[0].aborted).toBe(true);
+    expect(signals).toHaveLength(2);
+    expect(signals[1].aborted).toBe(false);
+    await waitFor(() => expect(result.current.data).toBe(settingsResponse));
   });
 
   it("requires StoreContext instead of creating an isolated selection", () => {

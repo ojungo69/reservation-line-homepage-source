@@ -19,6 +19,7 @@ import {
   trimAndCap,
   type IdempotencyRow
 } from "./settings-common";
+import { errorText } from "../logging";
 
 // Tier C.3 4c — store_closures editor. Admin manages source='admin' rows
 // (google_external_block source is reserved for the sync layer and never
@@ -225,7 +226,7 @@ async function handleClosureUpdateBatchError(
   }
   console.error("updateAdminClosure batch failed", {
     closureId,
-    error: message
+    error: errorText(error)
   });
   return { ok: false, error: "write_failed" };
 }
@@ -522,7 +523,7 @@ export const deleteAdminClosure = async (input: {
     });
     console.error("deleteAdminClosure batch failed", {
       closureId: input.closureId,
-      error: error instanceof Error ? error.message : String(error)
+      error: errorText(error)
     });
     return { ok: false, error: "write_failed" };
   }

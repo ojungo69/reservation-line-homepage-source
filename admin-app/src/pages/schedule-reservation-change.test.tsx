@@ -1,11 +1,12 @@
 /// <reference types="node" />
 
 import { createHash, webcrypto } from "node:crypto";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { MENU_CHANGE_APPROVAL_BLOCKED_REASON } from "@/hooks/use-reservation-menu-change";
 import { AuthProvider } from "@/providers/auth-provider";
 import { createTestQueryClient } from "@/test-utils/query-client";
 import type { ReservationDetail } from "@/types/api";
@@ -77,6 +78,9 @@ const settings = {
 let reservation: ReservationDetail;
 let listVersion: number | undefined;
 let calendarV2: boolean;
+let calendarV2DirectManipulation: boolean;
+let menuChange: boolean;
+let pendingReservations: ReservationDetail[];
 let adminEmail: string;
 let googleCalendarId: string | null;
 let detailResponse: () => Response | Promise<Response>;
@@ -86,15 +90,30 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit): Promise<Respons
   const path = new URL(url, "http://admin.test");
   switch (path.pathname) {
     case "/api/admin/me":
-      return Response.json({ ok: true, calendarV2, admin: { email: adminEmail, role: "system_admin", storeId: "s1", staffMemberId: null } });
+      return Response.json({ ok: true, calendarV2, calendarV2DirectManipulation, menuChange, admin: { email: adminEmail, role: "system_admin", storeId: "s1", staffMemberId: null } });
     case "/api/admin/reservations":
       return Response.json({ ok: true, reservations: path.searchParams.get("date") === "2026-11-23" ? [{ ...reservation, version: listVersion }] : [] });
     case "/api/admin/reservations/pending":
-      return Response.json({ ok: true, reservations: [] });
+      return Response.json({ ok: true, reservations: pendingReservations });
+    case `${DETAIL}/menu-change/preview`: {
+      const snapshot = { ...before, services: [{ serviceId: "svc", name: "カット", durationMinutes: 55 }] };
+      return Response.json({
+        ok: true, contractVersion: "reservation-menu-change-v1", reservationId: reservation.id,
+        version: reservation.version, before: snapshot, after: snapshot, lockPlan: "unchanged",
+        previewFingerprint: FINGERPRINT,
+      });
+    }
+    case `${DETAIL}/menu-change/commit`:
+      if (path.searchParams.get("mode") === "check") {
+        return Response.json({ ok: false, reason: "operation_not_applied" }, { status: 409 });
+      }
+      throw new Error("Connection lost");
+    case "/api/admin/reservations/res-2/approve":
+      return Response.json({ ok: true });
     case DETAIL:
       return detailResponse();
     case "/api/admin/settings":
-      return Response.json({ ok: true, settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) } });
+      return Response.json({ ok: true, calendarV2DirectManipulation, settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) } });
     case "/api/admin/external-blocks":
       return Response.json({ ok: true, externalBlocks: [], truncated: false });
     case "/api/admin/reservations/available-slots":
@@ -110,11 +129,22 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit): Promise<Respons
   }
 });
 
+function TestNavigation() {
+  const navigate = useNavigate();
+  return (
+    <>
+      <button onClick={() => navigate("/reservations", { state: { reservationView: "pending" } })}>予約管理へ</button>
+      <button onClick={() => navigate("/")}>予定表へ</button>
+      <button onClick={() => navigate("/", { state: { rebook: { id: "c-9", displayName: "鈴木 次回" } } })}>次回予約で予定表へ</button>
+    </>
+  );
+}
+
 function renderSchedule(client = createTestQueryClient()) {
   const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <AuthProvider><AppRoutes /></AuthProvider>
+        <AuthProvider>{menuChange && <TestNavigation />}<AppRoutes /></AuthProvider>
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -221,8 +251,10 @@ function pointer(type: "pointerDown" | "pointerMove" | "pointerUp", target: Elem
 }
 
 beforeAll(async () => {
-  // Load both lazy modules before starting DOM waits under the full suite's parallel load.
-  await Promise.all([import("./schedule-v2"), import("./schedule")]);
+  // Load lazy routes and their shell before starting DOM waits under the full suite's parallel load.
+  await Promise.all([
+    import("./schedule-v2"), import("./schedule"), import("./reservations"), import("@/components/shell-v2/app-shell-v2"),
+  ]);
 });
 
 beforeEach(() => {
@@ -232,6 +264,9 @@ beforeEach(() => {
   reservation = initialReservation;
   listVersion = 4;
   calendarV2 = true;
+  calendarV2DirectManipulation = true;
+  menuChange = false;
+  pendingReservations = [];
   adminEmail = "owner@example.invalid";
   googleCalendarId = null;
   detailResponse = () => Response.json({ ok: true, reservation });
@@ -1148,19 +1183,37 @@ it("送信後に切り替えがオフになっても、同じ詳細と手動照�
   expect(posts().slice(2).map(([, init]) => init?.body)).toEqual([posts()[1][1]?.body, posts()[1][1]?.body]);
 });
 
-it("新しい preview の経路がない場合は、日時変更を止めて予約の閲覧を続ける", async () => {
-  previewResponse = () => new Response("Not Found", { status: 404 });
-  renderSchedule();
-  // The preview fails, so there is no confirmation to answer.
+it.each(["preview", "commit"] as const)("新しい %s の経路がない場合は、/me を再取得しても日時変更を停止する", async (phase) => {
+  const notFound = () => new Response("Not Found", { status: 404 });
+  if (phase === "preview") previewResponse = notFound;
+  else commitResponse = notFound;
+  const { client } = renderSchedule();
   await openStartTimeForm();
   saveStartTime();
+  if (phase === "commit") await confirmChange();
 
   expect(await screen.findByText("現在、予約の日時を変更できません。")).toBeTruthy();
   const detail = screen.getByRole("dialog", { name: "予約詳細" });
+  const startTimeButton = within(detail).getByRole<HTMLButtonElement>("button", { name: "開始時刻を変更" });
   expect(within(detail).getByText(/11:00–12:00/)).toBeTruthy();
-  expect(within(detail).getByRole<HTMLButtonElement>("button", { name: "開始時刻を変更" }).disabled).toBe(true);
-  expect(within(detail).queryByRole("button", { name: "確認する" })).toBeNull();
-  expect(posts().map(([url]) => url)).toEqual([PREVIEW]);
+  expect(startTimeButton.disabled).toBe(true);
+  if (phase === "commit") {
+    expect(within(detail).getByText("保存できたか確認できていません")).toBeTruthy();
+    expect(within(detail).getByRole("button", { name: "確認する" })).toBeTruthy();
+  } else {
+    expect(within(detail).queryByRole("button", { name: "確認する" })).toBeNull();
+  }
+
+  const meReads = () => fetchMock.mock.calls.filter(([url]) => new URL(url, "http://admin.test").pathname === "/api/admin/me").length;
+  const meBefore = meReads();
+  await act(async () => { await client.refetchQueries({ queryKey: ["auth", "me"] }); });
+
+  expect(meReads()).toBeGreaterThan(meBefore);
+  expect(screen.getByRole("dialog", { name: "予約詳細" })).toBe(detail);
+  expect(within(detail).getByText("現在、予約の日時を変更できません。")).toBeTruthy();
+  expect(within(detail).getByText(/11:00–12:00/)).toBeTruthy();
+  expect(startTimeButton.disabled).toBe(true);
+  expect(posts().map(([url]) => url)).toEqual(phase === "preview" ? [PREVIEW] : [PREVIEW, COMMIT]);
 });
 
 it("続けて別の変更を保存すると、取得した版と新しい冪等キーを使う", async () => {
@@ -1743,6 +1796,7 @@ it.each([
   expect(posts().map(([url]) => url)).toEqual([PREVIEW]);
 });
 
+// Two previews and a commit through the real hook: past the 5 s default when the whole suite loads the machine.
 it("最初の commit が preview_stale なら、同じ変更を同じ版で preview し直し、新しい確認で押すまで保存しない", async () => {
   const freshFingerprint = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
   let previews = 0;
@@ -1764,8 +1818,7 @@ it("最初の commit が preview_stale なら、同じ変更を同じ版で prev
   const confirm = screen.getByRole("alertdialog", { name: "予約の変更を確認" });
   expect(within(confirm).getByText("開始日時の変更をお客様へLINEでお知らせします。")).toBeTruthy();
   // A new confirmation: it opens on キャンセル, and only a new press saves (INT-09-10).
-  // Under CI coverage the focus move took 1.1-1.2s twice (PR #98, #110), past waitFor's 1s default.
-  await waitFor(() => expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "キャンセル" })), { timeout: 5000 });
+  await waitFor(() => expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "キャンセル" })));
   expect(screen.queryByRole("alert")).toBeNull();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW]);
   expect(JSON.parse(String(posts()[2][1]?.body))).toEqual({
@@ -1785,8 +1838,9 @@ it("最初の commit が preview_stale なら、同じ変更を同じ版で prev
     previewFingerprint: freshFingerprint, idempotencyKey: expect.stringMatching(calendarKeyPattern(freshFingerprint)),
   });
   expect(second.idempotencyKey.split(":")[1]).not.toBe(first.idempotencyKey.split(":")[1]);
-});
+}, 20_000);
 
+// Two previews and a commit through the real hook: past the 5 s default when the whole suite loads the machine.
 it("ドラッグの最初の commit が preview_stale なら、同じ変更を同じ版で preview し直し、新しい確認で新しいキーを使う", async () => {
   const startAt = "2026-11-23T02:30:00.000Z";
   const endAt = "2026-11-23T03:30:00.000Z";
@@ -1829,6 +1883,42 @@ it("ドラッグの最初の commit が preview_stale なら、同じ変更を�
     ...request, previewFingerprint: freshFingerprint, idempotencyKey: expect.stringMatching(calendarKeyPattern(freshFingerprint)),
   });
   expect(second.idempotencyKey.split(":")[1]).not.toBe(first.idempotencyKey.split(":")[1]);
+}, 20_000);
+
+it("前の確認が閉じるアニメーションの途中で preview_stale の新しい確認が開いても、キャンセルにフォーカスを移す", async () => {
+  const originalGetComputedStyle = window.getComputedStyle.bind(window);
+  vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
+    const real = originalGetComputedStyle(element, pseudo);
+    if (!(element instanceof Element) || !element.hasAttribute("data-state")) return real;
+    return new Proxy(real, {
+      get(target, property) {
+        if (property === "animationName") return element.getAttribute("data-state") === "closed" ? "dialog-exit" : "none";
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  });
+  let previews = 0;
+  previewResponse = () => Response.json(++previews === 1 ? previewMove : {
+    ...previewMove, previewFingerprint: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  });
+  let finishCommit: (() => void) | undefined;
+  commitResponse = () => new Promise<Response>((resolve) => {
+    finishCommit = () => resolve(Response.json({ ok: false, reason: "preview_stale" }, { status: 409 }));
+  });
+  renderSchedule();
+  await openStartTimeForm();
+  saveStartTime();
+  const firstConfirm = await screen.findByRole("alertdialog", { name: "予約の変更を確認" });
+  fireEvent.click(within(firstConfirm).getByRole("button", { name: "変更を保存" }));
+  await waitFor(() => expect(finishCommit).toBeTypeOf("function"));
+  // While the commit is in flight, the browser's focus fixup drops focus off the disabled button onto <body>.
+  await waitFor(() => expect(document.activeElement).toBe(document.body));
+  await act(async () => finishCommit?.());
+
+  expect(await screen.findByText("保存の前に予約の条件が変わりました。新しい内容を確かめてから、もう一度保存してください。")).toBeTruthy();
+  const confirm = screen.getByRole("alertdialog", { name: "予約の変更を確認" });
+  await waitFor(() => expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "キャンセル" })));
 });
 
 it("最初の commit が preview_stale で、preview し直すと version_conflict なら、競合を知らせてフォームを閉じる", async () => {
@@ -2743,4 +2833,1498 @@ it("確認の保存を続けて2回押しても、commit は1回だけ送る（I
   fireEvent.click(save);
   await screen.findByText("予約を変更しました");
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
+});
+
+async function previewMenuChange() {
+  fireEvent.click(await screen.findByRole("button", { name: "詳細" }, { timeout: 4000 }));
+  const entry = await screen.findByRole<HTMLButtonElement>("button", { name: "メニューを変更" });
+  await waitFor(() => expect(entry.disabled).toBe(false));
+  fireEvent.click(entry);
+  const preview = await screen.findByRole<HTMLButtonElement>("button", { name: "確認" });
+  await waitFor(() => expect(preview.disabled).toBe(false));
+  fireEvent.click(preview);
+  return screen.findByRole("button", { name: "変更する" });
+}
+
+it("予約管理に移ってもメニュー変更の照合と承認・却下の保留が続く", async () => {
+  menuChange = true;
+  reservation = { ...initialReservation, status: "pending_approval" };
+  pendingReservations = [reservation, { ...reservation, id: "res-2", customerDisplayName: "別のお客様" }];
+  const { client } = renderSchedule();
+  fireEvent.click(await previewMenuChange());
+  await screen.findByRole("button", { name: "確認する" });
+  calendarV2 = false;
+  await act(async () => { await client.invalidateQueries({ queryKey: ["auth", "me"] }); });
+  expect(document.querySelector("[data-calendar-period-heading]")).toBeTruthy();
+
+  fireEvent.click(screen.getByText("予約管理へ"));
+
+  const row = within((await screen.findByText(CUSTOMER, {}, { timeout: 4000 })).closest("li")!);
+  for (const name of ["承認", "却下"]) {
+    const button = row.getByRole<HTMLButtonElement>("button", { name });
+    expect(button.disabled).toBe(true);
+    expect(row.getByRole("button", { name, description: MENU_CHANGE_APPROVAL_BLOCKED_REASON })).toBe(button);
+  }
+
+  fireEvent.click(screen.getByRole("button", { name: /まとめて承認/ }));
+  const bulk = within(screen.getByRole("alertdialog"));
+  expect(bulk.getByRole("list", { name: "承認対象外" }).textContent).toContain(CUSTOMER);
+  fireEvent.click(bulk.getByRole("button", { name: "1 件を承認する" }));
+  await bulk.findByText("成功 1 件 / 失敗 0 件");
+  expect(posts().filter(([url]) => url.endsWith("/approve")).map(([url]) => url)).toEqual(["/api/admin/reservations/res-2/approve"]);
+  fireEvent.click(bulk.getByRole("button", { name: "閉じる" }));
+
+  fireEvent.click(row.getByRole("button", { name: new RegExp(CUSTOMER) }));
+  fireEvent.click(await screen.findByRole("button", { name: "確認する" }));
+  const menuPosts = posts().filter(([url]) => url.includes("/menu-change/commit"));
+  expect(menuPosts.map(([url]) => url)).toEqual([`${DETAIL}/menu-change/commit`, `${DETAIL}/menu-change/commit?mode=check`]);
+  expect(menuPosts[1][1]?.body).toBe(menuPosts[0][1]?.body);
+});
+
+// The new calendar writes nothing from the grid while a menu-change key is held, a key carried in from another page included.
+it("新しい予定表は、ほかのページから持ち越した鍵のあいだ「予約を追加」で作成を開かない", async () => {
+  menuChange = true;
+  calendarV2 = true;
+  renderSchedule();
+  fireEvent.click(await previewMenuChange());
+  await screen.findByRole("button", { name: "確認する" });
+  fireEvent.click(screen.getByText("予約管理へ"));
+  await screen.findByRole("region", { name: "承認待ちの予約" }, { timeout: 4000 });
+  fireEvent.click(screen.getByText("予定表へ"));
+
+  const buttons = await screen.findAllByRole<HTMLButtonElement>("button", { name: "予約を追加" }, { timeout: 4000 });
+  const reason = "メニューの変更の保存が終わるまで、予定表から予約を作ったり動かしたりできません。結果が分からないときは、その予約の詳細で「確認する」を押してください。";
+  for (const button of buttons) {
+    expect(button.disabled).toBe(true);
+    expect(screen.getByRole("button", { name: "予約を追加", description: reason })).toBeTruthy();
+    fireEvent.click(button);
+  }
+  expect(screen.queryByRole("dialog", { name: /予約作成/ })).toBeNull();
+});
+
+it("新しい予定表は、持ち越した鍵のあいだ次回予約の作成を開かずに捨て、鍵が解けても後から開かない", async () => {
+  const user = userEvent.setup();
+  menuChange = true;
+  renderSchedule();
+  fireEvent.click(await previewMenuChange());
+  await screen.findByRole("button", { name: "確認する" });
+  fireEvent.click(screen.getByText("予約管理へ"));
+  await screen.findByRole("region", { name: "承認待ちの予約" }, { timeout: 4000 });
+  fireEvent.click(screen.getByText("次回予約で予定表へ"));
+  await waitFor(() => expect(document.querySelector("[data-calendar-period-heading]")).toBeTruthy(), { timeout: 4000 });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+  expect(screen.queryByRole("dialog", { name: /予約作成/ })).toBeNull();
+  expect(screen.getByText(/メニューの変更の保存が終わるまで、予定表から予約を作ったり動かしたりできません。/)).toBeTruthy();
+
+  fireEvent.click(await screen.findByRole("button", { name: "詳細" }, { timeout: 4000 }));
+  fireEvent.click(await screen.findByRole("button", { name: "確認する" }));
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  await within(detail).findByText("保存されていません。この変更はこの後も保存されません。");
+  expect(screen.queryByRole("dialog", { name: /予約作成/ })).toBeNull();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "予約詳細" })).toBeNull());
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+  expect(screen.queryByRole("dialog", { name: /予約作成/ })).toBeNull();
+});
+
+it("予定表を離れたら、送っていないメニュー変更の確認は破棄する", async () => {
+  menuChange = true;
+  renderSchedule();
+  await previewMenuChange();
+  fireEvent.click(screen.getByText("予約管理へ"));
+  await screen.findByRole("region", { name: "承認待ちの予約" }, { timeout: 4000 });
+  fireEvent.click(screen.getByText("予定表へ"));
+
+  fireEvent.click(await screen.findByRole("button", { name: "詳細" }, { timeout: 4000 }));
+  const entry = await screen.findByRole<HTMLButtonElement>("button", { name: "メニューを変更" });
+  await waitFor(() => expect(entry.disabled).toBe(false));
+  fireEvent.click(entry);
+  expect(screen.getByRole("button", { name: "確認" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "変更する" })).toBeNull();
+});
+
+it("予定表を離れたら、照合済みのメニュー変更の通知を消す", async () => {
+  menuChange = true;
+  renderSchedule();
+  fireEvent.click(await previewMenuChange());
+  fireEvent.click(await screen.findByRole("button", { name: "確認する" }));
+  const notice = "保存されていません。この変更はこの後も保存されません。";
+  await within(await screen.findByRole("dialog", { name: "予約詳細" })).findByText(notice);
+  fireEvent.click(screen.getByText("予約管理へ"));
+  await screen.findByRole("region", { name: "承認待ちの予約" }, { timeout: 4000 });
+  fireEvent.click(screen.getByText("予定表へ"));
+  fireEvent.click(await screen.findByRole("button", { name: "詳細" }, { timeout: 4000 }));
+
+  const detail = within(await screen.findByRole("dialog", { name: "予約詳細" }));
+  await detail.findByRole("button", { name: "メニューを変更" });
+  expect(detail.queryByText(notice)).toBeNull();
+});
+
+// T020: Direct-manipulation kill switch stops drag/resize/range-select while preserving
+// V2 UI and versioned form preview/commit + Undo.
+it("T020: 直接操作だけがオフのとき、ドラッグ・リサイズ・長押し・範囲選択を止め、空き枠タップと詳細フォームの版付き保存・戻しは動く", async () => {
+  calendarV2 = true;
+  calendarV2DirectManipulation = false;
+  answerUndo();
+  renderSchedule();
+  const { booking, scroller, column } = await openTimeGrid();
+
+  // No mouse resize grip on booking cards, and no drag candidate or handles.
+  expect(booking.querySelector("[data-calendar-resize-grip]")).toBeNull();
+  expect(screen.queryByRole("button", { name: "予約を移動" })).toBeNull();
+  expect(document.querySelector("[data-calendar-selection]")).toBeNull();
+
+  // Mouse drag on booking does not produce a candidate or preview request.
+  pointer("pointerDown", booking, 250);
+  pointer("pointerMove", booking, 274);
+  pointer("pointerUp", booking, 274);
+  expect(scroller.querySelector("[data-calendar-candidate]")).toBeNull();
+  expect(posts()).toHaveLength(0);
+
+  // Touch long-press does not show selection handles.
+  const now = Date.now();
+  vi.useRealTimers();
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(now);
+  pointer("pointerDown", booking, 250, 150, "touch");
+  act(() => vi.advanceTimersByTime(450));
+  pointer("pointerUp", booking, 250, 150, "touch");
+  vi.useRealTimers();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  expect(screen.queryByRole("button", { name: "予約を移動" })).toBeNull();
+  expect(document.querySelector("[data-calendar-selection]")).toBeNull();
+
+  // Empty slot drag suppresses its trailing click and does not trigger range selection; a plain tap opens creation.
+  const slot = within(column).getByRole("button", { name: /10:00 本店に予約を追加/ });
+  pointer("pointerDown", slot, 192);
+  pointer("pointerMove", slot, 216);
+  pointer("pointerUp", slot, 216);
+  expect(scroller.querySelector("[data-calendar-candidate]")).toBeNull();
+  fireEvent.click(slot, { detail: 1 });
+  expect(screen.queryByRole("dialog", { name: "予約作成" })).toBeNull();
+
+  pointer("pointerDown", slot, 192);
+  pointer("pointerUp", slot, 192);
+  fireEvent.click(slot, { detail: 1 });
+  const create = await screen.findByRole("dialog", { name: "予約作成" });
+  expect(within(create).queryByText(/ご希望の時間帯は/)).toBeNull();
+  expect(within(create).getByLabelText<HTMLInputElement>("時間").value).toBe("10:00");
+  fireEvent.click(within(create).getByRole("button", { name: "閉じる" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "予約作成" })).toBeNull());
+
+  // Clicking booking still opens detail, versioned start-time form & Undo both work, and closing clears aria-current.
+  fireEvent.click(booking);
+  const openedDetail = await screen.findByRole("dialog", { name: "予約詳細" });
+  expect(booking.getAttribute("aria-current")).toBe("true");
+  fireEvent.click(await within(openedDetail).findByRole("button", { name: "開始時刻を変更" }));
+  fireEvent.change(screen.getByLabelText("時間"), { target: { value: "11:35" } });
+  saveStartTime();
+  await confirmChange();
+  expect(await within(openedDetail).findByText("予約を変更しました")).toBeTruthy();
+
+  const undoDialog = await undoFromDetail();
+  fireEvent.click(within(undoDialog).getByRole("button", { name: "変更を戻す" }));
+  expect(await within(openedDetail).findByText("変更を戻しました")).toBeTruthy();
+
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW, COMMIT]);
+  expect(sentBody(posts()[1][1])).toMatchObject({ expectedVersion: 7, intent: { kind: "move" } });
+
+  fireEvent.click(within(openedDetail).getByRole("button", { name: "閉じる" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "予約詳細" })).toBeNull());
+  expect(booking.getAttribute("aria-current")).toBeNull();
+});
+
+it("T020: /me の再取得で直接操作がオフになると、選択ハンドルから元の予約へフォーカスを戻し、確認待ちのドラッグ変更だけを取り消す", async () => {
+  const { client } = renderSchedule();
+  const { booking } = await openTimeGrid();
+  const now = Date.now();
+  vi.useRealTimers();
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(now);
+
+  pointer("pointerDown", booking, 250, 150, "touch");
+  act(() => vi.advanceTimersByTime(450));
+  pointer("pointerUp", booking, 250, 150, "touch");
+  vi.useRealTimers();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  const moveHandle = screen.getByRole("button", { name: "予約を移動" });
+  moveHandle.focus();
+  expect(document.activeElement).toBe(moveHandle);
+  expect(booking.getAttribute("aria-current")).toBe("true");
+
+  // P3: disabling direct manipulation returns focus from the vanished handle to the booking card (not body).
+  calendarV2DirectManipulation = false;
+  await act(async () => { await client.invalidateQueries({ queryKey: ["auth", "me"] }); });
+  await waitFor(() => {
+    expect(screen.queryByRole("button", { name: "予約を移動" })).toBeNull();
+    expect(booking.getAttribute("aria-current")).toBeNull();
+    expect(document.activeElement).toBe(booking);
+  });
+
+  // P2: an unsent confirmation from a drag drop cancels when direct manipulation turns off, without sending commit.
+  previewResponse = previewHalfHour;
+  calendarV2DirectManipulation = true;
+  await act(async () => { await client.invalidateQueries({ queryKey: ["auth", "me"] }); });
+  await waitFor(() => expect(booking.querySelector("[data-calendar-resize-grip]")).toBeTruthy());
+
+  dropHalfHourDown(booking);
+  expect(await screen.findByRole("alertdialog", { name: "予約の変更を確認" })).toBeTruthy();
+
+  calendarV2DirectManipulation = false;
+  await act(async () => { await client.invalidateQueries({ queryKey: ["auth", "me"] }); });
+  await waitFor(() => {
+    expect(screen.queryByRole("alertdialog", { name: "予約の変更を確認" })).toBeNull();
+  });
+  expect(announcedAlert()).toBe("現在、ドラッグでの変更は停止しています。予約詳細のフォームから変更してください。");
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW]);
+
+  // Form confirmations remain active and still save with expectedVersion while only direct manipulation is off.
+  previewResponse = () => Response.json(previewMove);
+  fireEvent.click(booking);
+  const openedDetail = await screen.findByRole("dialog", { name: "予約詳細" });
+  fireEvent.click(await within(openedDetail).findByRole("button", { name: "開始時刻を変更" }));
+  fireEvent.change(screen.getByLabelText("時間"), { target: { value: "11:35" } });
+  saveStartTime();
+  await confirmChange();
+  expect(await within(openedDetail).findByText("予約を変更しました")).toBeTruthy();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, PREVIEW, COMMIT]);
+});
+
+const interactionHeader = (init?: RequestInit) =>
+  (init?.headers as Record<string, string> | undefined)?.["X-Calendar-Interaction"];
+
+it("T020: サーバーの preview / commit が 404 direct_manipulation_disabled を返すと、/me の再取得なしで即座にドラッグを止めフォームと戻しを維持する", async () => {
+  answerUndo();
+  previewResponse = previewHalfHour;
+  commitResponse = () => Response.json({ ok: false, reason: "direct_manipulation_disabled" }, { status: 404 });
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+
+  // Drag preview & commit carry X-Calendar-Interaction: direct.
+  dropHalfHourDown(booking);
+  await confirmChange();
+  expect(await screen.findByText("現在、ドラッグでの変更は停止しています。予約詳細のフォームから変更してください。")).toBeTruthy();
+  expect(booking.querySelector("[data-calendar-resize-grip]")).toBeNull();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
+  expect(interactionHeader(posts()[0][1])).toBe("direct");
+  expect(interactionHeader(posts()[1][1])).toBe("direct");
+
+  // Forms and Undo explicitly carry X-Calendar-Interaction: form and keep working while direct manipulation is stopped.
+  answerUndo();
+  reservation = initialReservation;
+  fireEvent.click(booking);
+  const openedDetail = await screen.findByRole("dialog", { name: "予約詳細" });
+  fireEvent.click(await within(openedDetail).findByRole("button", { name: "開始時刻を変更" }));
+  fireEvent.change(screen.getByLabelText("時間"), { target: { value: "11:35" } });
+  saveStartTime();
+  await confirmChange();
+  expect(await within(openedDetail).findByText("予約を変更しました")).toBeTruthy();
+
+  const undoDialog = await undoFromDetail();
+  fireEvent.click(within(undoDialog).getByRole("button", { name: "変更を戻す" }));
+  expect(await within(openedDetail).findByText("変更を戻しました")).toBeTruthy();
+
+  expect(posts().slice(2).map(([, init]) => interactionHeader(init))).toEqual(["form", "form", "form", "form"]);
+  expect(fetchMock.mock.calls.filter(([url]) => new URL(String(url), "http://admin.test").pathname === "/api/admin/me")).toHaveLength(1);
+});
+
+it("T020: 結果不明のドラッグ保存を ?mode=check で確認中に 404 direct_manipulation_disabled が返っても照合を維持しつつ直接操作を止める", async () => {
+  previewResponse = previewHalfHour;
+  commitResponse = (check) => {
+    if (!check) throw new TypeError("connection lost");
+    return Response.json({ ok: false, reason: "direct_manipulation_disabled" }, { status: 404 });
+  };
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+  dropHalfHourDown(booking);
+  await confirmChange();
+
+  const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+  await within(detail).findByText("予約情報");
+  await within(detail).findByText("保存できたか確認できていません");
+  fireEvent.click(within(detail).getByRole("button", { name: "確認する" }));
+
+  await waitFor(() => {
+    expect(posts()).toHaveLength(3);
+    expect(within(detail).getByRole<HTMLButtonElement>("button", { name: "確認する" }).disabled).toBe(false);
+  });
+  expect(within(detail).getByText("保存できたか確認できていません")).toBeTruthy();
+  expect(within(detail).getByRole("button", { name: "確認する" })).toBeTruthy();
+  expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, `${COMMIT}?mode=check`]);
+  expect(posts().map(([, init]) => interactionHeader(init))).toEqual(["direct", "direct", "direct"]);
+  expect(fetchMock.mock.calls.filter(([url]) => new URL(String(url), "http://admin.test").pathname === "/api/admin/me")).toHaveLength(1);
+
+  // Closing reconciliation still keeps direct manipulation disabled on the grid.
+  fireEvent.click(within(detail).getByRole("button", { name: "閉じる" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "予約詳細" })).toBeNull());
+  expect(booking.querySelector("[data-calendar-resize-grip]")).toBeNull();
+});
+
+it("T020: 開いたままの予定表で範囲選択しようとしたとき /settings で直接操作が停止されていれば範囲選択だけを止め、空き枠タップは維持する", async () => {
+  let settingsDirect = true;
+  const baseFetch = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    const path = new URL(String(url), "http://admin.test");
+    if (path.pathname === "/api/admin/settings") {
+      return Response.json({
+        ok: true,
+        calendarV2DirectManipulation: settingsDirect,
+        settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) },
+      });
+    }
+    return baseFetch(String(url), init);
+  });
+  try {
+    renderSchedule();
+    const { booking, column } = await openTimeGrid();
+    expect(booking.querySelector("[data-calendar-resize-grip]")).toBeTruthy();
+
+    // Admin disables direct manipulation after this tab loaded.
+    settingsDirect = false;
+    const slot = within(column).getByRole("button", { name: /10:00 本店に予約を追加/ });
+    pointer("pointerDown", slot, 192);
+    pointer("pointerMove", slot, 216);
+    pointer("pointerUp", slot, 216);
+    fireEvent.click(slot, { detail: 1 });
+
+    expect(await screen.findByText("現在、予定表の直接操作は停止しています。空き枠のタップや「予約を追加」から作成してください。")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "予約作成" })).toBeNull();
+    expect(booking.querySelector("[data-calendar-resize-grip]")).toBeNull();
+    expect(fetchMock.mock.calls.filter(([url]) => new URL(String(url), "http://admin.test").pathname === "/api/admin/me")).toHaveLength(1);
+
+    // Tapping an empty slot directly still opens reservation creation without range selection.
+    fireEvent.click(slot, { detail: 1 });
+    const create = await screen.findByRole("dialog", { name: "予約作成" });
+    expect(within(create).queryByText(/ご希望の時間帯は/)).toBeNull();
+    expect(within(create).getByLabelText<HTMLInputElement>("時間").value).toBe("10:00");
+  } finally {
+    fetchMock.mockImplementation(baseFetch);
+  }
+});
+
+it.each([
+  [403, { ok: false, reason: "admin_auth_failed" }],
+  [500, { ok: false, reason: "internal_error" }],
+])("T020: 範囲選択の /settings 確認が %i で一時失敗しても AuthProvider をアンマウントせず既存の作業を保つ", async (status, body) => {
+  let failSettings = false;
+  const baseFetch = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    const path = new URL(String(url), "http://admin.test");
+    if (path.pathname === "/api/admin/settings" && failSettings) {
+      return Response.json(body, { status });
+    }
+    return baseFetch(String(url), init);
+  });
+  try {
+    renderSchedule();
+    const { booking, column } = await openTimeGrid();
+    const settingsCallsBefore = fetchMock.mock.calls.filter(([url]) => new URL(String(url), "http://admin.test").pathname === "/api/admin/settings").length;
+
+    failSettings = true;
+    const slot = within(column).getByRole("button", { name: /10:00 本店に予約を追加/ });
+    pointer("pointerDown", slot, 192);
+    pointer("pointerMove", slot, 216);
+    pointer("pointerUp", slot, 216);
+    fireEvent.click(slot, { detail: 1 });
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.filter(([url]) => new URL(String(url), "http://admin.test").pathname === "/api/admin/settings").length).toBeGreaterThan(settingsCallsBefore);
+    });
+    expect(screen.queryByRole("dialog", { name: "予約作成" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "再ログイン" })).toBeNull();
+    expect(booking).toBeTruthy();
+  } finally {
+    fetchMock.mockImplementation(baseFetch);
+  }
+});
+
+it("T020: 停止中のタブでも /settings が true へ復帰すると直接操作が戻り、逆に /settings からフラグが消えると範囲選択を止める（フェイルクローズド）", async () => {
+  calendarV2DirectManipulation = false;
+  let settingsDirect: boolean | undefined = false;
+  const baseFetch = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    const path = new URL(String(url), "http://admin.test");
+    if (path.pathname === "/api/admin/settings") {
+      return Response.json({
+        ok: true,
+        ...(settingsDirect !== undefined ? { calendarV2DirectManipulation: settingsDirect } : {}),
+        settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) },
+      });
+    }
+    return baseFetch(String(url), init);
+  });
+  try {
+    const { client } = renderSchedule();
+    const { booking, column } = await openTimeGrid();
+    expect(booking.querySelector("[data-calendar-resize-grip]")).toBeNull();
+
+    // Direct manipulation re-enabled in /settings while /me stays cached at false -> grips & range recover.
+    settingsDirect = true;
+    await act(async () => { await client.invalidateQueries({ queryKey: ["settings"] }); });
+    await waitFor(() => expect(booking.querySelector("[data-calendar-resize-grip]")).toBeTruthy());
+
+    // Rollback to an older Worker omitting calendarV2DirectManipulation from /settings (while /me says true) fails closed.
+    calendarV2DirectManipulation = true;
+    await act(async () => { await client.invalidateQueries({ queryKey: ["auth", "me"] }); });
+    await waitFor(() => expect(booking.querySelector("[data-calendar-resize-grip]")).toBeTruthy());
+    settingsDirect = undefined;
+    const slot = within(column).getByRole("button", { name: /10:00 本店に予約を追加/ });
+    pointer("pointerDown", slot, 192);
+    pointer("pointerMove", slot, 216);
+    pointer("pointerUp", slot, 216);
+    fireEvent.click(slot, { detail: 1 });
+
+    expect(await screen.findByText("現在、予定表の直接操作は停止しています。空き枠のタップや「予約を追加」から作成してください。")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "予約作成" })).toBeNull();
+    expect(booking.querySelector("[data-calendar-resize-grip]")).toBeNull();
+  } finally {
+    fetchMock.mockImplementation(baseFetch);
+  }
+});
+
+it("T020: 範囲選択の /settings 確認中に次の予約ドラッグを始めると、遅延した範囲応答で予約作成を開かない", async () => {
+  let releaseSettings: ((res: Response) => void) | undefined;
+  let holdNextSettings = false;
+  const baseFetch = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    const path = new URL(String(url), "http://admin.test");
+    if (path.pathname === "/api/admin/settings" && holdNextSettings) {
+      holdNextSettings = false;
+      return new Promise<Response>((resolve) => {
+        releaseSettings = resolve;
+      });
+    }
+    return baseFetch(String(url), init);
+  });
+  try {
+    renderSchedule();
+    const { booking, column } = await openTimeGrid();
+    holdNextSettings = true;
+
+    const slot = within(column).getByRole("button", { name: /10:00 本店に予約を追加/ });
+    pointer("pointerDown", slot, 192);
+    pointer("pointerMove", slot, 216);
+    pointer("pointerUp", slot, 216);
+    fireEvent.click(slot, { detail: 1 });
+    await waitFor(() => expect(releaseSettings).toBeTypeOf("function"));
+
+    // Start dragging an existing booking before the held /settings refetch settles.
+    previewResponse = previewHalfHour;
+    dropHalfHourDown(booking);
+    expect(await screen.findByRole("alertdialog", { name: "予約の変更を確認" })).toBeTruthy();
+
+    await act(async () => {
+      releaseSettings?.(Response.json({
+        ok: true,
+        calendarV2DirectManipulation: true,
+        settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) },
+      }));
+    });
+    expect(screen.queryByRole("dialog", { name: "予約作成" })).toBeNull();
+  } finally {
+    fetchMock.mockImplementation(baseFetch);
+  }
+});
+
+it("T020: 範囲選択の /settings 再取得で稼働リソースが無効になっていたら予約作成を開かず案内する", async () => {
+  let activeResource = true;
+  const baseFetch = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    const path = new URL(String(url), "http://admin.test");
+    if (path.pathname === "/api/admin/settings") {
+      return Response.json({
+        ok: true,
+        calendarV2DirectManipulation: true,
+        settings: {
+          ...settings,
+          resources: settings.resources.map((resource) => ({ ...resource, active: activeResource })),
+          stores: settings.stores.map((store) => ({ ...store, googleCalendarId })),
+        },
+      });
+    }
+    return baseFetch(String(url), init);
+  });
+  try {
+    renderSchedule();
+    const { column } = await openTimeGrid();
+    activeResource = false;
+
+    const slot = within(column).getByRole("button", { name: /10:00 本店に予約を追加/ });
+    pointer("pointerDown", slot, 192);
+    pointer("pointerMove", slot, 216);
+    pointer("pointerUp", slot, 216);
+    fireEvent.click(slot, { detail: 1 });
+
+    expect(await within(document.querySelector<HTMLElement>("[data-calendar-feedback]")!).findByText("本店には予約を受ける枠（リソース）がありません。設定で追加すると、空いた時間から予約を作れます。")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "予約作成" })).toBeNull();
+  } finally {
+    fetchMock.mockImplementation(baseFetch);
+  }
+});
+
+it("T020: 範囲選択の /settings 確認中に /me が停止を通知した場合も、別画面からの復帰時に /me が新しければ直接操作を止める", async () => {
+  const { client } = renderSchedule();
+  const { booking, column } = await openTimeGrid();
+
+  // Case 1: While createFromRange's /settings refetch is pending, /me flips direct manipulation off -> delayed true /settings must not open 予約作成.
+  let releaseSettings: ((res: Response) => void) | undefined;
+  let holdNextSettings = false;
+  const baseFetch = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    const path = new URL(String(url), "http://admin.test");
+    if (path.pathname === "/api/admin/settings" && holdNextSettings) {
+      holdNextSettings = false;
+      return new Promise<Response>((resolve) => {
+        releaseSettings = resolve;
+      });
+    }
+    return baseFetch(String(url), init);
+  });
+  try {
+    const slot = within(column).getByRole("button", { name: /10:00 本店に予約を追加/ });
+    holdNextSettings = true;
+    pointer("pointerDown", slot, 192);
+    pointer("pointerMove", slot, 216);
+    pointer("pointerUp", slot, 216);
+    fireEvent.click(slot, { detail: 1 });
+    await waitFor(() => expect(releaseSettings).toBeTypeOf("function"));
+
+    calendarV2DirectManipulation = false;
+    await act(async () => { await client.invalidateQueries({ queryKey: ["auth", "me"] }); });
+    await waitFor(() => expect(booking.querySelector("[data-calendar-resize-grip]")).toBeNull());
+
+    await act(async () => {
+      releaseSettings?.(Response.json({
+        ok: true,
+        calendarV2DirectManipulation: true,
+        settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) },
+      }));
+    });
+    expect(screen.queryByRole("dialog", { name: "予約作成" })).toBeNull();
+  } finally {
+    fetchMock.mockImplementation(baseFetch);
+  }
+});
+
+it("T020: 範囲選択の /settings 確認中に window blur またはタブ非表示になったら保留中の範囲選択を取り消す", async () => {
+  let releaseSettings: ((res: Response) => void) | undefined;
+  let holdNextSettings = false;
+  const baseFetch = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    const path = new URL(String(url), "http://admin.test");
+    if (path.pathname === "/api/admin/settings" && holdNextSettings) {
+      holdNextSettings = false;
+      return new Promise<Response>((resolve) => {
+        releaseSettings = resolve;
+      });
+    }
+    return baseFetch(String(url), init);
+  });
+  try {
+    renderSchedule();
+    const { column } = await openTimeGrid();
+    holdNextSettings = true;
+
+    const slot = within(column).getByRole("button", { name: /10:00 本店に予約を追加/ });
+    pointer("pointerDown", slot, 192);
+    pointer("pointerMove", slot, 216);
+    pointer("pointerUp", slot, 216);
+    fireEvent.click(slot, { detail: 1 });
+    await waitFor(() => expect(releaseSettings).toBeTypeOf("function"));
+
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    await act(async () => {
+      releaseSettings?.(Response.json({
+        ok: true,
+        calendarV2DirectManipulation: true,
+        settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) },
+      }));
+    });
+    expect(screen.queryByRole("dialog", { name: "予約作成" })).toBeNull();
+  } finally {
+    fetchMock.mockImplementation(baseFetch);
+  }
+});
+
+it("T020: preview 中に /settings 更新が走った後で 404 direct_manipulation_disabled が届いても、その時点の取得版で直接操作を止める", async () => {
+  let releasePreview: ((res: Response) => void) | undefined;
+  previewResponse = () => new Promise<Response>((resolve) => {
+    releasePreview = resolve;
+  });
+  const { client } = renderSchedule();
+  const { booking } = await openTimeGrid();
+  dropHalfHourDown(booking);
+  await waitFor(() => expect(releasePreview).toBeTypeOf("function"));
+
+  // A routine /settings poll lands while preview is still in flight.
+  await act(async () => { await client.invalidateQueries({ queryKey: ["settings"] }); });
+  await act(async () => {
+    releasePreview?.(Response.json({ ok: false, reason: "direct_manipulation_disabled" }, { status: 404 }));
+  });
+
+  await waitFor(() => expect(booking.querySelector("[data-calendar-resize-grip]")).toBeNull());
+});
+
+it("T020: 別画面で /settings のキャッシュ後に /me が停止を返してから予定表へ戻ると、新しい /me の停止を優先する", async () => {
+  menuChange = true;
+  const client = createTestQueryClient();
+  // Pre-seed cached /settings (true, older timestamp) and newer /me (false) as happens on /reservations before returning to /.
+  renderSchedule(client);
+  await openTimeGrid();
+  fireEvent.click(screen.getByText("予約管理へ"));
+  await screen.findByRole("region", { name: "承認待ちの予約" }, { timeout: 4000 });
+
+  vi.setSystemTime(new Date("2026-11-23T01:05:00.000Z"));
+  calendarV2DirectManipulation = false;
+  await act(async () => { await client.invalidateQueries({ queryKey: ["auth", "me"] }); });
+
+  fireEvent.click(screen.getByText("予定表へ"));
+  const { booking } = await openTimeGrid();
+  expect(booking.querySelector("[data-calendar-resize-grip]")).toBeNull();
+});
+
+it("T020: 404 direct_manipulation_disabled より前に開始した /settings 取得が遅れて true を返しても停止を維持し、404 後の再取得で復帰する", async () => {
+  let releaseSettings: ((res: Response) => void) | undefined;
+  let holdNextSettings = false;
+  let settingsDirect = true;
+  const baseFetch = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    const path = new URL(String(url), "http://admin.test");
+    if (path.pathname === "/api/admin/settings") {
+      if (holdNextSettings) {
+        holdNextSettings = false;
+        return new Promise<Response>((resolve) => {
+          releaseSettings = resolve;
+        });
+      }
+      return Response.json({
+        ok: true,
+        calendarV2DirectManipulation: settingsDirect,
+        settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) },
+      });
+    }
+    return baseFetch(String(url), init);
+  });
+  try {
+    const { client } = renderSchedule();
+    const { booking } = await openTimeGrid();
+    expect(booking.querySelector("[data-calendar-resize-grip]")).toBeTruthy();
+
+    // Start /settings refetch before 404 arrives.
+    holdNextSettings = true;
+    const staleInvalidate = client.invalidateQueries({ queryKey: ["settings"] });
+    await waitFor(() => expect(releaseSettings).toBeTypeOf("function"));
+
+    // Receive 404 direct_manipulation_disabled from drag preview while stale /settings is still in flight.
+    previewResponse = () => Response.json({ ok: false, reason: "direct_manipulation_disabled" }, { status: 404 });
+    dropHalfHourDown(booking);
+    await waitFor(() => expect(booking.querySelector("[data-calendar-resize-grip]")).toBeNull());
+
+    // Pre-404 /settings resolves with cached true -> must NOT clear the latch.
+    await act(async () => {
+      releaseSettings?.(Response.json({
+        ok: true,
+        calendarV2DirectManipulation: true,
+        settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) },
+      }));
+      await staleInvalidate;
+    });
+    expect(booking.querySelector("[data-calendar-resize-grip]")).toBeNull();
+
+    // A fresh /settings fetch started strictly after the 404 DOES clear the latch.
+    settingsDirect = true;
+    await act(async () => { await client.invalidateQueries({ queryKey: ["settings"] }); });
+    await waitFor(() => expect(booking.querySelector("[data-calendar-resize-grip]")).toBeTruthy());
+  } finally {
+    fetchMock.mockImplementation(baseFetch);
+  }
+});
+
+it("T020: 404 direct_manipulation_disabled の後に別画面へ移動して戻っても、新しい取得までは直接操作の停止を維持する", async () => {
+  menuChange = true;
+  const client = createTestQueryClient();
+  renderSchedule(client);
+  const { booking } = await openTimeGrid();
+  expect(booking.querySelector("[data-calendar-resize-grip]")).toBeTruthy();
+
+  previewResponse = () => Response.json({ ok: false, reason: "direct_manipulation_disabled" }, { status: 404 });
+  dropHalfHourDown(booking);
+  await waitFor(() => expect(booking.querySelector("[data-calendar-resize-grip]")).toBeNull());
+
+  // Navigate to /reservations and back without invalidating fresh /me or /settings caches.
+  fireEvent.click(screen.getByText("予約管理へ"));
+  await screen.findByRole("region", { name: "承認待ちの予約" }, { timeout: 4000 });
+  fireEvent.click(screen.getByText("予定表へ"));
+  const { booking: bookingAfterReturn } = await openTimeGrid();
+  expect(bookingAfterReturn.querySelector("[data-calendar-resize-grip]")).toBeNull();
+
+  // Only a post-404 /settings refetch restores the handles.
+  await act(async () => { await client.invalidateQueries({ queryKey: ["settings"] }); });
+  await waitFor(() => expect(bookingAfterReturn.querySelector("[data-calendar-resize-grip]")).toBeTruthy());
+});
+
+it("T020: 範囲選択の /settings 確認中に ⌘K でページ移動を開くと、遅延した応答で予約作成を重ねない", async () => {
+  const originalScrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+  let releaseSettings: ((res: Response) => void) | undefined;
+  let holdNextSettings = false;
+  const baseFetch = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    const path = new URL(String(url), "http://admin.test");
+    if (path.pathname === "/api/admin/settings" && holdNextSettings) {
+      holdNextSettings = false;
+      return new Promise<Response>((resolve) => {
+        releaseSettings = resolve;
+      });
+    }
+    return baseFetch(String(url), init);
+  });
+  try {
+    const [{ default: RealAppShellV2 }, { ReservationMenuChangeProvider }, { default: ScheduleV2Page }] = await Promise.all([
+      vi.importActual<typeof import("@/components/shell-v2/app-shell-v2")>("@/components/shell-v2/app-shell-v2"),
+      import("@/providers/reservation-menu-change-provider"),
+      import("./schedule-v2"),
+    ]);
+    const client = createTestQueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={["/"]}>
+          <AuthProvider>
+            <ReservationMenuChangeProvider>
+              <Routes>
+                <Route element={<RealAppShellV2 />}>
+                  <Route path="/" element={<ScheduleV2Page />} />
+                </Route>
+              </Routes>
+            </ReservationMenuChangeProvider>
+          </AuthProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const { column } = await openTimeGrid();
+    holdNextSettings = true;
+
+    const slot = within(column).getByRole("button", { name: /10:00 本店に予約を追加/ });
+    pointer("pointerDown", slot, 192);
+    pointer("pointerMove", slot, 216);
+    pointer("pointerUp", slot, 216);
+    fireEvent.click(slot, { detail: 1 });
+    await waitFor(() => expect(releaseSettings).toBeTypeOf("function"));
+
+    // Open CommandPalette via Meta+k before the held /settings refetch settles.
+    fireEvent.keyDown(document, { key: "k", metaKey: true });
+    expect(await screen.findByRole("dialog", { name: "ページ移動" })).toBeTruthy();
+
+    await act(async () => {
+      releaseSettings?.(Response.json({
+        ok: true,
+        calendarV2DirectManipulation: true,
+        settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) },
+      }));
+    });
+    expect(screen.queryByRole("dialog", { name: "予約作成" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "ページ移動" })).toBeTruthy();
+  } finally {
+    fetchMock.mockImplementation(baseFetch);
+    if (originalScrollIntoView) {
+      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", originalScrollIntoView);
+    } else {
+      Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    }
+  }
+});
+
+it("T020: 範囲選択の /settings 確認中にキーボードで日付選択を開くと、遅延した応答で予約作成を開かない", async () => {
+  let releaseSettings: ((res: Response) => void) | undefined;
+  let holdNextSettings = false;
+  const baseFetch = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    const path = new URL(String(url), "http://admin.test");
+    if (path.pathname === "/api/admin/settings" && holdNextSettings) {
+      holdNextSettings = false;
+      return new Promise<Response>((resolve) => {
+        releaseSettings = resolve;
+      });
+    }
+    return baseFetch(String(url), init);
+  });
+  try {
+    renderSchedule();
+    const { column } = await openTimeGrid();
+    holdNextSettings = true;
+
+    const slot = within(column).getByRole("button", { name: /10:00 本店に予約を追加/ });
+    pointer("pointerDown", slot, 192);
+    pointer("pointerMove", slot, 216);
+    pointer("pointerUp", slot, 216);
+    fireEvent.click(slot, { detail: 1 });
+    await waitFor(() => expect(releaseSettings).toBeTypeOf("function"));
+
+    // Keyboard open of the top-bar date picker while /settings check is still pending.
+    const pickerTrigger = document.querySelector<HTMLButtonElement>("[data-calendar-period-heading] button")!;
+    pickerTrigger.focus();
+    fireEvent.keyDown(pickerTrigger, { key: "Enter" });
+    fireEvent.click(pickerTrigger);
+    expect(await screen.findByRole("dialog", { name: "日付選択" })).toBeTruthy();
+
+    await act(async () => {
+      releaseSettings?.(Response.json({
+        ok: true,
+        calendarV2DirectManipulation: true,
+        settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) },
+      }));
+    });
+    expect(screen.queryByRole("dialog", { name: "予約作成" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "日付選択" })).toBeTruthy();
+  } finally {
+    fetchMock.mockImplementation(baseFetch);
+  }
+});
+
+it("T020: オフライン中の範囲選択は案内を出して終了し、再接続後に古い範囲で予約作成を開かない", async () => {
+  const originalOnLine = Object.getOwnPropertyDescriptor(Navigator.prototype, "onLine");
+  let releaseSettings: ((res: Response) => void) | undefined;
+  let holdNextSettings = false;
+  let settingsCalls = 0;
+  const baseFetch = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    const path = new URL(String(url), "http://admin.test");
+    if (path.pathname === "/api/admin/settings") {
+      settingsCalls += 1;
+      if (holdNextSettings) {
+        holdNextSettings = false;
+        return new Promise<Response>((resolve) => {
+          releaseSettings = resolve;
+        });
+      }
+    }
+    return baseFetch(String(url), init);
+  });
+  const setOnLine = (value: boolean) => {
+    Object.defineProperty(navigator, "onLine", { configurable: true, value });
+    onlineManager.setOnline(value);
+    window.dispatchEvent(new Event(value ? "online" : "offline"));
+  };
+  try {
+    renderSchedule();
+    const { column } = await openTimeGrid();
+    const callsAfterMount = settingsCalls;
+
+    // Case 1: Drag empty range while already offline -> immediate feedback, zero /settings refetch.
+    act(() => { setOnLine(false); });
+    const slot = within(column).getByRole("button", { name: /10:00 本店に予約を追加/ });
+    pointer("pointerDown", slot, 192);
+    pointer("pointerMove", slot, 216);
+    pointer("pointerUp", slot, 216);
+    fireEvent.click(slot, { detail: 1 });
+
+    expect(within(document.querySelector<HTMLElement>("[data-calendar-feedback]")!).getByText("オフラインのため、範囲選択で予約を作成できません。通信が回復してからもう一度お試しください。")).toBeTruthy();
+    expect(settingsCalls).toBe(callsAfterMount);
+    expect(screen.queryByRole("dialog", { name: "予約作成" })).toBeNull();
+
+    // Case 2: Reconnect online -> old offline drag does NOT open 予約作成, and a new online drag succeeds.
+    await act(async () => { setOnLine(true); });
+    expect(screen.queryByRole("dialog", { name: "予約作成" })).toBeNull();
+
+    // Case 3: Go offline while settings refetch is in flight -> guidance appears, and reconnecting/settling does not open 予約作成.
+    holdNextSettings = true;
+    pointer("pointerDown", slot, 192);
+    pointer("pointerMove", slot, 216);
+    pointer("pointerUp", slot, 216);
+    fireEvent.click(slot, { detail: 1 });
+    await waitFor(() => expect(releaseSettings).toBeTypeOf("function"));
+
+    act(() => { setOnLine(false); });
+    expect(within(document.querySelector<HTMLElement>("[data-calendar-feedback]")!).getByText("オフラインのため、範囲選択で予約を作成できません。通信が回復してからもう一度お試しください。")).toBeTruthy();
+
+    await act(async () => {
+      setOnLine(true);
+      releaseSettings?.(Response.json({
+        ok: true,
+        calendarV2DirectManipulation: true,
+        settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) },
+      }));
+    });
+    expect(screen.queryByRole("dialog", { name: "予約作成" })).toBeNull();
+
+    // New drag after reconnecting opens 予約作成 normally.
+    pointer("pointerDown", slot, 192);
+    pointer("pointerMove", slot, 216);
+    pointer("pointerUp", slot, 216);
+    fireEvent.click(slot, { detail: 1 });
+    expect(await screen.findByRole("dialog", { name: "予約作成" })).toBeTruthy();
+  } finally {
+    if (originalOnLine) Object.defineProperty(navigator, "onLine", originalOnLine);
+    else Reflect.deleteProperty(navigator, "onLine");
+    onlineManager.setOnline(true);
+    window.dispatchEvent(new Event("online"));
+    fetchMock.mockImplementation(baseFetch);
+  }
+});
+
+it("T020: 選択中の予約ハンドルから ⌘K でページ移動を開いて閉じたとき、フォーカスをハンドルへ戻す", async () => {
+  const originalScrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+  try {
+    const [{ default: RealAppShellV2 }, { ReservationMenuChangeProvider }, { default: ScheduleV2Page }] = await Promise.all([
+      vi.importActual<typeof import("@/components/shell-v2/app-shell-v2")>("@/components/shell-v2/app-shell-v2"),
+      import("@/providers/reservation-menu-change-provider"),
+      import("./schedule-v2"),
+    ]);
+    const client = createTestQueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={["/"]}>
+          <AuthProvider>
+            <ReservationMenuChangeProvider>
+              <Routes>
+                <Route element={<RealAppShellV2 />}>
+                  <Route path="/" element={<ScheduleV2Page />} />
+                </Route>
+              </Routes>
+            </ReservationMenuChangeProvider>
+          </AuthProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const { booking } = await openTimeGrid();
+
+    // Open detail via click and close to select the booking with direct-manipulation handles.
+    fireEvent.click(booking, { detail: 1 });
+    const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+    fireEvent.click(within(detail).getByRole("button", { name: "閉じる" }));
+    const moveHandle = await screen.findByRole("button", { name: "予約を移動" });
+    moveHandle.focus();
+    expect(document.activeElement).toBe(moveHandle);
+
+    // Open CommandPalette with Meta+k and close it without navigating -> focus returns to the handle.
+    fireEvent.keyDown(document, { key: "k", metaKey: true });
+    expect(await screen.findByRole("dialog", { name: "ページ移動" })).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: "k", metaKey: true });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "ページ移動" })).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(moveHandle));
+  } finally {
+    if (originalScrollIntoView) {
+      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", originalScrollIntoView);
+    } else {
+      Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    }
+  }
+});
+
+it("T020: 範囲選択の /settings 確認中にホイールで閲覧を再開すると保留中の範囲選択を取り消し、閉じたダイアログ残存要素は妨げにしない", async () => {
+  let releaseSettings: ((res: Response) => void) | undefined;
+  let holdNextSettings = false;
+  const baseFetch = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    const path = new URL(String(url), "http://admin.test");
+    if (path.pathname === "/api/admin/settings" && holdNextSettings) {
+      holdNextSettings = false;
+      return new Promise<Response>((resolve) => {
+        releaseSettings = resolve;
+      });
+    }
+    return baseFetch(String(url), init);
+  });
+  const closingDialog = document.createElement("div");
+  closingDialog.setAttribute("role", "dialog");
+  closingDialog.setAttribute("data-state", "closed");
+  try {
+    renderSchedule();
+    const { column, scroller } = await openTimeGrid();
+    holdNextSettings = true;
+
+    const slot = within(column).getByRole("button", { name: /10:00 本店に予約を追加/ });
+    pointer("pointerDown", slot, 192);
+    pointer("pointerMove", slot, 216);
+    pointer("pointerUp", slot, 216);
+    fireEvent.click(slot, { detail: 1 });
+    await waitFor(() => expect(releaseSettings).toBeTypeOf("function"));
+
+    // Wheel scroll during pending /settings cancels the range selection.
+    fireEvent.wheel(scroller, { deltaY: 120 });
+    await act(async () => {
+      releaseSettings?.(Response.json({
+        ok: true,
+        calendarV2DirectManipulation: true,
+        settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) },
+      }));
+    });
+    expect(screen.queryByRole("dialog", { name: "予約作成" })).toBeNull();
+
+    // Closing-animation element with data-state="closed" must NOT block a fresh range selection.
+    document.body.append(closingDialog);
+    pointer("pointerDown", slot, 192);
+    pointer("pointerMove", slot, 216);
+    pointer("pointerUp", slot, 216);
+    fireEvent.click(slot, { detail: 1 });
+    expect(await screen.findByRole("dialog", { name: "予約作成" })).toBeTruthy();
+  } finally {
+    closingDialog.remove();
+    fetchMock.mockImplementation(baseFetch);
+  }
+});
+
+it("T020: 範囲選択の確認中は空き状況の確認中表示を出し、カレンダー外の押下・リサイズ・閉じかけダイアログ終了時のフォーカス復帰も正しく扱う", async () => {
+  let releaseSettings: ((res: Response) => void) | undefined;
+  let holdNextSettings = false;
+  let settingsDirect = true;
+  const baseFetch = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    const path = new URL(String(url), "http://admin.test");
+    if (path.pathname === "/api/admin/settings") {
+      if (holdNextSettings) {
+        holdNextSettings = false;
+        return new Promise<Response>((resolve) => {
+          releaseSettings = resolve;
+        });
+      }
+      return Response.json({
+        ok: true,
+        calendarV2DirectManipulation: settingsDirect,
+        settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) },
+      });
+    }
+    return baseFetch(String(url), init);
+  });
+  const closingDialog = document.createElement("div");
+  closingDialog.setAttribute("role", "dialog");
+  closingDialog.setAttribute("data-state", "closed");
+  try {
+    const { client } = renderSchedule();
+    const { booking, column } = await openTimeGrid();
+    const feedback = document.querySelector<HTMLElement>("[data-calendar-feedback]")!;
+
+    // 1. Range check displays status announcement and clears when a pointerdown happens outside rootRef (e.g. sidebar).
+    holdNextSettings = true;
+    const slot = within(column).getByRole("button", { name: /10:00 本店に予約を追加/ });
+    pointer("pointerDown", slot, 192);
+    pointer("pointerMove", slot, 216);
+    pointer("pointerUp", slot, 216);
+    fireEvent.click(slot, { detail: 1 });
+    await waitFor(() => expect(releaseSettings).toBeTypeOf("function"));
+    expect(within(feedback).getByText("空き状況を確認しています…")).toBeTruthy();
+    expect(feedback.className).not.toContain("sr-only");
+
+    fireEvent.pointerDown(document.body);
+    expect(within(feedback).queryByText("空き状況を確認しています…")).toBeNull();
+    await act(async () => {
+      releaseSettings?.(Response.json({
+        ok: true,
+        calendarV2DirectManipulation: true,
+        settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) },
+      }));
+    });
+    expect(screen.queryByRole("dialog", { name: "予約作成" })).toBeNull();
+
+    // 2. Window resize cancels pending range check too.
+    releaseSettings = undefined;
+    holdNextSettings = true;
+    pointer("pointerDown", slot, 192);
+    pointer("pointerMove", slot, 216);
+    pointer("pointerUp", slot, 216);
+    fireEvent.click(slot, { detail: 1 });
+    await waitFor(() => expect(releaseSettings).toBeTypeOf("function"));
+    expect(within(feedback).getByText("空き状況を確認しています…")).toBeTruthy();
+
+    act(() => { window.dispatchEvent(new Event("resize")); });
+    expect(within(feedback).queryByText("空き状況を確認しています…")).toBeNull();
+    await act(async () => {
+      releaseSettings?.(Response.json({
+        ok: true,
+        calendarV2DirectManipulation: true,
+        settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) },
+      }));
+    });
+    expect(screen.queryByRole("dialog", { name: "予約作成" })).toBeNull();
+
+    // 3. Closing-animation [role="dialog"][data-state="closed"] must not prevent focus return when direct manipulation shuts off.
+    fireEvent.click(booking, { detail: 1 });
+    const detail = await screen.findByRole("dialog", { name: "予約詳細" });
+    fireEvent.click(within(detail).getByRole("button", { name: "閉じる" }));
+    const moveHandle = await screen.findByRole("button", { name: "予約を移動" });
+    moveHandle.focus();
+    expect(document.activeElement).toBe(moveHandle);
+
+    document.body.append(closingDialog);
+    settingsDirect = false;
+    await act(async () => { await client.invalidateQueries({ queryKey: ["settings"] }); });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "予約を移動" })).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(booking));
+  } finally {
+    closingDialog.remove();
+    fetchMock.mockImplementation(baseFetch);
+  }
+});
+
+it("T020: 直接操作が停止中でもドラッグ直後のクリックを抑止して通常クリックを維持し、preview 中の停止通知では理由を表示する", async () => {
+  let settingsDirect = false;
+  let releasePreview: ((res: Response) => void) | undefined;
+  const baseFetch = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    const path = new URL(String(url), "http://admin.test");
+    if (path.pathname === "/api/admin/settings") {
+      return Response.json({
+        ok: true,
+        calendarV2DirectManipulation: settingsDirect,
+        settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) },
+      });
+    }
+    return baseFetch(String(url), init);
+  });
+  try {
+    calendarV2DirectManipulation = false;
+    const { client } = renderSchedule();
+    const { booking, column } = await openTimeGrid();
+
+    // 1. Direct manipulation off: drag >= 4px on slot or booking suppresses synthetic trailing click.
+    const slot = within(column).getByRole("button", { name: /10:00 本店に予約を追加/ });
+    pointer("pointerDown", slot, 192);
+    pointer("pointerMove", slot, 216);
+    pointer("pointerUp", slot, 216);
+    fireEvent.click(slot, { detail: 1 });
+    expect(screen.queryByRole("dialog", { name: "予約作成" })).toBeNull();
+
+    pointer("pointerDown", booking, 250);
+    pointer("pointerMove", booking, 274);
+    pointer("pointerUp", booking, 274);
+    fireEvent.click(booking, { detail: 1 });
+    expect(screen.queryByRole("dialog", { name: "予約詳細" })).toBeNull();
+
+    // Plain clicks still open booking detail and slot creation.
+    pointer("pointerDown", booking, 250);
+    pointer("pointerUp", booking, 250);
+    fireEvent.click(booking, { detail: 1 });
+    const openedDetail = await screen.findByRole("dialog", { name: "予約詳細" });
+    fireEvent.click(within(openedDetail).getByRole("button", { name: "閉じる" }));
+
+    pointer("pointerDown", slot, 192);
+    pointer("pointerUp", slot, 192);
+    fireEvent.click(slot, { detail: 1 });
+    const createDialog = await screen.findByRole("dialog", { name: "予約作成" });
+    fireEvent.click(within(createDialog).getByRole("button", { name: "閉じる" }));
+
+    // 2. While a drag preview is in flight, /settings flipping direct manipulation off announces cancellation.
+    settingsDirect = true;
+    await act(async () => { await client.invalidateQueries({ queryKey: ["settings"] }); });
+    await waitFor(() => expect(booking.querySelector("[data-calendar-resize-grip]")).toBeTruthy());
+
+    previewResponse = () => new Promise<Response>((resolve) => {
+      releasePreview = resolve;
+    });
+    dropHalfHourDown(booking);
+    await waitFor(() => expect(releasePreview).toBeTypeOf("function"));
+
+    settingsDirect = false;
+    await act(async () => { await client.invalidateQueries({ queryKey: ["settings"] }); });
+    await waitFor(() => {
+      expect(announcedAlert()).toBe("現在、ドラッグでの変更は停止しています。予約詳細のフォームから変更してください。");
+    });
+
+    await act(async () => {
+      releasePreview?.(previewHalfHour());
+    });
+    expect(screen.queryByRole("alertdialog", { name: "予約の変更を確認" })).toBeNull();
+  } finally {
+    fetchMock.mockImplementation(baseFetch);
+  }
+});
+
+it("T021: 変更機能の停止ラッチ後、visibilitychange で /me が復旧を返すと直接操作が復帰する", async () => {
+  previewResponse = () => Response.json({ ok: false, reason: "feature_disabled" }, { status: 404 });
+  renderSchedule();
+  const { booking } = await openTimeGrid();
+
+  pointer("pointerDown", booking, 250);
+  pointer("pointerMove", booking, 274);
+  pointer("pointerUp", booking, 274);
+
+  expect(await screen.findByText("現在、予約の日時を変更できません。")).toBeTruthy();
+  expect(booking.querySelector("[data-calendar-resize-grip]")).toBeNull();
+
+  wake("2026-11-23T01:05:00.000Z");
+
+  await waitFor(() => expect(booking.querySelector("[data-calendar-resize-grip]")).toBeTruthy());
+  expect(screen.queryByText("現在、予約の日時を変更できません。")).toBeNull();
+});
+
+async function openNotesWhileMeRetrying() {
+  previewResponse = () => Response.json({ ok: false, reason: "feature_disabled" }, { status: 404 });
+  const { client } = renderSchedule();
+  const { booking } = await openTimeGrid();
+  dropHalfHourDown(booking);
+  expect(await screen.findByText("現在、予約の日時を変更できません。")).toBeTruthy();
+
+  detailResponse = () => Response.json({ ok: true, reservation: {
+    ...reservation,
+    visits: [{ id: "visit-1", visitedAt: START, visitSource: "reservation", status: "valid", treatmentNotes: "保存済みメモ" }],
+  } });
+  fireEvent.click(booking);
+  fireEvent.click(await screen.findByRole("button", { name: "編集" }));
+  return { client, notes: screen.getByRole("textbox", { name: "施術メモ" }) };
+}
+
+it.each(["保存", "キャンセル"])("T021: 施術メモの下書きがある間は /me の自動再取得を止め、%s すると再開する", async (action) => {
+  const { client, notes } = await openNotesWhileMeRetrying();
+  const putNotes = "/api/admin/customers/c1/visits/visit-1/notes";
+  const baseFetch = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    if (url === putNotes && init?.method === "PUT") return Response.json({ ok: true });
+    return baseFetch(url, init);
+  });
+  try {
+    fireEvent.change(notes, { target: { value: "未保存の施術メモ" } });
+    const meReads = () => fetchMock.mock.calls.filter(([url]) => url === "/api/admin/me").length;
+    const readsBeforeWake = meReads();
+
+    calendarV2 = false;
+    wake("2026-11-23T01:05:00.000Z");
+    expect(meReads()).toBe(readsBeforeWake);
+    expect(notes).toHaveProperty("value", "未保存の施術メモ");
+
+    const notesSection = screen.getByRole("heading", { name: "施術メモ" }).parentElement!;
+    fireEvent.click(within(notesSection).getByRole("button", { name: action }));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "施術メモ" })).toBeNull());
+    expect(screen.getByRole("dialog", { name: "予約詳細" })).toBeTruthy();
+
+    wake("2026-11-23T01:06:00.000Z");
+    await waitFor(() => expect(client.getQueryData(["auth", "me"])).toMatchObject({ calendarV2: false }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "予約詳細" })).toBeNull());
+  } finally {
+    fetchMock.mockImplementation(baseFetch);
+  }
+});
+
+it("T021: 施術メモの入力開始時に進行中の /me 自動再取得を取り消す", async () => {
+  const { client, notes } = await openNotesWhileMeRetrying();
+  const baseFetch = fetchMock.getMockImplementation()!;
+  let reply: (() => void) | undefined;
+  fetchMock.mockImplementation(async (url, init) => {
+    if (url !== "/api/admin/me") return baseFetch(url, init);
+    const response = await baseFetch(url, init);
+    return new Promise<Response>((resolve) => { reply = () => resolve(response); });
+  });
+  try {
+    calendarV2 = false;
+    // With an unchanged memo the open editor still allows recovery to start.
+    wake("2026-11-23T01:05:00.000Z");
+    await waitFor(() => expect(reply).toBeTypeOf("function"));
+
+    fireEvent.change(notes, { target: { value: "未保存の施術メモ" } });
+    await act(async () => { reply?.(); });
+
+    expect(client.getQueryData(["auth", "me"])).toMatchObject({ calendarV2: true });
+    expect(screen.getByRole("textbox", { name: "施術メモ" })).toHaveProperty("value", "未保存の施術メモ");
+  } finally {
+    reply?.();
+    fetchMock.mockImplementation(baseFetch);
+  }
+});
+
+it.each(["キャンセル", "閉じる"])("メニュー編集中は /me の自動再取得から下書きを守り、%s で再開する", async (action) => {
+  menuChange = true;
+  previewResponse = () => Response.json({ ok: false, reason: "feature_disabled" }, { status: 404 });
+  const { client } = renderSchedule();
+  const { booking } = await openTimeGrid();
+  dropHalfHourDown(booking);
+  await screen.findByText("現在、予約の日時を変更できません。");
+  fireEvent.click(booking);
+  const entry = await screen.findByRole<HTMLButtonElement>("button", { name: "メニューを変更" });
+  await waitFor(() => expect(entry.disabled).toBe(false));
+
+  const baseFetch = fetchMock.getMockImplementation()!;
+  let reply: ((response: Response) => void) | undefined;
+  fetchMock.mockImplementationOnce((url, init) =>
+    url === "/api/admin/me" ? new Promise<Response>((resolve) => { reply = resolve; }) : baseFetch(url, init),
+  );
+  const meReads = () => fetchMock.mock.calls.filter(([url]) => url === "/api/admin/me");
+  const readsBeforeWake = meReads().length;
+  calendarV2 = false;
+  wake("2026-11-23T01:05:00.000Z");
+  await waitFor(() => expect(reply).toBeTypeOf("function"));
+  const retry = meReads()[readsBeforeWake][1]?.signal;
+
+  try {
+    fireEvent.click(entry);
+    const dialog = within(await screen.findByRole("dialog", { name: "メニューを変更" }));
+    fireEvent.click(await dialog.findByRole("checkbox", { name: /カット/, checked: true }));
+    expect(retry?.aborted).toBe(true);
+    await act(async () => { reply?.(await baseFetch("/api/admin/me")); });
+
+    wake("2026-11-23T01:06:00.000Z");
+    expect(meReads()).toHaveLength(readsBeforeWake + 1);
+    expect(dialog.getByRole("checkbox", { name: /カット/, checked: false })).toBeTruthy();
+    expect(client.getQueryData(["auth", "me"])).toMatchObject({ calendarV2: true });
+
+    fireEvent.click(dialog.getByRole("button", { name: action }));
+    expect(screen.queryByRole("dialog", { name: "メニューを変更" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "予約詳細" })).toBeTruthy();
+
+    wake("2026-11-23T01:07:00.000Z");
+    await waitFor(() => expect(client.getQueryData(["auth", "me"])).toMatchObject({ calendarV2: false }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "予約詳細" })).toBeNull());
+  } finally {
+    reply?.(await baseFetch("/api/admin/me"));
+  }
+});
+
+it("T022: direct_manipulation_disabled の dragError と notice は directAllowed 復帰で自動消去される", async () => {
+  let settingsDirect = true;
+  let holdNextSettings = false;
+  let releaseSettings: ((res: Response) => void) | undefined;
+  const baseFetch = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    const path = new URL(String(url), "http://admin.test");
+    if (path.pathname === "/api/admin/settings") {
+      if (holdNextSettings) {
+        holdNextSettings = false;
+        return new Promise<Response>((resolve) => {
+          releaseSettings = resolve;
+        });
+      }
+      return Response.json({
+        ok: true,
+        calendarV2DirectManipulation: settingsDirect,
+        settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) },
+      });
+    }
+    return baseFetch(String(url), init);
+  });
+  try {
+    const { client } = renderSchedule();
+    const { booking, column } = await openTimeGrid();
+    const feedback = document.querySelector<HTMLElement>("[data-calendar-feedback]")!;
+    const slot = within(column).getByRole("button", { name: /10:00 本店に予約を追加/ });
+
+    // 1. dragError.directDisabled clears when directAllowed becomes true again.
+    holdNextSettings = true;
+    pointer("pointerDown", slot, 192);
+    pointer("pointerMove", slot, 216);
+    pointer("pointerUp", slot, 216);
+    fireEvent.click(slot, { detail: 1 });
+    await waitFor(() => expect(releaseSettings).toBeTypeOf("function"));
+
+    settingsDirect = false;
+    await act(async () => {
+      releaseSettings?.(Response.json({
+        ok: true,
+        calendarV2DirectManipulation: false,
+        settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) },
+      }));
+    });
+    expect(await within(feedback).findByText("現在、予定表の直接操作は停止しています。空き枠のタップや「予約を追加」から作成してください。")).toBeTruthy();
+
+    settingsDirect = true;
+    await act(async () => { await client.invalidateQueries({ queryKey: ["settings"] }); });
+    await waitFor(() => expect(booking.querySelector("[data-calendar-resize-grip]")).toBeTruthy());
+    expect(within(feedback).queryByText("現在、予定表の直接操作は停止しています。空き枠のタップや「予約を追加」から作成してください。")).toBeNull();
+
+    // 2. notice.directDisabled from preview clears when directAllowed becomes true again.
+    previewResponse = () => Response.json({ ok: false, reason: "direct_manipulation_disabled" }, { status: 404 });
+    dropHalfHourDown(booking);
+    await waitFor(() => {
+      expect(announcedAlert()).toBe("現在、ドラッグでの変更は停止しています。予約詳細のフォームから変更してください。");
+    });
+
+    await act(async () => { await client.invalidateQueries({ queryKey: ["settings"] }); });
+    await waitFor(() => {
+      expect(announcedAlert()).toBeUndefined();
+    });
+    expect(booking.querySelector("[data-calendar-resize-grip]")).toBeTruthy();
+  } finally {
+    fetchMock.mockImplementation(baseFetch);
+  }
+});
+
+it("T023: 直接操作停止中のドラッグ中に window.resize が起きても直後の合成クリックを抑止し、通常の単クリックは維持する", async () => {
+  calendarV2DirectManipulation = false;
+  renderSchedule();
+  const { column } = await openTimeGrid();
+  const slot = within(column).getByRole("button", { name: /10:00 本店に予約を追加/ });
+
+  pointer("pointerDown", slot, 192);
+  pointer("pointerMove", slot, 216);
+  act(() => { window.dispatchEvent(new Event("resize")); });
+  pointer("pointerUp", slot, 216);
+  fireEvent.click(slot, { detail: 1 });
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  pointer("pointerDown", slot, 192);
+  pointer("pointerUp", slot, 192);
+  fireEvent.click(slot, { detail: 1 });
+  expect(await screen.findByRole("dialog", { name: "予約作成" })).toBeTruthy();
+});
+
+it("T024: 空き範囲の確認中にスクロールが起きると進行中の確認をキャンセルする", async () => {
+  let holdNextSettings = false;
+  let releaseSettings: ((res: Response) => void) | undefined;
+  const baseFetch = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    const path = new URL(String(url), "http://admin.test");
+    if (path.pathname === "/api/admin/settings" && holdNextSettings) {
+      holdNextSettings = false;
+      return new Promise<Response>((resolve) => {
+        releaseSettings = resolve;
+      });
+    }
+    return baseFetch(String(url), init);
+  });
+  try {
+    renderSchedule();
+    const { scroller, column } = await openTimeGrid();
+    const feedback = document.querySelector<HTMLElement>("[data-calendar-feedback]")!;
+    const slot = within(column).getByRole("button", { name: /10:00 本店に予約を追加/ });
+
+    holdNextSettings = true;
+    pointer("pointerDown", slot, 192);
+    pointer("pointerMove", slot, 216);
+    pointer("pointerUp", slot, 216);
+    fireEvent.click(slot, { detail: 1 });
+    await waitFor(() => expect(releaseSettings).toBeTypeOf("function"));
+    expect(within(feedback).getByText("空き状況を確認しています…")).toBeTruthy();
+
+    act(() => { fireEvent.scroll(scroller); });
+    expect(within(feedback).queryByText("空き状況を確認しています…")).toBeNull();
+    await act(async () => {
+      releaseSettings?.(Response.json({
+        ok: true,
+        calendarV2DirectManipulation: true,
+        settings: { ...settings, stores: settings.stores.map((store) => ({ ...store, googleCalendarId })) },
+      }));
+    });
+    expect(screen.queryByRole("dialog", { name: "予約作成" })).toBeNull();
+  } finally {
+    fetchMock.mockImplementation(baseFetch);
+  }
+});
+
+it("T025: unsupported_contract による停止は visibilitychange で /me が有効を返しても解除しない", async () => {
+  previewResponse = () => Response.json({ ok: false, reason: "unsupported_contract" }, { status: 400 });
+  const { client } = renderSchedule();
+  const { booking } = await openTimeGrid();
+
+  pointer("pointerDown", booking, 250);
+  pointer("pointerMove", booking, 274);
+  pointer("pointerUp", booking, 274);
+
+  expect(await screen.findByText("現在、予約の日時を変更できません。")).toBeTruthy();
+  expect(booking.querySelector("[data-calendar-resize-grip]")).toBeNull();
+
+  const meBefore = fetchMock.mock.calls.filter(([url]) => new URL(String(url), "http://admin.test").pathname === "/api/admin/me").length;
+  await act(async () => { await client.refetchQueries({ queryKey: ["auth", "me"] }); });
+  wake("2026-11-23T01:05:00.000Z");
+  await waitFor(() => {
+    const meAfter = fetchMock.mock.calls.filter(([url]) => new URL(String(url), "http://admin.test").pathname === "/api/admin/me").length;
+    expect(meAfter).toBeGreaterThan(meBefore);
+  });
+
+  expect(screen.getByText("現在、予約の日時を変更できません。")).toBeTruthy();
+  expect(booking.querySelector("[data-calendar-resize-grip]")).toBeNull();
 });

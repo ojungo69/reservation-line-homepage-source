@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { addForeignMinimoLock } from "./helpers/minimo";
 import { createMigratedSqliteD1 } from "./helpers/sqlite-d1";
 import { minimoConnectionHash, minimoStaffPairs } from "../src/minimo/config";
 import { applyInboundDay } from "../src/minimo/inbound";
@@ -47,8 +48,7 @@ describe("Minimo imported bookings", () => {
     const apply = (startAt: string, endAt: string) => applyInboundDay(db as unknown as D1Database, account,
       { date: "2026-09-29", entries: [{ staffId: "artist", openSlots: [], reservations: [{ ...booking, startAt, endAt }] }] },
       lease, "apply", () => now);
-    const foreign = (slot: string) => db.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type,
-      owner_id, lock_status) VALUES (?, 'osaka', ?, ?, 'admin_hold', 'foreign', 'confirmed')`).run(`foreign-${slot}`, resourceId, slot);
+    const foreign = (slot: string) => addForeignMinimoLock(db.sqlite, `foreign-${slot}`, "osaka", resourceId, slot);
     const block = () => db.sqlite.prepare("SELECT start_at, end_at, status FROM external_blocks WHERE source = 'minimo'").get();
     const locks = () => (db.sqlite.prepare("SELECT slot_at FROM slot_locks WHERE owner_type = 'external_block' ORDER BY slot_at")
       .all() as { slot_at: string }[]).map((row) => row.slot_at);
@@ -88,8 +88,7 @@ describe("Minimo imported bookings", () => {
     const apply = (startAt: string, endAt: string) => applyInboundDay(db as unknown as D1Database, account,
       { date: "2026-09-29", entries: [{ staffId: "artist", openSlots: [], reservations: [{ ...booking, startAt, endAt }] }] },
       lease, "apply", () => now);
-    const foreign = (slot: string) => db.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type,
-      owner_id, lock_status) VALUES (?, 'osaka', ?, ?, 'admin_hold', 'foreign', 'confirmed')`).run(`foreign-${slot}`, resourceId, slot);
+    const foreign = (slot: string) => addForeignMinimoLock(db.sqlite, `foreign-${slot}`, "osaka", resourceId, slot);
     const locks = () => (db.sqlite.prepare("SELECT slot_at FROM slot_locks WHERE owner_type = 'external_block' ORDER BY slot_at")
       .all() as { slot_at: string }[]).map((row) => row.slot_at);
     expect(await apply(booking.startAt, booking.endAt)).toMatchObject({ imported: 1 });
@@ -113,8 +112,7 @@ describe("Minimo imported bookings", () => {
     const account = { storeId: "osaka", salonId: "salon-osaka", password: "synthetic", intervalMinutes: 30,
       staff: [{ rimaUserId: "artist", resourceId, maxDurationMinutes: 90 }] };
     const lease = (await claimStoreLease(db as unknown as D1Database, "osaka", [resourceId], now))!;
-    db.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
-      VALUES ('foreign-lock', 'osaka', ?, '2026-09-29T01:30:00.000Z', 'admin_hold', 'foreign', 'confirmed')`).run(resourceId);
+    addForeignMinimoLock(db.sqlite, "foreign-lock", "osaka", resourceId, "2026-09-29T01:30:00.000Z");
     // The conflict's audit write fails, as a D1 error would.
     db.sqlite.exec(`CREATE TRIGGER audit_down BEFORE INSERT ON audit_logs WHEN NEW.action = 'minimo_sync_conflict'
       BEGIN SELECT RAISE(ABORT, 'audit_down'); END`);
@@ -143,8 +141,7 @@ describe("Minimo imported bookings", () => {
     const slot = (index: number) => new Date(Date.parse(booking.startAt) + index * 300_000).toISOString();
     const foreign = (resource: string, from: number) => {
       for (let index = from; index < from + 9; index += 1) {
-        db.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
-          VALUES (?, 'osaka', ?, ?, 'admin_hold', 'foreign', 'confirmed')`).run(`foreign-${resource}-${index}`, resource, slot(index));
+        addForeignMinimoLock(db.sqlite, `foreign-${resource}-${index}`, "osaka", resource, slot(index), `foreign-${resource}`);
       }
     };
     const blockLocks = (resource: string) => (db.sqlite.prepare(`SELECT COUNT(*) AS n FROM slot_locks

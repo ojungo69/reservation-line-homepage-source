@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { runMinimoSync } from "../src/minimo/sync";
 import { claimStoreLease } from "../src/minimo/state";
-import { createMinimoFixture } from "./helpers/minimo";
+import { addForeignMinimoLock, createMinimoFixture } from "./helpers/minimo";
 
 function fixture() {
   const f = createMinimoFixture("apply");
@@ -317,8 +317,7 @@ describe("Minimo catalogue reconciliation", () => {
     const f = twoStylists();
     await runMinimoSync(f);
     const original = f.block();
-    f.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
-      VALUES ('foreign-lock', 'kyoto', 'resource_kyoto_second', '2026-09-29T01:30:00.000Z', 'admin_hold', 'foreign', 'confirmed')`).run();
+    addForeignMinimoLock(f.sqlite, "foreign-lock", "kyoto", "resource_kyoto_second", "2026-09-29T01:30:00.000Z");
     f.booking.staffId = "artist-kyoto-second";
     f.advance(11 * 60_000);
     expect((await runMinimoSync(f)).stores[0]).toMatchObject({ updated: 0, conflicts: 1, error: "minimo_inbound_conflict" });
@@ -338,8 +337,7 @@ describe("Minimo catalogue reconciliation", () => {
     const f = fixture();
     await runMinimoSync(f);
     // Minimo moves the 10:00 JST booking to the next day's 10:00, where 10:30 is taken locally.
-    f.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
-      VALUES ('foreign-lock', 'kyoto', ?, '2026-09-30T01:30:00.000Z', 'admin_hold', 'foreign', 'confirmed')`).run(f.accounts[0].staff[0].resourceId);
+    addForeignMinimoLock(f.sqlite, "foreign-lock", "kyoto", f.accounts[0].staff[0].resourceId, "2026-09-30T01:30:00.000Z");
     let status = 1;
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = new URL(String(input));
@@ -371,8 +369,7 @@ describe("Minimo catalogue reconciliation", () => {
   it.each([true, false])("frees an import's future locks when Minimo moves it to a time that has already ended (conflicted first: %s)", async (conflicted) => {
     const f = fixture();
     await runMinimoSync(f);
-    if (conflicted) f.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
-      VALUES ('foreign-lock', 'kyoto', ?, '2026-09-30T01:30:00.000Z', 'admin_hold', 'foreign', 'confirmed')`).run(f.accounts[0].staff[0].resourceId);
+    if (conflicted) addForeignMinimoLock(f.sqlite, "foreign-lock", "kyoto", f.accounts[0].staff[0].resourceId, "2026-09-30T01:30:00.000Z");
     let visit = "2026-09-30 10:00:00";
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = new URL(String(input));
@@ -395,8 +392,7 @@ describe("Minimo catalogue reconciliation", () => {
     // Minimo moves it to 13:00-14:30 JST the same day, where 13:30 is taken locally; the next pass runs at 15:00 JST,
     // after it ended. An ended time cannot conflict with availability, so the block follows it and holds no locks.
     visit = "2026-09-29 13:00:00";
-    f.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
-      VALUES ('ended-lock', 'kyoto', ?, '2026-09-29T04:30:00.000Z', 'admin_hold', 'foreign', 'confirmed')`).run(f.accounts[0].staff[0].resourceId);
+    addForeignMinimoLock(f.sqlite, "ended-lock", "kyoto", f.accounts[0].staff[0].resourceId, "2026-09-29T04:30:00.000Z");
     f.advance(Date.parse("2026-09-29T06:00:00.000Z") - f.now());
     const moved = (await runMinimoSync({ ...f, fetchImpl })).stores[0];
     expect(moved).toMatchObject({ outcome: "complete", imported: 0, updated: 1, conflicts: 0 });
@@ -424,8 +420,7 @@ describe("Minimo catalogue reconciliation", () => {
     const f = twoStylists();
     expect((await runMinimoSync(f)).stores[0]).toMatchObject({ imported: 1 });
     // Minimo moves the booking to the next day's 10:00 JST, where 10:30 is taken locally.
-    f.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
-      VALUES ('foreign-lock', 'kyoto', ?, '2026-09-30T01:30:00.000Z', 'admin_hold', 'foreign', 'confirmed')`).run(f.accounts[0].staff[0].resourceId);
+    addForeignMinimoLock(f.sqlite, "foreign-lock", "kyoto", f.accounts[0].staff[0].resourceId, "2026-09-30T01:30:00.000Z");
     f.booking.date = "2026-09-30";
     f.advance(11 * 60_000);
     expect((await runMinimoSync(f)).stores[0]).toMatchObject({ conflicts: 1 });
@@ -833,8 +828,7 @@ describe("Minimo catalogue reconciliation", () => {
     const f = fixture();
     const resourceId = f.accounts[0].staff[0].resourceId;
     // A foreign lock inside the Minimo booking's time makes every inbound pass report the same conflict.
-    f.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
-      VALUES ('foreign-lock', 'kyoto', ?, '2026-09-29T01:30:00.000Z', 'admin_hold', 'foreign', 'confirmed')`).run(resourceId);
+    addForeignMinimoLock(f.sqlite, "foreign-lock", "kyoto", resourceId, "2026-09-29T01:30:00.000Z");
     const block = (id: string, start: string, end: string) => f.sqlite.prepare(`INSERT INTO external_blocks
       (id, store_id, resource_id, source, start_at, end_at, status) VALUES (?, 'kyoto', ?, 'admin_block', ?, ?, 'active')`)
       .run(id, resourceId, `2026-09-30T${start}:00.000Z`, `2026-09-30T${end}:00.000Z`);
@@ -865,9 +859,7 @@ describe("Minimo catalogue reconciliation", () => {
     f.advance(10 * 60_000);
     const rows = Array.from({ length: 40 }, (_, n) => index(`c-${String(n).padStart(2, "0")}`,
       new Date(Date.parse("2026-10-01T00:00:00Z") + n * 86_400_000).toISOString().slice(0, 10)));
-    f.sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
-      VALUES ('foreign-lock', 'kyoto', ?, '2026-10-01T01:30:00.000Z', 'admin_hold', 'foreign', 'confirmed')`)
-      .run(f.accounts[0].staff[0].resourceId);
+    addForeignMinimoLock(f.sqlite, "foreign-lock", "kyoto", f.accounts[0].staff[0].resourceId, "2026-10-01T01:30:00.000Z");
     let outbound = false;
     const fetchImpl: typeof fetch = async (input, init) => {
       f.advance(1000);

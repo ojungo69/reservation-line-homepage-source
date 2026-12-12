@@ -5,6 +5,7 @@ import { captureBatchWriteFailure, safeCaptureException } from "../sentry-helper
 import {
   buildCreateContext,
   fetchAdminActionIdempotency,
+  isActorTypeBatchError,
   isAdminPrivileged,
   MAX_IDEMPOTENCY_KEY_LENGTH,
   sha256Hex,
@@ -215,6 +216,26 @@ const validateConflictForAllDay = (conflict: ConflictRow | null): ConflictValida
 
 const validateConflictForReservationDelete = (conflict: ConflictRow | null): ConflictValidation =>
   validateConflictType(conflict, "reservation_event_deleted");
+
+const prepareConflictRejection = async (
+  input: { db: D1Database; conflictId: string; now?: () => number },
+  action: "all_day_reject" | "reservation_delete_reject",
+  idempotencyKey: string,
+  rejectReason: string | null
+) => {
+  const requestHash = await createRequestHash({ action, conflictId: input.conflictId, reason: rejectReason });
+  const nowMs = (input.now ?? Date.now)();
+  const nowIso = new Date(nowMs).toISOString();
+  const replay = await checkRejectIdempotency(input.db, idempotencyKey, requestHash, nowIso);
+  if (replay) return { result: replay };
+
+  const conflict = await fetchConflict(input.db, input.conflictId);
+  const error = action === "all_day_reject"
+    ? validateConflictForAllDay(conflict)
+    : validateConflictForReservationDelete(conflict);
+  if (error) return { result: { ok: false as const, reason: error } };
+  return { validConflict: conflict as ConflictRow, requestHash, nowMs, nowIso };
+};
 
 const revertConflictTo = async (
   db: D1Database,
@@ -561,24 +582,9 @@ export async function rejectAllDayConflict(input: {
     ? null
     : trimAndCap(input.request.reason, 500);
 
-  const requestHash = await createRequestHash({
-    action: "all_day_reject",
-    conflictId: input.conflictId,
-    reason: rejectReason
-  });
-
-  // Derive the idempotency clock before the TTL read so read + write + catch
-  // re-read share one injected `now` (B8).
-  const nowMs = (input.now ?? Date.now)();
-  const nowIso = new Date(nowMs).toISOString();
-
-  const idempotencyResult = await checkRejectIdempotency(input.db, idempotencyKey, requestHash, nowIso);
-  if (idempotencyResult) return idempotencyResult;
-
-  const conflict = await fetchConflict(input.db, input.conflictId);
-  const validationError = validateConflictForAllDay(conflict);
-  if (validationError) return { ok: false, reason: validationError };
-  const validConflict = conflict as ConflictRow;
+  const rejection = await prepareConflictRejection(input, "all_day_reject", idempotencyKey, rejectReason);
+  if (rejection.result) return rejection.result;
+  const { validConflict, requestHash, nowMs, nowIso } = rejection;
 
   const { expiresAt, idempotencyId } = buildCreateContext(() => nowMs);
 
@@ -666,6 +672,7 @@ const handleResolutionBatchFailureForCancelApproval = async (
 ): Promise<CancelApprovalResult> => {
   await revertConflictTo(db, conflictId, admin.id, "approved_as_cancel", nowIso);
   if (await adminWriteWasRevoked(db, admin, error)) return { ok: false, reason: "forbidden" };
+  if (isActorTypeBatchError(error)) return { ok: false, reason: "invalid_state" };
   try {
     const concurrent = await fetchAdminActionIdempotency(db, idempotencyKey, nowIso);
     if (
@@ -803,6 +810,13 @@ export async function approveReservationDeleteAsCancel(input: {
              AND version = ?`
         )
         .bind(nowIso, input.admin.id, newVersion, nowIso, reservation.id, reservation.version),
+      // A zero-row versioned update must roll back the started idempotency key.
+      // This guard must immediately follow the UPDATE for changes() to refer to it.
+      input.db.prepare(`
+        INSERT INTO audit_logs (id, actor_type, action, target_type, target_id)
+        SELECT ?, 'cancel_approval_stale', 'reservation.cancel.guard', 'reservation', ?
+        WHERE changes() = 0
+      `).bind(crypto.randomUUID(), reservation.id),
       // (3) INSERT slot_lock_history
       input.db
         .prepare(
@@ -953,31 +967,6 @@ export async function approveReservationDeleteAsCancel(input: {
     );
   }
 
-  // Post-batch verification: confirm THIS operation's reservation UPDATE took
-  // effect. All 4 columns must match — status + version + cancelled_at + cancelled_by.
-  // Without the cancelled_at/cancelled_by check, a concurrent cancel by a
-  // different admin that coincidentally lands on the same newVersion would
-  // pass the 2-column check, returning ok:true for side-effects that the
-  // EXISTS guard silently dropped (cancelled_by mismatch).
-  const postReservation = await input.db
-    .prepare(
-      `SELECT status, version, cancelled_at, cancelled_by
-       FROM reservations WHERE id = ? LIMIT 1`
-    )
-    .bind(reservation.id)
-    .first<{ status: string; version: number; cancelled_at: string | null; cancelled_by: string | null }>();
-
-  if (
-    postReservation?.status !== "cancelled_by_admin" ||
-    postReservation?.version !== newVersion ||
-    postReservation?.cancelled_at !== nowIso ||
-    postReservation?.cancelled_by !== input.admin.id
-  ) {
-    // Race lost: revert conflict to open
-    await revertConflictTo(input.db, input.conflictId, input.admin.id, "approved_as_cancel", nowIso);
-    return { ok: false, reason: "invalid_state" };
-  }
-
   return { ok: true, reservationId: reservation.id, replayed: false };
 }
 
@@ -1003,24 +992,9 @@ export async function rejectReservationDeleteConflict(input: {
     ? null
     : trimAndCap(input.request.reason, 500);
 
-  const requestHash = await createRequestHash({
-    action: "reservation_delete_reject",
-    conflictId: input.conflictId,
-    reason: rejectReason
-  });
-
-  // Derive the idempotency clock before the TTL read so read + write + catch
-  // re-read share one injected `now` (B8).
-  const nowMs = (input.now ?? Date.now)();
-  const nowIso = new Date(nowMs).toISOString();
-
-  const idempotencyResult = await checkRejectIdempotency(input.db, idempotencyKey, requestHash, nowIso);
-  if (idempotencyResult) return idempotencyResult;
-
-  const conflict = await fetchConflict(input.db, input.conflictId);
-  const validationError = validateConflictForReservationDelete(conflict);
-  if (validationError) return { ok: false, reason: validationError };
-  const validConflict = conflict as ConflictRow;
+  const rejection = await prepareConflictRejection(input, "reservation_delete_reject", idempotencyKey, rejectReason);
+  if (rejection.result) return rejection.result;
+  const { validConflict, requestHash, nowMs, nowIso } = rejection;
 
   const { expiresAt, idempotencyId } = buildCreateContext(() => nowMs);
 

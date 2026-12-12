@@ -46,6 +46,7 @@ export function CalendarTopBar({
   pendingCapped,
   onOpenPending,
   onOpenSearch,
+  onToolOpen,
   letterKeys,
   dayHeader,
 }: Readonly<{
@@ -72,6 +73,7 @@ export function CalendarTopBar({
   onOpenPending: (opener: HTMLElement) => void;
   // 予約を探す: its own button, and the view menu's first entry where the bar has no room (below).
   onOpenSearch: (opener: HTMLElement) => void;
+  onToolOpen?: () => void;
   // The "/" key opens the search only while the letter keys are on, so it is announced only then.
   letterKeys: boolean;
   dayHeader: ReactNode;
@@ -126,8 +128,8 @@ export function CalendarTopBar({
             <button type="button" onClick={() => onStep(1)} aria-label={`次の${stepUnit}`} className={ICON_BUTTON}>
               <ChevronRight className="size-5" aria-hidden="true" />
             </button>
-            <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
-              <h1 ref={headingRef} tabIndex={-1} data-calendar-period-heading="" className="min-w-0 outline-hidden">
+            <Popover open={pickerOpen} onOpenChange={(open) => { setPickerOpen(open); if (open) onToolOpen?.(); }}>
+              <h1 ref={headingRef} tabIndex={-1} data-calendar-period-heading="" className="min-w-0 focus:outline-hidden">
                 <PopoverTrigger asChild>
                   <button
                     type="button"
@@ -178,7 +180,7 @@ export function CalendarTopBar({
         >
           <UserSearch className="size-5" aria-hidden="true" />
         </button>
-        <StoreSwitchV2 />
+        <StoreSwitchV2 onOpenChange={(open) => { if (open) onToolOpen?.(); }} />
         <button
           type="button"
           onClick={(event) => onOpenPending(event.currentTarget)}
@@ -211,7 +213,7 @@ export function CalendarTopBar({
             );
           })}
         </fieldset>
-        <DropdownMenu>
+        <DropdownMenu onOpenChange={(open) => { if (open) onToolOpen?.(); }}>
           <DropdownMenuTrigger asChild>
             <button
               ref={menuTriggerRef}

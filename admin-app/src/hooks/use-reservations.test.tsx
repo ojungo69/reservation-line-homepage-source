@@ -171,6 +171,7 @@ describe("reservation queries", () => {
     await waitFor(() => expect(result.current.data).toBe(response));
     expect(mocks.api.get).toHaveBeenCalledWith(
       "/api/admin/reservations?range=date&date=2026-07-24",
+      { signal: expect.any(AbortSignal) },
     );
     expect(
       client.getQueryCache().find({
@@ -197,6 +198,7 @@ describe("reservation queries", () => {
       await waitFor(() => expect(result.current.data).toBe(response));
       expect(mocks.api.get).toHaveBeenCalledWith(
         "/api/admin/reservations/pending",
+        { signal: expect.any(AbortSignal) },
       );
       expect(
         client.getQueryCache().find({
@@ -312,6 +314,7 @@ describe("reservation queries", () => {
     await waitFor(() => expect(result.current.data).toBe(response));
     expect(mocks.api.get).toHaveBeenCalledWith(
       "/api/admin/reservations/available-slots?storeId=store%2F1&date=2026-07-30&durationMinutes=50&resourceId=resource%2F1&customerId=customer+1",
+      { signal: expect.any(AbortSignal) },
     );
     expect(
       client.getQueryCache().find({
@@ -345,6 +348,7 @@ describe("reservation queries", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(mocks.api.get).toHaveBeenCalledWith(
       "/api/admin/reservations/available-slots?storeId=store-1&date=2026-07-30&excludeReservationId=reservation%2F1",
+      { signal: expect.any(AbortSignal) },
     );
     expect(
       client.getQueryCache().find({

@@ -121,27 +121,28 @@ export async function loadAvailabilityInputs(
   if (!start) throw new Error("minimo_invalid_date");
   const end = new Date(Date.parse(start) + 86_400_000).toISOString();
   const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
-  const [reservations, blocks, closures, hours] = await Promise.all([
+  // Read one consistent view and make one D1 request for the day.
+  const [reservations, blocks, closures, hours] = await db.batch([
     db.prepare(`SELECT resource_id AS resourceId, start_at AS startAt, end_at AS endAt,
         reservation_origin = 'minimo' AS minimoOrigin FROM reservations
       WHERE store_id = ? AND start_at < ? AND end_at > ?
         AND (status = 'confirmed' OR (status = 'pending_approval' AND pending_expires_at > ?))
       ORDER BY resource_id, start_at, end_at`)
-      .bind(account.storeId, end, start, new Date(nowMs).toISOString()).all<BusyInterval>(),
+      .bind(account.storeId, end, start, new Date(nowMs).toISOString()),
     db.prepare(`SELECT resource_id AS resourceId, start_at AS startAt, end_at AS endAt,
         source = 'minimo' AS reopenOnly FROM external_blocks
       WHERE store_id = ? AND status = 'active' AND start_at < ? AND end_at > ?
-      ORDER BY resource_id, start_at, end_at`).bind(account.storeId, end, start).all<BusyInterval>(),
+      ORDER BY resource_id, start_at, end_at`).bind(account.storeId, end, start),
     db.prepare(`SELECT NULL AS resourceId, starts_at AS startAt, ends_at AS endAt FROM store_closures
       WHERE store_id = ? AND starts_at < ? AND ends_at > ? ORDER BY starts_at, ends_at`)
-      .bind(account.storeId, end, start).all<BusyInterval>(),
+      .bind(account.storeId, end, start),
     db.prepare(`SELECT opens_at AS opensAt, closes_at AS closesAt FROM store_business_hours
       WHERE store_id = ? AND weekday = ? AND active = 1 ORDER BY opens_at, closes_at`)
-      .bind(account.storeId, weekday).all<AvailabilityInputs["hours"][number]>()
+      .bind(account.storeId, weekday)
   ]);
   return {
-    intervals: [...reservations.results, ...blocks.results, ...closures.results]
+    intervals: ([...reservations.results, ...blocks.results, ...closures.results] as BusyInterval[])
       .map((interval) => ({ ...interval, reopenOnly: Boolean(interval.reopenOnly), minimoOrigin: Boolean(interval.minimoOrigin) })),
-    hours: hours.results
+    hours: hours.results as AvailabilityInputs["hours"]
   };
 }

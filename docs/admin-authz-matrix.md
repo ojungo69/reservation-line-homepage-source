@@ -16,7 +16,7 @@
 
 | role | 想定ユーザ | アクセス対象 |
 |---|---|---|
-| `staff` | 店舗スタッフ (iPad) | 自店舗の予約業務 (全期間 readonly + 承認/却下/完了/no-show/来店なし訂正/キャンセル/reschedule)。日付制限なし・店舗 scope のみ (2026-07-14 当日ガード撤廃) |
+| `staff` | 店舗スタッフ (iPad) | 自店舗の予約業務 (全期間 readonly + 承認/却下/完了/no-show/来店なし訂正/キャンセル/reschedule/メニュー変更)。日付制限なし・店舗 scope のみ (2026-07-14 当日ガード撤廃) |
 | `owner` | オーナー | 全店舗 / 全期間 / 設定編集 |
 | `system_admin` | 開発者 | owner + audit metadata 完全表示 + 同期障害対応 |
 
@@ -31,6 +31,10 @@
 
 2026-09-29 (specs/015): #664の残19ルート（同期・競合解消・外部ブロック・LINE友だち・顧客タブ承認・push・繰り返し作成・管理起動auto-complete）にも同じ書込時actor検査を適用する。claim、分割batch、最終監査も対象にし、権限失効後の新たな業務副作用を拒否する。失効前に完了した部分成功は保持し、自分が取得したclaimの解除や発行したchallengeの補償は失効後も行う。外部メール／push／provider読取は直前に最新actorを検査するが、DB検査と外部APIを原子的にはできないため、その間の失効raceまで消える保証ではない。Cron共有処理は管理起動時だけactorを渡し、自律処理を維持する。共通rate-limit、last_seen_at、staging診断をこの業務書込保証へ暗黙に含めない。詳細は このマトリクスの該当操作 を参照。 (うち顧客タブ承認の2ルートは2026-10-14に撤去)
 
+2026-12-06 (specs/011): 予約のメニュー変更の確定 (`menu-change/commit`) にも同じ書込時actor検査を適用する。操作の行の claim (`started`)、`?mode=check` の `not_applied` の追加と更新は、`changeWriteAuthorization` で現在のactorと予約の店舗を条件にする。予約の更新は `adminWriteGuard` の後に置き、権限の失効は batch 全体の rollback と 403 `forbidden` にする。通常保存・`?mode=check`・replay は、結果を返す前に認可を確かめ直す。preview は読み取りだけで書込はない。切り替えがオフのとき（PR-C の後は `ENVIRONMENT` が `production`・`staging`・`local` 以外のとき）は、認可の後、同じ actor・鍵の既存行から返せる保存済みの replay・`idempotency_in_progress`・`idempotency_conflict` を返す。それ以外（`not_applied` の行を含む）は書き込まずに `feature_disabled` を返す。
+
+PR-C（2026-12-07）で、予約のメニュー変更の切り替えに `production` を加えた。
+
 凡例:
 - ✅ 既存 server-side ガードあり (data layer or handler)
 - ⚠️ 既存 server-side ガード不在 (Phase 0b で追加必要)
@@ -42,7 +46,7 @@
 
 | Endpoint | staff | owner | system_admin | 既存ガード位置 |
 |---|---|---|---|---|
-| `GET /api/admin/me` | ✅ 自分の email / role / staffMemberId / storeId、VAPID 公開鍵、新しい予定表の切り替え `calendarV2`（配備の設定。`ENVIRONMENT` が `staging` か `local` で `ADMIN_CALENDAR_V2_ENABLED` が `"true"` のときだけ true）のみ | ✅ | ✅ | `authenticateAdmin` (access.ts)。role 分岐なし。local 環境は dev owner を返す。認可ゲートというより SPA のセッション確認用 |
+| `GET /api/admin/me` | ✅ 自分の email / role / staffMemberId / storeId、VAPID 公開鍵、新しい予定表の切り替え `calendarV2`（配備の設定。`ENVIRONMENT` が `production` で `"false"` 以外（未設定または `"true"`）、または `staging`・`local` で `"true"` のとき true）と直接操作の切り替え `calendarV2DirectManipulation`（`calendarV2` がオンかつ `ADMIN_CALENDAR_V2_DIRECT_MANIPULATION_ENABLED` が未設定または `"true"` のとき true）、予約のメニュー変更の切り替え `menuChange`（`ENVIRONMENT` が `production`・`staging`・`local` のときだけ true。`runtime-config.ts` の `isReservationMenuChangeEnabled` で決める）のみ。どれも role で変わらない | ✅ | ✅ | `authenticateAdmin` (access.ts)。role 分岐なし。local 環境は dev owner を返す。認可ゲートというより SPA のセッション確認用 |
 
 ### 予約 (reservations)
 
@@ -52,8 +56,8 @@
 | `GET /api/admin/reservations/pending` | ✅ 自店舗・全期間 | ✅ 全期間 | ✅ | `listPendingReservations` の staff store scope (SQL レベル)。2026-07-04 全予約承認制で staff の当日 clamp を撤廃 — 承認待ち一覧は承認業務のキューであり将来日 pending が見えないと staff が承認/却下を担えない | ✅ 2026-07-04 更新 |
 | `GET /api/admin/reservations` | ✅ 自店舗・全期間 | ✅ 全期間 | ✅ | `listAdminReservations` の staff store scope (SQL レベル)。2026-07-14 に当日 clamp を撤廃 — スケジュール画面で staff も前日/翌日/週を閲覧できるよう、要求日をそのまま解決する (旧: 当日へ強制し `staff_date_locked` notice を返していた) | ✅ 2026-07-14 更新 |
 | `GET /api/admin/reservations/search` | ✅ 自店舗・期間検索 | ✅ 全店舗・期間検索 | ✅ | `prepareAdminPeriodHandler` → `listAdminReservationsForPeriod` (operations.ts)。staff は `isStaff` で自店舗へ絞る | ✅ 2026-08-09 追記 |
-| `GET /api/admin/reservations/month-counts` (新しい予定表の月表示の日ごとの件数。specs/008 API-32) | ✅ DB で照合した管理者の現在の `staff_members.store_id` の店舗だけ（要求の `storeId` は使わない。店舗に紐付かない staff は 403） | ✅ 全店舗の合計、または `storeId` の店舗 | ✅ | 認証の後に staff の店舗確認、続けて `isAdminCalendarV2Enabled`（オフと本番は 404 `feature_disabled`）。応答は日付・件数・状態別の件数だけで、顧客・電話・メニュー・外部ブロックを含まない。成功にもエラーにも `ADMIN_PRIVATE_HEADERS` | ✅ 2026-11-30 追記 |
-| `GET /api/admin/reservations/export.csv` | ✅ 自店舗・期間 CSV | ✅ 全店舗・期間 CSV | ✅ | `prepareAdminPeriodHandler` (`allowServiceToken: true`) → `listAdminReservationsForPeriod`。staff は `isStaff` で自店舗へ絞る。サービス帳票トークンは **staging 限定**（`access.ts` が `ENVIRONMENT !== "staging"` と `STAGING_SERVICE_TOKEN_AUTH !== "true"` の両方で拒否するため、本番では JWT のみ） | ✅ 2026-08-09 追記 |
+| `GET /api/admin/reservations/month-counts` (新しい予定表の月表示の日ごとの件数。specs/008 API-32) | ✅ DB で照合した管理者の現在の `staff_members.store_id` の店舗だけ（要求の `storeId` は使わない。店舗に紐付かない staff は 403） | ✅ 全店舗の合計、または `storeId` の店舗 | ✅ | 認証の後に staff の店舗確認、続けて `isAdminCalendarV2Enabled`（オフ時は 404 `feature_disabled`）。応答は日付・件数・状態別の件数だけで、顧客・電話・メニュー・外部ブロックを含まない。成功にもエラーにも `ADMIN_PRIVATE_HEADERS` | ✅ 2026-11-30 追記 |
+| `GET /api/admin/reservations/export.csv` | ✅ 自店舗・期間 CSV | ✅ 全店舗・期間 CSV | ✅ | `prepareAdminPeriodHandler` (`allowServiceToken: true`) → `listAdminReservationsForPeriod`。staff は `isStaff` で自店舗へ絞る。サービス帳票トークン（Cloudflare Access Service Token）は、staging では `STAGING_SERVICE_TOKEN_AUTH`、本番では `PRODUCTION_SERVICE_TOKEN_AUTH` が `"true"` のときだけ有効（2026-12-11 オーナー決定。一方のフラグで他方の環境は有効にならない）。staging で CSV 出力などの機械エンドポイント以外の管理API全ルートに使うには、追加で `STAGING_SERVICE_TOKEN_ADMIN_API_AUTH` を `"true"` にする必要がある（本番は `PRODUCTION_SERVICE_TOKEN_AUTH` だけで全ルート）。管理APIの全ルート共通のゲート（`access.ts` の `authenticateAdmin`）に従う | ✅ 2026-08-09 追記 |
 | `GET /api/admin/reservations/available-slots` | ✅ 自店舗のみ (`storeId` 照合) | ✅ | ✅ | route で staff の `store_id !== storeId` を 403 (admin-api.ts)。空き枠は `getAvailableSlots` | ✅ 2026-08-09 追記 |
 | `GET /api/admin/reservations/unpaid-cancellation-fees` | ✅ 自店舗・日付制限なし | ✅ 全店舗（絞り込みパラメータは無い。route はクエリを読まず `listUnpaidCancellationFees({db, admin})` を呼ぶだけ） | ✅ | `listUnpaidCancellationFees` の `resolveListStoreScope` (reservations.ts)。未納回収キューのため staff も自店舗全期間を見る | ✅ 2026-08-09 追記 |
 | `GET /api/admin/reservations/:id` | ✅ 自店舗のみ (全期間・詳細 redaction) | ✅ | ✅ | `getAdminReservationDetail` (operations.ts) が staff を fail-closed で限定: store 未紐付けはクエリ実行前に即 `forbidden`、他店舗判定は store_id のみの最小照会で行い、PII を含む本照会 (reservationSelect / 顧客メモ) は scope 通過後にのみ実行 (本照会にも store_id 条件を再適用し TOCTOU を封じる)。route は 403 にマップするだけ。role 別 redaction (audit/notification/calendar/phone)。日付制限なし。2026-08-30 追加: 同じ顧客の直近の施術メモ 3 件 (`customerPastNotes`) も返す — staff には自店舗で記録された分だけ (`store_id` 条件は顧客履歴クエリと同じ) | ✅ 2026-08-30 更新 |
@@ -65,8 +69,10 @@
 | `POST /api/admin/reservations/:id/correct-no-show` | ✅ 自店舗のみ | ✅ | ✅ | `authenticateAdminWithDb` + `validateAdminActionAuthorization` の店舗照合を冪等 replay より先に実施。所属店舗なしは 403 | ✅ 2026-09-12 staff 開放 |
 | `POST /api/admin/reservations/:id/restore-completed` | ❌ 403 | ✅ | ✅ | `requireOwnerWithDb` (認証直後・body 読取前) + `validateCorrectionRole` でも owner+ を再確認 | ✅ 2026-08-25 追加 |
 | `POST /api/admin/reservations/:id/reschedule` | ✅ 自店舗のみ (全期間) | ✅ | ✅ | `rescheduleAdminReservation` の store scope (reservation-reschedule.ts)。2026-07-14 に当日ガード撤廃。空き枠取得は `resolveRescheduleAvailabilityContext` (admin-api.ts) で予約の店舗・状態を確認し、`getAvailableSlots` (operations.ts) で営業時間/空き判定を行う | ✅ 2026-07-14 更新 |
-| `POST /api/admin/reservations/:id/reschedule/preview` | ✅ 自店舗のみ (全期間) | ✅ | ✅ | `authenticateAdminWithDb` で認証し、`previewAdminRescheduleReservation` が対象予約の店舗を主DBで確認する。認可後に切り替えがオフなら `feature_disabled`。予約変更候補の検証は読み取り専用 | ✅ 2026-11-22 追加 |
-| `POST /api/admin/reservations/:id/reschedule/commit` | ✅ 自店舗のみ (全期間) | ✅ | ✅ | `authenticateAdminWithDb` と `commitAdminRescheduleReservation` で現在の権限・店舗を照合する。通常保存・Undo・`?mode=check` に適用し、結果を返す前と、`adminWriteGuard` または操作行の条件付き書込で再確認する | ✅ 2026-11-23 追加 |
+| `POST /api/admin/reservations/:id/reschedule/preview` | ✅ 自店舗のみ (全期間) | ✅ | ✅ | `authenticateAdminWithDb` で認証し、`previewAdminRescheduleReservation` が対象予約の店舗を主DBで確認する。認可後に切り替えがオフなら 404 `feature_disabled`、直接操作だけがオフかつ `X-Calendar-Interaction` が `form` 以外（`direct` またはヘッダー省略の旧タブ）なら 404 `direct_manipulation_disabled`（不正値は 400 `invalid_request`）。予約変更候補の検証は読み取り専用 | ✅ 2026-12-09 更新 |
+| `POST /api/admin/reservations/:id/reschedule/commit` | ✅ 自店舗のみ (全期間) | ✅ | ✅ | `authenticateAdminWithDb` と `commitAdminRescheduleReservation` で現在の権限・店舗を照合する。通常保存・Undo・`?mode=check` に適用し、結果を返す前と、`adminWriteGuard` または操作行の条件付き書込で再確認する。既存操作の replay・競合解決および `?mode=check` 照合のあと、新規の直接操作（`X-Calendar-Interaction` が `form` 以外）かつ直接操作オフなら 404 `direct_manipulation_disabled` で拒否（`X-Calendar-Interaction: form` のフォーム・Undo と送信済み操作の `?mode=check` 照合は継続） | ✅ 2026-12-09 更新 |
+| `POST /api/admin/reservations/:id/menu-change/preview` | ✅ 自店舗のみ (全期間) | ✅ | ✅ | `authenticateAdminWithDb` で認証し、`previewAdminReservationMenuChange` が対象予約の店舗を主DBで確認する。切り替えは `/me` の `menuChange` と同じ条件。認可後にオフなら 404 `feature_disabled`。メニュー変更の検証は読み取り専用 | ✅ 2026-12-06 追加 |
+| `POST /api/admin/reservations/:id/menu-change/commit` | ✅ 自店舗のみ (全期間) | ✅ | ✅ | `authenticateAdminWithDb` と `commitAdminReservationMenuChange` で現在の権限・店舗を照合する。通常保存・`?mode=check`・replay の認可を結果を返す前に確かめ直す。操作の行の `started` の確保、照合時の `not_applied` の追加と `started` → `not_applied` の更新は `changeWriteAuthorization` で現在の actor と予約の店舗を条件にし、予約の更新は `adminWriteGuard` の後に行う。切り替えは `/me` の `menuChange` と同じ条件。オフのときは、認可と要求の形の検査の後、既存の行から replay・`idempotency_conflict`・`idempotency_in_progress` を返す。ほかは書き込まずに 404 `feature_disabled` | ✅ 2026-12-06 追加 |
 | `PUT /api/admin/reservations/:id/cancellation-fee` | ✅ 自店舗のみ | ✅ | ✅ | route で `isAdminPrivileged` 以外は `store_id` 照合 (admin-api.ts)。no_show 時の未納フラグ set/clear。version は増やさない | ✅ 2026-08-09 追記 |
 | `POST /api/admin/reservations/auto-complete-overdue` | ❌ | ✅ | ✅ | `authenticateAdminWithDb` + `requireOwnerWithDb` (admin-api.ts)。期限超過の確定予約を一括完了する backfill (`autoCompleteReservations` graceMs=0)。日次 cron と同一の副作用・冪等・全店舗横断のため owner 限定 | ✅ 2026-07-21 追加 |
 
@@ -127,7 +133,7 @@
 
 | Endpoint | staff | owner | system_admin | 既存ガード位置 |
 |---|---|---|---|---|
-| `GET /api/admin/settings` | ✅ readonly (自店舗 scope の stores/resources/services/businessHours/closures の allowlist。staff/reminder 等の設定は返さない。店舗 binding なしの staff は 403) | ✅ | ✅ | `admin-api.ts` GET /settings: staff は allowlist + `staffHasStore` ガード + 自店舗 filter。owner+ は全 snapshot |
+| `GET /api/admin/settings` | ✅ readonly (自店舗 scope の stores/resources/services/businessHours/closures と直接操作フラグ `calendarV2DirectManipulation` の allowlist。staff/reminder 等の設定は返さない。店舗 binding なしの staff は 403) | ✅ | ✅ | `admin-api.ts` GET /settings: staff は allowlist + `staffHasStore` ガード + 自店舗 filter。owner+ は全 snapshot + `calendarV2DirectManipulation` |
 | `POST /api/admin/settings/services` | ✅ 自店舗のみ | ✅ | ✅ | `isAdminAllowedForStoreSettings` (settings-services.ts)。staff は request の store_id が自店舗のとき可 |
 | `PUT /api/admin/settings/services/:id` | ✅ 自店舗のみ | ✅ | ✅ | `isAdminAllowedForStoreSettings` (settings-services.ts)。対象サービスの store_id で判定 |
 | `DELETE /api/admin/settings/services/:id` | ✅ 自店舗のみ | ✅ | ✅ | 同上 |

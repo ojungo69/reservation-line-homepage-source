@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SqliteD1Database } from "./helpers/sqlite-d1";
 
-const migrationPath = join(process.cwd(), "migrations/0062_minimo_four_store_sync.sql");
+const migrationPath = join(process.cwd(), "migrations/0069_minimo_four_store_sync.sql");
 let sqlite: DatabaseSync;
 
 const migrate = () => {
@@ -21,7 +21,7 @@ const migrate = () => {
 beforeEach(() => {
   sqlite = new DatabaseSync(":memory:");
   sqlite.exec("PRAGMA foreign_keys = ON");
-  for (const name of readdirSync(join(process.cwd(), "migrations")).filter((name) => /^\d{4}_.*\.sql$/.test(name) && Number(name.slice(0, 4)) <= 61).sort()) {
+  for (const name of readdirSync(join(process.cwd(), "migrations")).filter((name) => /^\d{4}_.*\.sql$/.test(name) && name < "0069_minimo_four_store_sync.sql").sort()) {
     sqlite.exec(readFileSync(join(process.cwd(), "migrations", name), "utf8"));
   }
   sqlite.exec(readFileSync(join(process.cwd(), "seeds/dev.sql"), "utf8"));
@@ -49,7 +49,7 @@ const insertMinimo = (id: string, store = "kyoto", bookingId: string | null = "b
     VALUES (?,?,?,'minimo','2030-01-01T00:00:00Z','2030-01-01T01:00:00Z','active',?,?)`)
     .run(id, store, `resource_${store}_calendar`, bookingId, staffId);
 
-describe("0062 Minimo migration from populated pre-Minimo data", () => {
+describe("0069 Minimo migration from populated pre-Minimo data", () => {
   it.each([0, 1])("preserves linked all-day closures without cancellation and retains both cancellation directions (recursive=%i)", (recursive) => {
     sqlite.exec(`PRAGMA recursive_triggers = ${recursive}`);
     sqlite.exec(`
@@ -80,7 +80,9 @@ describe("0062 Minimo migration from populated pre-Minimo data", () => {
     }
     expect(sqlite.prepare(`SELECT type,name,sql FROM sqlite_schema
       WHERE tbl_name IN ('external_blocks','store_closures') AND type IN ('index','trigger') ORDER BY name`).all())
-      .toEqual(expect.arrayContaining(schema));
+      .toEqual(expect.arrayContaining(schema.map(row => row.name === "trg_store_closures_cancel_linked_block"
+        ? { ...row, sql: String(row.sql).replace("updated_at = CURRENT_TIMESTAMP", "updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')") }
+        : row)));
     expect(sqlite.prepare("PRAGMA foreign_key_list(store_closures)").all()).toEqual(foreignKeys);
     expect(() => sqlite.exec("DELETE FROM external_blocks WHERE id='linked_delete'")).toThrow(/FOREIGN KEY constraint/);
     expect(() => sqlite.exec("UPDATE store_closures SET store_id='osaka' WHERE id='closure_delete'"))
@@ -101,9 +103,13 @@ describe("0062 Minimo migration from populated pre-Minimo data", () => {
       expect(sqlite.prepare("SELECT COUNT(*) AS n FROM audit_logs WHERE target_id=? AND action='all_day_linked_block_cancelled'").get(id)).toEqual({ n: 1 });
     }
     expect(sqlite.prepare("SELECT external_block_id FROM store_closures WHERE id='legacy_unlinked'").get()).toEqual({ external_block_id: null });
+    expect(() => sqlite.exec(`INSERT INTO slot_locks
+      (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+      VALUES ('unknown-owner-lock', 'kyoto', 'resource_kyoto_calendar', '2032-01-01T00:00:00Z',
+        'external_block', 'unknown-owner', 'confirmed')`)).toThrow("lock_owner_missing");
     expect(sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     expect(sqlite.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
-    expect(sqlite.prepare("SELECT name FROM sqlite_schema WHERE name LIKE '_0062_%'").all()).toEqual([]);
+    expect(sqlite.prepare("SELECT name FROM sqlite_schema WHERE name LIKE '_0069_%'").all()).toEqual([]);
   });
 
   it("preserves legacy blocks, both Google references, locks, indexes and store guards", () => {
@@ -126,11 +132,11 @@ describe("0062 Minimo migration from populated pre-Minimo data", () => {
     expect(sqlite.prepare("PRAGMA foreign_key_list(google_calendar_conflicts)").all()).toEqual(conflictForeignKeys);
     expect(sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     expect(sqlite.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
-    expect(sqlite.prepare("SELECT name FROM sqlite_schema WHERE name LIKE '_0062_%'").all()).toEqual([]);
+    expect(sqlite.prepare("SELECT name FROM sqlite_schema WHERE name LIKE '_0069_%'").all()).toEqual([]);
   });
 
   it("persists store-scoped sync and schedule state and cascades an isolated store deletion", () => {
-    // 0062 alone creates the whole sync state the runtime writes, including mode and phase health.
+    // 0069 alone creates the whole sync state the runtime writes, including mode and phase health.
     migrate();
     sqlite.exec(`
       INSERT INTO stores (id,name) VALUES ('state_only','State only');

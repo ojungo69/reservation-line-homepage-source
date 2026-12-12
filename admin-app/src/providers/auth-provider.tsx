@@ -1,7 +1,8 @@
-import { type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMemo, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "@/lib/api-client";
 import { ACCESS_LOGOUT_PATH } from "@/lib/auth-logout";
+import { trackAuthMeFetch } from "@/lib/calendar-switch-state";
 import { Button } from "@/components/ui/button";
 import { AuthContext, type AuthUser } from "@/providers/auth-context";
 
@@ -12,15 +13,42 @@ type MeResponse = {
   vapidPublicKey?: string;
   /** Absent on older deployments — treated as off. */
   calendarV2?: boolean;
+  /** Absent on older deployments — treated as off. */
+  calendarV2DirectManipulation?: boolean;
+  /** Absent on older deployments — treated as off. */
+  menuChange?: boolean;
 };
 
 export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
+  const queryClient = useQueryClient();
   const { data, isPending, isError, error, refetch, isFetching } = useQuery({
     queryKey: ["auth", "me"],
-    queryFn: ({ signal }) => api.get<MeResponse>("/api/admin/me", { signal }),
+    queryFn: ({ signal }) => trackAuthMeFetch(queryClient, () => api.get<MeResponse>("/api/admin/me", { signal }), signal),
     staleTime: 5 * 60_000,
     retry: false,
   });
+
+  const user = data?.ok ? data.admin : undefined;
+  const isPrivileged = user?.role === "owner" || user?.role === "system_admin";
+  const vapidPublicKey = data?.ok ? (data.vapidPublicKey ?? "") : "";
+  const calendarV2 = data?.ok && data.calendarV2 === true;
+  const calendarV2DirectManipulation = calendarV2 && data?.calendarV2DirectManipulation === true;
+  const menuChange = data?.ok && data.menuChange === true;
+
+  const contextValue = useMemo(
+    () =>
+      user
+        ? {
+            user,
+            isPrivileged,
+            vapidPublicKey,
+            calendarV2,
+            calendarV2DirectManipulation,
+            menuChange,
+          }
+        : null,
+    [user, isPrivileged, vapidPublicKey, calendarV2, calendarV2DirectManipulation, menuChange],
+  );
 
   if (isPending) {
     return (
@@ -31,7 +59,7 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
   }
 
   const authError = error instanceof ApiError && (error.status === 401 || error.status === 403);
-  if (!data?.ok || (isError && authError)) {
+  if (!contextValue || (isError && authError)) {
     return (
       <div className="flex h-screen items-center justify-center">
         <div className="max-w-sm space-y-4 p-4 text-center" role="alert">
@@ -50,11 +78,8 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
     );
   }
 
-  const user = data.admin;
-  const isPrivileged = user.role === "owner" || user.role === "system_admin";
-
   return (
-    <AuthContext value={{ user, isPrivileged, vapidPublicKey: data.vapidPublicKey ?? "", calendarV2: data.calendarV2 === true }}>
+    <AuthContext value={contextValue}>
       {isError && <div className="flex items-center justify-center gap-2 border-b p-2 text-sm" role="alert">
         <p>ログイン状態の更新に失敗しました。入力内容は保持されています。</p>
         <Button size="sm" variant="outline" onClick={() => { void refetch(); }} disabled={isFetching}>再取得</Button>

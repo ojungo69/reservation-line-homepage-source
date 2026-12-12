@@ -14,6 +14,7 @@ import {
 import { _resetCacheForTesting } from "../src/google/availability-live-check";
 import { statusForPublicReservationResult } from "../src/routes/shared";
 import { captureBatchWriteFailure, safeCaptureException } from "../src/sentry-helpers";
+import { seedLockOwnerBlock, seedLockOwnerReservation } from "./helpers/lock-owner";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
 describe("public reservation submit", () => {
@@ -295,6 +296,11 @@ describe("public reservation submit", () => {
   it("self-heals a stranded expired-pending customer_time_lock so the same customer can re-book", async () => {
     await seedExistingLineCustomer({ customerId: "cust_ctl_heal", lineUserId: lineContext.lineUserId, phone: "09012345678", kana: "ヤマダ ハナコ" });
     // Stranded expired-pending locks on BOTH tables for this customer at the target slot.
+    // 0067: the owner of a lock must exist, so the stranded owner is a cancelled reservation.
+    seedLockOwnerReservation(d1.sqlite, {
+      id: "old_resv_ctl", customerId: "cust_ctl_heal", status: "cancelled_by_customer",
+      startAt: "2026-06-01T01:00:00.000Z", endAt: "2026-06-01T02:00:00.000Z"
+    });
     d1.sqlite
       .prepare(
         `INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status, expires_at)
@@ -465,6 +471,11 @@ describe("public reservation submit", () => {
     // but whose row was never DELETEd by the expiry sweep, sitting on the slot the
     // customer is about to book. Availability already shows the slot free (getBusySlots
     // ignores expired locks); the booking path must agree and re-lock it.
+    // 0067: the owner of a lock must exist, so the stranded owner is a cancelled reservation.
+    seedLockOwnerReservation(d1.sqlite, {
+      id: "stranded_owner_1", customerId: "lock-owner-customer", status: "cancelled_by_customer",
+      startAt: "2026-06-01T01:00:00.000Z", endAt: "2026-06-01T02:00:00.000Z"
+    });
     d1.sqlite
       .prepare(
         `INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status, expires_at)
@@ -483,6 +494,35 @@ describe("public reservation submit", () => {
     if (!result.ok) throw new Error(result.reason);
     // The orphan lock was cleared and the slot re-locked under the new reservation.
     expect(count("SELECT COUNT(*) AS count FROM slot_locks WHERE owner_id = 'stranded_owner_1'")).toBe(0);
+    expect(
+      count(
+        "SELECT COUNT(*) AS count FROM slot_locks WHERE slot_at = '2026-06-01T01:00:00.000Z' AND owner_id = ?",
+        result.reservationId
+      )
+    ).toBe(1);
+  });
+
+  it("self-heals a stranded expired slot_lock whose owner no longer exists (history from before 0067)", async () => {
+    // 0067 checks new rows only, so an ownerless lock from before it can still sit on a slot.
+    // Seed one with the insert guard dropped: the booking must clear it like any expired lock.
+    d1.sqlite.exec("DROP TRIGGER IF EXISTS trg_slot_locks_owner_insert;");
+    d1.sqlite
+      .prepare(
+        `INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status, expires_at)
+         VALUES ('ownerless_lock_1', 'kyoto', 'resource_kyoto_calendar', '2026-06-01T01:00:00.000Z', 'reservation', 'no_such_owner', 'pending', '2023-01-01T00:00:00.000Z')`
+      )
+      .run();
+
+    const result = await createPublicReservation({
+      db: d1 as unknown as D1Database,
+      request: createRequest(),
+      line: lineContext,
+      now: () => Date.parse("2026-05-09T23:00:00.000Z")
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.reason);
+    expect(count("SELECT COUNT(*) AS count FROM slot_locks WHERE id = 'ownerless_lock_1'")).toBe(0);
     expect(
       count(
         "SELECT COUNT(*) AS count FROM slot_locks WHERE slot_at = '2026-06-01T01:00:00.000Z' AND owner_id = ?",
@@ -1259,9 +1299,11 @@ describe("public reservation submit", () => {
   });
 
   it("rolls back the whole reservation when any resource slot is already locked", async () => {
+    // 0067: an admin_hold lock is always refused, so another holder is an external block.
+    seedLockOwnerBlock(d1.sqlite, { id: "block_holder_1" });
     d1.sqlite.exec(`
       INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
-      VALUES ('existing_lock', 'kyoto', 'resource_kyoto_calendar', '2026-06-01T01:15:00.000Z', 'admin_hold', 'admin_hold_1', 'confirmed');
+      VALUES ('existing_lock', 'kyoto', 'resource_kyoto_calendar', '2026-06-01T01:15:00.000Z', 'external_block', 'block_holder_1', 'confirmed');
     `);
 
     const result = await createPublicReservation({
@@ -1400,6 +1442,16 @@ describe("public reservation submit", () => {
       INSERT INTO line_identities (id, customer_id, channel_id, line_user_id, friend_flag, official_friend_status)
       VALUES ('line_identity_existing', 'customer_existing', 'line_channel_id', 'line_user_1', 1, 'friend');
 
+    `);
+    // 0067: the lock's owner (the customer's booking in the other store) must exist first.
+    // That booking is an active reservation, so lift the per-customer cap that it would otherwise hit.
+    d1.sqlite.prepare("UPDATE store_settings SET max_active_reservations_per_customer = 5").run();
+    seedLockOwnerReservation(d1.sqlite, {
+      id: "reservation_other_store", customerId: "customer_existing", storeId: "osaka",
+      serviceId: "service_osaka_default_60", resourceId: "resource_osaka_calendar",
+      startAt: "2026-06-01T01:30:00.000Z", endAt: "2026-06-01T02:30:00.000Z"
+    });
+    d1.sqlite.exec(`
       INSERT INTO customer_time_locks (id, customer_id, slot_at, owner_type, owner_id, lock_status)
       VALUES ('existing_customer_lock', 'customer_existing', '2026-06-01T01:30:00.000Z', 'reservation', 'reservation_other_store', 'confirmed');
     `);
@@ -1415,7 +1467,8 @@ describe("public reservation submit", () => {
       ok: false,
       reason: "customer_time_conflict"
     });
-    expect(count("SELECT COUNT(*) AS count FROM reservations")).toBe(0);
+    // Only the seeded owner of the lock exists: the refused booking created no reservation.
+    expect(count("SELECT COUNT(*) AS count FROM reservations WHERE id <> 'reservation_other_store'")).toBe(0);
   });
 
   it("returns the original reservation for a same-key idempotent replay", async () => {
@@ -1551,6 +1604,42 @@ describe("public reservation submit", () => {
     expect(count("SELECT COUNT(*) AS count FROM idempotency_keys WHERE idempotency_key = ?", await idempotencyStorageKey("shared_public_key", secondLine))).toBe(1);
   });
 
+  it("applies men's-menu hours when only the secondary service is a men's menu", async () => {
+    d1.sqlite.exec(`
+      INSERT INTO services (id, store_id, name, duration_minutes, mens_menu)
+      VALUES ('secondary_mens', 'kyoto', 'Secondary menu', 5, 1);
+    `);
+    const result = await createPublicReservation({
+      db: d1 as unknown as D1Database,
+      request: createRequest({
+        idempotencyKey: "secondary_mens_hours",
+        serviceIds: ["service_kyoto_default_60", "secondary_mens"]
+      }),
+      line: lineContext,
+      now: () => Date.parse("2026-05-09T23:00:00.000Z")
+    });
+    expect(result).toEqual({ ok: false, reason: "outside_business_hours" });
+  });
+
+  it("rejects a Monday booking when a selected menu becomes a men's menu at commit", async () => {
+    const batch = d1.batch.bind(d1);
+    d1.batch = async (statements) => {
+      d1.sqlite.prepare("UPDATE services SET mens_menu = 1 WHERE id = ?").run("service_kyoto_default_60");
+      return batch(statements);
+    };
+
+    const result = await createPublicReservation({
+      db: d1 as unknown as D1Database,
+      request: createRequest(),
+      line: lineContext,
+      now: () => Date.parse("2026-05-09T23:00:00.000Z")
+    });
+
+    expect(result).toEqual({ ok: false, reason: "outside_business_hours" });
+    expect(count("SELECT COUNT(*) AS count FROM reservations")).toBe(0);
+    expect(count("SELECT COUNT(*) AS count FROM idempotency_keys")).toBe(0);
+  });
+
   describe("Google live availability check on submit", () => {
     const GOOGLE_ENABLED_ENV: Partial<WorkerBindings> = {
       GOOGLE_IMPORT_ENABLED: "true",
@@ -1667,6 +1756,63 @@ describe("public reservation submit", () => {
       expect(count("SELECT COUNT(*) AS count FROM reservations")).toBe(1);
     });
 
+    it("rejects live submit with no configured calendar without calling Google", async () => {
+      d1.sqlite.prepare("UPDATE stores SET google_calendar_id = NULL WHERE id = 'kyoto'").run();
+      const fetcher = vi.fn();
+      await expect(createPublicReservation({
+        db: d1 as unknown as D1Database, env: GOOGLE_ENABLED_ENV,
+        request: createRequest({ idempotencyKey: "missing_google_calendar" }),
+        line: lineContext, now: () => Date.parse("2026-05-09T23:00:00.000Z"),
+        accessTokenProvider: mockAccessTokenProvider, fetcher
+      })).resolves.toEqual({ ok: false, reason: "slot_unavailable" });
+      expect(fetcher).not.toHaveBeenCalled();
+    });
+
+    it.each(["before the live check", "after the live check"])(
+      "rejects a booking when the store calendar changes %s", async (timing) => {
+        const changeCalendar = () => {
+          d1.sqlite.prepare("UPDATE stores SET google_calendar_id = ? WHERE id = 'kyoto'")
+            .run("replacement@example.invalid");
+        };
+        if (timing === "before the live check") {
+          const prepare = d1.prepare.bind(d1);
+          vi.spyOn(d1, "prepare").mockImplementation((sql) => {
+            if (sql.includes("FROM store_business_hours")) changeCalendar();
+            return prepare(sql);
+          });
+        } else {
+          const batch = d1.batch.bind(d1);
+          d1.batch = async (statements) => {
+            changeCalendar();
+            return batch(statements);
+          };
+        }
+        const fetcher = createGoogleMockFetcher(
+          Response.json({ items: [] }),
+          Response.json({ calendars: {
+            "calendar-a@example.invalid": { busy: [] },
+            "replacement@example.invalid": {
+              busy: [{ start: "2026-06-01T01:00:00Z", end: "2026-06-01T02:00:00Z" }]
+            }
+          } })
+        );
+
+        const result = await createPublicReservation({
+          db: d1 as unknown as D1Database,
+          env: GOOGLE_ENABLED_ENV,
+          request: createRequest(),
+          line: lineContext,
+          now: () => Date.parse("2026-05-09T23:00:00.000Z"),
+          fetcher,
+          accessTokenProvider: mockAccessTokenProvider
+        });
+
+        expect(result).toEqual({ ok: false, reason: "slot_unavailable" });
+        expect(count("SELECT COUNT(*) AS count FROM reservations")).toBe(0);
+        expect(count("SELECT COUNT(*) AS count FROM idempotency_keys")).toBe(0);
+      }
+    );
+
     it("allows submit when Google reports the slot as free", async () => {
       const fetcher = createGoogleMockFetcher(
         Response.json({ items: [] }),
@@ -1675,6 +1821,7 @@ describe("public reservation submit", () => {
         })
       );
 
+      const prepare = vi.spyOn(d1, "prepare");
       const result = await createPublicReservation({
         db: d1 as unknown as D1Database,
         env: GOOGLE_ENABLED_ENV,
@@ -1689,6 +1836,9 @@ describe("public reservation submit", () => {
         ok: true,
         status: "pending_approval"
       });
+      const queries = prepare.mock.calls.map(([sql]) => sql.replace(/\s+/g, " "));
+      expect(queries.filter((sql) => sql.includes("FROM services WHERE active = 1 AND id IN"))).toHaveLength(1);
+      expect(queries.some((sql) => /SELECT (mens_menu |google_calendar_id |id, store_id, status, start_at, end_at )/.test(sql))).toBe(false);
       expect(count("SELECT COUNT(*) AS count FROM reservations")).toBe(1);
     });
   });

@@ -12,6 +12,7 @@ import {
   VISITED_AT_JST_ORDER_KEY
 } from "./shared";
 import { RESERVATION_INTERVAL_MINUTES } from "../reservations/slot-times";
+import { SERVICE_ORDER_SQL } from "../reservations/service-order";
 
 export type AdminReservationListRange = "today" | "tomorrow" | "date";
 export type ServiceNameSource = "snapshot" | "current" | "unrecorded";
@@ -1773,7 +1774,7 @@ export async function getAdminSettingsSnapshot(input: {
           SELECT id, store_id, name, price_label, price_amount, combo_price_amount, combo_with_prefix,
                  duration_minutes, active, mens_menu
           FROM services
-          ORDER BY store_id ASC, name ASC
+          ORDER BY store_id ASC, ${SERVICE_ORDER_SQL}
         `
       )
       .all<{ id: string; store_id: string; name: string; price_label: string | null; price_amount: number | null; combo_price_amount: number | null; combo_with_prefix: string | null; duration_minutes: number; active: number; mens_menu: number }>(),
@@ -1968,7 +1969,10 @@ export async function listAdminAuditLogs(input: {
   const sql = `
         SELECT id, actor_type, actor_id, action, target_type, target_id, metadata_json, created_at,
           -- actor_id is admin_users.id; the activity page shows the staff member's name.
-          (SELECT sm.display_name FROM admin_users au JOIN staff_members sm ON sm.id = au.staff_member_id
+          -- Service Token rows have no staff member, so they show their placeholder
+          -- email (service-token+<Client ID>@internal.invalid, not a secret) instead.
+          (SELECT CASE WHEN au.is_service_token = 1 THEN au.email ELSE sm.display_name END
+             FROM admin_users au LEFT JOIN staff_members sm ON sm.id = au.staff_member_id
             WHERE au.id = audit_logs.actor_id) AS actor_name
         FROM audit_logs
         ${whereClause}

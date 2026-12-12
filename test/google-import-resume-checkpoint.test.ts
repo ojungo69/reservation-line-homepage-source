@@ -24,6 +24,7 @@ import {
   processDueGoogleCalendarImportJobs
 } from "../src/google/import-sync";
 import { CLAIM_TASK_TIMEOUT_MS } from "../src/cron-watchdog";
+import { seedLockOwnerReservation } from "./helpers/lock-owner";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
 const {
@@ -264,6 +265,11 @@ describe("full_reconcile resume checkpoint and yield", () => {
     insertActiveChannel(null);
     insertImportJob({ id: "job_last_chunk_conflict", reason: "full_reconcile" });
     // Foreign lock on slot #287 (23:55), which only the 4th IN-chunk can see.
+    // 0067: the lock's owner must exist first.
+    seedLockOwnerReservation(d1.sqlite, {
+      id: "owner_last_chunk_1", customerId: "lock-owner-customer",
+      startAt: "2026-06-01T23:55:00.000Z", endAt: "2026-06-02T00:55:00.000Z"
+    });
     d1.sqlite
       .prepare(
         `INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)

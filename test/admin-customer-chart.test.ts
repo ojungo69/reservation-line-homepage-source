@@ -296,6 +296,7 @@ describe("customer chart HTTP contract", () => {
   it("keeps every historical menu in display order after master names change", async () => {
     reservation("chart_multi", "2026-01-01T01:00:00.000Z");
     db.sqlite.exec(`INSERT INTO services (id, store_id, name, duration_minutes) VALUES ('chart_service', 'kyoto', '変更後の追加メニュー', 15);
+      UPDATE reservations SET service_id = 'chart_service' WHERE id = 'chart_multi';
       INSERT INTO reservation_services (reservation_id, service_id, display_order, name_snapshot, duration_minutes) VALUES
         ('chart_multi', 'service_kyoto_default_60', 1, '当時の全身', 45),
         ('chart_multi', 'chart_service', 0, '当時の追加メニュー', 15);

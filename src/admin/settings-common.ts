@@ -1,5 +1,7 @@
 import type { AdminUser } from "./access";
 import { safeCaptureException } from "../sentry-helpers";
+import { errorText } from "../logging";
+
 export { sha256Hex } from "../crypto-utils";
 
 // Shared helpers for the admin settings editor modules (services / resources
@@ -212,7 +214,7 @@ export const recoverFromCreateBatchFailure = async <T>(input: {
     console.error("admin settings: concurrent idempotency lookup failed", {
       helper: input.errorLabel,
       idempotencyKey: input.idempotencyKey,
-      error: lookupError instanceof Error ? lookupError.message : String(lookupError)
+      error: errorText(lookupError)
     });
   }
   const replay = input.resolveReplay(concurrent);
@@ -223,7 +225,7 @@ export const recoverFromCreateBatchFailure = async <T>(input: {
   console.error("admin settings: create batch failed", {
     helper: input.errorLabel,
     idempotencyKey: input.idempotencyKey,
-    error: input.error instanceof Error ? input.error.message : String(input.error)
+    error: errorText(input.error)
   });
   return { ok: false, error: "write_failed" };
 };

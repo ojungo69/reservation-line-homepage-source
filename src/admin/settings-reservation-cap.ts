@@ -2,6 +2,7 @@ import { adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
 import type { AdminUser } from "./access";
 import { isAdminPrivileged, MAX_ID_LENGTH, storeExists, trimAndCap } from "./settings-common";
 import { captureBatchWriteFailure } from "../sentry-helpers";
+import { errorText } from "../logging";
 
 // Per-store cap on how many active *future* reservations a single customer may
 // hold via PUBLIC web bookings. The cap is enforced atomically at insert time by
@@ -132,7 +133,7 @@ export const updateAdminReservationCapSettings = async (input: {
     }
     console.error("updateAdminReservationCapSettings batch failed", {
       storeId: input.request.storeId,
-      error: error instanceof Error ? error.message : String(error)
+      error: errorText(error)
     });
     captureBatchWriteFailure(error, {
       component: "settings-reservation-cap",

@@ -121,6 +121,39 @@ afterEach(() => {
 });
 
 describe("ReservationCreatePanel", () => {
+  // spec 012 US3: メニューの選択は、設定の応答 (サーバーの順) のまま出す。画面側で並べ替えない。
+  // 応答の順は、名前の順にも ID の順にもしていない。無効のメニューと他店舗のメニューは出ない。
+  it("メニューの選択は、有効で店舗が同じメニューだけを、設定の応答の順のまま出す", () => {
+    settingsState.current = {
+      ...settingsState.fixtures.soleResource,
+      services: [
+        { id: "service-c", storeId: "store-1", name: "ネイルメニュー", durationMinutes: 45, active: true },
+        { id: "service-x", storeId: "store-1", name: "停止メニュー", durationMinutes: 45, active: false },
+        { id: "service-a", storeId: "store-1", name: "脱毛メニュー", durationMinutes: 60, active: true },
+        { id: "service-s", storeId: "store-2", name: "渋谷メニュー", durationMinutes: 45, active: true },
+        { id: "service-b", storeId: "store-1", name: "フェイシャルメニュー", durationMinutes: 30, active: true },
+      ],
+    };
+    render(
+      <ReservationCreatePanel
+        open
+        onClose={vi.fn()}
+        defaultStoreId="store-1"
+        defaultResourceId="resource-1"
+        defaultDate={new Date("2026-07-24T00:00:00+09:00")}
+        defaultMinutes={600}
+      />,
+    );
+
+    const labels = screen
+      .getAllByRole("checkbox", { name: /メニュー/ })
+      .map((checkbox) => checkbox.closest("label")?.textContent ?? "");
+    expect(labels).toHaveLength(3);
+    expect(labels[0]).toContain("ネイルメニュー");
+    expect(labels[1]).toContain("脱毛メニュー");
+    expect(labels[2]).toContain("フェイシャルメニュー");
+  });
+
   it("1文字の名前で候補を選び、入力変更やクリア中に古い候補を選択させない", () => {
     vi.useFakeTimers();
     render(
@@ -1019,5 +1052,49 @@ describe("ReservationCreatePanel の同じ電話番号のお知らせ", () => {
     expect(describedText(second).textContent).toContain(`お客様：${TYPED} 様`);
     expect(within(second).getByRole("status").textContent).toBe("");
     expect(phoneMatchState.calls).toContain(otherPhone);
+  });
+});
+
+describe("ReservationCreatePanel の種類ごとのメニュー", () => {
+  function useGroupedSettings() {
+    const settings = settingsState.fixtures.twoStores;
+    const [first, second, third] = settings.services;
+    const services = [
+      { ...first, name: "脱毛｜A" },
+      { ...second, mensMenu: true },
+      { ...third, name: "ネイル｜B" },
+      { ...third, id: "service-4", name: "フェイシャル｜C" },
+    ];
+    const stores = [{ ...settings.stores[0], name: "店舗A" }, { ...settings.stores[1], name: "店舗B" }];
+    settingsState.current = { ...settings, stores, services };
+  }
+
+  it("印のある項目をメンズにまとめ、選択順で ID を送る", async () => {
+    useGroupedSettings();
+    const user = userEvent.setup();
+    renderPanel({ defaultServiceIds: [] });
+    const men = screen.getByRole("group", { name: "メンズ" });
+    const hair = screen.getByRole("group", { name: "脱毛" });
+    await user.click(within(men).getByRole("checkbox", { name: "メンズ｜追加メニュー (30分)" }));
+    await user.click(within(hair).getByRole("checkbox", { name: "脱毛｜A (60分)" }));
+    expect(screen.getByText("選択中 2件・施術 合計90分")).toBeTruthy();
+    await submitAndConfirm(user);
+    expect(createReservation).toHaveBeenCalledWith(
+      expect.objectContaining({ serviceIds: ["service-2", "service-1"] }),
+      expect.anything(),
+    );
+  });
+
+  it("店舗を切り替えると選択を外し、新しい店舗のグループを表示する", async () => {
+    useGroupedSettings();
+    const user = userEvent.setup();
+    renderPanel();
+    expect(screen.getByRole("checkbox", { name: "脱毛｜A (60分)" })).toHaveProperty("checked", true);
+    await selectByKeyboard(user, "店舗", "店舗B");
+    expect(screen.queryByRole("group", { name: "脱毛" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "メンズ" })).toBeNull();
+    expect(screen.getByRole("group", { name: "ネイル" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "フェイシャル" })).toBeTruthy();
+    expect(screen.queryAllByRole("checkbox", { checked: true })).toHaveLength(0);
   });
 });

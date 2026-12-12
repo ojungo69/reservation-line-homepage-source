@@ -12,6 +12,10 @@ import {
   composedNameError,
   displayServiceName,
   isStalePrefix,
+  groupMenus,
+  groupMenusByStore,
+  menuGroupOf,
+  nameWithoutCategory,
   parseAmountInput,
   prefixCandidates,
 } from "./service-pricing";
@@ -228,5 +232,77 @@ describe("composedNameError", () => {
 
   it("trim 後の長さで判定する (未編集保存の誤検知を防ぐ)", () => {
     expect(composedNameError(" あ ", ` ${"い".repeat(98)} `)).toBeNull();
+  });
+});
+
+describe("menuGroupOf", () => {
+  it.each([
+    ["A", true, "メンズ"],
+    ["脱毛｜A", true, "メンズ"],
+    ["脱毛 ｜A", false, "脱毛"],
+    ["脱毛｜A", false, "脱毛"],
+    ["A", undefined, "その他"],
+    ["｜脱毛", false, "その他"],
+    ["  ｜A", false, "その他"],
+    ["脱毛｜A｜B", false, "脱毛"],
+    ["その他｜X", false, "その他"],
+  ])("%s (mensMenu=%s) → %s", (name, mensMenu, group) => {
+    expect(menuGroupOf({ name, mensMenu })).toBe(group);
+  });
+});
+
+describe("nameWithoutCategory", () => {
+  it.each([
+    ["脱毛 ｜ A  ", "A"],
+    ["A ", "A "],
+    ["脱毛｜", "脱毛｜"],
+    ["脱毛｜  ", "脱毛｜  "],
+    ["｜A", "｜A"],
+    ["脱毛｜ A｜B ", "A｜B"],
+  ])("%s → %s", (name, expected) => {
+    expect(nameWithoutCategory(name)).toBe(expected);
+  });
+});
+
+describe("groupMenus", () => {
+  it("preserves first appearance and item order without mutating input", () => {
+    const first = Object.freeze({ name: "脱毛｜B" });
+    const marked = Object.freeze({ name: "A", mensMenu: true });
+    const second = Object.freeze({ name: "脱毛｜A" });
+    const plain = Object.freeze({ name: "C" });
+    expect(groupMenus(Object.freeze([first, marked, second, plain]))).toEqual([
+      { group: "脱毛", items: [first, second] },
+      { group: "メンズ", items: [marked] },
+      { group: "その他", items: [plain] },
+    ]);
+  });
+
+  it("returns one group for one category and no groups for empty input", () => {
+    const items = [{ name: "A" }, { name: "その他｜B" }];
+    expect(groupMenus(items)).toEqual([{ group: "その他", items }]);
+    expect(groupMenus([])).toEqual([]);
+  });
+});
+
+describe("groupMenusByStore", () => {
+  const stores = [
+    { id: "a", name: "店舗A" },
+    { id: "b", name: "店舗B" },
+    { id: "c", name: "店舗C" },
+  ];
+
+  it("preserves menu order within stores and omits stores without menus", () => {
+    const first = { storeId: "b", id: "1" };
+    const other = { storeId: "a", id: "2" };
+    const second = { storeId: "b", id: "3" };
+    expect(groupMenusByStore(Object.freeze([first, other, second]), stores)).toEqual([
+      { storeId: "b", storeName: "店舗B", items: [first, second] },
+      { storeId: "a", storeName: "店舗A", items: [other] },
+    ]);
+  });
+
+  it("returns null for an unknown store and no groups for empty input", () => {
+    expect(groupMenusByStore([{ storeId: "a" }, { storeId: "unknown" }], stores)).toBeNull();
+    expect(groupMenusByStore([], stores)).toEqual([]);
   });
 });

@@ -25,6 +25,7 @@ const REJECTION_STATUS: Readonly<Record<string, number>> = {
   forbidden: 403,
   not_found: 404,
   feature_disabled: 404,
+  direct_manipulation_disabled: 404,
   version_conflict: 409,
   invalid_transition: 409,
   preview_stale: 409,
@@ -86,7 +87,9 @@ function rejectionText(error: unknown, reason: string | undefined, undo = false)
 export type CalendarRescheduleOptions = Readonly<{
   scope: string;
   disabled: boolean;
-  onUnavailable: () => void;
+  directDisabled?: boolean;
+  onUnavailable: (reason?: "feature_disabled" | "unsupported_contract") => void;
+  onDirectUnavailable?: () => void;
   onCommitSessionChange?: (open: boolean) => void;
 }>;
 
@@ -96,7 +99,7 @@ type SavedChange = ChangeEffects & Readonly<{
   // The booking changed again after this save: the screen shows the latest one (contract §4).
   changedSince: boolean;
 }>;
-type Notice = Readonly<{ text: string; error?: boolean; saved?: SavedChange }>;
+type Notice = Readonly<{ text: string; error?: boolean; saved?: SavedChange; directDisabled?: boolean }>;
 /** The last change this screen saw saved, which 変更を戻す puts back (INT-09-14, contract §8). */
 type Undoable = Readonly<{
   // The booking at the version that change applied: the Undo's expected version (contract §8.3).
@@ -132,12 +135,17 @@ type Operation = Readonly<{
 }>;
 type ChangeState =
   | { kind: "idle"; notice?: Notice }
-  | { kind: "previewing"; direct: boolean; stale?: boolean }
+  | { kind: "previewing"; direct: boolean; directDrag?: boolean; stale?: boolean }
   | { kind: "confirming"; confirmation: Confirmation }
   | { kind: "committing"; operation: Operation }
   | { kind: "unknown"; operation: Operation; checking: boolean };
 const IDLE: ChangeState = { kind: "idle" };
 const STALE_NOT_SAVED: Notice = { text: "保存の前に予約の条件が変わったため、この変更は保存されていません。", error: true };
+const directDisabledNotice = (): Notice => ({
+  text: errorMessage("direct_manipulation_disabled"),
+  error: true,
+  directDisabled: true,
+});
 
 function operationOf(state: ChangeState) {
   return state.kind === "committing" || state.kind === "unknown" ? state.operation : null;
@@ -303,6 +311,9 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
   const { scope: calendarScope, onCommitSessionChange } = calendar;
   const scopeSession = useRef<{ sentCommit: boolean } | null>(null);
   const writeDisabled = useRef(calendar.disabled);
+  const directOnlyDisabled = useRef(calendar.directDisabled === true);
+  const isBlocked = (fromGrid: boolean, undo?: unknown) =>
+    writeDisabled.current || (directOnlyDisabled.current && fromGrid && !undo);
   const [state, setState] = useState<ChangeState>(IDLE);
   // Event handlers also use the current phase before React renders disabled buttons.
   const stateRef = useRef(state);
@@ -326,6 +337,7 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
 
   useLayoutEffect(() => {
     writeDisabled.current = calendar.disabled;
+    directOnlyDisabled.current = calendar.directDisabled === true;
     const current = stateRef.current;
     if (calendar.disabled && (current.kind === "confirming" || (current.kind === "previewing" && current.direct))) {
       // A re-check confirmation closed by the switch saved nothing, as when its preview meets it.
@@ -333,8 +345,20 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
       else transition(IDLE);
       // As when a form's save meets the switch turned off: the form closes too.
       if (current.kind === "confirming") current.confirmation.onCloseEditor?.();
+    } else if (
+      calendar.directDisabled &&
+      ((current.kind === "confirming" && current.confirmation.fromGrid && !current.confirmation.undo) ||
+        (current.kind === "previewing" && current.directDrag))
+    ) {
+      // Direct manipulation kill switch cancels unsent drag/resize drafts while keeping
+      // detail forms, Undo, and already-sent commit reconciliation intact.
+      const isStale = current.kind === "confirming" ? current.confirmation.stale : current.stale;
+      if (isStale) endStale();
+      else transition({ kind: "idle", notice: directDisabledNotice() });
+    } else if (!calendar.directDisabled && current.kind === "idle" && current.notice?.directDisabled) {
+      transition(IDLE);
     }
-  }, [calendar.disabled, transition]);
+  }, [calendar.disabled, calendar.directDisabled, transition]);
 
   const refreshReservations = () => {
     void queryClient?.invalidateQueries({ queryKey: ["reservations"] });
@@ -344,9 +368,14 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
   const reject = (error: unknown, reason: string | undefined, { stale, undo }: Partial<ChangeRequestContext> = {}) => {
     if (reason) refreshReservations();
     if (reason === "feature_disabled" || reason === "unsupported_contract") {
-      calendar.onUnavailable();
+      calendar.onUnavailable(reason);
       // A re-check refused because changes went off saved nothing either (INT-09-11).
       transition(stale ? { kind: "idle", notice: STALE_NOT_SAVED } : IDLE);
+      return false;
+    }
+    if (reason === "direct_manipulation_disabled") {
+      calendar.onDirectUnavailable?.();
+      transition(stale ? { kind: "idle", notice: STALE_NOT_SAVED } : { kind: "idle", notice: directDisabledNotice() });
       return false;
     }
     const text = rejectionText(error, reason, undo !== undefined);
@@ -422,7 +451,10 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
     // Not stale: a re-check's own save turned down is like any other (T012).
     if (!check && reason) return reject(error, reason, { undo: operation.confirmation.undo }) ? "edit" : undefined;
     if (reason === "feature_disabled" || (!reason && error instanceof ApiError && error.status === 404)) {
-      calendar.onUnavailable();
+      calendar.onUnavailable(reason ? "feature_disabled" : "unsupported_contract");
+      refreshReservations();
+    } else if (reason === "direct_manipulation_disabled") {
+      calendar.onDirectUnavailable?.();
       refreshReservations();
     }
     transition({ kind: "unknown", operation, checking: false });
@@ -438,8 +470,15 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
       return false;
     };
     let followUp: CommitFollowUp;
+    const directHeaders = {
+      "X-Calendar-Interaction": operation.confirmation.fromGrid && !operation.confirmation.undo ? "direct" : "form",
+    };
     try {
-      const response = await api.post<unknown>(`${reservationPath(id)}/reschedule/commit${check ? "?mode=check" : ""}`, body);
+      const response = await api.post<unknown>(
+        `${reservationPath(id)}/reschedule/commit${check ? "?mode=check" : ""}`,
+        body,
+        { headers: directHeaders },
+      );
       if (!canUseResult()) return;
 
       const latest = currentReservation(response, id, body.expectedVersion, check);
@@ -468,8 +507,9 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
 
   const startCommit = async (confirmation: Confirmation) => {
     const session = scopeSession.current;
-    if (!session || writeDisabled.current) {
-      transition(IDLE);
+    if (!session || isBlocked(confirmation.fromGrid, confirmation.undo)) {
+      if (confirmation.stale) endStale();
+      else transition(IDLE);
       confirmation.onCloseEditor?.();
       return;
     }
@@ -507,13 +547,14 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
   };
 
   const preparePreview = async ({
-    client, id, version, intent, source, current,
+    client, id, version, intent, source, directDrag, current,
   }: {
     client: QueryClient;
     id: string;
     version: number | undefined;
     intent: CalendarRescheduleIntent;
     source: Reservation | undefined;
+    directDrag: boolean;
     current: () => boolean;
   }): Promise<PreparedPreview | undefined> => {
     let expectedVersion = version;
@@ -523,7 +564,11 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
     }
     if (!hasVersion(expectedVersion)) throw new Error("Missing reservation version");
     const preview = { contractVersion: CONTRACT, expectedVersion, intent } satisfies CalendarReschedulePreviewRequest;
-    const proposed = await api.post<unknown>(`${reservationPath(id)}/reschedule/preview`, preview);
+    const proposed = await api.post<unknown>(
+      `${reservationPath(id)}/reschedule/preview`,
+      preview,
+      { read: true, headers: { "X-Calendar-Interaction": directDrag ? "direct" : "form" } },
+    );
     if (!current()) return;
     const body = await commitRequest(proposed, id, preview);
     if (!current()) return;
@@ -541,12 +586,15 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
     const session = scopeSession.current;
     if (!session || !queryClient || stateRef.current.kind !== "idle") return;
     if (!fromGrid && !hasVersion(reservation.version)) return;
-    if (writeDisabled.current) {
+    if (isBlocked(fromGrid, context.undo)) {
       if (stale) endStale();
+      else if (!writeDisabled.current && directOnlyDisabled.current && fromGrid && !context.undo) {
+        transition({ kind: "idle", notice: directDisabledNotice() });
+      }
       onCloseEditor?.();
       return;
     }
-    const draft = { kind: "previewing", direct: fromGrid, stale } as const;
+    const draft = { kind: "previewing", direct: fromGrid, directDrag: fromGrid && !context.undo, stale } as const;
     const current = () => scopeSession.current === session && stateRef.current === draft;
     transition(draft);
     let confirming = false;
@@ -556,9 +604,10 @@ export function useCalendarReschedule(calendar: CalendarRescheduleOptions) {
         client: queryClient, id: reservation.id, version: reservation.version, intent, current,
         // Only a drop has to fetch a version the day's list left out; a form has the detail's.
         source: fromGrid ? reservation : undefined,
+        directDrag: fromGrid && !context.undo,
       });
       if (!current() || !prepared) return;
-      if (writeDisabled.current) {
+      if (isBlocked(fromGrid, context.undo)) {
         if (stale) endStale();
         else transition(IDLE);
         return;

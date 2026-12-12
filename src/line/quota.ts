@@ -1,3 +1,4 @@
+import { cancelUnreadBody } from "../outbound-timeout";
 import type { WorkerBindings } from "../bindings";
 import { sendOperationsNotificationEmail } from "../notifications/operations-email";
 import { safeCaptureException } from "../sentry-helpers";
@@ -77,6 +78,7 @@ const fetchJson = async (url: string, token: string, fetcher: typeof fetch): Pro
     signal: AbortSignal.timeout(QUOTA_FETCH_TIMEOUT_MS)
   });
   if (!response.ok) {
+    await cancelUnreadBody(response);
     throw new Error(`line_quota_http_${response.status}`);
   }
   return response.json();

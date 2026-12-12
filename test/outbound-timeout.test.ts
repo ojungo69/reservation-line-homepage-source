@@ -11,6 +11,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  cancelUnreadBody,
   classifyD1SweepFailure,
   DEFAULT_OUTBOUND_TIMEOUT_MS,
   isRetryableD1Error,
@@ -216,5 +217,20 @@ describe("isRetryableD1Error", () => {
 
   it("does not broaden the export-lock-only telemetry suppression classifier", () => {
     expect(isTransientD1Error(new Error("D1_ERROR: internal error; reference = x"))).toBe(false);
+  });
+});
+
+describe("cancelUnreadBody", () => {
+  it.each([false, true])("cancels an unread stream without changing the HTTP outcome (rejects: %s)", async (rejects) => {
+    const cancel = vi.fn(() => {
+      if (rejects) throw new Error("stream closed");
+    });
+    const response = new Response(new ReadableStream({ cancel }));
+    await expect(cancelUnreadBody(response)).resolves.toBeUndefined();
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("accepts a response without a body", async () => {
+    await expect(cancelUnreadBody(new Response(null, { status: 204 }))).resolves.toBeUndefined();
   });
 });

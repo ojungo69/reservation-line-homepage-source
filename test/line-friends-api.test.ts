@@ -23,9 +23,11 @@ describe("friends-api: fetchLineFollowerIds", () => {
   });
 
   it("throws on non-2xx", async () => {
-    const fetcher = vi.fn(async () => new Response("nope", { status: 403 }));
+    const cancel = vi.fn();
+    const fetcher = vi.fn(async () => new Response(new ReadableStream({ cancel }), { status: 403 }));
     await expect(fetchLineFollowerIds({ token: "T", fetcher: fetcher as unknown as typeof fetch }))
       .rejects.toThrow(/line_followers_ids_failed:403/);
+    expect(cancel).toHaveBeenCalledOnce();
   });
 });
 
@@ -37,9 +39,11 @@ describe("friends-api: fetchLineProfile", () => {
   });
 
   it("marks ONLY 404 as unavailable (no throw)", async () => {
-    const fetcher = vi.fn(async () => new Response("", { status: 404 }));
+    const cancel = vi.fn();
+    const fetcher = vi.fn(async () => new Response(new ReadableStream({ cancel }), { status: 404 }));
     const res = await fetchLineProfile({ token: "T", lineUserId: "U" + "d".repeat(32), fetcher: fetcher as unknown as typeof fetch });
     expect(res).toEqual({ ok: false, unavailable: true });
+    expect(cancel).toHaveBeenCalledOnce();
   });
 
   it("truncates display name by code points without splitting surrogate pairs (emoji)", async () => {

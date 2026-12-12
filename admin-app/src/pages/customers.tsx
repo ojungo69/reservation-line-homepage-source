@@ -43,6 +43,7 @@ import {
   useCustomerMerge,
 } from "@/hooks/use-customers";
 import { useAuth } from "@/hooks/use-auth";
+import { usePageReservationMenuChange } from "@/providers/reservation-menu-change-provider";
 import { useStores } from "@/hooks/use-stores";
 import { formatDateDisplay } from "@/lib/timeline";
 import { isShortPhoneQuery, needsFullPhoneHint } from "@/lib/customer-search-hints";
@@ -82,6 +83,7 @@ export default function CustomersPage() {
   const location = useLocation();
   const [fromSchedule, setFromSchedule] = useState(() => location.state?.fromSchedule === true);
   const { isPrivileged, user, calendarV2 } = useAuth();
+  const menuChange = usePageReservationMenuChange();
   // 店舗に紐付いていない staff アカウントはサーバー側で全部 403 になる
   // (createAdminCustomer / staffMayActOnCustomer とも store_id 無しで fail-closed)。
   // 押せば必ず失敗するボタンは出さない。owner/system_admin は店舗を持たない。
@@ -233,7 +235,7 @@ export default function CustomersPage() {
       {isPrivileged && <MergeCandidatesSection />}
 
       <div className="flex flex-wrap items-center gap-3">
-        <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-bold outline-hidden">顧客</h1>
+        <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-bold focus:outline-hidden">顧客</h1>
         {!isStoreFixed && (
           <Select
             value={selectedStoreId ?? "all"}
@@ -365,6 +367,7 @@ export default function CustomersPage() {
         originReservationId={originReservationId}
         returnToSchedule={fromSchedule}
         look={calendarV2 ? "calendar-v2" : undefined}
+        menuChange={menuChange}
         // Today column: open that reservation's customer; 予約詳細に戻る then opens it in place (no history entry).
         onSwitchCustomer={(customerId, reservationId) => { setSelectedCustomerId(customerId); setOriginReservationId(reservationId); setFromSchedule(false); setTodaySwitchTo(customerId); }}
         focusToday={todaySwitchTo !== null && todaySwitchTo === selectedCustomerId}

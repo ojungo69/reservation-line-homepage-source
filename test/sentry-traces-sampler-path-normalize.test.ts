@@ -86,6 +86,16 @@ describe("normalizePathnameTemplate", () => {
     );
   });
 
+  it.each(["preview", "commit"])(
+    "normalizes the reservation menu-change %s path to the :id template",
+    (action) => {
+      const id = "4f3a8e21-9c01-4a3d-bb52-1c8f0e2d3a99";
+      expect(normalizePathnameTemplate(`/api/admin/reservations/${id}/menu-change/${action}`)).toBe(
+        `/api/admin/reservations/:id/menu-change/${action}`
+      );
+    }
+  );
+
   it("is idempotent — normalizing an already-template path returns the same value", () => {
     const template = "/api/admin/customers/:id";
     expect(normalizePathnameTemplate(template)).toBe(template);

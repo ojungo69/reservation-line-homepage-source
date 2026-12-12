@@ -1,7 +1,7 @@
 import type { Context } from "hono";
 import { INSTANCE_CONFIG } from "../instance-config";
 
-import { authenticateAdmin, type AdminUser } from "./access";
+import { authenticateAdmin, type AdminUser, type ServiceTokenScope } from "./access";
 import {
   runStagingDriftSweep,
   type StagingDriftSweepResult
@@ -21,16 +21,21 @@ const PRIVATE_HEADERS: Record<string, string> = {
  *
  * Checks in order:
  *   1. ENVIRONMENT must be "staging" (hard 404 otherwise)
- *   2. authenticateAdmin with allowServiceToken: true
+ *   2. authenticateAdmin with allowServiceToken: true (Service Token scope
+ *      `scope`, default "machine" for the staging drift sweep and Sentry test)
  *   3. Authenticated admin must have role "system_admin"
  *
  * @param c       Hono request context
  * @param headers Response headers to attach to error responses
+ * @param scope   Service Token scope passed to authenticateAdmin. Both current
+ *                callers (drift sweep, Sentry test) are designated machine
+ *                endpoints and use the default "machine".
  * @returns Discriminated union: `{ ok: true; admin }` or `{ ok: false; response }`
  */
 export async function requireStagingSystemAdmin(
   c: Context<{ Bindings: Partial<WorkerBindings> }>,
-  headers: Record<string, string>
+  headers: Record<string, string>,
+  scope: ServiceTokenScope = "machine"
 ): Promise<
   | { ok: true; admin: AdminUser }
   | { ok: false; response: Response }
@@ -44,7 +49,7 @@ export async function requireStagingSystemAdmin(
       token: c.req.header("Cf-Access-Jwt-Assertion") ?? undefined,
       env: c.env
     },
-    { allowServiceToken: true }
+    { allowServiceToken: true, serviceTokenScope: scope }
   );
   if (!auth.ok) {
     return {

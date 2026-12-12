@@ -244,8 +244,8 @@ const authenticateCustomerLiffFromHeaders = async (
 
 publicRoutes.get("/reservation-options", async (c) => {
   const result = await listPublicReservationOptions({
-    db: c.env.DB,
-    kv: c.env.CACHE,
+    db: c.get("readDb") ?? c.env.DB,
+    kv: c.get("hasD1Bookmark") ? undefined : c.env.CACHE,
     env: c.env
   });
 
@@ -259,7 +259,7 @@ publicRoutes.get("/availability", async (c) => {
     return c.json({ ok: false, reason: "invalid_request" }, 400, PUBLIC_RESERVATION_HEADERS);
   }
   const result = await listPublicAvailability({
-    db: c.env.DB,
+    db: c.get("readDb") ?? c.env.DB,
     env: c.env,
     storeId: c.req.query("storeId"),
     serviceId: c.req.query("serviceId"),
@@ -345,7 +345,9 @@ publicRoutes.post("/reservations", async (c) => {
 
   if (result.ok) {
     scheduleQueueKicks(c, { google: true, line: true });
-    notifyAdminPush(c, { event: "reservation_created", reservationId: result.reservationId });
+    if (!result.replayed) {
+      notifyAdminPush(c, { event: "reservation_created", reservationId: result.reservationId });
+    }
   }
 
   return c.json(result, statusForPublicReservationResult(result));

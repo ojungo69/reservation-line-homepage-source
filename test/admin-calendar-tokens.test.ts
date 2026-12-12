@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 // DESIGN.md §3 assigns keep WCAG 2.x contrast in light and dark, including text
 // on the glass that floats over the scrolling grid, whatever block is beneath.
 // T005 adds what touches on the time grid: block edges over the grid's tints.
+// T017 adds the time grid's own lines with increased contrast.
 
 type Rgba = [number, number, number, number];
 type Theme = "light" | "dark";
@@ -73,7 +74,8 @@ const saturate = ([r, g, b]: Rgba, s: number): Rgba => {
 const TEXT = 4.5; // WCAG 1.4.3
 const UI = 3; // WCAG 1.4.11: outlines, focus rings, icons, the today circle
 
-// DESIGN.md §3 roles. The grid line is a supporting divider and is not here.
+// DESIGN.md §3 roles. The grid line is a supporting divider and is not here;
+// with increased contrast it is checked against the grid below (T017).
 const OPAQUE_PAIRS: Array<[string, string, number]> = [
   ["cal-text", "cal-outer", TEXT],
   ["cal-text", "cal-surface", TEXT],
@@ -94,7 +96,10 @@ const OPAQUE_PAIRS: Array<[string, string, number]> = [
   ["cal-alert", "cal-detail", TEXT],
   ["cal-outline", "cal-outer", UI],
   ["cal-outline", "cal-surface", UI],
-  ["cal-outline", "cal-detail", UI]
+  ["cal-outline", "cal-detail", UI],
+  // T017 CommandItem selected outline (--color-ring = ink) on popover/accent fills
+  ["ink", "paper-elevated", UI],
+  ["ink", "fill-subtle", UI]
 ];
 
 // Everything that can scroll beneath the floating glass.
@@ -160,6 +165,41 @@ const gridBackdrops = (theme: Theme): Array<[string, Rgba]> => {
 // 1.0:1 on a confirmed block in dark.
 const GRID_EDGES = ["cal-confirmed", "cal-external", "cal-outline"];
 
+// The month view's cells: the surface, the selected day, and a hovered cell.
+const monthBackdrops = (theme: Theme): Array<[string, Rgba]> => {
+  const surface = color(theme, "cal-surface");
+  return [
+    ["month surface", surface],
+    ["selected day", color(theme, "cal-detail")],
+    ["hovered day", tinted(theme, "cal-text", 0.08, surface)]
+  ];
+};
+
+// T017 (DESIGN.md §4): with increased contrast (prefers-contrast: more) the
+// calendar's own lines reach 3:1 on any part of the calendar beneath them: every
+// class string with border-cal-grid in grid.tsx (hour and half-hour lines),
+// column.tsx (column dividers) and month-view.tsx (the month grid). Read from the
+// classes: cal-outline on these backdrops already passes (GRID_EDGES), so only
+// the class in use shows the lines take it.
+const GRID_LINE_FILES: Array<[string, (theme: Theme) => Array<[string, Rgba]>]> = [
+  ["grid.tsx", gridBackdrops],
+  ["column.tsx", gridBackdrops],
+  ["month-view.tsx", monthBackdrops]
+];
+const moreContrastGridLines = () =>
+  GRID_LINE_FILES.flatMap(([file, backdrops]) =>
+    [...readFileSync(`admin-app/src/components/calendar-v2/${file}`, "utf8").matchAll(/"([^"]*\bborder-cal-grid\b[^"]*)"/g)].map(
+      ([, classes]) => {
+        const border = (variant: string) =>
+          new RegExp(`(?:^|\\s)${variant}border-(cal-[a-z-]+)(?:/(\\d+))?(?=\\s|$)`).exec(classes);
+        // Its contrast-more: color, else its own (a /percent is mixed over the backdrop).
+        const match = border("contrast-more:") ?? border("");
+        if (!match) throw new Error(`no border color on a grid line: ${classes}`);
+        return { classes, name: match[1], alpha: match[2] ? Number(match[2]) / 100 : 1, backdrops };
+      }
+    )
+  );
+
 describe("admin calendar V2 tokens", () => {
   it("measures contrast with the WCAG formula", () => {
     expect(contrast([0, 0, 0, 1], [255, 255, 255, 1])).toBeCloseTo(21, 5);
@@ -181,6 +221,40 @@ describe("admin calendar V2 tokens", () => {
           expect(contrast(color(theme, edge), backdrop), `${edge} on ${where}`).toBeGreaterThanOrEqual(UI);
         }
       }
+    });
+
+    it(`keeps the calendar's lines at 3:1 with increased contrast (${theme})`, () => {
+      const lines = moreContrastGridLines();
+      // The hour line, the half-hour line, the column divider, and the month grid's
+      // top edge and cell borders.
+      expect(
+        lines.map(({ classes }) => classes),
+        "expected 5 double-quoted class strings with border-cal-grid in grid.tsx, column.tsx and month-view.tsx; a template literal or a new file is not read",
+      ).toHaveLength(5);
+      for (const { classes, name, alpha, backdrops } of lines) {
+        for (const [where, backdrop] of backdrops(theme)) {
+          const line = alpha === 1 ? color(theme, name) : tinted(theme, name, alpha, backdrop);
+          expect(contrast(line, backdrop), `${classes} on ${where}`).toBeGreaterThanOrEqual(UI);
+        }
+      }
+    });
+
+    it(`keeps the closed-hours label above the darker grid lines with increased contrast (${theme})`, () => {
+      // The lines layer sits above the closed-hours bands (z-1). With increased
+      // contrast the lines are cal-outline, so the label lifts over them on a
+      // cal-surface patch, where cal-text-secondary stays readable.
+      const lines = /data-grid-lines=""\s+className="[^"]*\bz-(\d+)\b/.exec(readFileSync("admin-app/src/components/calendar-v2/grid.tsx", "utf8"));
+      const label = /data-closure=""[\s\S]*?<span className="([^"]*)"/.exec(readFileSync("admin-app/src/components/calendar-v2/column.tsx", "utf8"));
+      expect(lines, "grid-lines layer with a z-index in grid.tsx").not.toBeNull();
+      expect(label, "closed-hours label span in column.tsx").not.toBeNull();
+      const classes = label![1].split(/\s+/);
+      const lifted = classes.map((c) => /^contrast-more:z-(\d+)$/.exec(c)?.[1]).find(Boolean);
+      expect(Number(lifted), "contrast-more z-index of the label").toBeGreaterThan(Number(lines![1]));
+      expect(classes).toContain("contrast-more:relative");
+      // Lifted over the slots too, so it must not take their presses.
+      expect(classes).toContain("contrast-more:pointer-events-none");
+      expect(classes).toContain("contrast-more:bg-cal-surface");
+      expect(contrast(color(theme, "cal-text-secondary"), color(theme, "cal-surface"))).toBeGreaterThanOrEqual(TEXT);
     });
 
     it(`keeps every opaque pair readable (${theme})`, () => {

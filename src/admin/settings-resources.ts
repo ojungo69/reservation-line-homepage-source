@@ -2,7 +2,6 @@ import { adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
 import type { AdminUser } from "./access";
 import {
   buildCreateContext,
-  expiredSettingsIdempotencyStatement,
   MAX_ID_LENGTH,
   MAX_IDEMPOTENCY_KEY_LENGTH,
   MAX_NAME_LENGTH,
@@ -10,14 +9,13 @@ import {
   guardImmutableStore,
   isActorTypeBatchError,
   isAdminPrivileged,
-  recoverFromCreateBatchFailure,
   sha256Hex,
-  startedIdempotencyStatement,
   storeExists,
-  succeededIdempotencyStatement,
   trimAndCap,
   type IdempotencyRow
 } from "./settings-common";
+import { commitSettingsCreate } from "./settings-create";
+import { errorText } from "../logging";
 
 // Tier C.3 4c — store_resources editor. Same shape as settings-services.ts
 // (role gate, idempotency_keys POST, audit_logs, has_future_reservations
@@ -201,7 +199,7 @@ async function handleResourceUpdateBatchError(
   }
   console.error("updateAdminResource batch failed", {
     resourceId,
-    error: error instanceof Error ? error.message : String(error)
+    error: errorText(error)
   });
   return { ok: false, error: "write_failed" };
 }
@@ -229,7 +227,8 @@ export const createAdminResource = async (input: {
   }
   const requestHash = await createResourceRequestHash(input.request);
   // Derive the idempotency clock before the TTL read so the read, the expires_at write, and the catch re-read share one injected now (B8).
-  const { nowIso, expiresAt, idempotencyId } = buildCreateContext(input.now);
+  const context = buildCreateContext(input.now);
+  const { nowIso } = context;
   const existingIdempotency = await fetchAdminActionIdempotency(input.db, input.request.idempotencyKey, nowIso);
   const idempotencyResult = resolveCreateIdempotency(existingIdempotency, requestHash);
   if (idempotencyResult) return idempotencyResult;
@@ -240,25 +239,24 @@ export const createAdminResource = async (input: {
   const id = input.resourceId ?? crypto.randomUUID();
   const activeInt = input.request.active ? 1 : 0;
 
-  try {
-    await input.db.batch([
-      adminWriteGuard(input.db, input.admin),
-      expiredSettingsIdempotencyStatement({
-        db: input.db,
-        key: input.request.idempotencyKey,
-        requestHash,
-        targetType: "store_resource",
-        nowIso
-      }),
-      startedIdempotencyStatement({
-        db: input.db,
-        id: idempotencyId,
-        key: input.request.idempotencyKey,
-        requestHash,
-        expiresAt,
-        nowIso
-      }),
-      input.db
+  const failed = await commitSettingsCreate({
+    db: input.db,
+    admin: input.admin,
+    context,
+    key: input.request.idempotencyKey,
+    requestHash,
+    targetType: "store_resource",
+    targetId: id,
+    auditAction: "settings.resources.create",
+    auditMetadata: {
+      resourceId: id,
+      storeId: input.request.storeId,
+      name: input.request.name,
+      resourceType: input.request.resourceType,
+      active: input.request.active
+    },
+    errorLabel: "createAdminResource",
+    insert: () => input.db
         .prepare(
           `INSERT INTO store_resources (
              id, store_id, name, resource_type, active, created_at, updated_at
@@ -273,46 +271,9 @@ export const createAdminResource = async (input: {
           nowIso,
           nowIso
         ),
-      input.db
-        .prepare(
-          `INSERT INTO audit_logs (
-             id, actor_type, actor_id, action, target_type, target_id, metadata_json
-           ) VALUES (?, 'staff', ?, 'settings.resources.create', 'store_resource', ?, ?)`
-        )
-        .bind(
-          crypto.randomUUID(),
-          input.admin.id,
-          id,
-          JSON.stringify({
-            resourceId: id,
-            storeId: input.request.storeId,
-            name: input.request.name,
-            resourceType: input.request.resourceType,
-            active: input.request.active,
-            adminRole: input.admin.role
-          })
-        ),
-      succeededIdempotencyStatement({
-        db: input.db,
-        idempotencyId,
-        targetType: "store_resource",
-        targetId: id,
-        nowIso
-      })
-    ]);
-  } catch (error) {
-    if (await adminWriteWasRevoked(input.db, input.admin, error)) {
-      return { ok: false, error: "forbidden" };
-    }
-    return recoverFromCreateBatchFailure({
-      db: input.db,
-      idempotencyKey: input.request.idempotencyKey,
-      error,
-      errorLabel: "createAdminResource",
-      nowIso,
-      resolveReplay: (row) => resolveCreateIdempotency(row, requestHash)
-    });
-  }
+    resolveReplay: (row) => resolveCreateIdempotency(row, requestHash)
+  });
+  if (failed) return failed;
 
   return { ok: true, resourceId: id, replayed: false };
 };
@@ -486,7 +447,7 @@ export const softDeleteAdminResource = async (input: {
     }
     console.error("softDeleteAdminResource batch failed", {
       resourceId: input.resourceId,
-      error: error instanceof Error ? error.message : String(error)
+      error: errorText(error)
     });
     return { ok: false, error: "write_failed" };
   }

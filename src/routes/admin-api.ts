@@ -34,7 +34,7 @@ import {
   statusForAdminDeleteCustomerVisitResult,
   statusForAdminCreateCustomerResult
 } from "./shared";
-import { isAdminCalendarV2Enabled, isWorkflowEnabled } from "../runtime-config";
+import { isAdminCalendarV2DirectManipulationEnabled, isAdminCalendarV2Enabled, isReservationMenuChangeEnabled, isWorkflowEnabled } from "../runtime-config";
 import { countAdminReservationsByDay } from "../admin/reservation-month-counts";
 import { authenticateAdmin } from "../admin/access";
 import { adminWriteGuard, adminWriteWasRevoked } from "../admin/write-authorization";
@@ -70,6 +70,13 @@ import {
   type AdminReschedulePreviewRequest,
   type AdminRescheduleReservationRequest
 } from "../admin/reservation-reschedule";
+import {
+  commitAdminReservationMenuChange,
+  parseMenuChangeCommitRequest,
+  parseMenuChangeMode,
+  parseMenuChangePreviewRequest,
+  previewAdminReservationMenuChange
+} from "../admin/reservation-menu-change";
 import {
   cancelAdminExternalBlock,
   createAdminExternalBlock,
@@ -286,13 +293,18 @@ adminApiRoutes.get("/me", async (c) => {
       admin: { email: "dev@local", role: "owner" as const, staffMemberId: null, storeId: null },
       vapidPublicKey: adminPushPublicKey(c.env),
       calendarV2: isAdminCalendarV2Enabled(c.env),
+      calendarV2DirectManipulation: isAdminCalendarV2DirectManipulationEnabled(c.env),
+      menuChange: isReservationMenuChangeEnabled(c.env),
     }, 200, ADMIN_PRIVATE_HEADERS);
   }
 
-  const auth = await authenticateAdmin({
-    token: c.req.header("Cf-Access-Jwt-Assertion") ?? undefined,
-    env: c.env,
-  });
+  const auth = await authenticateAdmin(
+    {
+      token: c.req.header("Cf-Access-Jwt-Assertion") ?? undefined,
+      env: c.env,
+    },
+    { allowServiceToken: true, serviceTokenScope: "admin-api" }
+  );
 
   if (!auth.ok) {
     return c.json({ ok: false, error: auth.reason }, statusForAdminAuthResult(auth), ADMIN_PRIVATE_HEADERS);
@@ -313,6 +325,8 @@ adminApiRoutes.get("/me", async (c) => {
     // Describes the deployment, like the key above: the SPA picks the new or the
     // current calendar from it.
     calendarV2: isAdminCalendarV2Enabled(c.env),
+    calendarV2DirectManipulation: isAdminCalendarV2DirectManipulationEnabled(c.env),
+    menuChange: isReservationMenuChangeEnabled(c.env),
   }, 200, ADMIN_PRIVATE_HEADERS);
 });
 
@@ -491,6 +505,12 @@ const parseAdminReschedulePreviewIntent = (intent: Record<string, unknown>): Adm
 const CALENDAR_IDEMPOTENCY_KEY = /^calendar-v1:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}:[0-9a-f]{64}$/;
 const PREVIEW_FINGERPRINT = /^[0-9a-f]{64}$/;
 
+const parseCalendarInteractionHeader = (value: string | undefined): { ok: true; direct: boolean } | { ok: false } => {
+  if (value === "form") return { ok: true, direct: false };
+  if (value === undefined || value === "direct") return { ok: true, direct: true };
+  return { ok: false };
+};
+
 const parseAdminRescheduleCommitRequest = (body: unknown):
   | { ok: true; request: AdminRescheduleCommitRequest }
   | { ok: false; reason: "invalid_request" | "unsupported_contract" } => {
@@ -635,10 +655,13 @@ const authenticateAdminRoute = async (
   c: Context<AppEnvironment>,
   headers?: Record<string, string>
 ): Promise<AdminAuthGateResult> => {
-  const auth = await authenticateAdmin({
-    token: c.req.header("Cf-Access-Jwt-Assertion") ?? undefined,
-    env: c.env
-  });
+  const auth = await authenticateAdmin(
+    {
+      token: c.req.header("Cf-Access-Jwt-Assertion") ?? undefined,
+      env: c.env
+    },
+    { allowServiceToken: true, serviceTokenScope: "admin-api" }
+  );
   if (!auth.ok) {
     return {
       ok: false,
@@ -917,7 +940,7 @@ adminApiRoutes.get("/reservations", async (c) => {
 
 // 4. GET /reservations/search — period search (BEFORE /:id parametric!)
 adminApiRoutes.get("/reservations/search", async (c) => {
-  const prep = await prepareAdminPeriodHandler(c);
+  const prep = await prepareAdminPeriodHandler(c, { allowServiceToken: true, serviceTokenScope: "admin-api" });
   if (!prep.ok) return prep.response;
   const { db, filter } = prep;
   const isStaff = prep.admin.role === "staff";
@@ -1474,67 +1497,22 @@ adminApiRoutes.get("/customers/:id", async (c) => {
 // 8b. GET /customers/:id/visits?offset=N — 来店履歴の続き。顧客詳細が返すのは先頭
 // 50 件だけなので、それより古い施術メモはここから引く (issue #650)。認可は
 // getAdminCustomerDetail と同じ (Access → staff は自店舗のみ)。
-adminApiRoutes.get("/customers/:id/visits", async (c) => {
+const listCustomerHistory = async (
+  c: Context<AppEnvironment>,
+  customerId: string,
+  list: typeof listAdminCustomerVisits | typeof listAdminCustomerReservations | typeof listAdminCustomerConsents
+) => {
   const authGate = await authenticateAdminRoute(c);
   if (!authGate.ok) return authGate.response;
   if (!c.env.DB) return c.json(MISSING_DB_BODY, 500, ADMIN_PRIVATE_HEADERS);
 
   const rawOffset = c.req.query("offset");
-  const offset = rawOffset === undefined ? 0 : Number(rawOffset);
-
-  const result = await listAdminCustomerVisits({
+  const result = await list({
     db: c.env.DB,
-    customerId: c.req.param("id"),
-    offset,
-    admin: authGate.admin
-  });
-
-  let status: ContentfulStatusCode = 404;
-  if (result.ok) {
-    status = 200;
-  } else if (result.reason === "forbidden") {
-    status = 403;
-  } else if (result.reason === "invalid_request") {
-    status = 400;
-  }
-  return c.json(result, status, ADMIN_PRIVATE_HEADERS);
-});
-
-adminApiRoutes.get("/customers/:id/reservations", async (c) => {
-  const authGate = await authenticateAdminRoute(c);
-  if (!authGate.ok) return authGate.response;
-  if (!c.env.DB) return c.json(MISSING_DB_BODY, 500, ADMIN_PRIVATE_HEADERS);
-  const rawOffset = c.req.query("offset");
-  const result = await listAdminCustomerReservations({
-    db: c.env.DB,
-    customerId: c.req.param("id"),
+    customerId,
     offset: rawOffset === undefined ? 0 : Number(rawOffset),
     admin: authGate.admin
   });
-  let status: ContentfulStatusCode = 404;
-  if (result.ok) {
-    status = 200;
-  } else if (result.reason === "forbidden") {
-    status = 403;
-  } else if (result.reason === "invalid_request") {
-    status = 400;
-  }
-  return c.json(result, status, ADMIN_PRIVATE_HEADERS);
-});
-
-adminApiRoutes.get("/customers/:id/consents", async (c) => {
-  const authGate = await authenticateAdminRoute(c);
-  if (!authGate.ok) return authGate.response;
-  if (!c.env.DB) return c.json(MISSING_DB_BODY, 500, ADMIN_PRIVATE_HEADERS);
-
-  const rawOffset = c.req.query("offset");
-  const offset = rawOffset === undefined ? 0 : Number(rawOffset);
-  const result = await listAdminCustomerConsents({
-    db: c.env.DB,
-    customerId: c.req.param("id"),
-    offset,
-    admin: authGate.admin
-  });
 
   let status: ContentfulStatusCode = 404;
   if (result.ok) {
@@ -1545,7 +1523,11 @@ adminApiRoutes.get("/customers/:id/consents", async (c) => {
     status = 400;
   }
   return c.json(result, status, ADMIN_PRIVATE_HEADERS);
-});
+};
+
+adminApiRoutes.get("/customers/:id/visits", (c) => listCustomerHistory(c, c.req.param("id"), listAdminCustomerVisits));
+adminApiRoutes.get("/customers/:id/reservations", (c) => listCustomerHistory(c, c.req.param("id"), listAdminCustomerReservations));
+adminApiRoutes.get("/customers/:id/consents", (c) => listCustomerHistory(c, c.req.param("id"), listAdminCustomerConsents));
 
 // 9-10. POST /customers/:id/block, /customers/:id/unblock
 const handleCustomerBlockAction = async (c: Context<AppEnvironment>, action: "block" | "unblock") => {
@@ -2951,6 +2933,7 @@ adminApiRoutes.get("/settings", async (c) => {
       sid ? arr.filter((item) => item.storeId === sid) : arr;
     return c.json({
       ok: true,
+      calendarV2DirectManipulation: isAdminCalendarV2DirectManipulationEnabled(c.env),
       settings: {
         stores: sid ? result.settings.stores.filter((s: { id: string }) => s.id === sid) : result.settings.stores,
         resources: byStore(result.settings.resources),
@@ -2964,7 +2947,10 @@ adminApiRoutes.get("/settings", async (c) => {
   const result = await getAdminSettingsSnapshot({
     db: gate.db
   });
-  return c.json(result, 200, ADMIN_PRIVATE_HEADERS);
+  return c.json({
+    ...result,
+    calendarV2DirectManipulation: isAdminCalendarV2DirectManipulationEnabled(c.env),
+  }, 200, ADMIN_PRIVATE_HEADERS);
 });
 
 // 18. GET /audit-logs
@@ -3382,6 +3368,7 @@ const RESCHEDULE_PREVIEW_FAILURE_STATUS = {
   forbidden: 403,
   not_found: 404,
   feature_disabled: 404,
+  direct_manipulation_disabled: 404,
   version_conflict: 409,
   invalid_transition: 409,
   undo_not_available: 409,
@@ -3396,6 +3383,8 @@ const RESCHEDULE_PREVIEW_FAILURE_STATUS = {
 adminApiRoutes.post("/reservations/:id/reschedule/preview", async (c) => {
   const gate = await authenticateAdminWithDb(c, ADMIN_PRIVATE_HEADERS);
   if (!gate.ok) return gate.response;
+  const interaction = parseCalendarInteractionHeader(c.req.header("X-Calendar-Interaction"));
+  if (!interaction.ok) return c.json({ ok: false, reason: "invalid_request" }, 400, ADMIN_PRIVATE_HEADERS);
   const parsed = await parseJsonBody(c, ADMIN_PRIVATE_HEADERS);
   if (!parsed.ok) return parsed.response;
   const request = parseAdminReschedulePreviewRequest(parsed.body);
@@ -3407,6 +3396,8 @@ adminApiRoutes.post("/reservations/:id/reschedule/preview", async (c) => {
     reservationId: c.req.param("id"),
     request: request.request,
     featureEnabled: isAdminCalendarV2Enabled(c.env),
+    direct: interaction.direct,
+    directManipulationEnabled: isAdminCalendarV2DirectManipulationEnabled(c.env),
   });
   return c.json(result, result.ok ? 200 : RESCHEDULE_PREVIEW_FAILURE_STATUS[result.reason], ADMIN_PRIVATE_HEADERS);
 });
@@ -3423,6 +3414,8 @@ const RESCHEDULE_COMMIT_FAILURE_STATUS = {
 adminApiRoutes.post("/reservations/:id/reschedule/commit", async (c) => {
   const gate = await authenticateAdminWithDb(c, ADMIN_PRIVATE_HEADERS);
   if (!gate.ok) return gate.response;
+  const interaction = parseCalendarInteractionHeader(c.req.header("X-Calendar-Interaction"));
+  if (!interaction.ok) return c.json({ ok: false, reason: "invalid_request" }, 400, ADMIN_PRIVATE_HEADERS);
   const modes = c.req.queries("mode") ?? [];
   if (modes.length > 0 && (modes.length !== 1 || modes[0] !== "check")) {
     return c.json({ ok: false, reason: "invalid_request" }, 400, ADMIN_PRIVATE_HEADERS);
@@ -3438,12 +3431,84 @@ adminApiRoutes.post("/reservations/:id/reschedule/commit", async (c) => {
     reservationId: c.req.param("id"),
     request: request.request,
     featureEnabled: isAdminCalendarV2Enabled(c.env),
+    direct: interaction.direct,
+    directManipulationEnabled: isAdminCalendarV2DirectManipulationEnabled(c.env),
     check: modes[0] === "check",
   });
   if (result.ok && !result.replayed) {
     scheduleQueueKicks(c, { google: true, line: Boolean(result.effects.notification.jobId) });
   }
   return c.json(result, result.ok ? 200 : RESCHEDULE_COMMIT_FAILURE_STATUS[result.reason], ADMIN_PRIVATE_HEADERS);
+});
+
+const MENU_CHANGE_PREVIEW_FAILURE_STATUS = {
+  invalid_request: 400,
+  unsupported_contract: 400,
+  forbidden: 403,
+  not_found: 404,
+  feature_disabled: 404,
+  version_conflict: 409,
+  invalid_transition: 409,
+  no_change: 409,
+  service_not_available: 400,
+  outside_business_hours: 400,
+  store_closed: 400,
+  slot_unavailable: 409,
+  customer_time_conflict: 409,
+} as const;
+
+adminApiRoutes.post("/reservations/:id/menu-change/preview", async (c) => {
+  const gate = await authenticateAdminWithDb(c, ADMIN_PRIVATE_HEADERS);
+  if (!gate.ok) return gate.response;
+  const parsed = await parseJsonBody(c, ADMIN_PRIVATE_HEADERS);
+  if (!parsed.ok) return parsed.response;
+  const request = parseMenuChangePreviewRequest(parsed.body);
+  if (!request.ok) return c.json(request, 400, ADMIN_PRIVATE_HEADERS);
+
+  const result = await previewAdminReservationMenuChange({
+    db: gate.db,
+    admin: gate.admin,
+    reservationId: c.req.param("id"),
+    request: request.request,
+    featureEnabled: isReservationMenuChangeEnabled(c.env),
+  });
+  return c.json(result, result.ok ? 200 : MENU_CHANGE_PREVIEW_FAILURE_STATUS[result.reason], ADMIN_PRIVATE_HEADERS);
+});
+
+const MENU_CHANGE_COMMIT_FAILURE_STATUS = {
+  ...MENU_CHANGE_PREVIEW_FAILURE_STATUS,
+  idempotency_conflict: 409,
+  idempotency_in_progress: 409,
+  operation_not_applied: 409,
+  preview_stale: 409,
+  write_failed: 500,
+} as const;
+
+adminApiRoutes.post("/reservations/:id/menu-change/commit", async (c) => {
+  const gate = await authenticateAdminWithDb(c, ADMIN_PRIVATE_HEADERS);
+  if (!gate.ok) return gate.response;
+  const modes = c.req.queries("mode") ?? [];
+  const mode = parseMenuChangeMode(modes.length > 1 ? "" : modes[0]);
+  if (!mode.ok) return c.json(mode, 400, ADMIN_PRIVATE_HEADERS);
+  const parsed = await parseJsonBody(c, ADMIN_PRIVATE_HEADERS);
+  if (!parsed.ok) return parsed.response;
+  const request = parseMenuChangeCommitRequest(parsed.body);
+  if (!request.ok) return c.json(request, 400, ADMIN_PRIVATE_HEADERS);
+
+  const featureEnabled = isReservationMenuChangeEnabled(c.env);
+
+  const result = await commitAdminReservationMenuChange({
+    db: gate.db,
+    admin: gate.admin,
+    reservationId: c.req.param("id"),
+    request: request.request,
+    featureEnabled,
+    check: mode.check,
+  });
+  if (result.ok && !result.replayed) {
+    scheduleQueueKicks(c, { google: true, line: false });
+  }
+  return c.json(result, result.ok ? 200 : MENU_CHANGE_COMMIT_FAILURE_STATUS[result.reason], ADMIN_PRIVATE_HEADERS);
 });
 
 // D1 の一過性障害は operator が再実行できる 503、それ以外は従来どおり 500。

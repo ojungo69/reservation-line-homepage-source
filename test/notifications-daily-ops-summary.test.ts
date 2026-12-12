@@ -326,6 +326,15 @@ describe("daily ops summary dispatch", () => {
     expect(todayTotal).toBe(1);
   });
 
+  it("counts dead jobs whose SQLite-format updated_at falls inside the 24h window", async () => {
+    seedDeadNotificationJob(d1, "dead_sqlite_1", "2026-06-14 12:00:00");
+    seedDeadCalendarSyncJob(d1, "dead_sync_sqlite_1", "2026-06-14 12:00:00");
+    await dispatchDailyOpsSummary({ db: d1 as unknown as D1Database, env: enabledEnv(), nowMs: NOW_MS });
+    const payload = getNotificationJobPayload(d1, "daily_ops_summary");
+    expect(payload!.stats.dead_notification_jobs_24h).toBe(1);
+    expect(payload!.stats.dead_calendar_sync_jobs_24h).toBe(1);
+  });
+
   // 11. dead jobs outside 24h window are not counted
   it("does not count dead jobs older than 24h", async () => {
     // 25 hours ago

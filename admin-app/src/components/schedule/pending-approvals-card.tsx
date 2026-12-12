@@ -4,11 +4,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { usePendingReservations, useReservationAction } from "@/hooks/use-reservations";
+import { MENU_CHANGE_APPROVAL_BLOCKED_REASON } from "@/hooks/use-reservation-menu-change";
 import { api, ApiError } from "@/lib/api-client";
 import { runBulkApprove, type BulkApproveResult } from "@/lib/bulk-approve";
 import { displayServiceName } from "@/lib/service-pricing";
 import {
   endBulkApprove,
+  getHeldMenuReservationId,
   isBulkApproveRunning,
   tryBeginBulkApprove,
 } from "@/lib/reservation-action-lock";
@@ -37,7 +39,8 @@ function formatWhen(startAt: string): string {
 
 type PendingReservation = PendingReservationsResponse["reservations"][number];
 
-function approvalUnavailableReason(reservation: PendingReservation, now = Date.now()): string {
+function approvalUnavailableReason(reservation: PendingReservation, heldReservationId: string | undefined, now: number): string {
+  if (reservation.id === heldReservationId) return MENU_CHANGE_APPROVAL_BLOCKED_REASON;
   // lineFriendStatus は顧客の最新identityの表示値。承認先の予約自身identityと
   // 異なるため、承認可否には使わない。予約自身の友だち状態は承認APIが判定する。
   if (reservation.pendingExpiresAt && Date.parse(reservation.pendingExpiresAt) <= now) {
@@ -93,12 +96,14 @@ function partitionConfirmingApprovals(
 export function PendingApprovalsCard({
   selectedStoreId,
   onSelect,
+  heldReservationId,
   fullList = false,
   nameFilter = "",
   listCapped = false,
 }: Readonly<{
   selectedStoreId: string | null;
   onSelect: (id: string) => void;
+  heldReservationId?: string;
   fullList?: boolean;
   nameFilter?: string;
   // 取得した一覧が上限の200件に届いている(この絞り込みで欠けている可能性がある)。
@@ -163,26 +168,27 @@ export function PendingApprovalsCard({
   const readUnavailable = isError || isPending;
   const readStatus = readUnavailable ? "承認待ち一覧を確認できないため、再取得が完了するまで操作できません。" : "";
   const now = Date.now();
-  const eligible = pending.filter((r) => !approvalUnavailableReason(r, now));
-  const currentApprovalReason = (snapshot: PendingReservation, currentData = data, checkedAt = Date.now()): string => {
+  const eligible = pending.filter((r) => !approvalUnavailableReason(r, heldReservationId, now));
+  const currentApprovalReason = (snapshot: PendingReservation, heldId: string | undefined, currentData = data, checkedAt = Date.now()): string => {
     const current = currentData?.ok ? currentData.reservations.find((r) => r.id === snapshot.id) : undefined;
     // 一覧は最大200件。欠落だけでは処理済みと判断できないので、確認済みの期限に
     // 戻して判定する。予約状態・予約自身のLINE状態は承認APIが最終確認する。
-    return approvalUnavailableReason(current ?? snapshot, checkedAt);
+    return approvalUnavailableReason(current ?? snapshot, heldId, checkedAt);
   };
   const { confirmingItems, confirmingExcluded } = partitionConfirmingApprovals(
     bulkState,
-    (reservation) => currentApprovalReason(reservation, data, now),
+    (reservation) => currentApprovalReason(reservation, heldReservationId, data, now),
   );
-  const approveReason = approveTarget ? currentApprovalReason(approveTarget, data, now) : "";
+  const rejectHeld = rejectTarget !== null && rejectTarget.id === heldReservationId;
+  const approveReason = approveTarget ? currentApprovalReason(approveTarget, heldReservationId, data, now) : "";
 
   const run = (target: PendingReservation, act: "approve" | "reject", reason?: string) => {
     const id = target.id;
     // 一括承認の実行中は単件操作を開始しない(同一予約への approve/reject 並行送信を
     // 防ぐ。useReservationAction 内の共有ガードに加えて、描画側の disabled より先に
     // 同期判定してエラートーストの手前で静かに弾く)。
-    if (readUnavailable || isBulkApproveRunning()) return;
-    if (act === "approve" && currentApprovalReason(target)) return;
+    if (readUnavailable || isBulkApproveRunning() || id === heldReservationId) return;
+    if (act === "approve" && currentApprovalReason(target, heldReservationId)) return;
     // 同一予約が既に処理中なら二重送信しない(ref で同期判定し連打レースを防ぐ)。
     if (operatingRef.current.has(id)) return;
     operatingRef.current.add(id);
@@ -214,7 +220,7 @@ export function PendingApprovalsCard({
 
   const runBulk = async () => {
     if (readUnavailable || bulkState?.phase !== "confirming") return;
-    const items = bulkState.items.filter((r) => !currentApprovalReason(r));
+    const items = bulkState.items.filter((r) => !currentApprovalReason(r, heldReservationId));
     if (items.length === 0) return;
     // 同一マウント内で mutateAsync 直後・mutationFn 実行前の単件は module 側の
     // in-flight 集合にまだ載らないため、operatingRef で先に同期判定する。
@@ -241,7 +247,8 @@ export function PendingApprovalsCard({
           // 直列送信の待機中にも期限や承認待ち一覧が変わりうる。既知の承認不可は
           // POSTせず失敗一覧に出し、以後の予約は引き続き処理する。
           const snapshot = snapshotOf.get(id);
-          const unavailable = snapshot ? currentApprovalReason(snapshot, latestData.current) : "";
+          // The app-wide key, not the card's prop: the run goes on after the card unmounts.
+          const unavailable = snapshot ? currentApprovalReason(snapshot, getHeldMenuReservationId(), latestData.current) : "";
           if (unavailable) throw new ApprovalUnavailableError(unavailable);
           return api.post(`/api/admin/reservations/${id}/approve`, {
             idempotencyKey: crypto.randomUUID(),
@@ -316,7 +323,8 @@ export function PendingApprovalsCard({
         <ul className={fullList ? "mt-2 space-y-2" : "mt-2 max-h-64 space-y-1.5 overflow-auto"}>
           {pending.map((r) => {
             const busy = readUnavailable || operatingIds.has(r.id) || bulkBusy;
-            const approvalReason = approvalUnavailableReason(r, now);
+            const held = r.id === heldReservationId;
+            const approvalReason = approvalUnavailableReason(r, heldReservationId, now);
             const reasonId = approvalReason ? `approve-disabled-${r.id}` : undefined;
             return (
               <li key={r.id}>
@@ -355,7 +363,8 @@ export function PendingApprovalsCard({
                       size="sm"
                       variant="destructive"
                       onClick={() => setRejectTarget(r)}
-                      disabled={busy}
+                      disabled={busy || held}
+                      aria-describedby={held ? reasonId : undefined}
                     >
                       却下
                     </Button>
@@ -434,10 +443,10 @@ export function PendingApprovalsCard({
         open={rejectTarget !== null}
         description={
           rejectTarget
-            ? `${formatWhen(rejectTarget.startAt)} ${rejectTarget.customerDisplayName} 様の予約を却下します。顧客に通知されます。${readStatus}`
+            ? `${formatWhen(rejectTarget.startAt)} ${rejectTarget.customerDisplayName} 様の予約を却下します。顧客に通知されます。${readStatus}${rejectHeld ? ` ${MENU_CHANGE_APPROVAL_BLOCKED_REASON}` : ""}`
             : ""
         }
-        confirmDisabled={readUnavailable}
+        confirmDisabled={readUnavailable || rejectHeld}
         onOpenChange={(open) => {
           if (!open) setRejectTarget(null);
         }}

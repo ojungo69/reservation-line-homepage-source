@@ -1,7 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useContext } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AuthContext } from "./auth-context";
 import { AuthProvider } from "./auth-provider";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -74,5 +76,54 @@ describe("AuthProvider recovery", () => {
     await act(async () => { await client.invalidateQueries({ queryKey: ["auth", "me"] }); });
     expect(await screen.findByRole("link", { name: "再ログイン" })).toBeTruthy();
     expect(screen.queryByText("保護された内容")).toBeNull();
+  });
+});
+
+function MenuChangeProbe() {
+  const auth = useContext(AuthContext);
+  return <p data-testid="menu-change">{String(auth?.menuChange)}</p>;
+}
+
+describe("AuthProvider menuChange", () => {
+  it.each([
+    [{ menuChange: true }, "true"],
+    [{ menuChange: false }, "false"],
+    [{}, "false"],
+    [{ menuChange: "true" }, "false"],
+    [{ menuChange: 1 }, "false"],
+    [{ menuChange: null }, "false"],
+  ])("reads /me %j as menuChange %s (only a real true turns it on)", async (extra, expected) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ ok: true, admin: { role: "staff" }, ...extra })));
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <AuthProvider><MenuChangeProbe /></AuthProvider>
+      </QueryClientProvider>,
+    );
+    expect((await screen.findByTestId("menu-change")).textContent).toBe(expected);
+  });
+});
+
+function DirectManipulationProbe() {
+  const auth = useContext(AuthContext);
+  return <p data-testid="calendar-v2-direct">{String(auth?.calendarV2DirectManipulation)}</p>;
+}
+
+describe("AuthProvider calendarV2DirectManipulation", () => {
+  it.each([
+    [{ calendarV2: true, calendarV2DirectManipulation: true }, "true"],
+    [{ calendarV2: true, calendarV2DirectManipulation: false }, "false"],
+    [{ calendarV2: true }, "false"],
+    [{ calendarV2: false, calendarV2DirectManipulation: true }, "false"],
+    [{ calendarV2: true, calendarV2DirectManipulation: "true" }, "false"],
+    [{ calendarV2: true, calendarV2DirectManipulation: 1 }, "false"],
+    [{ calendarV2: true, calendarV2DirectManipulation: null }, "false"],
+  ])("reads /me %j as calendarV2DirectManipulation %s (fail-closed)", async (extra, expected) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ ok: true, admin: { role: "staff" }, ...extra })));
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <AuthProvider><DirectManipulationProbe /></AuthProvider>
+      </QueryClientProvider>,
+    );
+    expect((await screen.findByTestId("calendar-v2-direct")).textContent).toBe(expected);
   });
 });

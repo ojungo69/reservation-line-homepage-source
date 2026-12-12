@@ -305,62 +305,33 @@ describe("approveReservationDeleteAsCancel", () => {
     expect(fetchConflictStatus(d1, CONFLICT_ID)).toBe("open");
   });
 
-  it("7: invalid_state on version mismatch race (conflict reverted to open)", async () => {
+  it("reopens the conflict and releases the key when the version changes before cancellation", async () => {
     seedReservation(d1, { version: 5 });
     seedConflict(d1);
     seedSlotLocks(d1, RESERVATION_ID);
-
-    // Simulate a version mismatch by manually advancing the reservation version
-    // after the conflict is seeded but before we call the function.
-    // We set version=5 but the function will read version=5 and try version+1=6.
-    // If we first update the reservation to version 6 (simulating a concurrent update),
-    // the batch UPDATE WHERE version=5 will match 0 rows.
-    // To test the race-lose path, we advance the reservation AFTER the function reads it
-    // but that's not possible in a synchronous test. Instead, we test the path where
-    // the reservation is already cancelled by someone else at version+1 but with
-    // different cancelled_by/cancelled_at (post-batch verification catches it).
-    //
-    // Alternative: set version to something that causes the UPDATE to match 0 rows.
-    // Let's manually set the reservation version to 99 after seed but tell conflict
-    // to expect version 5.
-
-    // Actually the simplest test: reservation is confirmed/version=5 but we manually
-    // change it right after the function's pre-fetch. Since we can't intercept, we
-    // test the "already cancelled by different admin" path by pre-cancelling.
-    d1.sqlite.prepare(
-      `UPDATE reservations SET status = 'cancelled_by_admin', version = 6, cancelled_at = '2026-01-01T00:00:00.000Z', cancelled_by = 'other_admin' WHERE id = ?`
-    ).run(RESERVATION_ID);
-
-    // Now re-seed with confirmed to trick the pre-fetch. Actually the function will
-    // see the updated status and return invalid_state before claiming.
-    // Let's test a simpler scenario: version mismatch only.
-    d1.sqlite.prepare(
-      `UPDATE reservations SET status = 'confirmed', version = 99, cancelled_at = NULL, cancelled_by = NULL WHERE id = ?`
-    ).run(RESERVATION_ID);
-
-    const result = await approveReservationDeleteAsCancel({
-      db: d1 as unknown as D1Database,
+    const racingDb = {
+      prepare: d1.prepare.bind(d1),
+      batch: async (statements: D1PreparedStatement[]) => {
+        d1.sqlite.prepare("UPDATE reservations SET version = 6 WHERE id = ?").run(RESERVATION_ID);
+        return d1.batch(statements);
+      }
+    };
+    const input = {
       admin: fixtureAdmin("owner"),
       conflictId: CONFLICT_ID,
-      request: { idempotencyKey: "key_race", reason: null },
-      // override "now" to ensure the version=5 in the UPDATE WHERE clause misses
-    });
+      request: { idempotencyKey: "key_race", reason: null }
+    };
 
-    // The function reads version=99, builds newVersion=100, but the reservation
-    // batch UPDATE uses WHERE version=99 which does match, so this will succeed.
-    // To actually test version mismatch, we need the version to change BETWEEN
-    // the pre-fetch and the batch. Since we can't do that synchronously,
-    // we'll test a more practical scenario: reservation at version 5 seeded,
-    // but concurrent cancel already happened leaving version=6.
-    // Reset for clean test:
-    if (result.ok) {
-      // This path means version=99 matched; not the race scenario we wanted.
-      // Skip this complex race test - the concurrent claim test (#11) is the
-      // practical race test.
-      expect(result.ok).toBe(true);
-      return;
-    }
+    await expect(approveReservationDeleteAsCancel({
+      ...input, db: racingDb as unknown as D1Database
+    })).resolves.toEqual({ ok: false, reason: "invalid_state" });
     expect(fetchConflictStatus(d1, CONFLICT_ID)).toBe("open");
+    expect(d1.sqlite.prepare("SELECT status FROM idempotency_keys WHERE idempotency_key = 'key_race'").get())
+      .toBeUndefined();
+    expect(d1.sqlite.prepare("SELECT COUNT(*) AS count FROM notification_jobs").get()).toEqual({ count: 0 });
+    await expect(approveReservationDeleteAsCancel({
+      ...input, db: d1 as unknown as D1Database
+    })).resolves.toMatchObject({ ok: true, replayed: false });
   });
 
   it("8: happy path full verification", async () => {

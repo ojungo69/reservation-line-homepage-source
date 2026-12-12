@@ -8,6 +8,7 @@ import {
   insertAdminUser,
   type AdminRole,
 } from "./helpers/admin-access";
+import { seedLockOwnerReservation } from "./helpers/lock-owner";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
 const TEAM_DOMAIN = "https://team.example.cloudflareaccess.com";
@@ -29,12 +30,12 @@ describe("admin reservation reschedule preview", () => {
   let ownerToken: string;
 
   const postPreview = (body: unknown, {
-    token = ownerToken, reservationId = RESERVATION_ID, bindings = {},
-  }: { token?: string | null; reservationId?: string; bindings?: Record<string, unknown> } = {}) => createApp().request(
+    token = ownerToken, reservationId = RESERVATION_ID, bindings = {}, headers = {},
+  }: { token?: string | null; reservationId?: string; bindings?: Record<string, unknown>; headers?: Record<string, string> } = {}) => createApp().request(
     `/api/admin/reservations/${reservationId}/reschedule/preview`,
     {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...(token ? { "Cf-Access-Jwt-Assertion": token } : {}) },
+      headers: { "Content-Type": "application/json", ...(token ? { "Cf-Access-Jwt-Assertion": token } : {}), ...headers },
       body: JSON.stringify(body),
     },
     {
@@ -60,7 +61,13 @@ describe("admin reservation reschedule preview", () => {
     }).token;
   };
 
+  // 0067: the lock's owner reservation must exist first. Seeding is a no-op for an owner that exists.
+  const seedOwner = (slotAt: string, ownerId: string, customerId: string) => seedLockOwnerReservation(db.sqlite, {
+    id: ownerId, customerId, startAt: slotAt, endAt: new Date(Date.parse(slotAt) + 3_600_000).toISOString()
+  });
+
   const insertSlotLock = (slotAt: string, ownerId: string, lockStatus = "confirmed", expiresAt: string | null = null) => {
+    seedOwner(slotAt, ownerId, "lock-owner-customer");
     db.sqlite.prepare(`
       INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status, expires_at)
       VALUES (?, 'kyoto', 'resource_kyoto_calendar', ?, 'reservation', ?, ?, ?)
@@ -68,6 +75,7 @@ describe("admin reservation reschedule preview", () => {
   };
 
   const insertCustomerTimeLock = (slotAt: string, ownerId: string, customerId: string, phoneHash: string | null = null) => {
+    seedOwner(slotAt, ownerId, customerId);
     db.sqlite.prepare(`
       INSERT INTO customer_time_locks (id, customer_id, slot_at, owner_type, owner_id, lock_status, phone_hash)
       VALUES (?, ?, ?, 'reservation', ?, 'confirmed', ?)
@@ -374,7 +382,8 @@ describe("admin reservation reschedule preview", () => {
 
   it.each([
     ["staging", "false"],
-    ["production", "true"],
+    ["production", "false"],
+    [undefined, "true"],
   ])("API-25 gates %s with flag %s only after authorization", async (environment, flag) => {
     const bindings = { ENVIRONMENT: environment, ADMIN_CALENDAR_V2_ENABLED: flag };
     const token = seedActor("preview-staff", "staff", "staff_owner_osaka");
@@ -385,6 +394,56 @@ describe("admin reservation reschedule preview", () => {
       await postPreview({ contractVersion: CONTRACT_VERSION, expectedVersion: 2, intent: MOVE }, { bindings }),
       404, "feature_disabled",
     );
+  });
+
+  it("allows production preview by default when ADMIN_CALENDAR_V2_ENABLED is unset", async () => {
+    const response = await preview(MOVE, {
+      bindings: { ENVIRONMENT: "production", ADMIN_CALENDAR_V2_ENABLED: undefined },
+    });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ ok: true, reservationId: RESERVATION_ID });
+  });
+
+  it("gates direct preview when ADMIN_CALENDAR_V2_DIRECT_MANIPULATION_ENABLED is false after authz, while allowing forms", async () => {
+    const bindings = {
+      ENVIRONMENT: "production",
+      ADMIN_CALENDAR_V2_DIRECT_MANIPULATION_ENABLED: "false",
+    };
+    const staffToken = seedActor("direct-staff", "staff", "staff_owner_osaka");
+    await expectFailure(
+      await preview(MOVE, { bindings, token: null, headers: { "X-Calendar-Interaction": "direct" } }),
+      403,
+      "admin_auth_failed",
+    );
+    await expectFailure(
+      await preview(MOVE, { bindings, token: staffToken, headers: { "X-Calendar-Interaction": "direct" } }),
+      403,
+      "forbidden",
+    );
+    await expectFailure(
+      await preview(MOVE, { bindings, reservationId: "missing", headers: { "X-Calendar-Interaction": "direct" } }),
+      404,
+      "not_found",
+    );
+    await expectFailure(
+      await preview(MOVE, { bindings, headers: { "X-Calendar-Interaction": "direct" } }),
+      404,
+      "direct_manipulation_disabled",
+    );
+    await expectFailure(
+      await preview(MOVE, { bindings }),
+      404,
+      "direct_manipulation_disabled",
+    );
+    await expectFailure(
+      await preview(MOVE, { bindings, headers: { "X-Calendar-Interaction": "bogus" } }),
+      400,
+      "invalid_request",
+    );
+
+    const formPreview = await preview(MOVE, { bindings, headers: { "X-Calendar-Interaction": "form" } });
+    expect(formPreview.status).toBe(200);
+    await expect(formPreview.json()).resolves.toMatchObject({ ok: true, reservationId: RESERVATION_ID });
   });
 
   it("uses env.DB for the version check when a D1 read session is available", async () => {
@@ -398,7 +457,7 @@ describe("admin reservation reschedule preview", () => {
 
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toEqual({ ok: false, reason: "version_conflict", version: 3, status: "confirmed" });
-    expect(withSession).toHaveBeenCalledOnce();
+    expect(withSession).not.toHaveBeenCalled();
     expect(replicaPrepare).not.toHaveBeenCalled();
   });
 

@@ -1,3 +1,4 @@
+import { cancelUnreadBody } from "../outbound-timeout";
 // LINE Messaging API の薄いラッパ（friend 一覧/プロフィール）。DB/サービス層から
 // 隔離し、注入可能な fetcher でテストできるようにする。token は呼び出し元が
 // env.LINE_MESSAGING_CHANNEL_ACCESS_TOKEN を渡す（サーバ側のみ）。
@@ -18,7 +19,10 @@ export const fetchLineFollowerIds = async (input: {
   url.searchParams.set("limit", String(input.limit ?? 1000));
   if (input.start) url.searchParams.set("start", input.start);
   const res = await fetcher(url.toString(), { headers: { Authorization: `Bearer ${input.token}` } });
-  if (!res.ok) throw new Error(`line_followers_ids_failed:${res.status}`);
+  if (!res.ok) {
+    await cancelUnreadBody(res);
+    throw new Error(`line_followers_ids_failed:${res.status}`);
+  }
   const body = await res.json<{ userIds?: unknown; next?: unknown }>();
   const userIds = Array.isArray(body.userIds)
     ? body.userIds.filter((v): v is string => typeof v === "string")
@@ -50,8 +54,11 @@ export const fetchLineProfile = async (input: {
   });
   // 恒久失敗は 404 のみ（無効 userId / 未友だち）。401/403/429/5xx は一時的
   // 失敗として throw し、呼び出し側で pending のまま残す（次回再試行）。
-  if (res.status === 404) return { ok: false, unavailable: true };
-  if (!res.ok) throw new Error(`line_profile_failed:${res.status}`);
+  if (!res.ok) {
+    await cancelUnreadBody(res);
+    if (res.status === 404) return { ok: false, unavailable: true };
+    throw new Error(`line_profile_failed:${res.status}`);
+  }
   const body = await res.json<{ displayName?: unknown; pictureUrl?: unknown }>();
   const displayName = typeof body.displayName === "string" ? truncateCodePoints(body.displayName, 120) : "";
   const pictureUrl = typeof body.pictureUrl === "string" ? truncateCodePoints(body.pictureUrl, 2048) : null;

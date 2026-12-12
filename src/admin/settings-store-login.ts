@@ -17,6 +17,7 @@ import {
   trimAndCap,
   type IdempotencyRow
 } from "./settings-common";
+import { errorText } from "../logging";
 
 // Store-login self-service — domain logic ONLY (HTTP wiring + SPA live elsewhere).
 //
@@ -812,7 +813,7 @@ export const revokeStoreLogin = async (input: {
     });
     console.error("revokeStoreLogin batch failed", {
       storeId: input.storeId,
-      error: error instanceof Error ? error.message : String(error)
+      error: errorText(error)
     });
     return { ok: false, error: "write_failed" };
   }

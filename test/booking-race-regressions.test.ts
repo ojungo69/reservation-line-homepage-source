@@ -215,4 +215,40 @@ describe("booking write boundaries", () => {
     expect(mine[0].serviceName).toBe("予約時メニューA / 予約時メニューB");
     expect(upcoming[0].serviceName).toBe("予約時メニューA / 予約時メニューB");
   });
+
+  it("lists both LINE and manual bookings when the customer is merged before the list query", async () => {
+    const created = await createPublicReservation({ db: d1, request, line, now: () => bookingTime });
+    if (!created.ok) throw new Error(created.reason);
+    const identity = db.sqlite.prepare("SELECT id, customer_id FROM line_identities WHERE line_user_id = ?")
+      .get(line.lineUserId) as { id: string; customer_id: string };
+    db.sqlite.exec("INSERT INTO customers (id, display_name) VALUES ('merge_target', '統合先')");
+    db.sqlite.prepare(`
+      INSERT INTO reservations (
+        id, store_id, service_id, resource_id, customer_id, source, status, start_at, end_at,
+        duration_minutes, idempotency_key
+      )
+      VALUES ('manual_booking', ?, ?, ?, ?, 'phone_admin', 'confirmed',
+        '2026-06-01T03:00:00.000Z', '2026-06-01T04:00:00.000Z', 60, 'manual_booking_key')
+    `).run(request.storeId, request.serviceId, request.resourceId, identity.customer_id);
+
+    const prepare = db.prepare.bind(db);
+    db.prepare = (sql) => {
+      if (sql.includes("FROM reservations r")) {
+        db.sqlite.exec("BEGIN");
+        db.sqlite.prepare("UPDATE reservations SET customer_id = 'merge_target' WHERE customer_id = ?")
+          .run(identity.customer_id);
+        db.sqlite.prepare("UPDATE line_identities SET customer_id = 'merge_target' WHERE id = ?")
+          .run(identity.id);
+        db.sqlite.prepare("UPDATE customers SET merged_into_id = 'merge_target' WHERE id = ?")
+          .run(identity.customer_id);
+        db.sqlite.exec("COMMIT");
+      }
+      return prepare(sql);
+    };
+    const mine = await listMyReservations(d1, {
+      lineIdentityId: identity.id,
+      nowIso: new Date(bookingTime).toISOString()
+    });
+    expect(mine.map((reservation) => reservation.id)).toEqual([created.reservationId, "manual_booking"]);
+  });
 });

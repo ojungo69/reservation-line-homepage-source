@@ -2,6 +2,7 @@ import { adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
 import type { AdminUser } from "./access";
 import { safeCaptureException } from "../sentry-helpers";
 import { isAdminPrivileged, MAX_ID_LENGTH, storeExists, trimAndCap } from "./settings-common";
+import { errorText } from "../logging";
 
 export type AdminGoogleEditModeUpdateRequest = {
   storeId: string;
@@ -105,7 +106,7 @@ export const updateAdminGoogleEditMode = async (input: {
     });
     console.error("updateAdminGoogleEditMode batch failed", {
       storeId: input.request.storeId,
-      error: error instanceof Error ? error.message : String(error)
+      error: errorText(error)
     });
     return { ok: false, error: "write_failed" };
   }

@@ -11,6 +11,7 @@ import {
   type IdempotencyRow,
 } from "./settings-common";
 import { adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
+import { errorText } from "../logging";
 
 // Manual customer creation (every admin role). Lets the operator register a
 // paper-chart customer who has never booked online, so the "既存客に紐付け" LINE
@@ -233,7 +234,7 @@ export async function createAdminCustomer(input: {
       // ignore — fall through to write_failed below
     }
     console.error("createAdminCustomer batch failed", {
-      error: String(error),
+      error: errorText(error, { read: "string" }),
     });
     return { ok: false, reason: "write_failed" };
   }

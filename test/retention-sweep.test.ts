@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { countLineSendsSince } from "../src/line/quota";
 import { runRetentionSweepPhase1 } from "../src/retention-sweep";
+import { isNotificationRetentionSweepEnabled } from "../src/runtime-config";
 import { safeCaptureException } from "../src/sentry-helpers";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
@@ -27,6 +29,14 @@ const STORE_ID = "kyoto";
 const RESOURCE_ID = "resource_kyoto_calendar";
 const CUSTOMER_ID = "cust_retention_test";
 
+// The rows here stand for history from before 0067, when a lock could name a missing owner.
+// Only the two insert guards go: the sweep must keep working on such rows.
+const dropLockOwnerInsertGuards = (db: SqliteD1Database) => {
+  db.sqlite.exec(
+    "DROP TRIGGER IF EXISTS trg_slot_locks_owner_insert; DROP TRIGGER IF EXISTS trg_customer_time_locks_owner_insert;"
+  );
+};
+
 describe("runRetentionSweepPhase1", () => {
   let d1: SqliteD1Database;
 
@@ -51,6 +61,7 @@ describe("runRetentionSweepPhase1", () => {
   beforeEach(() => {
     vi.mocked(safeCaptureException).mockClear();
     d1 = createMigratedSqliteD1();
+    dropLockOwnerInsertGuards(d1);
     // A customer is required for customer_time_locks (FK ON DELETE CASCADE).
     exec("INSERT INTO customers (id, display_name) VALUES (?, ?)", [
       CUSTOMER_ID,
@@ -763,15 +774,21 @@ describe("runRetentionSweepPhase1", () => {
     expect(exists("google_calendar_import_jobs", "ij-terminal-fresh")).toBe(true);
   });
 
-  it("never sweeps notification_jobs — reserved for Phase 2 per data-retention policy", async () => {
-    // notification_jobs / notification_logs are 送達証跡 (delivery evidence) with a
-    // 1–2yr reference window; data-retention.md §4 defers their automatic deletion
-    // to Phase 2 pending an owner-approved window. Phase 1 must leave even a
-    // long-terminal row untouched (no rule, so no deleted-count key either).
+  it("never sweeps notification_jobs unless notification retention is switched on", async () => {
+    // specs/015-notification-retention: the 90-day rule runs only when the caller
+    // passes notificationRetention (staging, local and production since PR-C). A caller that
+    // does not pass it must leave even long-terminal rows untouched, with no
+    // deleted-count key either.
     exec(
       `INSERT INTO notification_jobs
          (id, dedupe_key, template_key, recipient_type, recipient_id, status, created_at, updated_at)
        VALUES ('nj-policy', 'dedupe-nj-policy', 'reservation_confirmed', 'customer', 'rcpt-nj-policy', 'dead', ?, ?)`,
+      [daysAgo(400), daysAgo(400)]
+    );
+    exec(
+      `INSERT INTO notification_jobs
+         (id, dedupe_key, template_key, recipient_type, recipient_id, status, created_at, updated_at)
+       VALUES ('nj-policy-sent', 'dedupe-nj-policy-sent', 'reservation_confirmed', 'customer', 'rcpt-nj-policy', 'succeeded', ?, ?)`,
       [daysAgo(400), daysAgo(400)]
     );
 
@@ -783,6 +800,7 @@ describe("runRetentionSweepPhase1", () => {
 
     expect(result.deleted.notification_jobs).toBeUndefined();
     expect(exists("notification_jobs", "nj-policy")).toBe(true);
+    expect(exists("notification_jobs", "nj-policy-sent")).toBe(true);
   });
 
   it("keeps an old job that only just reached a terminal state (updated_at within window)", async () => {
@@ -804,5 +822,333 @@ describe("runRetentionSweepPhase1", () => {
     expect(exists("calendar_sync_jobs", "cs-old-fresh-fail")).toBe(true);
     expect(exists("google_calendar_import_jobs", "ij-old-fresh-fail")).toBe(true);
     expect(exists("calendar_sync_jobs", "cs-old-stale")).toBe(false);
+  });
+
+  // specs/015-notification-retention: notification jobs are kept 90 days (owner
+  // decision 2026-12-10). Failures go only once acknowledged, counted from the later
+  // of the failure and the last acknowledgement.
+  describe("notification retention", () => {
+    const sweep = (db: SqliteD1Database = d1, at: () => number = now) =>
+      runRetentionSweepPhase1({ db: db as unknown as D1Database, now: at, notificationRetention: true });
+
+    const seedJob = (
+      id: string,
+      status: string,
+      updatedAt: string,
+      options: { lastError?: string; db?: SqliteD1Database; reservationId?: string; templateKey?: string } = {}
+    ) => {
+      (options.db ?? d1).sqlite
+        .prepare(
+          `INSERT INTO notification_jobs
+             (id, dedupe_key, template_key, recipient_type, recipient_id, reservation_id, status, last_error,
+              created_at, updated_at)
+           VALUES (?, ?, ?, 'customer', 'rcpt-retention', ?, ?, ?, ?, ?)`
+        )
+        .run(
+          id,
+          `dedupe-${id}`,
+          options.templateKey ?? "reservation_confirmed",
+          options.reservationId ?? null,
+          status,
+          options.lastError ?? null,
+          updatedAt,
+          updatedAt
+        );
+    };
+
+    const seedLog = (jobId: string, logId: string, createdAt: string, sentCount = 1) => {
+      exec(
+        `INSERT INTO notification_logs
+           (id, notification_job_id, template_key, recipient_type, recipient_id, attempt, status, sent_count, created_at)
+         VALUES (?, ?, 'reservation_confirmed', 'customer', 'rcpt-retention', 1, 'succeeded', ?, ?)`,
+        [logId, jobId, sentCount, createdAt]
+      );
+    };
+
+    const seedAck = (
+      jobId: string,
+      ackId: string,
+      createdAt: string,
+      { action = "admin_sync_job_acknowledged", targetType = "notification_jobs" } = {}
+    ) => {
+      exec(
+        `INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id, created_at)
+         VALUES (?, 'staff', 'staff-retention', ?, ?, ?, ?)`,
+        [ackId, action, targetType, jobId, createdAt]
+      );
+    };
+
+    const statusCounts = () =>
+      d1.sqlite
+        .prepare(
+          `SELECT status, COUNT(*) AS n FROM notification_jobs
+            WHERE status != 'succeeded'
+              AND NOT EXISTS (
+                SELECT 1 FROM audit_logs
+                 WHERE target_type = 'notification_jobs'
+                   AND target_id = notification_jobs.id
+                   AND action = 'admin_sync_job_acknowledged'
+              )
+            GROUP BY status ORDER BY status`
+        )
+        .all();
+
+    // One hour either side of 90 days pins the window: 89 or 91 days fails a case.
+    const pastWindow = iso(NOW_MS - 90 * MS_PER_DAY - 60 * 60 * 1000);
+    const insideWindow = iso(NOW_MS - 90 * MS_PER_DAY + 60 * 60 * 1000);
+
+    it("deletes succeeded jobs and their logs past 90 days; keeps younger ones", async () => {
+      seedJob("sent-past", "succeeded", pastWindow);
+      seedLog("sent-past", "log-past-a", pastWindow);
+      seedLog("sent-past", "log-past-b", pastWindow);
+      seedJob("sent-inside", "succeeded", insideWindow);
+      seedLog("sent-inside", "log-inside", insideWindow);
+      seedJob("sent-today", "succeeded", daysAgo(0));
+
+      const result = await sweep();
+      if (result.skipped) throw new Error("unexpected skip");
+
+      expect(result.deleted.notification_jobs).toBe(1);
+      expect(exists("notification_jobs", "sent-past")).toBe(false);
+      expect(exists("notification_logs", "log-past-a")).toBe(false);
+      expect(exists("notification_logs", "log-past-b")).toBe(false);
+      expect(exists("notification_jobs", "sent-inside")).toBe(true);
+      expect(exists("notification_logs", "log-inside")).toBe(true);
+      expect(exists("notification_jobs", "sent-today")).toBe(true);
+    });
+
+    it("compares the SQLite default and ISO timestamp forms as the same instant", async () => {
+      // NOW is 2026-06-07T12:00:00Z, so 90 days before is 2026-03-09 12:00.
+      seedJob("sqlite-past", "succeeded", "2026-03-09 11:00:00");
+      seedJob("iso-past", "succeeded", "2026-03-09T11:00:00.000Z");
+      seedJob("sqlite-inside", "succeeded", "2026-03-09 13:00:00");
+      seedJob("iso-inside", "succeeded", "2026-03-09T13:00:00.000Z");
+
+      const result = await sweep();
+      if (result.skipped) throw new Error("unexpected skip");
+
+      expect(result.deleted.notification_jobs).toBe(2);
+      expect(exists("notification_jobs", "sqlite-past")).toBe(false);
+      expect(exists("notification_jobs", "iso-past")).toBe(false);
+      expect(exists("notification_jobs", "sqlite-inside")).toBe(true);
+      expect(exists("notification_jobs", "iso-inside")).toBe(true);
+    });
+
+    it("never deletes a job whose updated_at is not a readable time", async () => {
+      // datetime() reads '12:00:00' as 2000-01-01 and '0' as a Julian day, so these
+      // would count as old without the date-shape check.
+      seedJob("unreadable", "succeeded", "not-a-time");
+      seedJob("time-only", "succeeded", "12:00:00");
+      seedJob("julian-day", "succeeded", "0");
+
+      const result = await sweep();
+      if (result.skipped) throw new Error("unexpected skip");
+
+      expect(result.deleted.notification_jobs).toBe(0);
+      for (const id of ["unreadable", "time-only", "julian-day"]) expect(exists("notification_jobs", id)).toBe(true);
+    });
+
+    it("leaves this month's LINE send count unchanged", async () => {
+      const monthStart = "2026-06-01T00:00:00.000Z";
+      seedJob("sent-old", "succeeded", daysAgo(120));
+      seedLog("sent-old", "log-old", daysAgo(120), 3);
+      seedJob("sent-this-month", "succeeded", daysAgo(1));
+      seedLog("sent-this-month", "log-this-month", daysAgo(1), 2);
+      const before = await countLineSendsSince(d1 as unknown as D1Database, monthStart);
+
+      await sweep();
+
+      expect(exists("notification_logs", "log-old")).toBe(false);
+      expect(await countLineSendsSince(d1 as unknown as D1Database, monthStart)).toBe(before);
+      expect(before).toBe(2);
+    });
+
+    it("keeps unacknowledged failures and in-flight jobs however old", async () => {
+      seedJob("dead-quota", "dead", daysAgo(200), { lastError: "line-monthly-quota-exhausted" });
+      seedJob("dead-other", "dead", daysAgo(200), { lastError: "line-http-500" });
+      seedJob("failed-old", "failed", daysAgo(200));
+      for (const status of ["queued", "processing", "retryable"]) {
+        seedJob(`inflight-${status}`, status, daysAgo(200));
+      }
+      const before = statusCounts();
+
+      const result = await sweep();
+      if (result.skipped) throw new Error("unexpected skip");
+
+      expect(result.deleted.notification_jobs).toBe(0);
+      for (const id of ["dead-quota", "dead-other", "failed-old", "inflight-queued", "inflight-processing", "inflight-retryable"]) {
+        expect(exists("notification_jobs", id)).toBe(true);
+      }
+      expect(statusCounts()).toEqual(before);
+    });
+
+    it("deletes an acknowledged failure only 90 days after both the failure and the last acknowledgement", async () => {
+      seedJob("acked-recently", "dead", daysAgo(200));
+      seedAck("acked-recently", "ack-recent", daysAgo(10));
+      seedJob("acked-long-ago", "failed", daysAgo(200));
+      seedLog("acked-long-ago", "log-acked-long-ago", daysAgo(200));
+      seedAck("acked-long-ago", "ack-long-ago", daysAgo(100));
+      seedJob("acked-twice", "dead", daysAgo(200));
+      seedAck("acked-twice", "ack-twice-old", daysAgo(100));
+      seedAck("acked-twice", "ack-twice-new", daysAgo(10));
+      seedJob("acked-unreadable", "dead", daysAgo(200));
+      seedAck("acked-unreadable", "ack-unreadable-old", daysAgo(100));
+      seedAck("acked-unreadable", "ack-unreadable", "garbage");
+      seedJob("acked-time-only", "dead", daysAgo(200));
+      seedAck("acked-time-only", "ack-time-only-old", daysAgo(100));
+      seedAck("acked-time-only", "ack-time-only", "12:00:00");
+      seedJob("failed-recently-acked-long-ago", "dead", daysAgo(30));
+      seedAck("failed-recently-acked-long-ago", "ack-before-failure", daysAgo(100));
+
+      const result = await sweep();
+      if (result.skipped) throw new Error("unexpected skip");
+
+      expect(result.deleted.notification_jobs).toBe(1);
+      expect(exists("notification_jobs", "acked-long-ago")).toBe(false);
+      expect(exists("notification_logs", "log-acked-long-ago")).toBe(false);
+      expect(exists("audit_logs", "ack-long-ago")).toBe(true);
+      expect(exists("notification_jobs", "acked-recently")).toBe(true);
+      expect(exists("notification_jobs", "acked-twice")).toBe(true);
+      expect(exists("notification_jobs", "acked-unreadable")).toBe(true);
+      expect(exists("notification_jobs", "acked-time-only")).toBe(true);
+      expect(exists("notification_jobs", "failed-recently-acked-long-ago")).toBe(true);
+    });
+
+    it("counts only an acknowledgement record of a notification job as an acknowledgement", async () => {
+      // A retry record, or an acknowledgement of another kind of job with the same id,
+      // leaves the failure open: the job and every job of its reservation stay.
+      seedJob("retry-queued-only", "dead", daysAgo(200));
+      seedAck("retry-queued-only", "audit-retry-queued", daysAgo(100), { action: "admin_sync_job_retry_queued" });
+      seedJob("other-target-only", "dead", daysAgo(200));
+      seedAck("other-target-only", "audit-other-target", daysAgo(100), { targetType: "calendar_sync_jobs" });
+      for (const [suffix, overrides] of [
+        ["action", { action: "admin_sync_job_retry_queued" }],
+        ["target", { targetType: "calendar_sync_jobs" }]
+      ] as const) {
+        seedReservation(`res-near-miss-${suffix}`, "completed", daysAgo(200));
+        seedJob(`near-miss-${suffix}-dead`, "dead", daysAgo(200), { reservationId: `res-near-miss-${suffix}` });
+        seedAck(`near-miss-${suffix}-dead`, `audit-near-miss-${suffix}`, daysAgo(100), overrides);
+        seedJob(`near-miss-${suffix}-sent`, "succeeded", daysAgo(120), {
+          reservationId: `res-near-miss-${suffix}`,
+          templateKey: "reservation_time_changed"
+        });
+      }
+
+      const result = await sweep();
+      if (result.skipped) throw new Error("unexpected skip");
+
+      expect(result.deleted.notification_jobs).toBe(0);
+      for (const id of [
+        "retry-queued-only",
+        "other-target-only",
+        "near-miss-action-dead",
+        "near-miss-action-sent",
+        "near-miss-target-dead",
+        "near-miss-target-sent"
+      ]) {
+        expect(exists("notification_jobs", id)).toBe(true);
+      }
+    });
+
+    it("keeps every job of a reservation while one of its jobs still needs attention or may still send", async () => {
+      // The sender skips an older job when a newer job of the same reservation exists
+      // (customerNotificationEligibilitySql). Deleting the newer succeeded job would let
+      // a retried old failure send a stale confirmation.
+      seedReservation("res-open-failure", "confirmed", daysAgo(200));
+      seedJob("confirm-dead", "dead", daysAgo(200), { reservationId: "res-open-failure" });
+      seedJob("moved-sent", "succeeded", daysAgo(120), {
+        reservationId: "res-open-failure",
+        templateKey: "reservation_time_changed"
+      });
+      seedReservation("res-in-flight", "completed", daysAgo(200));
+      seedJob("reminder-queued", "queued", daysAgo(150), {
+        reservationId: "res-in-flight",
+        templateKey: "reservation_reminder"
+      });
+      seedJob("confirm-sent", "succeeded", daysAgo(150), { reservationId: "res-in-flight" });
+      seedReservation("res-closed", "completed", daysAgo(200));
+      seedJob("closed-dead", "dead", daysAgo(200), { reservationId: "res-closed" });
+      seedAck("closed-dead", "ack-closed", daysAgo(100));
+      seedJob("closed-sent", "succeeded", daysAgo(120), {
+        reservationId: "res-closed",
+        templateKey: "reservation_time_changed"
+      });
+
+      const result = await sweep();
+      if (result.skipped) throw new Error("unexpected skip");
+
+      expect(exists("notification_jobs", "moved-sent")).toBe(true);
+      expect(exists("notification_jobs", "confirm-dead")).toBe(true);
+      expect(exists("notification_jobs", "confirm-sent")).toBe(true);
+      expect(exists("notification_jobs", "reminder-queued")).toBe(true);
+      expect(exists("notification_jobs", "closed-dead")).toBe(false);
+      expect(exists("notification_jobs", "closed-sent")).toBe(false);
+      expect(result.deleted.notification_jobs).toBe(2);
+    });
+
+    it("has already released orphaned locks when the notification delete fails", async () => {
+      seedSlotLock("orphan-before-notifications", null, "confirmed");
+      const failingDb = {
+        prepare: (sql: string) => {
+          if (sql.includes("DELETE FROM notification_jobs")) {
+            const fail = () => Promise.reject(new Error("injected_notification_failure"));
+            return { bind: () => ({ run: fail, all: fail }) };
+          }
+          return d1.prepare(sql);
+        },
+        batch: (statements: unknown[]) => d1.batch(statements as never)
+      } as unknown as D1Database;
+
+      await expect(
+        runRetentionSweepPhase1({ db: failingDb, now, notificationRetention: true })
+      ).rejects.toThrow("injected_notification_failure");
+      expect(exists("slot_locks", "orphan-before-notifications")).toBe(false);
+    });
+
+    it("caps each run at 500 jobs and drains the rest the next day", async () => {
+      for (let index = 0; index < 501; index += 1) seedJob(`bulk-${index}`, "succeeded", daysAgo(91));
+
+      const first = await sweep();
+      if (first.skipped) throw new Error("unexpected skip");
+      expect(first.deleted.notification_jobs).toBe(500);
+      expect(count("notification_jobs")).toBe(1);
+
+      const second = await sweep(d1, () => NOW_MS + MS_PER_DAY);
+      if (second.skipped) throw new Error("unexpected skip");
+      expect(second.deleted.notification_jobs).toBe(1);
+      expect(count("notification_jobs")).toBe(0);
+    });
+
+    it("runs last and leaves every other rule's counts unchanged", async () => {
+      const other = createMigratedSqliteD1();
+      dropLockOwnerInsertGuards(other);
+      for (const db of [d1, other]) {
+        db.sqlite
+          .prepare(
+            `INSERT INTO calendar_sync_jobs
+               (id, dedupe_key, owner_type, owner_id, google_action, status, created_at, updated_at)
+             VALUES ('cs-old', 'dedupe-cs-old', 'reservation', 'owner-cs-old', 'insert', 'failed', ?, ?)`
+          )
+          .run(daysAgo(91), daysAgo(91));
+        seedJob("sent-old", "succeeded", daysAgo(91), { db });
+      }
+
+      const withRule = await sweep();
+      const withoutRule = await runRetentionSweepPhase1({ db: other as unknown as D1Database, now });
+      if (withRule.skipped || withoutRule.skipped) throw new Error("unexpected skip");
+
+      expect(Object.keys(withRule.deleted).at(-1)).toBe("notification_jobs");
+      const { notification_jobs: deletedJobs, ...others } = withRule.deleted;
+      expect(deletedJobs).toBe(1);
+      expect(others).toEqual(withoutRule.deleted);
+    });
+
+    it("switches on in staging, local and production (PR-C), and nowhere else", () => {
+      expect(isNotificationRetentionSweepEnabled({ ENVIRONMENT: "staging" })).toBe(true);
+      expect(isNotificationRetentionSweepEnabled({ ENVIRONMENT: "local" })).toBe(true);
+      expect(isNotificationRetentionSweepEnabled({ ENVIRONMENT: "production" })).toBe(true);
+      expect(isNotificationRetentionSweepEnabled({ ENVIRONMENT: "preview" } as never)).toBe(false);
+      expect(isNotificationRetentionSweepEnabled({})).toBe(false);
+    });
   });
 });

@@ -1,6 +1,6 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { useQueryClient } from "@tanstack/react-query";
+import { onlineManager, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router";
 import { Plus } from "lucide-react";
 import {
@@ -9,6 +9,7 @@ import {
   DayList,
   FALLBACK_OPENING_MINUTE,
   columnState,
+  isRangeBookable,
   openingOf,
 } from "@/components/calendar-v2/body";
 import { ChangeSummary } from "@/components/calendar-v2/change-summary";
@@ -35,14 +36,15 @@ import { useLetterKeys } from "@/components/calendar-v2/use-letter-keys";
 import { usePeriodSwipe } from "@/components/calendar-v2/use-period-swipe";
 import { useReturnFocus } from "@/components/calendar-v2/use-return-focus";
 import { PendingApprovalsCard } from "@/components/schedule/pending-approvals-card";
-import { ReservationCreatePanel } from "@/components/schedule/reservation-create-panel";
 import { CalendarRescheduleFeedback, ReservationDetailPanel } from "@/components/schedule/reservation-detail-panel";
+import { LazyPanelBoundary, PanelSheetShell } from "@/components/error-boundary";
 import { PRESSABLE } from "@/components/shell-v2/pressable";
 import { useShellV2 } from "@/components/shell-v2/shell-context";
 import { Button } from "@/components/ui/button";
 import { PendingConfirmDialog } from "@/components/ui/pending-confirm-dialog";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useAuth } from "@/hooks/use-auth";
+import { usePageReservationMenuChange } from "@/providers/reservation-menu-change-provider";
 import { undoUnavailableReason, useCalendarReschedule } from "@/hooks/use-calendar-reschedule";
 import { ignoreHeldEnter } from "@/hooks/use-confirmed-submit";
 import { useExternalBlockCancel } from "@/hooks/use-external-blocks";
@@ -51,10 +53,20 @@ import { DOCKED_QUERY, NARROW_QUERY, useMediaQuery } from "@/hooks/use-media-que
 import { usePendingReservations } from "@/hooks/use-reservations";
 import { useSettings } from "@/hooks/use-settings";
 import { useStores } from "@/hooks/use-stores";
+import {
+  markDirectUnavailable,
+  markRescheduleContractUnsupported,
+  markRescheduleUnavailable,
+  useCalendarSwitchState,
+} from "@/lib/calendar-switch-state";
 import { addDays, formatFullJstDate, formatJstDate, toJstDate } from "@/lib/timeline";
 import { cn } from "@/lib/utils";
 import { loginScope } from "@/providers/auth-context";
 import type { ExternalBlock, ReservationSearchItem } from "@/types/api";
+
+const ReservationCreatePanel = lazy(() =>
+  import("@/components/schedule/reservation-create-panel").then((module) => ({ default: module.ReservationCreatePanel })),
+);
 
 // The pending list's row limit (listPendingReservations in src/admin/reservations.ts).
 const PENDING_ROW_CAP = 200;
@@ -170,18 +182,132 @@ export default function ScheduleV2Page(props: Readonly<{ onCommitSessionChange?:
 }
 
 function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Readonly<{ onCommitSessionChange?: (open: boolean) => void; dropReturn?: boolean }>) {
-  const { isPrivileged, user, calendarV2 } = useAuth();
+  const { isPrivileged, user, calendarV2, calendarV2DirectManipulation } = useAuth();
   const calendarScope = loginScope(user);
+  const menuChange = usePageReservationMenuChange();
+  // The save in flight or not known yet holds the key, so nothing else is written from the grid meanwhile.
+  const menuBusy = menuChange?.change.busy === true;
+  const heldReservationId = menuBusy ? menuChange.change.reservationId : undefined;
   const queryClient = useQueryClient();
-  // The next successful /me response takes precedence over a rejection observed here.
-  const meRevision = () => queryClient.getQueryState(["auth", "me"])?.dataUpdateCount ?? 0;
-  const [rescheduleUnavailableAt, setRescheduleUnavailableAt] = useState<number | null>(null);
-  const rescheduleDisabled = calendarV2 !== true || rescheduleUnavailableAt === meRevision();
+  const switchState = useCalendarSwitchState(queryClient);
+  const [rangeChecking, setRangeChecking] = useState(false);
+  const rangeCheckSeq = useRef(0);
+  const pendingRangeTokenRef = useRef<number | null>(null);
+  const invalidateRangeCheck = () => {
+    rangeCheckSeq.current += 1;
+    if (pendingRangeTokenRef.current !== null) {
+      pendingRangeTokenRef.current = null;
+      setRangeChecking(false);
+    }
+  };
+  useEffect(() => {
+    const onHidden = () => { if (document.hidden) invalidateRangeCheck(); };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat || ["Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
+      const hadPending = pendingRangeTokenRef.current !== null;
+      invalidateRangeCheck();
+      if (event.key === "Escape" && hadPending) event.preventDefault();
+    };
+    const onOffline = () => {
+      const hadPending = pendingRangeTokenRef.current !== null;
+      invalidateRangeCheck();
+      if (hadPending) {
+        setDragError("オフラインのため、範囲選択で予約を作成できません。通信が回復してからもう一度お試しください。");
+      }
+    };
+    window.addEventListener("blur", invalidateRangeCheck);
+    window.addEventListener("resize", invalidateRangeCheck);
+    window.addEventListener("offline", onOffline);
+    document.addEventListener("pointerdown", invalidateRangeCheck, true);
+    document.addEventListener("touchstart", invalidateRangeCheck, { capture: true, passive: true });
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("wheel", invalidateRangeCheck, { capture: true, passive: true });
+    document.addEventListener("scroll", invalidateRangeCheck, { capture: true, passive: true });
+    document.addEventListener("visibilitychange", onHidden);
+    return () => {
+      rangeCheckSeq.current += 1;
+      pendingRangeTokenRef.current = null;
+      window.removeEventListener("blur", invalidateRangeCheck);
+      window.removeEventListener("resize", invalidateRangeCheck);
+      window.removeEventListener("offline", onOffline);
+      document.removeEventListener("pointerdown", invalidateRangeCheck, true);
+      document.removeEventListener("touchstart", invalidateRangeCheck, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("wheel", invalidateRangeCheck, true);
+      document.removeEventListener("scroll", invalidateRangeCheck, true);
+      document.removeEventListener("visibilitychange", onHidden);
+    };
+  }, []);
+  const settingsQuery = useSettings({ live: true });
+  const settings = settingsQuery.data?.ok ? settingsQuery.data.settings : null;
+  const settingsHasData = settingsQuery.data?.ok === true;
+  const settingsDirect = settingsQuery.data?.ok === true && settingsQuery.data.calendarV2DirectManipulation === true;
+  const effectiveDirect = switchState.meSeq > 0
+    ? (settingsHasData && switchState.settingsSeq > switchState.meSeq
+      ? switchState.settingsDirect === true
+      : switchState.meDirect === true)
+    : calendarV2DirectManipulation === true && (!settingsHasData || settingsDirect);
+  const meRejectedSeq = switchState.meSeq > 0
+    ? (switchState.meDirect !== true ? switchState.meSeq : 0)
+    : (calendarV2DirectManipulation === true ? 0 : -1);
+  const rescheduleLatchedOff = switchState.rescheduleLatchedAt !== null
+    && switchState.meSeq <= switchState.rescheduleLatchedAt;
+  const rescheduleUnavailable = rescheduleLatchedOff || switchState.contractUnsupported;
+  const directLatchedOff = switchState.directLatchedAt !== null
+    && Math.max(switchState.meSeq, switchState.settingsSeq) <= switchState.directLatchedAt;
+  const [createDefaults, setCreateDefaults] = useState<CreateDefaults | null>(null);
+  const [hasDetailDraft, setHasDetailDraft] = useState(false);
+  const pauseMeRetry = createDefaults !== null || hasDetailDraft;
+  const meRetryInFlight = useRef(false);
+  const rescheduleDisabled = calendarV2 !== true || rescheduleUnavailable;
+  const directAllowed = calendarV2 === true && effectiveDirect && !directLatchedOff;
+  useLayoutEffect(() => {
+    const meQuery = { queryKey: ["auth", "me"], exact: true } as const;
+    if (pauseMeRetry) {
+      // A retry started before the edit could still switch the calendar when its response arrives.
+      if (meRetryInFlight.current) void queryClient.cancelQueries(meQuery);
+      return;
+    }
+    if (!rescheduleLatchedOff || switchState.contractUnsupported) return;
+    const retryMe = () => {
+      // Don't queue an offline refetch that could resume while a draft is open.
+      if (document.visibilityState !== "visible" || !onlineManager.isOnline()) return;
+      if (meRetryInFlight.current || queryClient.getQueryState(meQuery.queryKey)?.fetchStatus !== "idle") return;
+      meRetryInFlight.current = true;
+      void queryClient.refetchQueries(meQuery).finally(() => { meRetryInFlight.current = false; });
+    };
+    const timer = window.setInterval(retryMe, 30_000);
+    document.addEventListener("visibilitychange", retryMe);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", retryMe);
+    };
+  }, [rescheduleLatchedOff, switchState.contractUnsupported, pauseMeRetry, queryClient]);
+  // AppRoutes keeps this page while a write holds its key, the time change's or the menu change's: both report
+  // here, and it hears whether either still does.
+  const heldKeys = useRef({ timeChange: false, menuChange: false });
+  const reportHeld = useCallback((source: "timeChange" | "menuChange", open: boolean) => {
+    heldKeys.current[source] = open;
+    onCommitSessionChange?.(heldKeys.current.timeChange || heldKeys.current.menuChange);
+  }, [onCommitSessionChange]);
+  const reportCalendarHeld = useCallback((open: boolean) => reportHeld("timeChange", open), [reportHeld]);
   const calendarChange = useCalendarReschedule({
     scope: calendarScope,
     disabled: rescheduleDisabled,
-    onUnavailable: () => setRescheduleUnavailableAt(meRevision()),
-    onCommitSessionChange,
+    directDisabled: !directAllowed,
+    onUnavailable: (reason) => {
+      invalidateRangeCheck();
+      if (reason === "unsupported_contract") {
+        markRescheduleContractUnsupported(queryClient);
+      } else {
+        markRescheduleUnavailable(queryClient);
+      }
+    },
+    onDirectUnavailable: () => {
+      invalidateRangeCheck();
+      markDirectUnavailable(queryClient);
+    },
+    onCommitSessionChange: reportCalendarHeld,
   });
   const { stores, selectedStoreId } = useStores();
   const storeId = visibleStoreId(selectedStoreId, stores);
@@ -224,11 +350,12 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   const prevDate = stepFrom(date, -1);
   const nextDate = stepFrom(date, 1);
   const paneKey = (at: Date) => (month ? monthKeyOf(at) : formatJstDate(periodOf(at)[0]));
-  const days = useCalendarDays(dayKeys);
+  const days = useCalendarDays(dayKeys, { scope: calendarScope });
   const neighbourDays = useCalendarDays([prevDate, nextDate].flatMap(periodOf).map(formatJstDate), { preview: true, scope: calendarScope });
-  const dayByKey = new Map([...days, ...neighbourDays].map((day) => [day.dateKey, day]));
-  const settingsQuery = useSettings({ live: true });
-  const settings = settingsQuery.data?.ok ? settingsQuery.data.settings : null;
+  const dayByKey = useMemo(
+    () => new Map([...days, ...neighbourDays].map((day) => [day.dateKey, day])),
+    [days, neighbourDays],
+  );
   const pendingQuery = usePendingReservations();
   const monthCounts = useMonthCounts(monthRange(date), storeId, { mode: month ? "shown" : "off", scope: calendarScope });
   const prevMonthCounts = useMonthCounts(monthRange(prevDate), storeId, { mode: month ? "preview" : "off", scope: calendarScope });
@@ -237,8 +364,10 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
 
   const [selectedReservationId, setSelectedReservationId] = useState<string | null>(null);
   const [detailReservationId, setDetailReservationId] = useState<string | null>(null);
-  const [dragError, setDragError] = useState("");
-  const [createDefaults, setCreateDefaults] = useState<CreateDefaults | null>(null);
+  const [dragError, setDragErrorState] = useState<{ text: string; directDisabled?: boolean }>({ text: "" });
+  const setDragError = useCallback((text: string, directDisabled = false) => {
+    setDragErrorState((prev) => (prev.text === text && Boolean(prev.directDisabled) === directDisabled ? prev : { text, directDisabled }));
+  }, []);
   const [pendingOpen, setPendingOpen] = useState(false);
   // The search's term outlives its sheet, so the next opening has it (T014b).
   const [searchOpen, setSearchOpen] = useState(false);
@@ -249,17 +378,42 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   const [density, chooseDensity] = useCalendarDensity(saved?.density);
   const scale = useMemo(() => scaleOf(density), [density]);
 
-  const columnsAt = (at: Date) => (view === "day" || view === "week" ? buildColumns(view, at, storeId, stores) : []);
-  const columns = columnsAt(date);
+  const columnsAt = useCallback(
+    (at: Date) => (view === "day" || view === "week" ? buildColumns(view, at, storeId, stores) : []),
+    [view, storeId, stores],
+  );
+  const columns = useMemo(() => columnsAt(date), [columnsAt, date]);
+  const prevColumns = useMemo(() => columnsAt(prevDate), [columnsAt, prevDate]);
+  const nextColumns = useMemo(() => columnsAt(nextDate), [columnsAt, nextDate]);
   const allStoresDay = view === "day" && storeId === null;
   const minColumnsWidth = allStoresDay ? columns.length * STORE_COLUMN_MIN_WIDTH_PX : undefined;
   const periodKey = `${view}|${paneKey(date)}|${storeId ?? "all"}`;
   const settingsUsable = settings !== null && !settingsQuery.isError;
-  const states = columns.map((column) => columnState(column, dayByKey, settings, settingsUsable));
+  const states = useMemo(
+    () => columns.map((column) => columnState(column, dayByKey, settings, settingsUsable)),
+    [columns, dayByKey, settings, settingsUsable],
+  );
+  const prevStates = useMemo(
+    () => prevColumns.map((column) => columnState(column, dayByKey, settings, settingsUsable)),
+    [prevColumns, dayByKey, settings, settingsUsable],
+  );
+  const nextStates = useMemo(
+    () => nextColumns.map((column) => columnState(column, dayByKey, settings, settingsUsable)),
+    [nextColumns, dayByKey, settings, settingsUsable],
+  );
   const storesWhere = (test: (state: (typeof states)[number]) => boolean) =>
     [...new Set(states.filter(test).map((state) => state.column.storeName))];
   const { overlayRef, scrollerRef, columnsViewport, layout, columnsOverflow } = useCalendarLayout(columns.length, periodKey);
   const detailId = detailReservationId ?? calendarChange.unknown?.operation.id ?? null;
+  // The key is held while it is in use, while the detail still shows the result of the save, and while its menu dialog
+  // is on screen (pressing メニューを変更 again clears that result): the legacy grid would drop any of these.
+  const menuPhase = menuChange?.change.phase;
+  const menuHeld = menuBusy || (detailId !== null && (menuChange?.change.notice?.reservationId === detailId || menuPhase === "previewing" || menuPhase === "confirming"));
+  useEffect(() => {
+    if (!menuHeld) return;
+    reportHeld("menuChange", true);
+    return () => reportHeld("menuChange", false);
+  }, [menuHeld, reportHeld]);
   const clearDrop = useEffectEvent(() => {
     // An open detail keeps its form, confirmation and result; a drop and a result over the grid were
     // the last period's. The result goes first, so the notice that ends a stale re-check stays.
@@ -273,14 +427,16 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   }, [periodKey]);
 
   // Page move stays shut while a sheet of this page is open (see ShellV2).
-  const sheetOpen = detailId !== null || createDefaults !== null || pendingOpen || searchOpen || cancelBlock !== null || calendarChange.busy;
+  // A save not finished holds the page without a sheet on screen, so focus does not wait for it.
+  const focusSheetOpen = detailId !== null || createDefaults !== null || pendingOpen || searchOpen || cancelBlock !== null || calendarChange.busy;
+  const sheetOpen = focusSheetOpen || menuBusy;
   useEffect(() => {
     if (!shell) return;
     shell.setPaletteBlocked(sheetOpen);
     return () => shell.setPaletteBlocked(false);
   }, [shell, sheetOpen]);
 
-  const opener = useReturnFocus(sheetOpen, scrollerRef);
+  const opener = useReturnFocus(focusSheetOpen, scrollerRef);
   // Made when a detail opens, so one opened from <body> does not take the last one's place.
   const detailAnchor = useRef<ReturnType<typeof stableAnchor> | null>(null);
   // Chosen when it opens and kept while open: a switch across 64rem would mount a
@@ -294,6 +450,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
     setDragError("");
   };
   const openDetail = (id: string, from: HTMLElement) => {
+    invalidateRangeCheck();
     if (calendarChange.busy) return;
     calendarChange.close();
     prepareDetail(id, from);
@@ -458,16 +615,37 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
     }
     if (rebookConsumed.current) return;
     rebookConsumed.current = true;
+    navigate(".", { replace: true, state: null });
+    // A held menu-change key writes nothing from the calendar: the rebook is dropped, and the grid says why.
+    if (menuBusy) return;
     // Nothing on this page opened the form: closing it goes to the grid.
     opener.current = document.body;
     setCreateDefaults({ ...NO_DEFAULTS, customer: rebook });
-    navigate(".", { replace: true, state: null });
-  }, [location.state, navigate]);
+  }, [location.state, navigate, menuBusy]);
 
-  const createFromGrid = (column: CalendarColumn, minutes: number, from: HTMLElement, range?: Span) => {
-    if (!settings || sheetOpen) return;
+  const shellModalOpen = shell?.paletteOpen === true || shell?.menuOpen === true;
+  useLayoutEffect(() => {
+    invalidateRangeCheck();
+  }, [calendarScope, periodKey, view, sheetOpen, shellModalOpen]);
+  useLayoutEffect(() => {
+    if (meRejectedSeq !== 0 || rescheduleDisabled) invalidateRangeCheck();
+  }, [meRejectedSeq, rescheduleDisabled]);
+  const dayByKeyRef = useRef(dayByKey);
+  dayByKeyRef.current = dayByKey;
+  const rangeGateRef = useRef({ sheetOpen, shellModalOpen, calendarV2, rescheduleDisabled, directAllowed });
+  rangeGateRef.current = { sheetOpen, shellModalOpen, calendarV2, rescheduleDisabled, directAllowed };
+
+  const createFromGrid = (
+    column: CalendarColumn,
+    minutes: number,
+    from: HTMLElement,
+    range?: Span,
+    currentSettings = settings,
+  ) => {
+    invalidateRangeCheck();
+    if (!currentSettings || sheetOpen || shellModalOpen) return;
     // Slots exist only where the store has an active resource (columnState).
-    const ids = activeResourceIds(column.storeId, settings.resources);
+    const ids = activeResourceIds(column.storeId, currentSettings.resources);
     opener.current = from;
     setSelectedReservationId(null);
     setDragError("");
@@ -477,11 +655,58 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
       preferredEndMinute: range?.end,
     });
   };
+  const createFromRange = async (column: CalendarColumn, span: Span, from: HTMLElement) => {
+    if (!settings || sheetOpen || shellModalOpen) return;
+    if ((typeof navigator !== "undefined" && navigator.onLine === false) || !onlineManager.isOnline()) {
+      invalidateRangeCheck();
+      setDragError("オフラインのため、範囲選択で予約を作成できません。通信が回復してからもう一度お試しください。");
+      return;
+    }
+    const token = ++rangeCheckSeq.current;
+    pendingRangeTokenRef.current = token;
+    setDragError("");
+    setRangeChecking(true);
+    let latest;
+    try {
+      latest = await settingsQuery.refetch();
+    } finally {
+      if (pendingRangeTokenRef.current === token) {
+        pendingRangeTokenRef.current = null;
+        setRangeChecking(false);
+      }
+    }
+    if (rangeCheckSeq.current !== token) return;
+    if (rangeGateRef.current.sheetOpen || rangeGateRef.current.shellModalOpen) return;
+    if (document.querySelector('[role="dialog"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"]), [role="menu"]:not([data-state="closed"])')) return;
+    if (latest.isError || !latest.data?.ok) return;
+    if (latest.data.calendarV2DirectManipulation !== true) {
+      setDragError("現在、予定表の直接操作は停止しています。空き枠のタップや「予約を追加」から作成してください。", true);
+      return;
+    }
+    if (rangeGateRef.current.calendarV2 !== true || rangeGateRef.current.rescheduleDisabled || !rangeGateRef.current.directAllowed) return;
+    const freshSettings = latest.data.settings;
+    const store = freshSettings.stores.find((item) => item.id === column.storeId);
+    const refreshedState = columnState(column, dayByKeyRef.current, freshSettings, true);
+    if (!store || refreshedState.noResource) {
+      setDragError(
+        store
+          ? `${store.name}には予約を受ける枠（リソース）がありません。設定で追加すると、空いた時間から予約を作れます。`
+          : "この店舗の設定が見つからないため、予約を作成できません。",
+      );
+      return;
+    }
+    if (!isRangeBookable(refreshedState, span)) {
+      setDragError("選択した範囲を予約できません。空いている時間帯をお選びください。");
+      return;
+    }
+    createFromGrid(column, span.start, from, span, freshSettings);
+  };
   // Escape that no open part took (Radix's own, INT-12-11) and no drag or booking with handles was
   // there to end (useDirectManipulation), in order (INT-12-22): a drop still being checked, which
   // keeps direct manipulation off; a booking left selected while changes are off; the message over
   // the grid. cancel() and dismiss() never end a sent save or a result not known yet.
   const escapeRest = () => {
+    invalidateRangeCheck();
     if (calendarChange.pending && !calendarChange.confirmation) {
       calendarChange.cancel();
       return true;
@@ -490,35 +715,50 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
       setSelectedReservationId(null);
       return true;
     }
-    if (!dragError && !calendarChange.notice) return false;
+    if (!dragError.text && !calendarChange.notice) return false;
     setDragError("");
     calendarChange.dismiss();
     return true;
   };
-  const directEnabled = (view === "day" || view === "week") && !rescheduleDisabled && !sheetOpen;
+  useLayoutEffect(() => {
+    if (!directAllowed && detailId === null) setSelectedReservationId(null);
+    if (directAllowed && dragError.directDisabled) setDragError("");
+  }, [directAllowed, detailId, dragError.directDisabled, setDragError]);
+  const directEnabled = directAllowed && (view === "day" || view === "week") && !rescheduleDisabled && !sheetOpen;
   const direct = useDirectManipulation({
     enabled: directEnabled, scrollerRef, overlayRef, selectedId: selectedReservationId, states,
     pxPerMinute: scale.pxPerMinute,
-    layoutKey: `${calendarScope}|${periodKey}|${layout.barPx}|${layout.columnPx}|${layout.scrollbarPx}|${density}`,
-    onSelect: setSelectedReservationId,
-    onRange: (column, span, from) => createFromGrid(column, span.start, from, span),
+    layoutKey: `${calendarScope}|${periodKey}|${layout.barPx}|${layout.columnPx}|${layout.scrollbarPx}|${density}|${shellModalOpen ? 1 : 0}`,
+    onSelect: (id) => {
+      invalidateRangeCheck();
+      setSelectedReservationId(id);
+    },
+    onRange: (column, span, from) => { void createFromRange(column, span, from); },
     onChange: (reservation, intent, from) => {
+      if (shellModalOpen) return;
+      invalidateRangeCheck();
       const booking = from.matches("[data-calendar-handle]") ? from.parentElement?.previousElementSibling : from;
       prepareDetail(reservation.id, booking instanceof HTMLElement ? booking : from);
       void calendarChange.previewDrop(reservation, intent);
     },
-    onInvalid: setDragError,
+    onInvalid: (message) => {
+      invalidateRangeCheck();
+      setDragError(message);
+    },
     onEscape: escapeRest,
   });
   // The sidebar's 予約を追加 and the ＋ button: the shown store and day, no time,
   // as the current calendar's create button.
+  // A held menu-change key writes nothing else from the calendar, as the grid's own create (sheetOpen).
   const openCreate = (from: HTMLElement) => {
-    if (calendarChange.busy) return;
+    invalidateRangeCheck();
+    if (calendarChange.busy || menuBusy) return;
     shell?.closeMenu();
     opener.current = from;
     setCreateDefaults(NO_DEFAULTS);
   };
   const openSearch = (from: HTMLElement) => {
+    invalidateRangeCheck();
     if (calendarChange.busy) return;
     shell?.closeMenu();
     opener.current = from;
@@ -532,7 +772,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
     openDetail(found.id, opener.current ?? document.body);
   };
   const onBlock = (block: ExternalBlock, from: HTMLElement) => {
-    if (calendarChange.busy) return;
+    if (calendarChange.busy || menuBusy) return;
     opener.current = from;
     setCancelBlock(block);
   };
@@ -545,15 +785,20 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
     headingRef.current?.focus();
   });
   const openDay = (day: Date) => {
+    invalidateRangeCheck();
     setDate(day);
     showDay();
     focusHeading.current = true;
   };
   const onView = (next: CalendarView) => {
+    invalidateRangeCheck();
     chooseView(next);
     setWeekAsked(next === "week");
   };
-  const showToday = () => setDate(new Date());
+  const showToday = () => {
+    invalidateRangeCheck();
+    setDate(new Date());
+  };
   // C opens the booking form as the calendar's ways in do (INT-12-20): the focused free slot, as pressing
   // it; else the shown store and day with no time, as 予約を追加. A resting mouse picks no time.
   const createByKey = () => {
@@ -563,7 +808,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   };
   // As the bar's buttons (INT-12-16〜18), and never under an open sheet.
   const [letterKeys, setLetterKeys] = useLetterKeys((key) => {
-    if (sheetOpen) return;
+    if (sheetOpen || shellModalOpen) return;
     if (key === "t") showToday();
     else if (key === "d") onView("day");
     else if (key === "w") onView("week");
@@ -579,13 +824,32 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   const nowMinute = nowJst.getUTCHours() * 60 + nowJst.getUTCMinutes();
   // The bar's 前/次, its date picker and the body's swipe and wheel move here (T006).
   const goTo = (next: Date) => {
+    invalidateRangeCheck();
     keepHours.current = true;
     setDate(next);
   };
   const step = (direction: -1 | 1) => goTo(stepFrom(date, direction));
   usePeriodSwipe({ scrollerRef, rootRef, dateBandRef, onStep: step, periodKey, columnsOverflow, directOwnsPointer: direct.ownsPointer });
 
-  const blockHandler = isPrivileged ? onBlock : undefined;
+  const createFromGridRef = useRef(createFromGrid);
+  createFromGridRef.current = createFromGrid;
+  const stableCreateFromGrid = useCallback(
+    (column: CalendarColumn, minutes: number, from: HTMLElement) => createFromGridRef.current(column, minutes, from),
+    [],
+  );
+  const openDetailRef = useRef(openDetail);
+  openDetailRef.current = openDetail;
+  const stableOpenDetail = useCallback(
+    (id: string, from: HTMLElement) => openDetailRef.current(id, from),
+    [],
+  );
+  const onBlockRef = useRef(onBlock);
+  onBlockRef.current = onBlock;
+  const stableOnBlock = useCallback(
+    (block: ExternalBlock, from: HTMLElement) => onBlockRef.current(block, from),
+    [],
+  );
+  const blockHandler = isPrivileged ? stableOnBlock : undefined;
   const headerAt = (at: Date) => (
     <DayHeaderRow minColumnsWidth={minColumnsWidth}>
       <DayHeaderCells
@@ -605,18 +869,20 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
       return <MonthView month={at} counts={shown} layers={layers} todayKey={todayKey} selectedKey={formatJstDate(date)} onOpenDay={openDay} />;
     }
     if (view === "list") {
-      return <DayList day={dayByKey.get(formatJstDate(at))} storeId={storeId} layers={layers} onDetails={openDetail} />;
+      return <DayList day={dayByKey.get(formatJstDate(at))} storeId={storeId} layers={layers} onDetails={stableOpenDetail} />;
     }
-    const atColumns = columnsAt(at);
-    if (atColumns.length === 0) return <NoColumns loading={settingsQuery.isPending} />;
+    let paneStates = nextStates;
+    if (current) paneStates = states;
+    else if (at.getTime() === prevDate.getTime()) paneStates = prevStates;
+    if (paneStates.length === 0) return <NoColumns loading={settingsQuery.isPending} />;
     return (
       <CalendarGrid
         minColumnsWidth={minColumnsWidth}
         columnsOverflow={layout.columnsOverflow}
-        gutterNowMinute={allStoresDay && atColumns[0].dateKey === todayKey ? nowMinute : null}
+        gutterNowMinute={allStoresDay && paneStates[0].column.dateKey === todayKey ? nowMinute : null}
       >
         <CalendarColumns
-          states={current ? states : atColumns.map((column) => columnState(column, dayByKey, settings, settingsUsable))}
+          states={paneStates}
           week={week}
           nowDotInGutter={allStoresDay}
           todayKey={todayKey}
@@ -626,8 +892,8 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
           detailId={current ? detailId : null}
           direct={current && directEnabled ? direct : undefined}
           layers={layers}
-          onSlot={createFromGrid}
-          onReservation={openDetail}
+          onSlot={stableCreateFromGrid}
+          onReservation={stableOpenDetail}
           onBlock={blockHandler}
         />
       </CalendarGrid>
@@ -647,8 +913,21 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   const dayHeader = <DayHeader scrollbarPx={layout.scrollbarPx}>{month ? <MonthWeekdays /> : strip(headerAt)}</DayHeader>;
   const candidate = direct.candidate;
   const confirmation = calendarChange.confirmation;
-  const feedbackShown = candidate === null && detailId === null && Boolean(dragError || calendarChange.notice ||
-    rescheduleUnavailableAt === meRevision() || (calendarChange.pending && !confirmation));
+  // Each confirmation gets its own AlertDialog instance so a new one (e.g. after preview_stale)
+  // mounts fresh and focuses キャンセル even if React batches open=false->true or the prior
+  // dialog is still in its closing animation (Presence unmountSuspended). The key stays while
+  // closing so a normal close keeps its exit transition.
+  const [confirmationDialog, setConfirmationDialog] = useState<{ of: typeof confirmation; key: number }>({
+    of: undefined,
+    key: 0,
+  });
+  if (confirmation && confirmation !== confirmationDialog.of) {
+    setConfirmationDialog({ of: confirmation, key: confirmationDialog.key + 1 });
+  }
+  const feedbackShown = candidate === null && detailId === null && Boolean(dragError.text || calendarChange.notice ||
+    rescheduleUnavailable || rangeChecking || (calendarChange.pending && !confirmation) || menuBusy);
+  // A key held with no detail open (carried in from another page too) says why the grid and its create buttons wait.
+  const menuHeldReasonId = feedbackShown && menuBusy ? "calendar-menu-held-reason" : undefined;
   // The notice over the grid is the toast INT-09-15 names: its 変更を戻す shows with a saved change's
   // notice, and goes with it. The detail keeps its own. The day's list may know a later version.
   const { undoable } = calendarChange;
@@ -687,6 +966,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
             setPendingOpen(true);
           }}
           onOpenSearch={openSearch}
+          onToolOpen={invalidateRangeCheck}
           letterKeys={letterKeys}
           dayHeader={view === "list" ? null : dayHeader}
         />
@@ -728,18 +1008,24 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
         )}
         style={{ top: layout.barPx }}
       >
-        {feedbackShown && dragError && <output className="block text-sm">{dragError}</output>}
+        {feedbackShown && dragError.text && <output className="block text-sm">{dragError.text}</output>}
+        {feedbackShown && menuBusy && (
+          <output id={menuHeldReasonId} className="block text-sm">
+            メニューの変更の保存が終わるまで、予定表から予約を作ったり動かしたりできません。結果が分からないときは、その予約の詳細で「確認する」を押してください。
+          </output>
+        )}
         <CalendarRescheduleFeedback change={calendarChange} disabled={feedbackShown && rescheduleDisabled} live />
         {/* Outside the live region; the only part of the bar that takes presses. */}
         {feedbackShown && calendarChange.notice?.saved && undoable && (undoReason
           ? <p className="text-sm">{undoReason}</p>
           : (
-            <Button size="sm" variant="outline" className="pointer-events-auto mt-2" disabled={rescheduleDisabled}
+            <Button size="sm" variant="outline" className="pointer-events-auto mt-2" disabled={rescheduleDisabled || menuBusy}
               onKeyDown={ignoreHeldEnter} onClick={() => undoFromBar(undoable.reservation.id)}>
               変更を戻す
             </Button>
           ))}
         {feedbackShown && calendarChange.pending && !confirmation && <output className="block text-sm">変更できるか確認しています…</output>}
+        {feedbackShown && rangeChecking && <output className="block text-sm">空き状況を確認しています…</output>}
       </div>
 
       <div
@@ -750,7 +1036,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
         // Keep the grid's layers under the bar and the neighbouring panes out of sight.
         // With overflowing columns the browser handles both scroll axes and zoom.
         className={cn(
-          "isolate h-full overflow-x-hidden overflow-y-auto overscroll-contain outline-hidden",
+          "isolate h-full overflow-x-hidden overflow-y-auto overscroll-contain focus-visible:outline-hidden",
           !layout.columnsOverflow && "touch-pan-y touch-pinch-zoom",
         )}
         style={{ paddingTop: layout.barPx, scrollPaddingTop: layout.barPx }}
@@ -765,7 +1051,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
       </div>
 
       {/* The sidebar's parts for this page, before and after its page links (DESIGN.md §5). */}
-      {shell?.sidebarSlots.top && createPortal(<CreateReservationButton onCreate={openCreate} />, shell.sidebarSlots.top)}
+      {shell?.sidebarSlots.top && createPortal(<CreateReservationButton onCreate={openCreate} disabled={menuBusy} describedBy={menuHeldReasonId} />, shell.sidebarSlots.top)}
       {shell?.sidebarSlots.end && createPortal(
         <>
           <CalendarLayers layers={layers} onChange={setLayers} />
@@ -779,6 +1065,8 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
         <button
           type="button"
           aria-label="予約を追加"
+          disabled={menuBusy}
+          aria-describedby={menuHeldReasonId}
           onClick={(event) => openCreate(event.currentTarget)}
           className={cn(
             "glass-thick absolute bottom-[calc(1rem+env(safe-area-inset-bottom))] right-4 z-40 grid size-14 place-items-center rounded-full",
@@ -792,13 +1080,16 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
       <ReservationDetailPanel
         key={calendarScope}
         reservationId={detailId}
+        onDraftChange={setHasDetailDraft}
         calendarReschedule={{ scope: calendarScope, disabled: rescheduleDisabled, change: calendarChange }}
+        menuChange={menuChange}
         layout={detailLayout}
         look="calendar-v2"
         anchor={detailAnchor}
         onClose={() => {
           calendarChange.close();
           setDetailReservationId(null);
+          if (!directAllowed) setSelectedReservationId(null);
         }}
         onOpenChart={(customerId, reservationId) => {
           // Into this entry first, as the current calendar does: the chart goes back to it.
@@ -812,33 +1103,48 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
             state: { fromSchedule: true },
           });
         }}
-        onRebook={(info) =>
+        onRebook={(info) => {
+          if (menuBusy) return;
           setCreateDefaults({
             storeId: info.storeId ?? null,
             resourceId: info.resourceId ?? null,
             minutes: null,
             serviceIds: info.serviceIds,
             customer: { id: info.customerId ?? null, displayName: info.customerName, displayNameKana: info.customerKana, phone: info.phone },
-          })
-        }
+          });
+        }}
       />
       {createDefaults && (
-        <ReservationCreatePanel
-          key={JSON.stringify(createDefaults)}
-          open
-          onClose={() => setCreateDefaults(null)}
-          defaultStoreId={createDefaults.storeId ?? storeId}
-          defaultResourceId={createDefaults.resourceId}
-          defaultDate={createDefaults.date ?? date}
-          defaultMinutes={createDefaults.minutes}
-          preferredEndMinute={createDefaults.preferredEndMinute}
-          defaultServiceIds={createDefaults.serviceIds}
-          defaultCustomer={createDefaults.customer}
-        />
+        <LazyPanelBoundary onClose={() => setCreateDefaults(null)} inSheet>
+          <Suspense
+            fallback={(
+              <PanelSheetShell
+                title="予約を作成"
+                message="読み込み中…"
+                onClose={() => setCreateDefaults(null)}
+                onKeyDown={ignoreHeldEnter}
+              />
+            )}
+          >
+            <ReservationCreatePanel
+              key={JSON.stringify(createDefaults)}
+              open
+              onClose={() => setCreateDefaults(null)}
+              defaultStoreId={createDefaults.storeId ?? storeId}
+              defaultResourceId={createDefaults.resourceId}
+              defaultDate={createDefaults.date ?? date}
+              defaultMinutes={createDefaults.minutes}
+              preferredEndMinute={createDefaults.preferredEndMinute}
+              defaultServiceIds={createDefaults.serviceIds}
+              defaultCustomer={createDefaults.customer}
+            />
+          </Suspense>
+        </LazyPanelBoundary>
       )}
       {/* Opaque: over a detail and its form, the blur DESIGN.md §3 allows is taken. A held Enter
           that opened it from a form repeats on its キャンセル, and must not close it (INT-12-14). */}
       <PendingConfirmDialog
+        key={confirmationDialog.key}
         open={confirmation !== undefined}
         pending={calendarChange.pending}
         title={confirmation?.undo ? "変更を戻す" : "予約の変更を確認"}
@@ -856,6 +1162,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
           <div className="mt-4">
             <PendingApprovalsCard
               selectedStoreId={storeId}
+              heldReservationId={heldReservationId}
               fullList
               listCapped={pendingCapped}
               onSelect={(id) => {

@@ -1,9 +1,22 @@
 import { expect, vi } from "vitest";
-import { createMigratedSqliteD1 } from "./sqlite-d1";
+import { seedLockOwnerReservation } from "./lock-owner";
+import { createMigratedSqliteD1, type SqliteD1Database } from "./sqlite-d1";
 
 const storeIds = ["kyoto", "osaka", "nagoya", "wakayama"];
 const start = Date.parse("2026-09-29T00:00:00Z");
 const key = btoa(String.fromCharCode(...new Array<number>(32).fill(17)));
+
+// Use a reservation owner so the collision is allowed by the deployed lock-owner guard.
+export function addForeignMinimoLock(
+  sqlite: SqliteD1Database["sqlite"], id: string, storeId: string, resourceId: string, slotAt: string, ownerId = "foreign"
+) {
+  seedLockOwnerReservation(sqlite, {
+    id: ownerId, customerId: "fixture-foreign-customer", storeId, resourceId, serviceId: `service_${storeId}_default_60`,
+    startAt: "2000-01-01T00:00:00.000Z", endAt: "2000-01-01T01:00:00.000Z"
+  });
+  sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+    VALUES (?, ?, ?, ?, 'reservation', ?, 'confirmed')`).run(id, storeId, resourceId, slotAt, ownerId);
+}
 
 export function createMinimoFixture(mode: "preview" | "apply") {
   const db = createMigratedSqliteD1();

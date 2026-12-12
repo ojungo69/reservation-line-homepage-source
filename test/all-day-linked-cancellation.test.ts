@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { approveAllDayAsClosure } from "../src/admin/conflict-resolutions";
 import { cancelAdminExternalBlock } from "../src/admin/external-blocks";
 import { deleteAdminClosure, updateAdminClosure } from "../src/admin/settings-closures";
+import { seedLockOwnerReservation } from "./helpers/lock-owner";
 import { createMigratedSqliteD1, SqliteD1Database } from "./helpers/sqlite-d1";
 
 const admin = { id: "linked-owner", email: "linked@example.test", role: "owner" as const,
@@ -198,8 +199,12 @@ describe("linked all-day closure cancellation", () => {
     const { closureId, blockId } = await approve();
     db.sqlite.prepare(`INSERT INTO calendar_sync_jobs(id,dedupe_key,owner_type,owner_id,google_action,status,attempts,locked_until)
       VALUES ('inflight','inflight','external_block',?,'upsert','processing',1,'2027-01-01T00:00:00.000Z')`).run(blockId);
-    db.sqlite.exec(`INSERT INTO customers(id,display_name) VALUES ('keep-customer','Fixture');
-      INSERT INTO customer_time_locks(id,customer_id,slot_at,owner_type,owner_id,lock_status)
+    db.sqlite.exec(`INSERT INTO customers(id,display_name) VALUES ('keep-customer','Fixture')`);
+    // 0067: the unrelated locks need an existing owner.
+    seedLockOwnerReservation(db.sqlite, {
+      id: "keep-reservation", customerId: "keep-customer", startAt: "2027-01-10T00:00:00.000Z", endAt: "2027-01-10T01:00:00.000Z"
+    });
+    db.sqlite.exec(`INSERT INTO customer_time_locks(id,customer_id,slot_at,owner_type,owner_id,lock_status)
       VALUES ('keep-customer-lock','keep-customer','2027-01-10T00:00:00.000Z','reservation','keep-reservation','confirmed');
       INSERT INTO slot_locks(id,store_id,resource_id,slot_at,owner_type,owner_id,lock_status)
       VALUES ('keep-slot','kyoto','resource_kyoto_calendar','2027-01-10T00:00:00.000Z','reservation','keep-reservation','confirmed');`);

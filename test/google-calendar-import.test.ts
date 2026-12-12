@@ -11,6 +11,7 @@ import {
 } from "../src/google/import-sync";
 import { processDueCalendarSyncJobs } from "../src/google/calendar-sync";
 import { createPublicReservation, type PublicReservationRequest } from "../src/reservations/public-submit";
+import { seedLockOwnerBlock, seedLockOwnerReservation } from "./helpers/lock-owner";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
 const CALENDAR_ID = "calendar-a@example.invalid";
@@ -1624,6 +1625,11 @@ describe("Google Calendar import jobs", () => {
         if (!injectedRace) {
           injectedRace = true;
           // Foreign lock on the block's first slot, inserted after the pre-check passed.
+          // 0067: the lock's owner must exist first.
+          seedLockOwnerReservation(d1.sqlite, {
+            id: "owner_extblock_race_1", customerId: "lock-owner-customer",
+            startAt: "2026-06-01T03:00:00.000Z", endAt: "2026-06-01T04:00:00.000Z"
+          });
           d1.sqlite
             .prepare(
               `INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
@@ -3214,6 +3220,11 @@ describe("Google Calendar import jobs", () => {
   it("records Google busy events that overlap existing slots as conflicts without throwing", async () => {
     insertActiveChannel(null);
     insertImportJob("full_reconcile");
+    // 0067: the lock's owner must exist first.
+    seedLockOwnerReservation(d1.sqlite, {
+      id: "reservation_existing_google_busy_conflict_1", customerId: "lock-owner-customer",
+      startAt: "2026-06-01T03:00:00.000Z", endAt: "2026-06-01T04:00:00.000Z"
+    });
     d1.sqlite
       .prepare(
         `
@@ -3311,6 +3322,11 @@ describe("Google Calendar import jobs", () => {
     // then run an import that re-detects the same overlap, and assert the count stays 1.
     insertActiveChannel(null);
     insertImportJob("full_reconcile");
+    // 0067: the lock's owner must exist first.
+    seedLockOwnerReservation(d1.sqlite, {
+      id: "reservation_overlap_dedupe_1", customerId: "lock-owner-customer",
+      startAt: "2026-06-01T03:00:00.000Z", endAt: "2026-06-01T04:00:00.000Z"
+    });
     d1.sqlite
       .prepare(
         `INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
@@ -3385,6 +3401,11 @@ describe("Google Calendar import jobs", () => {
       )
       .run();
     // A reservation already holds the block's NEW (moved) time.
+    // 0067: the lock's owner must exist first.
+    seedLockOwnerReservation(d1.sqlite, {
+      id: "reservation_move_conflict_1", customerId: "lock-owner-customer",
+      startAt: "2026-06-01T11:00:00.000Z", endAt: "2026-06-01T12:00:00.000Z"
+    });
     d1.sqlite
       .prepare(
         `INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
@@ -4047,6 +4068,8 @@ describe("Google Calendar import jobs", () => {
       batch: async (statements: D1PreparedStatement[]) => {
         if (!injectedRace) {
           injectedRace = true;
+          // 0067: the lock's owner must exist first.
+          seedLockOwnerBlock(d1.sqlite, { id: "external_block_google_move_race_1" });
           d1.sqlite
             .prepare(
               `
@@ -4554,6 +4577,8 @@ describe("Google Calendar import jobs", () => {
     const reservationId = await createConfirmedReservationWithGoogleEvent();
     insertActiveChannel(null);
     insertImportJob("full_reconcile");
+    // 0067: the lock's owner must exist first.
+    seedLockOwnerBlock(d1.sqlite, { id: "external_block_conflict_1" });
     d1.sqlite
       .prepare(
         `
@@ -5669,6 +5694,21 @@ describe("drift alert (Step 6)", () => {
     });
 
     expect(counts).toEqual({ googleSweepCount: 12, d1SweepCount: 12, drift: 0 });
+  });
+
+  it("does not count an ISO last_seen_at written before sweep_start on the same UTC day", async () => {
+    seedEvent({ rowId: "row_seen_sqlite", googleEventId: "g_seen_sqlite", lastSeenAt: "2026-05-18 06:10:00", status: "active" });
+    seedEvent({ rowId: "row_seen_iso", googleEventId: "g_seen_iso", lastSeenAt: "2026-05-18T06:10:00.000Z", status: "active" });
+    seedEvent({ rowId: "row_stale_iso", googleEventId: "g_stale_iso", lastSeenAt: "2026-05-18T04:00:00.000Z", status: "active" });
+    const sweepStartSeconds = Math.floor(Date.parse("2026-05-18T06:09:00Z") / 1000);
+    const counts = await computeCalendarDrift({
+      db: d1 as unknown as D1Database,
+      storeId: "kyoto",
+      calendarId: DRIFT_CALENDAR_ID,
+      googleSweepCount: 2,
+      sweepStartSeconds
+    });
+    expect(counts).toEqual({ googleSweepCount: 2, d1SweepCount: 2, drift: 0 });
   });
 
   it("counts rows whose last_seen_at is several seconds after sweep_start (slack direction — unit)", async () => {

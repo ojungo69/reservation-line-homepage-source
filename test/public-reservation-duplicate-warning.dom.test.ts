@@ -73,6 +73,7 @@ let storeCap: number | null = null;
 // When true the form-stage gate answers with a transient failure, so the page cannot
 // refresh state.upcomingReservations. Used to prove a raised cap still lifts the block.
 let gateUnavailable = false;
+let gateLineUserId = "U1";
 
 const stubFetch = (url: string, init?: { body?: string }) => {
   if (url.includes("/api/public/reservation-options")) {
@@ -92,7 +93,7 @@ const stubFetch = (url: string, init?: { body?: string }) => {
     return Promise.resolve(
       jsonResponse({
         allowed: true,
-        lineUserId: "U1",
+        lineUserId: gateLineUserId,
         stage: "form",
         customer: { displayName: "山田 花子", displayNameKana: "ヤマダ ハナコ", phoneMasked: "****5678" },
         ...(upcoming.length > 0 ? { upcomingReservations: upcoming } : {})
@@ -128,6 +129,7 @@ const setup = async (cap: number | null = null) => {
   nextOptionsVersion = null;
   storeCap = cap;
   gateUnavailable = false;
+  gateLineUserId = "U1";
   const html = readFileSync(join(process.cwd(), "public/index.html"), "utf8");
   const appJs = readFileSync(join(process.cwd(), "public/app.js"), "utf8");
   dom = new JSDOM(html, { runScripts: "outside-only", url: "https://example.com/", pretendToBeVisual: true });
@@ -697,5 +699,46 @@ describe("duplicate-reservation warning (JSDOM)", () => {
     });
     const consents = (capturedReservationBody as { consents: Record<string, unknown> }).consents;
     expect(consents.duplicateReservationWarningVersion).toBeUndefined();
+  });
+
+  it("preserves user-edited contactOverride fields when duplicate_reservation_consent_required re-runs gate", async () => {
+    upcoming = [];
+    await selectSlot();
+    (q("step1-next") as HTMLButtonElement).click();
+    await login();
+
+    (q("contact-edit") as HTMLButtonElement).click();
+    const displayName = input("display-name");
+    const phone = input("phone");
+    displayName.value = "架空 更新";
+    phone.value = "09098765432";
+
+    checkBaseConsents();
+    dupRaceAppears = [SOFT];
+    q("reservation-form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect((q("confirm-submit") as HTMLButtonElement).disabled).toBe(false));
+    (q("confirm-submit") as HTMLButtonElement).click();
+
+    await vi.waitFor(() => expect(q("duplicate-warning").hidden).toBe(false));
+    expect(displayName.disabled).toBe(false);
+    expect(displayName.value).toBe("架空 更新");
+    expect(phone.disabled).toBe(false);
+    expect(phone.value).toBe("09098765432");
+
+    // Different LINE principal on a subsequent gate refresh must clear the prior edited inputs.
+    gateLineUserId = "U2";
+    dupRaceAppears = [SOFT];
+    reservationCallCount = 0;
+    const ack = input("duplicate-consent");
+    ack.checked = true;
+    fireChange(ack);
+    q("reservation-form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect((q("confirm-submit") as HTMLButtonElement).disabled).toBe(false));
+    (q("confirm-submit") as HTMLButtonElement).click();
+
+    await vi.waitFor(() => expect(displayName.disabled).toBe(true));
+    expect(displayName.value).toBe("");
+    expect(phone.value).toBe("");
+    expect(q("recognized-name").textContent).toBe("山田 花子");
   });
 });

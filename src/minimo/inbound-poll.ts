@@ -8,7 +8,7 @@ import { fencedBatch, type StoreLease } from "./state";
 type PollContext = {
   db: D1Database; account: MinimoAccount; client: MinimoClient; lease: StoreLease;
   mode: "preview" | "apply"; now: () => number; deadline: number;
-  cursor: string | null; sweepError: string | null; pass: string | null;
+  cursor: string | null; sweepError: string | null; pass: string | null; shouldYield: () => boolean;
 };
 
 /** Absence is usable only after a complete, stable, bounded catalogue read. */
@@ -148,7 +148,7 @@ export async function pollMinimoInbound(context: PollContext): Promise<PollResul
   const days = new Map<string, MinimoSchedule>();
   let unsaved: PassEntry[] | null = resumed ? null : entries;
   for (const [index, entry] of entries.entries()) {
-    if (now() + 5000 >= deadline) {
+    if (context.shouldYield() || now() + 5000 >= deadline) {
       // What remains is saved again with this time, so a pass that keeps making progress never counts as waiting;
       // a resumed segment that processed nothing keeps the saved time.
       await saveCursor(context, entry.id, result.error, resumed && index === 0 ? null : entries.slice(index));

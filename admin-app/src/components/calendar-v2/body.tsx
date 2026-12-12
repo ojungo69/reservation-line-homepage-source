@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import type { ExternalBlock, SettingsResponse } from "@/types/api";
 import { CalendarColumnView, type CalendarItem, type ClosureBand } from "./column";
 import { activeResourceIds, type CalendarColumn } from "./columns";
-import { clipToDay, closedRanges, openSlotMinutes, SLOT_MINUTES, type Span } from "./geometry";
+import { clipToDay, closedRanges, openSlotMinutes, SLOT_MINUTES, spansOverlap, type Span } from "./geometry";
 import { dayLabel, dayOfMonth, weekdayOf } from "./labels";
 import type { DayData } from "./use-calendar-days";
 import type { CalendarDirectManipulation } from "./use-direct-manipulation";
@@ -59,11 +59,6 @@ function closureBands(column: CalendarColumn, settings: CalendarSettings | null)
  */
 export type Layers = Readonly<{ pending: boolean; google: boolean }>;
 export const ALL_LAYERS: Layers = { pending: true, google: true };
-
-function shown(item: CalendarItem, layers: Layers): boolean {
-  if (item.kind === "reservation") return layers.pending || item.reservation.status !== "pending_approval";
-  return layers.google || item.block.source !== "google_calendar";
-}
 
 // Where a column starts when its store has no opening that day (the current
 // calendar's fallback).
@@ -136,6 +131,13 @@ function dayStatus(day: DayData | undefined): string {
   return day.capped ? "上限到達" : "";
 }
 
+export function isRangeBookable(state: ColumnState, span: Span): boolean {
+  return state.rangeResources.length > 0 &&
+    ![...state.closed, ...state.closures.map((closure) => closure.span)].some((band) => spansOverlap(span, band)) &&
+    state.rangeResources.some((id) => state.items.every((item) =>
+      id !== (item.kind === "block" ? item.block.resourceId : item.reservation.resourceId) || !spansOverlap(item.span, span)));
+}
+
 /** The columns of the grid, each with its bookings, closed times and slots. */
 export function CalendarColumns({
   states,
@@ -175,8 +177,8 @@ export function CalendarColumns({
         key={column.key}
         column={column}
         dayLabel={dayLabel(column.date)}
-        items={state.items.filter((item) => shown(item, layers))}
-        hidden={state.items.filter((item) => !shown(item, layers)).map((item) => item.span)}
+        items={state.items}
+        layers={layers}
         closed={state.closed}
         closures={state.closures}
         entryMinute={state.entryMinute}
@@ -185,9 +187,12 @@ export function CalendarColumns({
         nowMinute={today ? nowMinute : null}
         showNowDot={!nowDotInGutter && column.key === firstToday}
         widthPx={columnPx}
-        selectedId={selectedId}
+        selectedId={state.reservationsReady ? selectedId : null}
         detailId={detailId}
-        direct={state.reservationsReady ? direct : undefined}
+        candidate={state.reservationsReady && direct?.candidate?.column.key === column.key ? direct.candidate : null}
+        directEnabled={Boolean(direct && state.reservationsReady)}
+        onDirectStart={direct?.start}
+        onClearSelection={direct?.clearSelection}
         onSlot={onSlot}
         onReservation={onReservation}
         onBlock={onBlock}

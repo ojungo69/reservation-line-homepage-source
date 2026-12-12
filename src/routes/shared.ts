@@ -1,7 +1,7 @@
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { AppEnvironment, QueueKickTarget, ConflictActionGuardResult, ConflictHttpStatus, ReservationPeriodFilter, ReservationPeriodFilterFailure } from "./types";
-import type { AdminAuthResult, AdminUser } from "../admin/access";
+import type { AdminAuthResult, AdminUser, ServiceTokenScope } from "../admin/access";
 import { authenticateAdmin } from "../admin/access";
 import { isAdminMutationRateLimited } from "../admin/settings-route-helpers";
 import type { AdminReservationActionResult } from "../admin/reservations";
@@ -27,6 +27,7 @@ import { staffCanAccessCustomer } from "../admin/customers";
 import { escapeLikePattern, exceedsLikePatternBudget, jstDayRangeFromKey } from "../admin/shared";
 import type { WorkerBindings } from "../bindings";
 import type { AdminReservationListRange } from "../admin/operations";
+import { errorText } from "../logging";
 
 // Constants
 
@@ -138,7 +139,7 @@ export const triggerReservationWorkflow = (
     params: { reservationId, version }
   }).catch((error: unknown) => {
     if (isDuplicateWorkflowInstanceError(error)) return;
-    console.error("workflow_create_failed", { instanceId, error: String(error) });
+    console.error("workflow_create_failed", { instanceId, error: errorText(error, { read: "string" }) });
     scheduleQueueKicks(c, { google: true, line: true });
   });
 
@@ -230,7 +231,7 @@ export const parseReservationListRange = (value: string | undefined): AdminReser
 
 export const prepareAdminPeriodHandler = async (
   c: Context<{ Bindings: Partial<WorkerBindings> }>,
-  options: { allowServiceToken?: boolean } = {}
+  options: { allowServiceToken?: boolean; serviceTokenScope?: ServiceTokenScope } = {}
 ): Promise<
   | { ok: true; db: D1Database; admin: AdminUser; filter: ReservationPeriodFilter }
   | { ok: false; response: Response }
@@ -240,7 +241,9 @@ export const prepareAdminPeriodHandler = async (
       token: c.req.header("Cf-Access-Jwt-Assertion") ?? undefined,
       env: c.env
     },
-    options.allowServiceToken ? { allowServiceToken: true } : undefined
+    options.allowServiceToken
+      ? { allowServiceToken: true, ...(options.serviceTokenScope ? { serviceTokenScope: options.serviceTokenScope } : {}) }
+      : undefined
   );
   if (!auth.ok) {
     return {
@@ -335,10 +338,13 @@ export const assertStaffCustomerStoreScope = async (
 export const guardConflictAction = async (
   c: Context<AppEnvironment>
 ): Promise<ConflictActionGuardResult> => {
-  const auth = await authenticateAdmin({
-    token: c.req.header("Cf-Access-Jwt-Assertion") ?? undefined,
-    env: c.env
-  });
+  const auth = await authenticateAdmin(
+    {
+      token: c.req.header("Cf-Access-Jwt-Assertion") ?? undefined,
+      env: c.env
+    },
+    { allowServiceToken: true, serviceTokenScope: "admin-api" }
+  );
   if (!auth.ok) {
     return {
       ok: false,
@@ -483,7 +489,7 @@ export const statusForAdminCreateReservationResult = (result: AdminCreateReserva
 
 const ADMIN_RESCHEDULE_FAILURE_STATUS = {
   invalid_request: 400,
-  forbidden: 400,
+  forbidden: 403,
   not_found: 404,
   invalid_transition: 409,
   idempotency_conflict: 409,

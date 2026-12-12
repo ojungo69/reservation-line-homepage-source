@@ -8,6 +8,7 @@
  */
 import * as Sentry from "@sentry/cloudflare";
 import { isRetryableD1Error, isTransientD1Error, readErrorMessage } from "./outbound-timeout";
+import { errorText } from "./logging";
 
 export function safeCaptureException(
   error: unknown,
@@ -40,7 +41,7 @@ export function safeCaptureException(
     console.warn("sentry_capture_skipped_d1_export_lock", {
       event: "d1_export_locked",
       tags: context.tags,
-      message: error instanceof Error ? error.message : String(error)
+      message: errorText(error)
     });
     return;
   }
