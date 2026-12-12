@@ -1,3 +1,4 @@
+import { trackBackground } from "../worker-timing";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { AppEnvironment, QueueKickTarget, ConflictActionGuardResult, ConflictHttpStatus, ReservationPeriodFilter, ReservationPeriodFilterFailure } from "./types";
@@ -108,7 +109,7 @@ export const scheduleQueueKicks = (
 
   const promise = Promise.all(tasks).then(() => undefined);
   try {
-    c.executionCtx.waitUntil(promise);
+    c.executionCtx.waitUntil(trackBackground(promise));
   } catch {
     promise.catch(() => {});
   }
@@ -144,7 +145,7 @@ export const triggerReservationWorkflow = (
   });
 
   try {
-    c.executionCtx.waitUntil(promise);
+    c.executionCtx.waitUntil(trackBackground(promise));
   } catch {
     promise.catch(() => {});
   }

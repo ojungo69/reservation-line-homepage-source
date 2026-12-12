@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withOutboundTimeout } from "../src/outbound-timeout";
-import { timeInvocation } from "../src/worker-timing";
+import { timeInvocation, trackBackground } from "../src/worker-timing";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -38,6 +38,37 @@ describe("worker timing", () => {
     });
     expect(log.mock.calls[0][0].outbound).toHaveLength(16);
     expect(log.mock.calls[0][0]).toMatchObject({ status: 200, calls: 20 });
+  });
+
+  it("returns the response before background work, but includes its late outbound calls", async () => {
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const get = withOutboundTimeout(async () => new Response(null, { status: 204 }));
+    let background!: Promise<Response>;
+    const response = await timeInvocation("http", async () => {
+      background = trackBackground(gate.then(() => get("https://example.org/private")));
+      return new Response(null, { status: 202 });
+    });
+    expect(response.status).toBe(202);
+    expect(log).not.toHaveBeenCalled();
+    release();
+    await background;
+    expect(log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      status: 202, calls: 1, responseMs: expect.any(Number), outbound: [expect.objectContaining({ status: 204 })]
+    }));
+  });
+
+  it("finishes after a rejected background task without changing its rejection", async () => {
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    const task = Promise.reject(new Error("private"));
+    await timeInvocation("http", async () => {
+      expect(trackBackground(task)).toBe(task);
+      return new Response();
+    });
+    await expect(task).rejects.toThrow("private");
+    expect(log).toHaveBeenCalledOnce();
+    expect(JSON.stringify(log.mock.calls)).not.toContain("private");
   });
 
   it("preserves the exact promise even when logging fails", async () => {
