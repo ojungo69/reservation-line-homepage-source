@@ -1,3 +1,6 @@
+import { processDueCalendarSyncJobs } from "../../src/google/calendar-sync";
+import { processDueLineNotificationJobs } from "../../src/line/notifications";
+
 // The test runner transforms this glob into the raw SQL modules.
 declare global {
   interface ImportMeta {
@@ -119,39 +122,56 @@ export const hotPathPlans = [
     // picks among them (since 0068 it takes the claim-queue index), so pin the family, not one name.
     indexes: ["idx_notification_jobs_status_", "(status=?)"],
     forbids: ["SCAN notification_jobs"]
-  },
-  // The expression index matches datetime(available_at) exactly, so the claim queue keeps a range seek.
-  {
-    name: "Q10 LINE notification claim queue",
-    sql: `SELECT id FROM notification_jobs WHERE recipient_type IN ('customer', 'owner')
-      AND ((status IN ('queued', 'retryable') AND datetime(available_at) <= datetime(?))
-        OR (status = 'processing' AND locked_until < ? AND attempts < ?))`,
-    bindings: [date, date, 5],
-    indexes: ["idx_notification_jobs_status_available_dt", "<expr><?"],
-    forbids: ["SCAN notification_jobs"]
-  },
-  {
-    name: "Q11 calendar sync claim queue",
-    sql: `SELECT id FROM calendar_sync_jobs
-      WHERE ((status IN ('queued', 'retryable') AND datetime(available_at) <= datetime(?))
-        OR (status = 'processing' AND locked_until < ? AND attempts < ?))`,
-    bindings: [date, date, 5],
-    indexes: ["idx_calendar_sync_jobs_status_available_dt", "<expr><?"],
-    forbids: ["SCAN calendar_sync_jobs"]
   }
 ];
 
+// Use the statements the dispatchers prepare, including joins, ordering, and the optional LINE branch.
+export async function claimQueuePlans() {
+  const plans: { table: string; sql: string; bindings: (string | number)[]; branches: number }[] = [];
+  const now = () => Date.parse(date);
+  const capture = (table: string, branches = 1) => ({
+    prepare(sql: string) {
+      return {
+        bind(...bindings: (string | number)[]) {
+          return {
+            async run() { return { meta: { changes: 0 } }; },
+            async first() {
+              if (/\bdatetime\([\w.]*available_at\)/i.test(sql)) plans.push({ table, sql, bindings, branches });
+              return null;
+            }
+          };
+        }
+      };
+    }
+  }) as unknown as D1Database;
+  for (const driftAlerts of ["false", "true"]) {
+    await processDueLineNotificationJobs({
+      db: capture("notification_jobs", driftAlerts === "true" ? 2 : 1),
+      env: { LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "fixture-token", ENVIRONMENT: "production", GOOGLE_DRIFT_ALERT_LIVE: driftAlerts },
+      now
+    });
+  }
+  await processDueCalendarSyncJobs({
+    db: capture("calendar_sync_jobs"),
+    env: { GOOGLE_SERVICE_ACCOUNT_EMAIL: "", GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: "" },
+    now
+  });
+  return plans;
+}
 
-// Mostly finished rows, so ANALYZE sees a skewed status column like the real queues.
+// A few claimable jobs amid enough completed jobs to change the planner's estimates.
 const seedQueue = (table: string, columns: string, values: string) => `
-  WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300)
-  INSERT INTO ${table} (id, dedupe_key, ${columns}, status, available_at)
-  SELECT '${table}-' || i, '${table}-' || i, ${values},
-    CASE WHEN i <= 250 THEN 'succeeded' WHEN i <= 270 THEN 'dead' WHEN i <= 285 THEN 'queued'
-      WHEN i <= 295 THEN 'retryable' ELSE 'processing' END,
-    '2026-07-' || printf('%02d', 1 + i % 28) || 'T00:00:00.000Z'
+  WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4099)
+  INSERT INTO ${table} (id, dedupe_key, ${columns}, status, available_at, locked_until)
+  SELECT 'plan-' || i, 'plan-' || i, ${values},
+    CASE WHEN i <= 3900 THEN 'succeeded' WHEN i <= 4096 THEN 'dead'
+      WHEN i = 4097 THEN 'queued' WHEN i = 4098 THEN 'retryable' ELSE 'processing' END,
+    '2026-07-' || printf('%02d', 1 + i % 28) || 'T00:00:00.000Z',
+    '2026-07-31T00:00:00.000Z'
   FROM n`;
 export const claimQueueSeed = [
-  seedQueue("notification_jobs", "template_key, recipient_type, recipient_id", "'t', 'customer', 'r'"),
-  seedQueue("calendar_sync_jobs", "owner_type, owner_id, google_action", "'reservation', 'o' || i, 'insert'")
+  seedQueue("notification_jobs", "template_key, recipient_type, recipient_id", "'reservation_confirmed', 'customer', 'r'"),
+  seedQueue("calendar_sync_jobs", "owner_type, owner_id, google_action", "'reservation', 'o' || i, 'upsert'")
 ];
+
+export const deadNotificationIndexColumns = "PRAGMA index_info('idx_notification_jobs_status_updated')";

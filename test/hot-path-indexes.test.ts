@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { claimQueueSeed, hotPathMigrations, hotPathPlans, migrationStatements } from "./helpers/hot-path-indexes";
+import { claimQueuePlans, claimQueueSeed, deadNotificationIndexColumns, hotPathMigrations, hotPathPlans, migrationStatements } from "./helpers/hot-path-indexes";
 
 describe("hot-path migration on a seeded SQLite database", () => {
   let db: DatabaseSync;
@@ -33,13 +33,20 @@ describe("hot-path migration on a seeded SQLite database", () => {
     if (!sorts) expect(plan).not.toContain("USE TEMP B-TREE");
   });
 
-  it("keeps the claim queues on their expression indexes after ANALYZE", () => {
+  it("has the status and updated-at index for Q9", () => {
+    expect(db.prepare(deadNotificationIndexColumns).all().map(({ name }) => name)).toEqual(["status", "updated_at"]);
+  });
+
+  it("Q10 and Q11 seek by availability on the full dispatcher SQL without optimizer statistics", async () => {
     for (const sql of claimQueueSeed) db.exec(sql);
-    db.exec("ANALYZE");
-    for (const { sql, bindings, indexes } of hotPathPlans.filter(({ name }) => /^Q1[01] /.test(name))) {
-      const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...bindings).map(({ detail }) => detail).join("\n");
-      for (const index of indexes) expect(plan).toContain(index);
-      expect(plan).not.toMatch(/SCAN (notification|calendar_sync)_jobs/);
+    const plans = await claimQueuePlans();
+    expect(plans.map(({ table }) => table)).toEqual(["notification_jobs", "notification_jobs", "calendar_sync_jobs"]);
+    for (const { table, sql, bindings, branches } of plans) {
+      const results = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...bindings);
+      const details = results.map(({ detail }) => String(detail));
+      const rangeSeek = `SEARCH ${table} USING INDEX idx_${table}_status_available_dt (status=? AND <expr><?)`;
+      expect(details.filter((detail) => detail.includes(rangeSeek))).toHaveLength(branches);
+      expect(details.join("\n")).not.toContain(`SCAN ${table}`);
     }
   });
 });
