@@ -11,8 +11,6 @@
 export const LINE_USER_ID_PATTERN = /U[0-9a-fA-F]{32}/g;
 const LINE_USER_ID_LENGTH = 33;
 
-const EMAIL_DOMAIN = /[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/y;
-
 /** Bound the amount of diagnostic text we redact before adding the truncation marker. */
 export const REDACTOR_INPUT_MAX_LEN = 4096;
 export const TRUNCATED_MARK = "…(truncated)";
@@ -439,20 +437,36 @@ function scanLimit(text: string): number {
 // domains or digits run into ("…@x.co.jp09012345678.iam.gserviceaccount.com") is no service account.
 const SERVICE_ACCOUNT_DOMAIN = /^[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$/;
 
+// Each label is visited once. Keep the last alphabetic suffix the original email grammar permits.
+function emailDomainEnd(text: string, start: number): number {
+  const label = /[A-Za-z0-9-]+/y;
+  label.lastIndex = start;
+  if (!label.exec(text)) return start;
+
+  let end = start;
+  while (text[label.lastIndex] === ".") {
+    const labelStart = label.lastIndex + 1;
+    label.lastIndex = labelStart;
+    const match = label.exec(text);
+    if (!match) break;
+    const suffix = /^[A-Za-z]{2,}/.exec(match[0]);
+    if (suffix) end = labelStart + suffix[0].length;
+  }
+  return end;
+}
+
 // Try each complete local part once. Retrying its suffixes would find the same @ and domain.
 function* emailMatches(text: string, extendDomain: boolean) {
   const localParts = /[A-Za-z0-9._%+-]+/g;
-  const domain = new RegExp(EMAIL_DOMAIN);
   for (let local = localParts.exec(text); local; local = localParts.exec(text)) {
     if (text[localParts.lastIndex] !== "@") continue;
     const domainStart = localParts.lastIndex + 1;
-    domain.lastIndex = domainStart;
-    const match = domain.exec(text);
-    if (!match) continue;
+    const matchedEnd = emailDomainEnd(text, domainStart);
+    if (matchedEnd === domainStart) continue;
 
-    const end = extendDomain ? addressEnd(text, domain.lastIndex) : domain.lastIndex;
-    const name = match[0].toLowerCase();
-    const exempt = end === domain.lastIndex && (EMAIL_EXEMPT_DOMAINS.has(name) || SERVICE_ACCOUNT_DOMAIN.test(name));
+    const end = extendDomain ? addressEnd(text, matchedEnd) : matchedEnd;
+    const name = text.slice(domainStart, matchedEnd).toLowerCase();
+    const exempt = end === matchedEnd && (EMAIL_EXEMPT_DOMAINS.has(name) || SERVICE_ACCOUNT_DOMAIN.test(name));
     localParts.lastIndex = end;
     yield { start: local.index, end, domainStart, exempt };
   }
@@ -540,9 +554,6 @@ function blankRanges(text: string, ranges: readonly Range[]): string {
   return out + text.slice(copied);
 }
 
-// More domains glued to an address, each using the same pattern as the first domain.
-const GLUED_DOMAINS = /(?:@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})+/y;
-
 /**
  * Where an address matched up to `end` ends, once it takes what its label would otherwise
  * leave behind without the shape the later passes look for: more domains glued to it
@@ -550,9 +561,12 @@ const GLUED_DOMAINS = /(?:@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})+/y;
  * ("…@x.comhttps://fcm…"). An address that takes either is no service identifier.
  */
 function addressEnd(text: string, end: number): number {
-  const domains = new RegExp(GLUED_DOMAINS);
-  domains.lastIndex = end;
-  let at = domains.exec(text) === null ? end : domains.lastIndex;
+  let at = end;
+  while (text[at] === "@") {
+    const next = emailDomainEnd(text, at + 1);
+    if (next === at + 1) break;
+    at = next;
+  }
   if (text.slice(at - "https".length, at).toLowerCase() === "https") {
     const endpoint = new RegExp(PUSH_ENDPOINT_PATTERN.source, "iy");
     endpoint.lastIndex = at - "https".length;

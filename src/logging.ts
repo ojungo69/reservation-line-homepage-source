@@ -403,6 +403,21 @@ function jsonContainerEnd(value: string, start: number, escapes: number): number
   return value.length;
 }
 
+function skipJsonWhitespace(value: string, next: number, escaped: boolean): number {
+  while (next < value.length) {
+    if (/\s/u.test(value[next])) {
+      next += 1;
+      continue;
+    }
+    if (!escaped || value[next] !== "\\") break;
+    let marker = next + 1;
+    while (value[marker] === "\\") marker += 1;
+    if (!/[nrt]/.test(value.charAt(marker))) break;
+    next = marker + 1;
+  }
+  return next;
+}
+
 function redactJsonFields(value: string, untilEnd = false, toEnd?: () => void): string {
   const fields = new RegExp(INLINE_JSON_KEY_PATTERN);
   const parts: string[] = [];
@@ -421,18 +436,7 @@ function redactJsonFields(value: string, untilEnd = false, toEnd?: () => void): 
     if (end < value.length) end = Math.max(end, keyEnd(value, fields.lastIndex, end));
     // What follows the value must end it (a comma or a closing bracket), past spaces and, in escaped JSON,
     // escaped line breaks and tabs: an ambiguous suffix can still belong to the secret in malformed diagnostics.
-    let next = end;
-    while (next < value.length) {
-      if (/\s/u.test(value[next])) {
-        next += 1;
-        continue;
-      }
-      if (!escape || value[next] !== "\\") break;
-      let marker = next + 1;
-      while (value[marker] === "\\") marker += 1;
-      if (!/[nrt]/.test(value.charAt(marker))) break;
-      next = marker + 1;
-    }
+    const next = skipJsonWhitespace(value, end, escape.length > 0);
     if (next < value.length && !",]}".includes(value[next])) end = value.length;
     if (end === value.length) toEnd?.();
     parts.push(value.slice(copiedUntil, match.index), `${escape}"[REDACTED]${escape}":${escape}"[REDACTED]${escape}"`);

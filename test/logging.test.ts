@@ -7,10 +7,22 @@ import {
   isSensitiveContextKey,
   normalizeForPii,
   REDACTOR_INPUT_MAX_LEN,
-  redactEmailsAndPhones
+  redactEmailsAndPhones,
+  redactEmailsInString
 } from "../src/pii-normalize";
 
 import type { LogGoogleEventInput } from "../src/logging";
+
+describe("email domain scanning", () => {
+  it.each([
+    ["a@sub.example7.org42@other.example", "[E][E]"],
+    ["a@sub.example7..org", "[E]7..org"],
+    ["a@sub.a", "a@sub.a"],
+    ["a@.example", "a@.example"]
+  ])("preserves the redaction boundary in %s", (text, expected) => {
+    expect(redactEmailsInString(text, "[E]")).toBe(expected);
+  });
+});
 
 describe("logGoogleEvent", () => {
   let consoleSpy: ReturnType<typeof vi.spyOn>;
