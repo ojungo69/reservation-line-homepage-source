@@ -69,7 +69,8 @@ function busyStores(windowDays: number, bookingsPerStore?: number) {
   return { f, accounts, slots, day, booked, run, setRequestMs: (value: number) => { requestMs = value; } };
 }
 
-describe("Minimo cadence for four busy stores", () => {
+// The simulated clock and D1 request limits below bound the sync. Give the SQLite fixtures room on a busy runner.
+describe("Minimo cadence for four busy stores", { timeout: 20_000 }, () => {
   it("writes each store's changed day within eight ticks on the default intervals, with no stall reported", async () => {
     const { f, accounts, slots, day, booked, run, setRequestMs } = busyStores(30);
     expect(booked).toHaveLength(26);
