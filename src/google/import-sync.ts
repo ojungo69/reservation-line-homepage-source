@@ -988,11 +988,12 @@ type ConflictSnapshot = SafeGoogleSnapshot & { summary: string | null };
 
 const buildConflictSnapshot = (
   safe: SafeGoogleSnapshot,
-  event: GoogleEvent
+  event: GoogleEvent,
+  source?: ExternalBlockRow["source"]
 ): ConflictSnapshot => {
   const base: ConflictSnapshot = {
     ...safe,
-    summary: extractEventSummary(event)
+    summary: source === "minimo" ? null : extractEventSummary(event)
   };
   // Ensure date-only fields are included when present
   if (safe.start_date !== undefined) base.start_date = safe.start_date;
@@ -1434,6 +1435,7 @@ const queueExternalBlockCanonicalRevert = (input: {
 };
 
 const insertExternalBlockDeletionConflict = (input: {
+  source: ExternalBlockRow["source"];
   db: D1Database;
   job: ImportJobRow;
   externalBlockId: string;
@@ -1480,7 +1482,7 @@ const insertExternalBlockDeletionConflict = (input: {
       input.job.calendar_id,
       input.googleEventId,
       input.externalBlockId,
-      JSON.stringify(buildConflictSnapshot(input.safeSnapshot, input.event)),
+      JSON.stringify(buildConflictSnapshot(input.safeSnapshot, input.event, input.source)),
       input.job.calendar_id,
       input.googleEventId,
       input.externalBlockId
@@ -1671,6 +1673,7 @@ const recordExternalBlockInvalidTime = async (input: {
 };
 
 const handleNonGoogleExternalBlockEdit = async (input: {
+  source: ExternalBlockRow["source"];
   db: D1Database;
   job: ImportJobRow;
   event: GoogleEvent;
@@ -1740,7 +1743,7 @@ const handleNonGoogleExternalBlockEdit = async (input: {
         input.job.calendar_id,
         input.googleEventId,
         input.externalBlockId,
-        JSON.stringify(buildConflictSnapshot(input.safeSnapshot, input.event)),
+        JSON.stringify(buildConflictSnapshot(input.safeSnapshot, input.event, input.source)),
         input.job.calendar_id,
         input.googleEventId,
         input.externalBlockId
@@ -1793,6 +1796,7 @@ const prepareExternalBlockImport = async (
   if (existing && existing.source !== "google_calendar") {
     await handleNonGoogleExternalBlockEdit({
       db: input.db,
+      source: existing.source,
       job: input.job,
       event: input.event,
       safeSnapshot: input.safeSnapshot,
@@ -2037,6 +2041,7 @@ const cancelExternalBlock = async (input: {
         }),
         insertExternalBlockDeletionConflict({
           db: input.db,
+          source: existing.source,
           job: input.job,
           externalBlockId: existing.id,
           googleEventId,
@@ -3598,6 +3603,7 @@ const processTransparentGoogleEvent = async (input: {
   if (existing.source !== "google_calendar") {
     await handleNonGoogleExternalBlockEdit({
       ...input,
+      source: existing.source,
       externalBlockId: existing.id,
       googleEventId: safeSnapshot.google_event_id,
       outboundGoogleEtag: existing.google_event_etag

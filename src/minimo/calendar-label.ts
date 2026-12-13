@@ -56,7 +56,7 @@ export class CalendarLabels {
       const rows = field(entries[i], "reservation");
       if (!Array.isArray(rows)) continue;
       for (const [j, row] of entry.reservations.entries()) {
-        this.capture(day.date, row, rows[j], time + 3600_000);
+        this.capture(day.date, row, rows[j], time + 3_600_000);
       }
     }
   }

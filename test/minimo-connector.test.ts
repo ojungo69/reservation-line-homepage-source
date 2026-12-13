@@ -35,6 +35,24 @@ function setup(mode: "preview" | "apply" = "apply", write = true) {
 }
 
 describe("Minimo private device", () => {
+  it("does not let a newer title read invalidate a delayed day request or the reverse", async () => {
+    const { f, client, services, fetcher } = setup();
+    try {
+      const target = { id: "shared-booking", staffId: "artist-kyoto", startAt: "2026-09-29T01:00:00.000Z",
+        endAt: "2026-09-29T02:30:00.000Z" };
+      const provider = client();
+      fetcher.mockImplementationOnce(async request => {
+        await expect(provider.calendarLabel!(target)).resolves.toBeNull();
+        return services[0](request);
+      });
+      await expect(provider.getSchedule("2026-09-29")).resolves.toHaveProperty("date", "2026-09-29");
+      fetcher.mockImplementationOnce(async request => {
+        await provider.getStaffIds();
+        return services[0](request);
+      });
+      await expect(provider.calendarLabel!(target)).resolves.toBeNull();
+    } finally { f.db.sqlite.close(); }
+  });
   it("sends a private label only for the observed confirmed slot, with no extra salon request", async () => {
     const { accounts, f } = setup();
     let clock = f.now();
@@ -66,7 +84,7 @@ describe("Minimo private device", () => {
         await expect(label({ ...tracked, ...change })).resolves.toBeNull();
       }
       expect(f.requests).toHaveLength(before);
-      clock += 3600_001;
+      clock += 3_600_001;
       await expect(label(tracked)).resolves.toBeNull();
       await client.getSchedule("2026-09-29");
       f.booking("10:00", 1, false);

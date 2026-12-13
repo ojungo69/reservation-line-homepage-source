@@ -290,12 +290,15 @@ function buildReservationCalendarEvent(row: ReservationCalendarSyncJobRow): Goog
   };
 }
 
-async function blockCalendarSummary(row: ExternalBlockCalendarSyncJobRow, env: CalendarSyncEnv): Promise<string> {
+async function blockCalendarSummary(row: ExternalBlockCalendarSyncJobRow, env: CalendarSyncEnv, db: D1Database, now: number): Promise<string> {
   if (row.block_source !== "minimo") return `${INSTANCE_CONFIG.displayName} ブロック`;
   if (env.MINIMO_SYNC_MODE !== "apply" || !env.MINIMO_CONNECTOR || !row.minimo_reservation_id || !row.minimo_staff_id) {
     return privateMinimoTitle();
   }
   try {
+    const held = await db.prepare(`SELECT 1 AS blocked FROM minimo_sync_state
+      WHERE paused_reason IS NOT NULL OR rate_limited_until > ? LIMIT 1`).bind(toIso(now)).first();
+    if (held) return privateMinimoTitle();
     const account = parseMinimoConfig(env).accounts.find(a => a.storeId === row.store_id);
     if (!account?.connectorKey || !account.staff.some(s => s.resourceId === row.block_resource && s.rimaUserId === row.minimo_staff_id)) {
       return privateMinimoTitle();
@@ -1034,6 +1037,28 @@ const resolveGoogleEventId = async (
       }
     : findGoogleEventByOwnerMarker(row, accessToken, fetcher, options);
 
+// A PATCH retains omitted attendees. Verify privacy and ownership, then bind the write to this revision.
+async function privateMinimoEventTag(url: string, row: CalendarSyncJobRow, accessToken: string, fetcher: typeof fetch) {
+  const fields = "etag,status,visibility,attendeesOmitted,attendees(responseStatus),extendedProperties(private)";
+  const response = await fetcher(url + "?" + new URLSearchParams({ fields }), {
+    method: "GET", headers: { Authorization: `Bearer ${accessToken}` }
+  });
+  if (!response.ok) {
+    await cancelUnreadBody(response);
+    return null;
+  }
+  const event = await response.json() as {
+    etag?: unknown; status?: unknown; visibility?: unknown; attendees?: unknown; attendeesOmitted?: unknown;
+    extendedProperties?: { private?: Record<string, unknown> };
+  };
+  const owner = event.extendedProperties?.private;
+  if (event.status !== "confirmed" || event.visibility !== "private" || event.attendeesOmitted) return null;
+  if (event.attendees !== undefined && (!Array.isArray(event.attendees) || event.attendees.length)) return null;
+  if (owner?.app !== "reservation-line-homepage" || owner.owner_type !== "external_block"
+    || owner.store_id !== row.store_id || owner.external_block_id !== row.external_block_id) return null;
+  return typeof event.etag === "string" && event.etag && event.etag !== "*" ? event.etag : null;
+}
+
 const writeGoogleEvent = async (
   row: CalendarSyncJobRow,
   payload: GoogleCalendarEventPayload,
@@ -1062,12 +1087,18 @@ const writeGoogleEvent = async (
   const method = targetEventId ? "PATCH" : "POST";
   let response: Response;
   try {
-    response = await fetcher(url, {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json"
+    };
+    const managed = row.owner_type === "external_block" && row.block_source === "minimo";
+    if (managed && targetEventId) {
+      const tag = await privateMinimoEventTag(url, row, accessToken, fetcher);
+      if (!tag) return { ok: false as const, reason: "minimo-calendar-event-unverified" };
+      headers["If-Match"] = tag;
+    }
+    response = await fetcher(managed ? url + "?sendUpdates=none" : url, {
       method,
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json"
-      },
+      headers,
       body: JSON.stringify(payload)
     });
   } catch {
@@ -2271,7 +2302,8 @@ const processGoogleWriteJob = async (input: {
   now: () => number;
   nowMs: number;
 }): Promise<CalendarSyncJobOutcome> => {
-  const summary = isExternalBlockSyncJob(input.row) ? await blockCalendarSummary(input.row, input.env) : "";
+  const summary = isExternalBlockSyncJob(input.row)
+    ? await blockCalendarSummary(input.row, input.env, input.db, input.now()) : "";
   const beforeWriteMs = input.now();
 
   // Pre-write eligibility: reservation side

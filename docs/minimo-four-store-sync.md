@@ -28,7 +28,7 @@ External blocks imported from confirmed Minimo bookings use the label `ミニモ
 
 The device temporarily indexes only display fields from already validated daily reads. A title lookup does not log in to Minimo or fetch another schedule. It requires the authenticated store and salon, mapped staff, reservation ID, start and end to match. A device restart drops the index. Entries expire for lookup after one hour. No display fields are added to reservation imports, scheduler checkpoints or availability snapshots. A missing, expired or unsafe label falls back to the available safe fields or the Minimo label alone.
 
-The existing Google export queue writes private, busy events without attendees. Other block sources retain their generic title. The operator must review any existing event selected for an individual refresh. There is no historical bulk rewrite.
+The existing Google export queue writes private, busy events without attendees. For an existing managed event the writer verifies private visibility, ownership and absence of guests, then uses the current ETag as a precondition. The device handles authenticated label reads at `/minimo/v1/label`. Serve this private path alongside the original command path. Keep its replay checkpoint and concurrency limit separate so calendar reads cannot block availability writes. The device must reject both paths during a hold. Other block sources retain their generic title. The operator must review any existing event selected for an individual refresh. There is no historical bulk rewrite.
 
 ## Import and availability behavior
 

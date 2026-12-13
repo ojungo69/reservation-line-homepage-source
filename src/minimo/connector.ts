@@ -96,7 +96,8 @@ export function providerFor(options: Options, binding: ConnectorBinding | undefi
     const timeout = AbortSignal.timeout(until - at);
     const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
     try {
-      const packet = await exchange(binding!, new Request("http://127.0.0.1:37843/minimo/v1", {
+      const suffix = command.op === "calendarLabel" ? "/label" : "";
+      const packet = await exchange(binding!, new Request("http://127.0.0.1:37843/minimo/v1" + suffix, {
         method: "POST", redirect: "manual", headers: { "x-minimo-store": store, "content-type": "application/octet-stream" },
         body: request, signal: requestSignal
       }), requestSignal);
@@ -204,6 +205,13 @@ function failure(error: unknown): Failure {
   return { code: isDurationMismatchError(error) ? "duration_mismatch" : "invalid_response", status: 0, retryAfterMs: null };
 }
 
+function servicePath(request: Request, storeId: string) {
+  const path = new URL(request.url).pathname;
+  if (request.method !== "POST" || request.headers.get("x-minimo-store") !== storeId) return invalid();
+  if (path !== "/minimo/v1" && path !== "/minimo/v1/label") return invalid();
+  return path;
+}
+
 // The operator binds this handler to loopback. A caller cannot choose a URL, method, login identity or cookie.
 export function createDevice(device: Device) {
   const { account, connectorKey, checkpoint, now = Date.now } = device;
@@ -212,24 +220,25 @@ export function createDevice(device: Device) {
   let busy = false;
   return async (request: Request): Promise<Response> => {
     try {
-      if (request.method !== "POST" || new URL(request.url).pathname !== "/minimo/v1"
-        || request.headers.get("x-minimo-store") !== account.storeId) return invalid();
+      const labelOnly = servicePath(request, account.storeId) === "/minimo/v1/label";
       const packet = await boundedBytes(new Response(request.body, { headers: request.headers }), responseLimit,
         AbortSignal.any([request.signal, AbortSignal.timeout(lifetime)]));
       const call = await open<Call>(connectorKey, "call:" + account.storeId, packet);
       const time = now();
-      if (busy || call.salon !== account.salonId || !Number.isSafeInteger(call.at) || !Number.isSafeInteger(call.until)
+      if (labelOnly !== (call.command.op === "calendarLabel")) return invalid();
+      if ((!labelOnly && busy) || call.salon !== account.salonId || !Number.isSafeInteger(call.at) || !Number.isSafeInteger(call.until)
         || call.at > time + 5000 || call.until <= time || call.until > call.at + lifetime) return invalid();
       // The previous reply may have been lost before the scheduler could record a provider hold.
       if (device.isHeld()) return new Response(null, { status: 503 });
-      checkpoint(account.storeId, call.at);
-      busy = true;
+      // Read-only title lookups must never consume an availability command's replay checkpoint or busy flag.
+      checkpoint(labelOnly ? account.storeId + ":label" : account.storeId, call.at);
+      if (!labelOnly) busy = true;
       try {
         const answer = await dispatch(call);
         return new Response(await seal(connectorKey, replyContext(account.storeId, packet), answer), {
           headers: { "content-type": "application/octet-stream", "cache-control": "no-store" }
         });
-      } finally { busy = false; }
+      } finally { if (!labelOnly) busy = false; }
     } catch { return new Response(null, { status: 403 }); }
   };
 }

@@ -1520,7 +1520,7 @@ describe("Google Calendar outbound sync", () => {
     });
   });
 
-  it.each(["match", "unavailable", "expired", "changed", "unmapped", "preview", "cancelled"] as const)(
+  it.each(["match", "unavailable", "expired", "changed", "unmapped", "preview", "cancelled", "paused"] as const)(
     "checks a Minimo calendar title before exporting a private block (%s)", async scenario => {
       d1.sqlite.exec(`INSERT INTO external_blocks
         (id,store_id,resource_id,source,title_snapshot,start_at,end_at,status,created_by,minimo_reservation_id,minimo_staff_id)
@@ -1528,6 +1528,8 @@ describe("Google Calendar outbound sync", () => {
         '2026-06-01T00:00:00.000Z','2026-06-01T00:15:00.000Z','active','minimo_sync','booking','stylist');
         INSERT INTO calendar_sync_jobs(id,dedupe_key,owner_type,owner_id,google_action,status,available_at)
         VALUES ('minimo-job','minimo-job','external_block','from-minimo','upsert','queued','2026-05-09T00:00:00.000Z');`);
+      if (scenario === "paused") d1.sqlite.exec(`INSERT INTO minimo_sync_state (store_id,config_hash,next_attempt_at,paused_reason)
+        VALUES ('osaka','test-hash','2026-01-01T00:00:00.000Z','challenge')`);
       const account = { storeId: "kyoto", salonId: "test", connectorKey: btoa("x".repeat(32)),
         staff: [{ resourceId: scenario === "unmapped" ? "different" : "resource_kyoto_calendar",
           rimaUserId: "stylist", maxDurationMinutes: 30 }] };
@@ -1546,7 +1548,7 @@ describe("Google Calendar outbound sync", () => {
             MINIMO_SYNC_MODE: scenario === "preview" ? "preview" : "apply", MINIMO_SESSION_KEY: btoa("y".repeat(32)),
             MINIMO_ACCOUNTS_JSON: JSON.stringify([account]), MINIMO_CONNECTOR: { fetch: vi.fn() } as unknown as Fetcher },
           fetcher: fetchMock, accessTokenProvider: async () => "test", now: () => ACTIVE_SYNC_NOW_MS });
-        if (scenario === "preview" || scenario === "unmapped") expect(calendarLabel).not.toHaveBeenCalled();
+        if (["preview", "unmapped", "paused"].includes(scenario)) expect(calendarLabel).not.toHaveBeenCalled();
         else expect(calendarLabel).toHaveBeenCalledWith({ id: "booking", staffId: "stylist",
           startAt: "2026-06-01T00:00:00.000Z", endAt: "2026-06-01T00:15:00.000Z" });
         if (scenario === "changed" || scenario === "cancelled") {
@@ -1572,6 +1574,37 @@ describe("Google Calendar outbound sync", () => {
     expect(privateMinimoTitle({ menu: "a\n|b", name: "\u0000" })).not.toMatch(/[\n\u0000]/);
     expect(privateMinimoTitle({ menu: "カット", name: "" })).toBe("ミニモ予約（自動連携）｜カット");
   });
+
+  it.each(["verified", "guest", "omitted", "wrong-owner", "no-etag", "public", "deleted", "failed"] as const)(
+    "rechecks privacy, owner and ETag on existing Minimo events (%s)", async scenario => {
+      d1.sqlite.exec(`INSERT INTO external_blocks
+        (id,store_id,resource_id,source,title_snapshot,start_at,end_at,status,created_by,minimo_reservation_id,minimo_staff_id,google_event_id)
+        VALUES ('managed','kyoto','resource_kyoto_calendar','minimo','anonymous',
+        '2026-06-01T00:00:00.000Z','2026-06-01T00:15:00.000Z','active','minimo_sync','booking','stylist','managed-google'),
+        ('manual','kyoto','resource_kyoto_calendar','google_calendar','ミニモ',
+        '2026-06-01T00:10:00.000Z','2026-06-01T00:30:00.000Z','active','operator',NULL,NULL,'original-google');
+        INSERT INTO calendar_sync_jobs(id,dedupe_key,owner_type,owner_id,google_action,status,available_at)
+        VALUES ('label-check','label-check','external_block','managed','upsert','queued','2026-05-09T00:00:00.000Z');`);
+      const before = d1.sqlite.prepare("SELECT * FROM external_blocks WHERE id='manual'").get();
+      const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "PATCH") return Response.json({ id: "managed-google", etag: "after" });
+        if (scenario === "failed") return new Response(null, { status: 404 });
+        return Response.json({ status: scenario === "deleted" ? "cancelled" : "confirmed",
+          visibility: scenario === "public" ? "public" : "private", etag: scenario === "no-etag" ? null : '"before"',
+          attendees: scenario === "guest" ? [{ responseStatus: "accepted" }] : [],
+          attendeesOmitted: scenario === "omitted", extendedProperties: { private: { app: "reservation-line-homepage",
+            store_id: "kyoto", owner_type: "external_block", external_block_id: scenario === "wrong-owner" ? "manual" : "managed" } } });
+      }) as unknown as typeof fetch;
+      await processDueCalendarSyncJobs({ db: d1 as unknown as D1Database,
+        env: { GOOGLE_SERVICE_ACCOUNT_EMAIL: "unused", GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: "unused" },
+        fetcher: fetchMock, accessTokenProvider: async () => "test", now: () => ACTIVE_SYNC_NOW_MS });
+      const [url, init] = writeCall(fetchMock);
+      if (scenario === "verified") {
+        expect(String(url)).toContain("/managed-google?sendUpdates=none");
+        expect(new Headers(init?.headers).get("If-Match")).toBe('"before"');
+      } else expect(init).toBeUndefined();
+      expect(d1.sqlite.prepare("SELECT * FROM external_blocks WHERE id='manual'").get()).toEqual(before);
+    });
 
   it("recreates active admin external blocks with a safe Google event and persists echo-suppression state", async () => {
     d1.sqlite
