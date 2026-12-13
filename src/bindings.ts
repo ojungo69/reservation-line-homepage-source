@@ -74,6 +74,8 @@ export interface WorkerBindings {
   WORKFLOW_ENABLED?: string;
   /** Disabled unless explicitly set to preview/apply; rollout is separate from implementation. */
   MINIMO_SYNC_MODE?: string;
+  /** A single private device service, with no public HTTP route. */
+  MINIMO_CONNECTOR?: Fetcher;
   /** Secret: isolated salon credentials and explicit store/staff mappings. Never log. */
   MINIMO_ACCOUNTS_JSON?: string;
   /** Secret: base64-encoded 32-byte AES-GCM session encryption key. */

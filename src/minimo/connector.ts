@@ -1,0 +1,220 @@
+import { isDurationMismatchError, MinimoClient, MinimoClientError } from "./client";
+import type { ConnectorBinding, MinimoAccount } from "./config";
+import type { MinimoSchedule } from "./schedule";
+
+type Options = ConstructorParameters<typeof MinimoClient>[0];
+export type MinimoProvider = Pick<MinimoClient, "getStaffIds" | "getBookableMenuDurations" | "getReservationPage"
+  | "getReservation" | "getSchedule" | "postSchedule" | "sessionCookie">;
+type Command = { op: "staff" } | { op: "menus"; staff: string } | { op: "page"; page: number }
+  | { op: "reservation"; id: string } | { op: "day"; date: string } | { op: "availability"; day: MinimoSchedule };
+type Call = { salon: string; at: number; until: number; command: Command };
+type Failure = { code: string; status: number; retryAfterMs: number | null };
+type Answer<T> = { value: T } | { error: Failure };
+const encoder = new TextEncoder();
+const responseLimit = 4 * 1024 * 1024;
+const invalid = (): never => { throw new MinimoClientError("invalid_response", 0); };
+const lifetime = 30_000;
+
+async function cryptKey(secret: string) {
+  return crypto.subtle.importKey("raw", Uint8Array.from(atob(secret), c => c.charCodeAt(0)),
+    "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+function parameters(context: string, iv: Uint8Array<ArrayBuffer>) {
+  return { name: "AES-GCM", iv, additionalData: encoder.encode("minimo:1:" + context) };
+}
+
+async function seal(secret: string, context: string, message: unknown) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const output = await crypto.subtle.encrypt(parameters(context, iv), await cryptKey(secret), encoder.encode(JSON.stringify(message)));
+  const packet = new Uint8Array(iv.length + output.byteLength);
+  packet.set(iv);
+  packet.set(new Uint8Array(output), iv.length);
+  return packet;
+}
+
+async function open<T>(secret: string, context: string, packet: Uint8Array<ArrayBuffer>): Promise<T> {
+  if (packet.length <= 28 || packet.length > responseLimit) return invalid();
+  try {
+    const plain = await crypto.subtle.decrypt(parameters(context, packet.slice(0, 12)), await cryptKey(secret), packet.subarray(12));
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(plain));
+  } catch { return invalid(); }
+}
+
+// A reply from another request, including one for the same day, must fail authentication.
+function replyContext(store: string, request: Uint8Array) {
+  return "reply:" + store + ":" + request.subarray(0, 12).join(".");
+}
+
+async function readPacket(message: Response | Request) {
+  const reader = message.body?.getReader();
+  if (!reader) return invalid();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > responseLimit) {
+      void reader.cancel().catch(() => {});
+      return invalid();
+    }
+    parts.push(value);
+  }
+  const packet = new Uint8Array(size);
+  let offset = 0;
+  for (const part of parts) { packet.set(part, offset); offset += part.length; }
+  return packet;
+}
+
+const providerErrors = new Set(["forbidden", "auth_failed", "challenge", "invalid_response", "redirect", "invalid_session",
+  "body_too_large", "account_mismatch", "account_unavailable", "rate_limited", "network_error", "server_error", "timeout", "aborted"]);
+
+function decodeAnswer<T>(answer: Answer<T>): T {
+  if ("value" in answer) return answer.value;
+  const { code, status, retryAfterMs } = answer.error;
+  if (code === "duration_mismatch") throw new Error("minimo_duration_mismatch");
+  if (!providerErrors.has(code) || !Number.isInteger(status)
+    || (retryAfterMs !== null && (!Number.isSafeInteger(retryAfterMs) || retryAfterMs < 0))) return invalid();
+  throw new MinimoClientError(code, status, retryAfterMs);
+}
+
+export function providerFor(options: Options, binding: ConnectorBinding | undefined, mode: "preview" | "apply"): MinimoProvider {
+  const { account, signal, now = Date.now } = options;
+  const key = account.connectorKey;
+  if (key === undefined) return new MinimoClient(options);
+  if (!binding) return invalid();
+  const store = account.storeId;
+  async function invoke<T>(command: Command, deadline?: number): Promise<T> {
+    const at = now();
+    const until = Math.min(at + lifetime, deadline ?? Infinity);
+    if (signal?.aborted || until <= at) throw new MinimoClientError("aborted", 0);
+    const request = await seal(key!, "call:" + store, { salon: account.salonId, command, at, until });
+    const timeout = AbortSignal.timeout(until - at);
+    const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    try {
+      const response = await binding!.fetch(new Request("http://127.0.0.1:37843/minimo/v1", {
+        method: "POST", redirect: "manual", headers: { "x-minimo-store": store, "content-type": "application/octet-stream" },
+        body: request, signal: requestSignal
+      }));
+      if (response.status !== 200) {
+        void response.body?.cancel().catch(() => {});
+        if (response.status >= 500) throw new MinimoClientError("network_error", 0);
+        return invalid();
+      }
+      const packet = await readPacket(response);
+      return decodeAnswer(await open<Answer<T>>(key!, replyContext(store, request), packet));
+    } catch (error) {
+      if (error instanceof MinimoClientError || isDurationMismatchError(error)) throw error;
+      throw new MinimoClientError(requestSignal.aborted ? "aborted" : "network_error", 0);
+    }
+  }
+  return {
+    sessionCookie: null,
+    getStaffIds: end => invoke({ op: "staff" }, end),
+    getBookableMenuDurations: (staff, end) => invoke({ op: "menus", staff }, end),
+    getReservationPage: (page, end) => invoke({ op: "page", page }, end),
+    getReservation: (id, end) => invoke({ op: "reservation", id }, end),
+    getSchedule: (date, end) => invoke({ op: "day", date }, end),
+    postSchedule: async (day, end) => {
+      if (mode !== "apply") return invalid();
+      await invoke({ op: "availability", day }, end);
+    }
+  };
+}
+
+type Device = Pick<Options, "account" | "now" | "pace" | "fetchImpl"> & {
+  connectorKey: string; write: boolean;
+  checkpoint(store: string, at: number): void;
+  onFailure?(store: string, error: Failure): void;
+};
+
+function checkWrite(account: MinimoAccount, proposed: MinimoSchedule, prior: MinimoSchedule) {
+  if (proposed.date !== prior.date || proposed.entries.length !== prior.entries.length) return invalid();
+  for (const entry of proposed.entries) {
+    const original = prior.entries.find(e => e.staffId === entry.staffId);
+    if (!original) return invalid();
+    if (!account.staff.some(s => s.rimaUserId === entry.staffId)
+      && JSON.stringify(entry.openSlots) !== JSON.stringify(original.openSlots)) return invalid();
+  }
+}
+
+type Session = { client: MinimoClient; expires: number; lastCall: number; fresh?: MinimoSchedule };
+
+async function execute(device: Device, session: Session, { command, until }: Call) {
+  const { client, fresh } = session;
+  session.fresh = undefined;
+  switch (command.op) {
+    case "staff": return client.getStaffIds(until);
+    case "menus":
+      if (!device.account.staff.some(s => s.rimaUserId === command.staff)) return invalid();
+      return client.getBookableMenuDurations(command.staff, until);
+    case "page": return client.getReservationPage(command.page, until);
+    case "reservation": return client.getReservation(command.id, until);
+    case "day":
+      session.fresh = await client.getSchedule(command.date, until);
+      return session.fresh;
+    case "availability":
+      if (!device.write || !fresh) return invalid();
+      checkWrite(device.account, command.day, fresh);
+      await client.postSchedule(command.day, until);
+      return null;
+    default: return invalid();
+  }
+}
+
+function makeDispatcher(device: Device, now: () => number) {
+  let session: Session | undefined;
+  return async (call: Call) => {
+    const time = now();
+    // A new sweep must verify the account again even if the local login is still valid.
+    if (!session || session.expires <= time || time - session.lastCall > lifetime) {
+      const live = session && session.expires > time ? session : undefined;
+      const client = new MinimoClient({ ...device, cookie: live?.client.sessionCookie ?? undefined });
+      session = { client, expires: live?.expires ?? time + 6 * 60 * 60_000, lastCall: time };
+    }
+    session.lastCall = time;
+    try { return { value: await execute(device, session, call) }; }
+    catch (error) {
+      if (!isDurationMismatchError(error)) session = undefined;
+      const cause = failure(error);
+      device.onFailure?.(device.account.storeId, cause);
+      return { error: cause };
+    }
+  };
+}
+
+function failure(error: unknown): Failure {
+  if (error instanceof MinimoClientError) {
+    const { code, status, retryAfterMs } = error;
+    return { code, status, retryAfterMs };
+  }
+  return { code: isDurationMismatchError(error) ? "duration_mismatch" : "invalid_response", status: 0, retryAfterMs: null };
+}
+
+// The operator binds this handler to loopback. A caller cannot choose a URL, method, login identity or cookie.
+export function createDevice(device: Device) {
+  const { account, connectorKey, checkpoint, now = Date.now } = device;
+  if (!account.password || atob(connectorKey).length !== 32) return invalid();
+  const dispatch = makeDispatcher(device, now);
+  let busy = false;
+  return async (request: Request): Promise<Response> => {
+    try {
+      if (request.method !== "POST" || new URL(request.url).pathname !== "/minimo/v1"
+        || request.headers.get("x-minimo-store") !== account.storeId) return invalid();
+      const packet = await readPacket(request);
+      const call = await open<Call>(connectorKey, "call:" + account.storeId, packet);
+      const time = now();
+      if (busy || call.salon !== account.salonId || !Number.isSafeInteger(call.at) || !Number.isSafeInteger(call.until)
+        || call.at > time + 5000 || call.until <= time || call.until > call.at + lifetime) return invalid();
+      checkpoint(account.storeId, call.at);
+      busy = true;
+      try {
+        const answer = await dispatch(call);
+        return new Response(await seal(connectorKey, replyContext(account.storeId, packet), answer), {
+          headers: { "content-type": "application/octet-stream", "cache-control": "no-store" }
+        });
+      } finally { busy = false; }
+    } catch { return new Response(null, { status: 403 }); }
+  };
+}

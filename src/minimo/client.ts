@@ -306,6 +306,7 @@ export class MinimoClient {
   }
 
   private async login(deadlineMs?: number): Promise<void> {
+    if (!this.account.password) throw new MinimoClientError("invalid_response", 0);
     const { text } = await this.request(loginPath, { method: "GET", headers: { Accept: "text/html" } }, true, deadlineMs);
     const csrf = csrfToken(text);
     if (!csrf) throw new MinimoClientError("auth_failed", 200);

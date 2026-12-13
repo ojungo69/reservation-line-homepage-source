@@ -1,4 +1,5 @@
-import { isDurationMismatchError, MinimoClient } from "./client";
+import { isDurationMismatchError } from "./client";
+import type { MinimoProvider } from "./connector";
 import { compareMinimoIds, type MinimoAccount } from "./config";
 import { applyInboundDay, type InboundResult } from "./inbound";
 import type { MinimoReservationIndex } from "./reservations";
@@ -6,7 +7,7 @@ import type { MinimoReservation, MinimoSchedule } from "./schedule";
 import { fencedBatch, type StoreLease } from "./state";
 
 type PollContext = {
-  db: D1Database; account: MinimoAccount; client: MinimoClient; lease: StoreLease;
+  db: D1Database; account: MinimoAccount; client: MinimoProvider; lease: StoreLease;
   mode: "preview" | "apply"; now: () => number; deadline: number;
   result: { error?: string };
   cursor: string | null; sweepError: string | null; pass: string | null; shouldYield: () => boolean;

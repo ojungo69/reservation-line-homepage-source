@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
 import { MinimoClient } from "../src/minimo/client";
+import { createDevice, providerFor } from "../src/minimo/connector";
 import type { MinimoAccount } from "../src/minimo/config";
 import { openSession, sealSession } from "../src/minimo/session";
 import { meterMinimoD1 } from "../src/minimo/state";
@@ -12,6 +13,15 @@ const account: MinimoAccount = {
 };
 
 describe("Minimo transport on workerd", () => {
+  it("authenticates device messages and keeps challenges under native Workers encryption", async () => {
+    const connectorKey = btoa("j".repeat(32));
+    const device = createDevice({ account, connectorKey, write: false, checkpoint() {},
+      fetchImpl: async () => new Response(null, { status: 202, headers: { "x-amzn-waf-action": "challenge" } }) });
+    const client = providerFor({ account: { ...account, password: undefined, connectorKey },
+      signal: AbortSignal.timeout(10_000) }, { fetch: device }, "preview");
+    await expect(client.getStaffIds()).rejects.toMatchObject({ code: "challenge", status: 202 });
+  });
+
   it("counts native D1 executions and passes original statements to a batch", async () => {
     const { db, requests } = meterMinimoD1(env.DB);
     const bound = db.prepare("SELECT ? AS value").bind(3);
