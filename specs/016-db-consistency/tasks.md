@@ -170,11 +170,14 @@
   - 2026-12-11: `/speckit-converge` を、T051・T052 の PR と、この記録の branch を合わせた木で流した。spec と plan にあって作業の無いものは無く、`tasks.md` に足す作業は無かった（収束）
 - [X] T050 すべての story の後の最後の確認として、`/speckit-verify-tasks` を、実装の文脈を持たない新しいセッションかサブエージェントで、対象を `specs/016-db-consistency` と明示して流す（story ごとの確認は T018・T028・T044 で済ませる）（非公開の `docs/spec-kit/README.md` の注意）。指摘は 1 件ずつコードで確かめて直し、report をこの PR に含める
   - 2026-12-11: `/speckit-verify-tasks` を、実装の文脈を持たないエージェントで、`[X]` のすべての項目に流した。中身の無い完了は無かった。非公開側の手順の項目（T004、T005、T019、T020、T029〜T031、T043、T045〜T047）は、公開の木では記録しか見られないので、記録の確かめとして扱った。report は `verify-tasks-report.md` の「T050 final check (2026-12-11)」
-- [X] T051 取り出しの 2 つの問い合わせ（`notification_jobs` と `calendar_sync_jobs` の `datetime(available_at)`）に、比べ方と同じ式の索引を足す migration（`0068` 以降。1 つの PR に 1 つ）。`test/helpers/hot-path-indexes.ts` の Q10・Q11 で式の検索（`<expr><?`）を期待し、`ANALYZE` の後の計画も試す。足すまでは、本番で `ANALYZE`・`PRAGMA optimize` を流さない（research.md の R4。US1 の採用のレビュー、2026-12-10）
-  - 2026-12-11: `0068` で `notification_jobs` と `calendar_sync_jobs` の `(status, datetime(available_at))` の式の索引を足した。Q10・Q11 は `<expr><?` の検索を期待し、`ANALYZE` の後も同じ索引を使うことを SQLite と D1 の両方で試験した。Q9 は同じ `status` の前置の索引のどちらでもよいことにした。
+- [X] T051 `notification_jobs` と `calendar_sync_jobs` の取り出しに、`datetime(available_at)` の比較に合わせた式の索引を追加する。Q10・Q11 で実際の問い合わせが統計なしで範囲検索を使うことを確かめる（[research.md の R4](research.md#r4-包んだ比較の実行計画)）。
+  - 2026-12-11　`0068` で両テーブルに `(status, datetime(available_at))` の索引を追加した。
+  - 2026-12-12　[公開 #167](https://github.com/ojungo69/reservation-line-homepage-source/pull/167) で完了済みジョブが大半のデータを用意し、Q10・Q11 で実際の取り出し SQL が統計なしで範囲検索を使うことを Node SQLite と D1 で確認した。Q9 は専用索引の列と実行計画での `status` 検索を別々に検証する。統計を採ると `0068` があっても全表走査になる場合がある。本番 D1 で `ANALYZE` と `PRAGMA optimize` は実行しない。統計採取を導入する前に、偏ったデータでも範囲検索になるように修正し、隔離した D1 で採取前後を比較する。
 - [X] T052 規約の試験の穴を塞ぐ。引用符付きの列名（`"created_at" >= ?` など）も比べ方を調べる。既定値だけで書かれる 2 列（`notification_jobs.created_at`、`google_calendar_import_jobs.created_at`）を書く INSERT・UPDATE が `src` と migration に無いことを、試験で確かめる（US1 の採用のレビュー、2026-12-10）
   - 2026-12-11: 規約の検査は、引用符付きの列名（`"x"`、`` `x` ``、`[x]`）と、引用符付きの修飾（`t."x"`）・表名も、引用符なしと同じに判定する。既定値だけで書かれる 2 列を書く INSERT・UPDATE（列名の一覧、`ON CONFLICT ... DO UPDATE SET`、列の一覧のない INSERT、表を作り直す `RENAME TO` を含む）が `src` と migration に無いことを、`test/db-consistency-guards.test.ts` で確かめる。許可リストへの追加はなし。
-- [ ] T053 （非公開）「#623（非公開）」の完了の項目を、PR へのリンクつきで 1 つずつ確かめて済みにする（メニューの正本の文書化は ADR-0005 の merge、`service_id` の不整合の防止は US2 の昇格の後、owner の存在確認は US3 の昇格の後、時刻の項目は US1 の merge の後）。非公開の `CLAUDE.md` の Active feature の段落を書き換える。US3 の本番の確認と T050 の後に、「#623（非公開）」を閉じる
+- [X] T053 （非公開）「#623（非公開）」の完了の項目を、PR へのリンクつきで 1 つずつ確かめて済みにする（メニューの正本の文書化は ADR-0005 の merge、`service_id` の不整合の防止は US2 の昇格の後、owner の存在確認は US3 の昇格の後、時刻の項目は US1 の merge の後）。非公開の `CLAUDE.md` の Active feature の段落を書き換える。US3 の本番の確認と T050 の後に、「#623（非公開）」を閉じる
+  - 2026-12-12　ADR 0005 のメニュー正本、先頭メニューの整合性、ロック所有者の存在、時刻の比較規約について、関連 PR と反映後の確認結果を各完了条件に結び付け、非公開の課題を閉じた。時刻の比較規約はスキーマ付きの別名と運用スクリプトも検証した。
+  - 2026-12-14　非公開側の `CLAUDE.md` に完了記録と本番での統計採取の注意を反映した。
 
 ---
 
