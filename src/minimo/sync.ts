@@ -557,6 +557,9 @@ export async function runMinimoSync(input: {
 }): Promise<{ mode: "off" | "preview" | "apply"; stores: MinimoStoreResult[] }> {
   const config = parseMinimoConfig(input.env);
   if (config.mode === "off") return { mode: "off", stores: [] };
+  if (config.accounts.some(a => a.connectorKey) && !input.env.MINIMO_CONNECTOR) {
+    throw new Error("minimo_connector_unavailable");
+  }
   const now = input.now ?? Date.now;
   const pace = input.pace ?? createMinimoRequestPacer();
   const runStart = now();

@@ -1,6 +1,7 @@
-import { isDurationMismatchError, MinimoClient, MinimoClientError } from "./client";
+import { boundedBytes, isDurationMismatchError, MinimoClient, MinimoClientError } from "./client";
 import type { ConnectorBinding, MinimoAccount } from "./config";
 import type { MinimoSchedule } from "./schedule";
+import { MINIMO_RESTRICTION_CODES } from "./state";
 
 type Options = ConstructorParameters<typeof MinimoClient>[0];
 export type MinimoProvider = Pick<MinimoClient, "getStaffIds" | "getBookableMenuDurations" | "getReservationPage"
@@ -46,25 +47,22 @@ function replyContext(store: string, request: Uint8Array) {
   return "reply:" + store + ":" + request.subarray(0, 12).join(".");
 }
 
-async function readPacket(message: Response | Request) {
-  const reader = message.body?.getReader();
-  if (!reader) return invalid();
-  const parts: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > responseLimit) {
-      void reader.cancel().catch(() => {});
+async function exchange(binding: ConnectorBinding, request: Request, signal: AbortSignal) {
+  let abort = () => {};
+  const ended = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    signal.throwIfAborted();
+    const response = await Promise.race([binding.fetch(request), ended]);
+    if (response.status !== 200) {
+      void response.body?.cancel().catch(() => {});
+      if (response.status >= 500) throw new MinimoClientError("network_error", 0);
       return invalid();
     }
-    parts.push(value);
-  }
-  const packet = new Uint8Array(size);
-  let offset = 0;
-  for (const part of parts) { packet.set(part, offset); offset += part.length; }
-  return packet;
+    return await boundedBytes(response, responseLimit, signal);
+  } finally { signal.removeEventListener("abort", abort); }
 }
 
 const providerErrors = new Set(["forbidden", "auth_failed", "challenge", "invalid_response", "redirect", "invalid_session",
@@ -87,22 +85,17 @@ export function providerFor(options: Options, binding: ConnectorBinding | undefi
   const store = account.storeId;
   async function invoke<T>(command: Command, deadline?: number): Promise<T> {
     const at = now();
-    const until = Math.min(at + lifetime, deadline ?? Infinity);
+    // The scheduler splits remaining milliseconds between the stores still due.
+    const until = Math.floor(Math.min(at + lifetime, deadline ?? Infinity));
     if (signal?.aborted || until <= at) throw new MinimoClientError("aborted", 0);
     const request = await seal(key!, "call:" + store, { salon: account.salonId, command, at, until });
     const timeout = AbortSignal.timeout(until - at);
     const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
     try {
-      const response = await binding!.fetch(new Request("http://127.0.0.1:37843/minimo/v1", {
+      const packet = await exchange(binding!, new Request("http://127.0.0.1:37843/minimo/v1", {
         method: "POST", redirect: "manual", headers: { "x-minimo-store": store, "content-type": "application/octet-stream" },
         body: request, signal: requestSignal
-      }));
-      if (response.status !== 200) {
-        void response.body?.cancel().catch(() => {});
-        if (response.status >= 500) throw new MinimoClientError("network_error", 0);
-        return invalid();
-      }
-      const packet = await readPacket(response);
+      }), requestSignal);
       return decodeAnswer(await open<Answer<T>>(key!, replyContext(store, request), packet));
     } catch (error) {
       if (error instanceof MinimoClientError || isDurationMismatchError(error)) throw error;
@@ -176,8 +169,9 @@ function makeDispatcher(device: Device, now: () => number) {
     session.lastCall = time;
     try { return { value: await execute(device, session, call) }; }
     catch (error) {
-      if (!isDurationMismatchError(error)) session = undefined;
       const cause = failure(error);
+      if (MINIMO_RESTRICTION_CODES.has(cause.code)) session = undefined;
+      else if (!isDurationMismatchError(error)) session.lastCall = -Infinity;
       device.onFailure?.(device.account.storeId, cause);
       return { error: cause };
     }
@@ -202,7 +196,8 @@ export function createDevice(device: Device) {
     try {
       if (request.method !== "POST" || new URL(request.url).pathname !== "/minimo/v1"
         || request.headers.get("x-minimo-store") !== account.storeId) return invalid();
-      const packet = await readPacket(request);
+      const packet = await boundedBytes(new Response(request.body, { headers: request.headers }), responseLimit,
+        AbortSignal.any([request.signal, AbortSignal.timeout(lifetime)]));
       const call = await open<Call>(connectorKey, "call:" + account.storeId, packet);
       const time = now();
       if (busy || call.salon !== account.salonId || !Number.isSafeInteger(call.at) || !Number.isSafeInteger(call.until)

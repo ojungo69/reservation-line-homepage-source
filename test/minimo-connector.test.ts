@@ -32,6 +32,36 @@ function setup(mode: "preview" | "apply" = "apply", write = true) {
 }
 
 describe("Minimo private device", () => {
+  it("checks deployment configuration before taking a lease or recording a provider hold", async () => {
+    const { f, config, run } = setup();
+    try {
+      Reflect.deleteProperty(config, "MINIMO_CONNECTOR");
+      await expect(run()).rejects.toThrow("minimo_connector_unavailable");
+      expect(f.db.sqlite.prepare("SELECT COUNT(*) AS n FROM minimo_sync_state").get()).toEqual({ n: 0 });
+      const off = await runMinimoSync({ db: f.db as unknown as D1Database, env: { ...config, MINIMO_SYNC_MODE: "off" } });
+      expect(off).toEqual({ mode: "off", stores: [] });
+      expect(f.requests).toHaveLength(0);
+    } finally { f.db.sqlite.close(); }
+  });
+  it("cancels a stalled device response body even if the service ignores the request signal", async () => {
+    const { f, client, now, fetcher } = setup();
+    const cancel = vi.fn();
+    try {
+      fetcher.mockResolvedValueOnce(new Response(new ReadableStream({
+        start(controller) { controller.enqueue(new Uint8Array(30)); }, cancel
+      })));
+      await expect(client().getStaffIds(now() + 150)).rejects.toMatchObject({ code: "aborted" });
+      expect(cancel).toHaveBeenCalledOnce();
+    } finally { f.db.sqlite.close(); }
+  }, 1500);
+
+  it("rounds a fractional share of the outbound deadline down before sending it", async () => {
+    const { f, client, now } = setup();
+    try {
+      await expect(client().getStaffIds(now() + 29998.25)).resolves.toEqual(["artist-kyoto"]);
+    } finally { f.db.sqlite.close(); }
+  });
+
   it("rejects duplicate, stale, tampered and wrong-store calls without touching the salon", async () => {
     const { f, services, client, history, fetcher } = setup();
     try {
@@ -120,6 +150,19 @@ describe("Minimo private device", () => {
     } finally { f.db.sqlite.close(); }
   });
 
+  it("checks identity again without another login after a transient provider error", async () => {
+    const { f, client } = setup();
+    try {
+      await client().getStaffIds();
+      vi.mocked(f.fetchImpl).mockResolvedValueOnce(new Response(null, { status: 503 }));
+      await expect(client().getStaffIds()).rejects.toMatchObject({ code: "server_error" });
+      f.advance(31 * 60_000);
+      await client().getStaffIds();
+      expect(f.requests.filter(r => r.path.endsWith("/accounts"))).toHaveLength(2);
+      expect(f.requests.filter(r => r.path.endsWith("/login") && r.method === "POST")).toHaveLength(1);
+    } finally { f.db.sqlite.close(); }
+  });
+
   it("does not accept an oversized reply, a different salon or an expired snapshot", async () => {
     const { f, accounts, now, client, fetcher } = setup();
     try {
@@ -127,7 +170,7 @@ describe("Minimo private device", () => {
       await expect(other.getStaffIds()).rejects.toMatchObject({ code: "invalid_response" });
       expect(f.requests).toHaveLength(0);
       fetcher.mockResolvedValueOnce(new Response(new Uint8Array(4_194_305)));
-      await expect(client().getStaffIds()).rejects.toMatchObject({ code: "invalid_response" });
+      await expect(client().getStaffIds()).rejects.toMatchObject({ code: "body_too_large" });
       const device = client();
       await device.getStaffIds();
       f.advance(60_000);

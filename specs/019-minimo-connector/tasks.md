@@ -17,4 +17,4 @@
 
 ## Evidence
 
-Local Minimo and recovery suites passed (306 tests). Native Worker suite passed (75 tests). The connector had 96.85% line and 86.91% branch coverage. Typecheck and knip passed. The device pilot remains an operator task.
+Local Minimo and recovery suites passed (310 tests). Native Worker suite passed (75 tests). The connector had 96.66% line and 88.34% branch coverage. Typecheck and knip passed. The device pilot remains an operator task.

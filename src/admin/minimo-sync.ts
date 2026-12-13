@@ -168,6 +168,9 @@ async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryR
   }
   const config = parseMinimoConfig(context.env);
   if (config.mode !== "apply") return { ok: false as const, reason: "minimo_disabled" };
+  if (!context.env.MINIMO_CONNECTOR && config.accounts.some(a => a.connectorKey)) {
+    return { ok: false as const, reason: "minimo_config_changed" };
+  }
   const account = config.accounts.find((item) => item.storeId === request.storeId);
   if (!account || await minimoConnectionHash(account) !== state.config_hash) return { ok: false as const, reason: "minimo_config_changed" };
   lease.resourceIds = account.staff.map((staff) => staff.resourceId);
