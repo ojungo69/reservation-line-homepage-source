@@ -2068,6 +2068,26 @@ describe("Google Calendar import jobs", () => {
     });
   });
 
+  it.each(["recurring", "all-day"])("does not store a renamed Minimo event in an early %s conflict", async kind => {
+    insertActiveChannel(null);
+    insertImportJob("full_reconcile");
+    d1.sqlite.exec(`INSERT INTO external_blocks
+      (id,store_id,resource_id,source,title_snapshot,start_at,end_at,status,created_by,minimo_reservation_id,minimo_staff_id,google_event_id)
+      VALUES ('minimo-b','kyoto','resource_kyoto_calendar','minimo','anonymous','2026-06-01T05:00:00.000Z',
+        '2026-06-01T05:15:00.000Z','active','minimo_sync','booking-1','staff-1','minimo-event')`);
+    const timing = kind === "all-day" ? { start: { date: "2026-06-01" }, end: { date: "2026-06-02" } }
+      : { start: { dateTime: "2026-06-01T05:00:00Z" }, end: { dateTime: "2026-06-01T05:15:00Z" }, recurrence: ["RRULE:FREQ=WEEKLY"] };
+    const result = await processDueGoogleCalendarImportJobs({
+      db: d1 as unknown as D1Database, env: IMPORT_ENV, accessTokenProvider: async () => "test", now: () => 1_800_000_000_000,
+      fetcher: async () => Response.json({ items: [{ id: "minimo-event", status: "confirmed", ...timing, summary: "試験 花子" }],
+        nextSyncToken: "test-next" })
+    });
+    expect(result.succeeded).toBe(1);
+    const snapshot = d1.sqlite.prepare("SELECT google_safe_snapshot_json FROM google_calendar_conflicts WHERE google_event_id='minimo-event'")
+      .get() as { google_safe_snapshot_json: string };
+    expect(JSON.parse(snapshot.google_safe_snapshot_json).summary).toBeNull();
+  });
+
   it("creates manual conflicts for Google recurring and all-day events instead of auto-importing them", async () => {
     insertActiveChannel(null);
     insertImportJob("full_reconcile");

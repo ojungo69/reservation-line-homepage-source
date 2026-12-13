@@ -1570,6 +1570,12 @@ describe("Google Calendar outbound sync", () => {
   it("filters contact-like values and clips long labels before sending a calendar title", () => {
     expect(privateMinimoTitle({ menu: "012-3456-7890", name: "test@example.invalid" })).toBe("ミニモ予約（自動連携）");
     expect(privateMinimoTitle({ menu: "https://example.invalid", name: "2000/12/11" })).toBe("ミニモ予約（自動連携）");
+    expect(privateMinimoTitle({ menu: "カット 090_1234_5678", name: "ｈｔｔｐｓ://example.invalid" }))
+      .toBe("ミニモ予約（自動連携）");
+    const unicode = privateMinimoTitle({ menu: "😀".repeat(110), name: "𠮷".repeat(35) + " " + "𠮷".repeat(35) });
+    expect(Array.from(unicode).length).toBeLessThanOrEqual(240);
+    expect(unicode.endsWith("𠮷".repeat(35))).toBe(true);
+    expect(decodeURIComponent(encodeURIComponent(unicode))).toBe(unicode);
     expect(privateMinimoTitle({ menu: "a".repeat(400), name: "b".repeat(90) }).length).toBeLessThanOrEqual(240);
     expect(privateMinimoTitle({ menu: "a\n|b", name: "\u0000" })).not.toMatch(/[\n\u0000]/);
     expect(privateMinimoTitle({ menu: "カット", name: "" })).toBe("ミニモ予約（自動連携）｜カット");
@@ -1599,6 +1605,7 @@ describe("Google Calendar outbound sync", () => {
         env: { GOOGLE_SERVICE_ACCOUNT_EMAIL: "unused", GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: "unused" },
         fetcher: fetchMock, accessTokenProvider: async () => "test", now: () => ACTIVE_SYNC_NOW_MS });
       const [url, init] = writeCall(fetchMock);
+      expect(vi.mocked(fetchMock).mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
       if (scenario === "verified") {
         expect(String(url)).toContain("/managed-google?sendUpdates=none");
         expect(new Headers(init?.headers).get("If-Match")).toBe('"before"');

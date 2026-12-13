@@ -9,4 +9,4 @@
 
 ## Evidence
 
-Minimo, Google import/export and recovery suites passed 541 tests. Native Worker suites passed 75 tests. Typecheck and knip passed. Production confirmation remains an operator task.
+Minimo, Google import/export and recovery suites passed 663 tests. Native Worker suites passed 75 tests. Typecheck and knip passed. Production confirmation remains an operator task.

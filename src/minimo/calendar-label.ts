@@ -10,7 +10,9 @@ const field = (value: unknown, key: string): unknown =>
 function clean(value: unknown, limit: number): string {
   if (typeof value !== "string") return "";
   const safe = sanitizeCustomerNameForCalendarSummary(value);
-  if (safe === "ご予約" || safe === "氏名未登録" || /https?:\/\/|www\./i.test(safe)) return "";
+  const probe = safe.normalize("NFKC");
+  if (safe === "ご予約" || safe === "氏名未登録" || /https?:\/\/|www\./i.test(probe)) return "";
+  if (/\d{8}/.test(probe.replace(/[\p{P}\p{Z}\p{Cf}]/gu, ""))) return "";
   return Array.from(safe.replaceAll("｜", " ").replace(/\s+/g, " ").trim()).slice(0, limit).join("");
 }
 
@@ -23,7 +25,8 @@ function project(raw: unknown): MinimoLabel {
 }
 
 export function privateMinimoTitle(label?: MinimoLabel | null): string {
-  return ["ミニモ予約（自動連携）", clean(label?.menu, 110), clean(label?.name, 71)].filter(Boolean).join("｜").slice(0, 240);
+  const title = ["ミニモ予約（自動連携）", clean(label?.menu, 110), clean(label?.name, 71)].filter(Boolean).join("｜");
+  return Array.from(title).slice(0, 240).join("");
 }
 
 type Remembered = MinimoLabel & { date: string; row: MinimoReservation; expires: number };

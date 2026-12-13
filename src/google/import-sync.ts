@@ -1,5 +1,6 @@
 import { defaultGoogleCalendarAccessTokenProvider } from "./service-account";
 import { fetchStoreCalendars } from "./store-calendars";
+import { privateMinimoTitle } from "../minimo/calendar-label";
 import { calculateGoogleRetryDelayMs } from "./retry-backoff";
 import { logGoogleEvent } from "../logging";
 import type { GoogleErrorClass } from "../logging";
@@ -991,9 +992,10 @@ const buildConflictSnapshot = (
   event: GoogleEvent,
   source?: ExternalBlockRow["source"]
 ): ConflictSnapshot => {
+  const summary = extractEventSummary(event);
   const base: ConflictSnapshot = {
     ...safe,
-    summary: source === "minimo" ? null : extractEventSummary(event)
+    summary: source === "minimo" || summary?.startsWith(privateMinimoTitle() + "｜") ? null : summary
   };
   // Ensure date-only fields are included when present
   if (safe.start_date !== undefined) base.start_date = safe.start_date;
@@ -1398,6 +1400,14 @@ const fetchExternalBlock = async (db: D1Database, storeId: string, googleEventId
     .first<ExternalBlockRow>();
 };
 
+// These conflicts are handled before the normal block lookup. A staff edit can remove
+// the title prefix, so also check the actual owner before retaining any summary.
+async function eventForEarlyConflict(db: D1Database, store: string, eventId: string, event: GoogleEvent) {
+  if (!event.summary) return event;
+  const block = await fetchExternalBlock(db, store, eventId);
+  return block?.source === "minimo" ? { ...event, summary: undefined } : event;
+}
+
 const queueExternalBlockCanonicalRevert = (input: {
   db: D1Database;
   externalBlockId: string;
@@ -1666,7 +1676,7 @@ const recordExternalBlockInvalidTime = async (input: {
   await recordGoogleEventConflict({
     db: input.db,
     job: input.job,
-    event: input.event,
+    event: await eventForEarlyConflict(input.db, input.job.store_id, input.safeSnapshot.google_event_id, input.event),
     safeSnapshot: input.safeSnapshot,
     conflictType: "external_block_invalid_time"
   });
@@ -3721,7 +3731,7 @@ const processGoogleEvent = async (input: {
     await recordIgnoredGoogleEvent({
       db: input.db,
       job: input.job,
-      event: input.event,
+      event: await eventForEarlyConflict(input.db, input.job.store_id, safeSnapshot.google_event_id, input.event),
       safeSnapshot,
       status: "conflict",
       conflictType: safeSnapshot.all_day ? "google_all_day_event" : "google_recurring_event"

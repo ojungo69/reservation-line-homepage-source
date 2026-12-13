@@ -121,7 +121,10 @@ describe("buildConflictSnapshot with date-only fields", () => {
     const safe = createSafeSnapshot(event)!;
     expect(buildConflictSnapshot(safe, event, "minimo").summary).toBeNull();
     expect(buildConflictSnapshot(safe, { ...event, status: "cancelled" }, "minimo").summary).toBeNull();
-    expect(buildConflictSnapshot(safe, event, "google_calendar").summary).toBe(event.summary);
+    expect(buildConflictSnapshot(safe, event).summary).toBeNull();
+    expect(buildConflictSnapshot({ ...safe, all_day: true }, event).summary).toBeNull();
+    expect(buildConflictSnapshot({ ...safe, recurring: true }, event).summary).toBeNull();
+    expect(buildConflictSnapshot(safe, { ...event, summary: "ミニモ" }, "google_calendar").summary).toBe("ミニモ");
   });
 
   it("includes start_date and end_date in conflict snapshot for all-day events", () => {

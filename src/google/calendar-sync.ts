@@ -1041,7 +1041,7 @@ const resolveGoogleEventId = async (
 async function privateMinimoEventTag(url: string, row: CalendarSyncJobRow, accessToken: string, fetcher: typeof fetch) {
   const fields = "etag,status,visibility,attendeesOmitted,attendees(responseStatus),extendedProperties(private)";
   const response = await fetcher(url + "?" + new URLSearchParams({ fields }), {
-    method: "GET", headers: { Authorization: `Bearer ${accessToken}` }
+    method: "GET", signal: AbortSignal.timeout(3000), headers: { Authorization: `Bearer ${accessToken}` }
   });
   if (!response.ok) {
     await cancelUnreadBody(response);
