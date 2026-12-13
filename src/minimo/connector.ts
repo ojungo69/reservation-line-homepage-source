@@ -99,7 +99,9 @@ export function providerFor(options: Options, binding: ConnectorBinding | undefi
       return decodeAnswer(await open<Answer<T>>(key!, replyContext(store, request), packet));
     } catch (error) {
       if (error instanceof MinimoClientError || isDurationMismatchError(error)) throw error;
-      throw new MinimoClientError(requestSignal.aborted ? "aborted" : "network_error", 0);
+      if (!requestSignal.aborted) throw new MinimoClientError("network_error", 0);
+      const shareExpired = (deadline ?? Infinity) <= at + lifetime;
+      throw new MinimoClientError(signal?.aborted || shareExpired ? "aborted" : "timeout", 0);
     }
   }
   return {
@@ -119,7 +121,8 @@ export function providerFor(options: Options, binding: ConnectorBinding | undefi
 type Device = Pick<Options, "account" | "now" | "pace" | "fetchImpl"> & {
   connectorKey: string; write: boolean;
   checkpoint(store: string, at: number): void;
-  onFailure?(store: string, error: Failure): void;
+  isHeld(): boolean;
+  onFailure(store: string, error: Failure): void;
 };
 
 function checkWrite(account: MinimoAccount, proposed: MinimoSchedule, prior: MinimoSchedule) {
@@ -172,7 +175,7 @@ function makeDispatcher(device: Device, now: () => number) {
       const cause = failure(error);
       if (MINIMO_RESTRICTION_CODES.has(cause.code)) session = undefined;
       else if (!isDurationMismatchError(error)) session.lastCall = -Infinity;
-      device.onFailure?.(device.account.storeId, cause);
+      device.onFailure(device.account.storeId, cause);
       return { error: cause };
     }
   };
@@ -202,6 +205,8 @@ export function createDevice(device: Device) {
       const time = now();
       if (busy || call.salon !== account.salonId || !Number.isSafeInteger(call.at) || !Number.isSafeInteger(call.until)
         || call.at > time + 5000 || call.until <= time || call.until > call.at + lifetime) return invalid();
+      // The previous reply may have been lost before the scheduler could record a provider hold.
+      if (device.isHeld()) return new Response(null, { status: 503 });
       checkpoint(account.storeId, call.at);
       busy = true;
       try {

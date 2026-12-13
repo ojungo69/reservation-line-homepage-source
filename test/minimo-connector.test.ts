@@ -12,8 +12,11 @@ function setup(mode: "preview" | "apply" = "apply", write = true) {
     ...account, connectorKey: btoa(String.fromCharCode(56 + i).repeat(32))
   }));
   const checkpoints = new Map<string, number>();
+  let held = false;
   const services = accounts.map(({ connectorKey }, i) => createDevice({
     connectorKey, account: f.accounts[i], write, fetchImpl: f.fetchImpl, pace: f.pace, now,
+    isHeld: () => held,
+    onFailure(_store, error) { if (error.code === "challenge") held = true; },
     checkpoint(store, at) {
       if (at <= (checkpoints.get(store) ?? 0)) throw new Error("replay");
       checkpoints.set(store, at);
@@ -32,6 +35,31 @@ function setup(mode: "preview" | "apply" = "apply", write = true) {
 }
 
 describe("Minimo private device", () => {
+  it("prevents a second salon login when a challenge response could not reach the scheduler", async () => {
+    const { f, services, accounts, client, fetcher, now } = setup();
+    try {
+      vi.mocked(f.fetchImpl).mockResolvedValueOnce(new Response(null, { status: 202, headers: { "x-amzn-waf-action": "challenge" } }));
+      fetcher.mockImplementationOnce(async request => {
+        await services[0](request);
+        throw new Error("reply lost");
+      });
+      await expect(client().getStaffIds()).rejects.toMatchObject({ code: "network_error" });
+      f.advance(3600_000);
+      const other = providerFor({ account: accounts[1], now }, { fetch: fetcher }, "preview");
+      await expect(other.getStaffIds()).rejects.toMatchObject({ code: "network_error" });
+      expect(f.fetchImpl).toHaveBeenCalledTimes(1);
+    } finally { f.db.sqlite.close(); }
+  });
+
+  it("classifies the device's own wait limit as a timeout that takes a cooldown", async () => {
+    const { f, client, fetcher, now } = setup();
+    const real = AbortSignal.timeout.bind(AbortSignal);
+    const timer = vi.spyOn(AbortSignal, "timeout").mockImplementationOnce(() => real(60));
+    try {
+      fetcher.mockImplementationOnce(() => new Promise<Response>(() => {}));
+      await expect(client().getStaffIds(now() + 35_000)).rejects.toMatchObject({ code: "timeout" });
+    } finally { timer.mockRestore(); f.db.sqlite.close(); }
+  });
   it("checks deployment configuration before taking a lease or recording a provider hold", async () => {
     const { f, config, run } = setup();
     try {
@@ -143,7 +171,7 @@ describe("Minimo private device", () => {
       f.throttle("7200", true);
       const onFailure = vi.fn();
       const device = createDevice({ account: f.accounts[0], connectorKey: accounts[0].connectorKey,
-        write: false, now, checkpoint() {}, onFailure, fetchImpl: f.fetchImpl, pace: f.pace });
+        write: false, now, checkpoint() {}, onFailure, isHeld: () => false, fetchImpl: f.fetchImpl, pace: f.pace });
       const client = providerFor({ account: accounts[0], now }, { fetch: device }, "preview");
       await expect(client.getStaffIds()).rejects.toMatchObject({ code: "challenge", status: 429, retryAfterMs: 7200_000 });
       expect(onFailure).toHaveBeenCalledWith("kyoto", { code: "challenge", status: 429, retryAfterMs: 7200_000 });

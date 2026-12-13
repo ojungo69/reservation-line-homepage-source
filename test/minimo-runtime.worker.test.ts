@@ -15,7 +15,7 @@ const account: MinimoAccount = {
 describe("Minimo transport on workerd", () => {
   it("authenticates device messages and keeps challenges under native Workers encryption", async () => {
     const connectorKey = btoa("j".repeat(32));
-    const device = createDevice({ account, connectorKey, write: false, checkpoint() {},
+    const device = createDevice({ account, connectorKey, write: false, checkpoint() {}, onFailure() {}, isHeld: () => false,
       fetchImpl: async () => new Response(null, { status: 202, headers: { "x-amzn-waf-action": "challenge" } }) });
     const client = providerFor({ account: { ...account, password: undefined, connectorKey },
       signal: AbortSignal.timeout(10_000) }, { fetch: device }, "preview");
