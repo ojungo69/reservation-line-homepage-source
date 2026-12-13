@@ -1,5 +1,6 @@
 import { parseDateJstToUtcIso } from "../date-parse";
-import { createMinimoRequestPacer, MinimoClient, MinimoClientError, type MinimoRequestPacer } from "./client";
+import { createMinimoRequestPacer, MinimoClientError, type MinimoRequestPacer } from "./client";
+import { providerFor, type MinimoProvider } from "./connector";
 import { MINIMO_DEFAULT_INBOUND_MINUTES, minimoStaffPairs, parseMinimoConfig, type MinimoAccount,
   type MinimoStaffPair } from "./config";
 import type { InboundResult } from "./inbound";
@@ -16,7 +17,7 @@ export type MinimoStoreResult = InboundResult & {
   dates: number; closed: number; reopened: number; error?: string;
 };
 type StoreContext = {
-  db: D1Database; account: MinimoAccount; lease: StoreLease; client: MinimoClient;
+  db: D1Database; account: MinimoAccount; lease: StoreLease; client: MinimoProvider;
   mode: "preview" | "apply"; now: () => number; sessionKey: string; configHash: string;
   savedCookie: string | null; result: MinimoStoreResult; deadline: number; runStart: number; shouldYield: () => boolean;
 };
@@ -358,6 +359,7 @@ async function cachedSession(
 
 type Phase = "inbound" | "outbound";
 type RunStoreInput = {
+  env: SyncEnvironment;
   db: D1Database; account: MinimoAccount; state: SyncState | undefined; mode: "preview" | "apply";
   sessionKey: string; fetchImpl?: typeof fetch; pace: MinimoRequestPacer; now: () => number;
   deadline: number; runStart: number; signal: AbortSignal; phase: Phase; shouldYield: () => boolean;
@@ -453,8 +455,9 @@ async function runStore(input: RunStoreInput): Promise<MinimoStoreResult> {
     const configHash = await minimoConnectionHash(account);
     // Only inbound may switch to a new connection. A previous salon's recent pass cannot authorize writes.
     if (phase === "outbound" && state?.config_hash !== configHash) return { ...result, error: "inbound_not_ready" };
-    const cookie = await cachedSession(state, input.sessionKey, configHash, account.storeId, now());
-    const client = new MinimoClient({ account, cookie, fetchImpl: input.fetchImpl, pace: input.pace, now, signal: input.signal });
+    const cookie = account.connectorKey ? undefined : await cachedSession(state, input.sessionKey, configHash, account.storeId, now());
+    const client = providerFor({ account, cookie, fetchImpl: input.fetchImpl, pace: input.pace, now, signal: input.signal },
+      input.env.MINIMO_CONNECTOR, input.mode);
     context = { ...input, lease, client, configHash, savedCookie: cookie ?? null, result };
     await initializeState(context, state, phase);
     if (phase === "inbound") await runInbound(context, state);
@@ -554,6 +557,9 @@ export async function runMinimoSync(input: {
 }): Promise<{ mode: "off" | "preview" | "apply"; stores: MinimoStoreResult[] }> {
   const config = parseMinimoConfig(input.env);
   if (config.mode === "off") return { mode: "off", stores: [] };
+  if (config.accounts.some(a => a.connectorKey) && !input.env.MINIMO_CONNECTOR) {
+    throw new Error("minimo_connector_unavailable");
+  }
   const now = input.now ?? Date.now;
   const pace = input.pace ?? createMinimoRequestPacer();
   const runStart = now();

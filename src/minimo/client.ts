@@ -68,13 +68,17 @@ function retryAfter(value: string | null, now: number): number {
 }
 
 async function boundedText(response: Response, limit: number, signal: AbortSignal): Promise<string> {
+  return new TextDecoder("utf-8", { fatal: true }).decode(await boundedBytes(response, limit, signal));
+}
+
+export async function boundedBytes(response: Response, limit: number, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
   const declared = response.headers.get("content-length");
   if (declared && /^\d+$/.test(declared) && Number(declared) > limit) {
     void response.body?.cancel().catch(() => {});
     throw new MinimoClientError("body_too_large", response.status);
   }
   signal.throwIfAborted();
-  if (!response.body) return "";
+  if (!response.body) return new Uint8Array();
   const reader = response.body.getReader();
   let abort: () => void = () => {};
   const aborted = new Promise<never>((_, reject) => {
@@ -107,7 +111,7 @@ async function boundedText(response: Response, limit: number, signal: AbortSigna
     signal.removeEventListener("abort", abort);
     reader.releaseLock();
   }
-  return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, bytes));
+  return buffer.subarray(0, bytes);
 }
 
 // The login page carries the token; the observed anonymous `minimo` cookie is opaque and holds none.
@@ -306,6 +310,7 @@ export class MinimoClient {
   }
 
   private async login(deadlineMs?: number): Promise<void> {
+    if (!this.account.password) throw new MinimoClientError("invalid_response", 0);
     const { text } = await this.request(loginPath, { method: "GET", headers: { Accept: "text/html" } }, true, deadlineMs);
     const csrf = csrfToken(text);
     if (!csrf) throw new MinimoClientError("auth_failed", 200);

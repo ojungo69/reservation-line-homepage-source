@@ -3,7 +3,8 @@ import { adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
 import { sha256Hex } from "../crypto-utils";
 import { parseDateJstToUtcIso } from "../date-parse";
 import { MINIMO_STORE_IDS, parseMinimoConfig, type MinimoAccount } from "../minimo/config";
-import { isDurationMismatchError, MinimoClient, MinimoClientError, type MinimoRequestPacer } from "../minimo/client";
+import { isDurationMismatchError, MinimoClientError, type MinimoRequestPacer } from "../minimo/client";
+import { providerFor } from "../minimo/connector";
 import { availabilityKey } from "../minimo/outbound";
 import type { MinimoSchedule } from "../minimo/schedule";
 import { openSession, sealSession } from "../minimo/session";
@@ -109,11 +110,12 @@ async function commitRecovery(context: RecoveryContext, statements: D1PreparedSt
 async function readRecoverySchedule(context: RecoveryContext, row: DayState, account: MinimoAccount, sessionKey: string) {
   const { db, state, lease, now } = context;
   let cookie: string | undefined;
-  if (state.session_ciphertext && state.session_expires_at && Date.parse(state.session_expires_at) > now()) {
+  if (!account.connectorKey && state.session_ciphertext && state.session_expires_at && Date.parse(state.session_expires_at) > now()) {
     try { cookie = await openSession(state.session_ciphertext, sessionKey, `${state.store_id}:${state.config_hash}`); }
     catch { /* A rotated or invalid cache requires fresh authentication. */ }
   }
-  const client = new MinimoClient({ account, cookie, fetchImpl: context.fetchImpl, pace: context.pace, now });
+  const client = providerFor({ account, cookie, fetchImpl: context.fetchImpl, pace: context.pace, now },
+    context.env.MINIMO_CONNECTOR, "preview");
   const observed = await client.getSchedule(row.date, Math.min(lease.expiresAt, context.runner.expiresAt));
   if (client.sessionCookie && client.sessionCookie !== cookie) {
     const ciphertext = await sealSession(client.sessionCookie, sessionKey, `${state.store_id}:${state.config_hash}`);
@@ -152,6 +154,12 @@ function recoveredDayState(
   return matches(row.snapshot_json) ? ["verified", JSON.stringify(observed), row.owned_json] : null;
 }
 
+async function recoveryAccount(context: RecoveryContext, accounts: MinimoAccount[]) {
+  const account = accounts.find(item => item.storeId === context.state.store_id);
+  if (!account || (account.connectorKey && !context.env.MINIMO_CONNECTOR)) return undefined;
+  return await minimoConnectionHash(account) === context.state.config_hash ? account : undefined;
+}
+
 async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryRequest, { action: "reconcile" }>) {
   const { db, state, lease, now } = context;
   const row = await db.prepare("SELECT * FROM minimo_schedule_state WHERE store_id = ? AND date = ?")
@@ -166,8 +174,8 @@ async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryR
   }
   const config = parseMinimoConfig(context.env);
   if (config.mode !== "apply") return { ok: false as const, reason: "minimo_disabled" };
-  const account = config.accounts.find((item) => item.storeId === request.storeId);
-  if (!account || await minimoConnectionHash(account) !== state.config_hash) return { ok: false as const, reason: "minimo_config_changed" };
+  const account = await recoveryAccount(context, config.accounts);
+  if (!account) return { ok: false as const, reason: "minimo_config_changed" };
   lease.resourceIds = account.staff.map((staff) => staff.resourceId);
   const attemptedAt = new Date(now()).toISOString();
   const nextOutboundAt = new Date(now() + account.intervalMinutes * 60_000).toISOString();

@@ -7,11 +7,12 @@ export type MinimoStaffMapping = {
 export type MinimoAccount = {
   storeId: string;
   salonId: string;
-  password: string;
   intervalMinutes: number;
   inboundIntervalMinutes?: number;
   staff: MinimoStaffMapping[];
-};
+} & ({ password: string; connectorKey?: never } | { connectorKey: string; password?: never });
+
+export type ConnectorBinding = { fetch(request: Request): Promise<Response> };
 
 function invalid(): never { throw new Error("Invalid Minimo configuration"); }
 export const MINIMO_STORE_IDS = new Set(["kyoto", "osaka", "nagoya", "wakayama"]);
@@ -27,7 +28,24 @@ const keys = (value: Record<string, unknown>, allowed: string[]): void => {
   if (Object.keys(value).some((name) => !allowed.includes(name))) invalid();
 };
 
+function validKey(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9+/]{43}=$/.test(value) && btoa(atob(value)) === value;
+}
+
+function credentials(row: Record<string, unknown>, used: Set<string>) {
+  if (row.connectorKey !== undefined) {
+    if (row.password !== undefined || !validKey(row.connectorKey) || used.has(row.connectorKey)) invalid();
+    used.add(row.connectorKey);
+    return { connectorKey: row.connectorKey };
+  }
+  const password = row.password;
+  if (typeof password !== "string" || !password.trim() || password.length > 1024
+    || /[\u0000-\u001f\u007f]/.test(password)) invalid();
+  return { password };
+}
+
 export function parseMinimoConfig(env: {
+  MINIMO_CONNECTOR?: ConnectorBinding;
   MINIMO_SYNC_MODE?: string;
   MINIMO_ACCOUNTS_JSON?: string;
   MINIMO_SESSION_KEY?: string;
@@ -38,10 +56,8 @@ export function parseMinimoConfig(env: {
   }
   if (mode !== "preview" && mode !== "apply") invalid();
   const sessionKey = env.MINIMO_SESSION_KEY;
-  try {
-    if (typeof sessionKey !== "string" || !/^[A-Za-z0-9+/]{43}=$/.test(sessionKey)
-      || atob(sessionKey).length !== 32 || btoa(atob(sessionKey)) !== sessionKey) invalid();
-  } catch { invalid(); }
+  if (!validKey(sessionKey)) invalid();
+  const used = new Set([sessionKey]);
   const raw = env.MINIMO_ACCOUNTS_JSON;
   if (typeof raw !== "string" || raw.length > 65_536) invalid();
   let parsed: unknown;
@@ -52,15 +68,13 @@ export function parseMinimoConfig(env: {
   const seenResources = new Set<string>();
   const accounts = parsed.map((value): MinimoAccount => {
     const row = object(value);
-    keys(row, ["storeId", "salonId", "password", "intervalMinutes", "inboundIntervalMinutes", "staff"]);
+    keys(row, ["storeId", "salonId", "password", "connectorKey", "intervalMinutes", "inboundIntervalMinutes", "staff"]);
     const storeId = identifier(row.storeId);
     const salonId = identifier(row.salonId);
     if (!MINIMO_STORE_IDS.has(storeId) || seenStores.has(storeId) || seenSalons.has(salonId)) invalid();
     seenStores.add(storeId);
     seenSalons.add(salonId);
-    const password = row.password;
-    if (typeof password !== "string" || !password.trim() || password.length > 1024
-      || /[\u0000-\u001f\u007f]/.test(password)) invalid();
+    const auth = credentials(row, used);
     const intervalMinutes = row.intervalMinutes === undefined ? 30 : row.intervalMinutes;
     if (typeof intervalMinutes !== "number" || !Number.isInteger(intervalMinutes)
       || intervalMinutes < 10 || intervalMinutes > 1440) invalid();
@@ -83,9 +97,10 @@ export function parseMinimoConfig(env: {
       seenResources.add(resourceId);
       return { rimaUserId, resourceId, maxDurationMinutes };
     });
-    return { storeId, salonId, password, intervalMinutes, inboundIntervalMinutes, staff };
+    return { storeId, salonId, ...auth, intervalMinutes, inboundIntervalMinutes, staff };
   });
-  return { mode, accounts, sessionKey: sessionKey! };
+  if (accounts.some(a => a.connectorKey) && accounts.some(a => a.password)) invalid();
+  return { mode, accounts, sessionKey };
 }
 
 export type MinimoStaffPair = Pick<MinimoStaffMapping, "rimaUserId" | "resourceId">;
