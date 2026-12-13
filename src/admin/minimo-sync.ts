@@ -154,6 +154,12 @@ function recoveredDayState(
   return matches(row.snapshot_json) ? ["verified", JSON.stringify(observed), row.owned_json] : null;
 }
 
+async function recoveryAccount(context: RecoveryContext, accounts: MinimoAccount[]) {
+  const account = accounts.find(item => item.storeId === context.state.store_id);
+  if (!account || (account.connectorKey && !context.env.MINIMO_CONNECTOR)) return undefined;
+  return await minimoConnectionHash(account) === context.state.config_hash ? account : undefined;
+}
+
 async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryRequest, { action: "reconcile" }>) {
   const { db, state, lease, now } = context;
   const row = await db.prepare("SELECT * FROM minimo_schedule_state WHERE store_id = ? AND date = ?")
@@ -168,11 +174,8 @@ async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryR
   }
   const config = parseMinimoConfig(context.env);
   if (config.mode !== "apply") return { ok: false as const, reason: "minimo_disabled" };
-  if (!context.env.MINIMO_CONNECTOR && config.accounts.some(a => a.connectorKey)) {
-    return { ok: false as const, reason: "minimo_config_changed" };
-  }
-  const account = config.accounts.find((item) => item.storeId === request.storeId);
-  if (!account || await minimoConnectionHash(account) !== state.config_hash) return { ok: false as const, reason: "minimo_config_changed" };
+  const account = await recoveryAccount(context, config.accounts);
+  if (!account) return { ok: false as const, reason: "minimo_config_changed" };
   lease.resourceIds = account.staff.map((staff) => staff.resourceId);
   const attemptedAt = new Date(now()).toISOString();
   const nextOutboundAt = new Date(now() + account.intervalMinutes * 60_000).toISOString();

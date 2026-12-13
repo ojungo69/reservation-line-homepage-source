@@ -17,7 +17,7 @@ const invalid = (): never => { throw new MinimoClientError("invalid_response", 0
 const lifetime = 30_000;
 
 async function cryptKey(secret: string) {
-  return crypto.subtle.importKey("raw", Uint8Array.from(atob(secret), c => c.charCodeAt(0)),
+  return crypto.subtle.importKey("raw", Uint8Array.from(atob(secret), c => c.codePointAt(0)!),
     "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 
