@@ -40,6 +40,10 @@ type ReservationCalendarSyncJobRow = {
 };
 
 type ExternalBlockCalendarSyncJobRow = {
+  block_source: string | null;
+  block_resource: string | null;
+  minimo_reservation_id: string | null;
+  minimo_staff_id: string | null;
   job_id: string;
   dedupe_key: string;
   owner_type: "external_block";
@@ -471,6 +475,15 @@ export const isExternalBlockStillUpsertable = async (
   db: D1Database,
   row: ExternalBlockCalendarSyncJobRow
 ): Promise<boolean> => {
+  // Revalidate the identity used for the private title after the asynchronous device lookup.
+  if (row.block_source === "minimo") {
+    const current = await db.prepare(`SELECT 1 AS active FROM external_blocks
+      WHERE id = ? AND status = 'active' AND source = 'minimo' AND store_id = ? AND resource_id = ?
+        AND minimo_reservation_id = ? AND minimo_staff_id = ? AND start_at = ? AND end_at = ?`)
+      .bind(row.external_block_id, row.store_id, row.block_resource, row.minimo_reservation_id, row.minimo_staff_id,
+        row.start_at, row.end_at).first();
+    return current !== null;
+  }
   const block = await db
     .prepare(
       `

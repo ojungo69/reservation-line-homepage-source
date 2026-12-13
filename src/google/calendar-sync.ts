@@ -1,5 +1,8 @@
 import { defaultGoogleCalendarAccessTokenProvider } from "./service-account";
 import { INSTANCE_CONFIG } from "../instance-config";
+import { parseMinimoConfig } from "../minimo/config";
+import { providerFor } from "../minimo/connector";
+import { privateMinimoTitle } from "../minimo/calendar-label";
 import { calculateGoogleRetryDelayMs } from "./retry-backoff";
 import { buildEventHistoryInsert } from "./event-history";
 import { logGoogleEvent } from "../logging";
@@ -32,6 +35,7 @@ export type CalendarSyncResult = {
 type CalendarSyncEnv = Pick<
   WorkerBindings,
   "GOOGLE_SERVICE_ACCOUNT_EMAIL" | "GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY"
+  | "MINIMO_CONNECTOR" | "MINIMO_SYNC_MODE" | "MINIMO_ACCOUNTS_JSON" | "MINIMO_SESSION_KEY"
 >;
 
 type CalendarSyncJobRow = {
@@ -43,6 +47,10 @@ type CalendarSyncJobRow = {
   attempts: number;
   reservation_id: string | null;
   external_block_id: string | null;
+  block_source: string | null;
+  block_resource: string | null;
+  minimo_reservation_id: string | null;
+  minimo_staff_id: string | null;
   store_id: string;
   timezone: string;
   calendar_id: string;
@@ -282,9 +290,32 @@ function buildReservationCalendarEvent(row: ReservationCalendarSyncJobRow): Goog
   };
 }
 
-function buildExternalBlockCalendarEvent(row: ExternalBlockCalendarSyncJobRow): GoogleCalendarEventPayload {
+async function blockCalendarSummary(row: ExternalBlockCalendarSyncJobRow, env: CalendarSyncEnv, db: D1Database, now: number): Promise<string> {
+  if (row.block_source !== "minimo") return `${INSTANCE_CONFIG.displayName} ブロック`;
+  if (env.MINIMO_SYNC_MODE !== "apply" || !env.MINIMO_CONNECTOR || !row.minimo_reservation_id || !row.minimo_staff_id) {
+    return privateMinimoTitle();
+  }
+  try {
+    const held = await db.prepare(`SELECT 1 AS blocked FROM minimo_sync_state
+      WHERE paused_reason IS NOT NULL OR rate_limited_until > ? LIMIT 1`).bind(toIso(now)).first();
+    if (held) return privateMinimoTitle();
+    const account = parseMinimoConfig(env).accounts.find(a => a.storeId === row.store_id);
+    if (!account?.connectorKey || !account.staff.some(s => s.resourceId === row.block_resource && s.rimaUserId === row.minimo_staff_id)) {
+      return privateMinimoTitle();
+    }
+    const provider = providerFor({ account }, env.MINIMO_CONNECTOR, "apply");
+    const label = await provider.calendarLabel?.({ id: row.minimo_reservation_id, staffId: row.minimo_staff_id,
+      startAt: row.start_at, endAt: row.end_at });
+    return privateMinimoTitle(label);
+  } catch {
+    // An unavailable label must never prevent a private busy event or expose a transport error.
+    return privateMinimoTitle();
+  }
+}
+
+function buildExternalBlockCalendarEvent(row: ExternalBlockCalendarSyncJobRow, summary: string): GoogleCalendarEventPayload {
   return {
-    summary: `${INSTANCE_CONFIG.displayName} ブロック`,
+    summary,
     start: {
       dateTime: row.start_at,
       timeZone: row.timezone
@@ -354,6 +385,10 @@ const fetchNextCalendarSyncJob = async (
           calendar_sync_jobs.attempts AS attempts,
           reservations.id AS reservation_id,
           external_blocks.id AS external_block_id,
+          external_blocks.source AS block_source,
+          external_blocks.resource_id AS block_resource,
+          external_blocks.minimo_reservation_id AS minimo_reservation_id,
+          external_blocks.minimo_staff_id AS minimo_staff_id,
           COALESCE(reservations.store_id, external_blocks.store_id) AS store_id,
           stores.timezone AS timezone,
           stores.google_calendar_id AS calendar_id,
@@ -1002,6 +1037,28 @@ const resolveGoogleEventId = async (
       }
     : findGoogleEventByOwnerMarker(row, accessToken, fetcher, options);
 
+// A PATCH retains omitted attendees. Verify privacy and ownership, then bind the write to this revision.
+async function privateMinimoEventTag(url: string, row: CalendarSyncJobRow, accessToken: string, fetcher: typeof fetch) {
+  const fields = "etag,status,visibility,attendeesOmitted,attendees(responseStatus),extendedProperties(private)";
+  const response = await fetcher(url + "?" + new URLSearchParams({ fields }), {
+    method: "GET", signal: AbortSignal.timeout(3000), headers: { Authorization: `Bearer ${accessToken}` }
+  });
+  if (!response.ok) {
+    await cancelUnreadBody(response);
+    return null;
+  }
+  const event = await response.json() as {
+    etag?: unknown; status?: unknown; visibility?: unknown; attendees?: unknown; attendeesOmitted?: unknown;
+    extendedProperties?: { private?: Record<string, unknown> };
+  };
+  const owner = event.extendedProperties?.private;
+  if (event.status !== "confirmed" || event.visibility !== "private" || event.attendeesOmitted) return null;
+  if (event.attendees !== undefined && (!Array.isArray(event.attendees) || event.attendees.length)) return null;
+  if (owner?.app !== "reservation-line-homepage" || owner.owner_type !== "external_block"
+    || owner.store_id !== row.store_id || owner.external_block_id !== row.external_block_id) return null;
+  return typeof event.etag === "string" && event.etag && event.etag !== "*" ? event.etag : null;
+}
+
 const writeGoogleEvent = async (
   row: CalendarSyncJobRow,
   payload: GoogleCalendarEventPayload,
@@ -1030,12 +1087,18 @@ const writeGoogleEvent = async (
   const method = targetEventId ? "PATCH" : "POST";
   let response: Response;
   try {
-    response = await fetcher(url, {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json"
+    };
+    const managed = row.owner_type === "external_block" && row.block_source === "minimo";
+    if (managed && targetEventId) {
+      const tag = await privateMinimoEventTag(url, row, accessToken, fetcher);
+      if (!tag) return { ok: false as const, reason: "minimo-calendar-event-unverified" };
+      headers["If-Match"] = tag;
+    }
+    response = await fetcher(managed ? url + "?sendUpdates=none" : url, {
       method,
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json"
-      },
+      headers,
       body: JSON.stringify(payload)
     });
   } catch {
@@ -2231,6 +2294,7 @@ const processGoogleDeleteJob = async (input: {
 
 const processGoogleWriteJob = async (input: {
   db: D1Database;
+  env: CalendarSyncEnv;
   row: ReservationCalendarSyncJobRow | ExternalBlockCalendarSyncJobRow;
   claim: CalendarSyncJobClaim;
   accessToken: string;
@@ -2238,6 +2302,8 @@ const processGoogleWriteJob = async (input: {
   now: () => number;
   nowMs: number;
 }): Promise<CalendarSyncJobOutcome> => {
+  const summary = isExternalBlockSyncJob(input.row)
+    ? await blockCalendarSummary(input.row, input.env, input.db, input.now()) : "";
   const beforeWriteMs = input.now();
 
   // Pre-write eligibility: reservation side
@@ -2284,7 +2350,7 @@ const processGoogleWriteJob = async (input: {
 
   const payload = isReservationSyncJob(input.row)
     ? buildReservationCalendarEvent(input.row)
-    : buildExternalBlockCalendarEvent(input.row);
+    : buildExternalBlockCalendarEvent(input.row, summary);
   const payloadFingerprint = await sha256Hex(JSON.stringify(payload));
   const googleWrite = await writeGoogleEvent(input.row, payload, input.accessToken, input.fetcher);
   const afterWriteMs = input.now();
@@ -2371,6 +2437,7 @@ const processCalendarSyncJob = async (input: {
 
   return processGoogleWriteJob({
     db: input.db,
+    env: input.env,
     row: input.row,
     claim: input.claim,
     accessToken,

@@ -115,6 +115,18 @@ describe("createSafeSnapshot for all-day events", () => {
 // ---------------------------------------------------------------------------
 
 describe("buildConflictSnapshot with date-only fields", () => {
+  it("omits the private Minimo summary from Google edit and deletion conflicts", () => {
+    const event = { id: "device-event", status: "confirmed", summary: "ミニモ予約（自動連携）｜見本｜試験 花子",
+      start: { dateTime: "2026-05-25T01:00:00Z" }, end: { dateTime: "2026-05-25T02:00:00Z" } };
+    const safe = createSafeSnapshot(event)!;
+    expect(buildConflictSnapshot(safe, event, "minimo").summary).toBeNull();
+    expect(buildConflictSnapshot(safe, { ...event, status: "cancelled" }, "minimo").summary).toBeNull();
+    expect(buildConflictSnapshot(safe, event).summary).toBeNull();
+    expect(buildConflictSnapshot({ ...safe, all_day: true }, event).summary).toBeNull();
+    expect(buildConflictSnapshot({ ...safe, recurring: true }, event).summary).toBeNull();
+    expect(buildConflictSnapshot(safe, { ...event, summary: "ミニモ" }, "google_calendar").summary).toBe("ミニモ");
+  });
+
   it("includes start_date and end_date in conflict snapshot for all-day events", () => {
     const event = {
       id: "evt_allday_snapshot",

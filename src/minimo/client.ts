@@ -1,5 +1,6 @@
 import { parseDateJstToUtcIso } from "../date-parse";
 import type { MinimoAccount } from "./config";
+import type { CalendarLabels } from "./calendar-label";
 import { formatMinimoDateTimeJst, MinimoDurationMismatch, parseMinimoIdentifier, parseMinimoSchedule, type MinimoSchedule } from "./schedule";
 import { parseMinimoBookableMenuDurations, parseMinimoReservationDetail, parseMinimoReservationPage, parseMinimoStaffIds,
   type MinimoReservationIndex, type MinimoReservationPage } from "./reservations";
@@ -420,10 +421,14 @@ export class MinimoClient {
     } catch (error) { return this.fail(error); }
   }
 
-  async getSchedule(date: string, deadlineMs?: number): Promise<MinimoSchedule> {
+  async getSchedule(date: string, deadlineMs?: number, labels?: CalendarLabels): Promise<MinimoSchedule> {
     try {
       if (!parseDateJstToUtcIso(date)) throw new MinimoClientError("invalid_response", 0);
-      return await this.readProtocol(`${schedulePath}?date=${encodeURIComponent(date)}`, value => parseMinimoSchedule(value, date), deadlineMs);
+      return await this.readProtocol(`${schedulePath}?date=${encodeURIComponent(date)}`, value => {
+        const day = parseMinimoSchedule(value, date);
+        labels?.remember(day, value);
+        return day;
+      }, deadlineMs);
     } catch (error) {
       // A disagreement between two duration fields is local to this day's schedule.
       if (error instanceof MinimoClientError && error.code === "duration_mismatch") throw new Error("minimo_duration_mismatch");
