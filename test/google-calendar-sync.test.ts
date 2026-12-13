@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as device from "../src/minimo/connector";
+import { privateMinimoTitle } from "../src/minimo/calendar-label";
 
 vi.mock("../src/sentry-helpers", () => ({
   safeCaptureException: vi.fn(),
@@ -1516,6 +1518,59 @@ describe("Google Calendar outbound sync", () => {
       google_event_id: "google_event_completed_retry_1",
       google_sync_state: "synced"
     });
+  });
+
+  it.each(["match", "unavailable", "expired", "changed", "unmapped", "preview", "cancelled"] as const)(
+    "checks a Minimo calendar title before exporting a private block (%s)", async scenario => {
+      d1.sqlite.exec(`INSERT INTO external_blocks
+        (id,store_id,resource_id,source,title_snapshot,start_at,end_at,status,created_by,minimo_reservation_id,minimo_staff_id)
+        VALUES ('from-minimo','kyoto','resource_kyoto_calendar','minimo','private note',
+        '2026-06-01T00:00:00.000Z','2026-06-01T00:15:00.000Z','active','minimo_sync','booking','stylist');
+        INSERT INTO calendar_sync_jobs(id,dedupe_key,owner_type,owner_id,google_action,status,available_at)
+        VALUES ('minimo-job','minimo-job','external_block','from-minimo','upsert','queued','2026-05-09T00:00:00.000Z');`);
+      const account = { storeId: "kyoto", salonId: "test", connectorKey: btoa("x".repeat(32)),
+        staff: [{ resourceId: scenario === "unmapped" ? "different" : "resource_kyoto_calendar",
+          rimaUserId: "stylist", maxDurationMinutes: 30 }] };
+      const provider = device.providerFor({ account: { ...account, intervalMinutes: 30 } }, { fetch: vi.fn() }, "apply");
+      const calendarLabel = vi.fn(async () => {
+        if (scenario === "unavailable") throw new Error("no service");
+        if (scenario === "changed") d1.sqlite.exec("UPDATE external_blocks SET end_at='2026-06-01T00:20:00.000Z'");
+        if (scenario === "cancelled") d1.sqlite.exec("UPDATE external_blocks SET status='cancelled'");
+        return scenario === "expired" ? null : { menu: "お試しコース", name: "試験 花子" };
+      });
+      const spy = vi.spyOn(device, "providerFor").mockReturnValue({ ...provider, calendarLabel });
+      const fetchMock = googleUpsertFetchMock({ id: "synthetic-minimo", etag: "verified-etag" });
+      try {
+        await processDueCalendarSyncJobs({ db: d1 as unknown as D1Database,
+          env: { GOOGLE_SERVICE_ACCOUNT_EMAIL: "unused", GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: "unused",
+            MINIMO_SYNC_MODE: scenario === "preview" ? "preview" : "apply", MINIMO_SESSION_KEY: btoa("y".repeat(32)),
+            MINIMO_ACCOUNTS_JSON: JSON.stringify([account]), MINIMO_CONNECTOR: { fetch: vi.fn() } as unknown as Fetcher },
+          fetcher: fetchMock, accessTokenProvider: async () => "test", now: () => ACTIVE_SYNC_NOW_MS });
+        if (scenario === "preview" || scenario === "unmapped") expect(calendarLabel).not.toHaveBeenCalled();
+        else expect(calendarLabel).toHaveBeenCalledWith({ id: "booking", staffId: "stylist",
+          startAt: "2026-06-01T00:00:00.000Z", endAt: "2026-06-01T00:15:00.000Z" });
+        if (scenario === "changed" || scenario === "cancelled") {
+          expect(fetchMock).not.toHaveBeenCalled();
+          return;
+        }
+        const [, init] = writeCall(fetchMock);
+        const event = JSON.parse(String(init?.body));
+        expect(event).toMatchObject({ summary: scenario === "match"
+          ? "ミニモ予約（自動連携）｜お試しコース｜試験 花子" : "ミニモ予約（自動連携）",
+          visibility: "private", transparency: "opaque", extendedProperties: { private: { external_block_id: "from-minimo" } } });
+        expect(event).not.toHaveProperty("attendees");
+        expect(JSON.stringify(event)).not.toContain("private note");
+        expect(JSON.stringify(d1.sqlite.prepare("SELECT * FROM external_blocks WHERE id='from-minimo'").get()))
+          .not.toContain("試験 花子");
+      } finally { spy.mockRestore(); }
+    });
+
+  it("filters contact-like values and clips long labels before sending a calendar title", () => {
+    expect(privateMinimoTitle({ menu: "012-3456-7890", name: "test@example.invalid" })).toBe("ミニモ予約（自動連携）");
+    expect(privateMinimoTitle({ menu: "https://example.invalid", name: "2000/12/11" })).toBe("ミニモ予約（自動連携）");
+    expect(privateMinimoTitle({ menu: "a".repeat(400), name: "b".repeat(90) }).length).toBeLessThanOrEqual(240);
+    expect(privateMinimoTitle({ menu: "a\n|b", name: "\u0000" })).not.toMatch(/[\n\u0000]/);
+    expect(privateMinimoTitle({ menu: "カット", name: "" })).toBe("ミニモ予約（自動連携）｜カット");
   });
 
   it("recreates active admin external blocks with a safe Google event and persists echo-suppression state", async () => {

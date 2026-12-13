@@ -35,6 +35,50 @@ function setup(mode: "preview" | "apply" = "apply", write = true) {
 }
 
 describe("Minimo private device", () => {
+  it("sends a private label only for the observed confirmed slot, with no extra salon request", async () => {
+    const { accounts, f } = setup();
+    let clock = f.now();
+    const now = () => ++clock;
+    const tracked = { id: "shared-booking", staffId: "artist-kyoto", startAt: "2026-09-29T01:00:00.000Z",
+      endAt: "2026-09-29T02:30:00.000Z" };
+    try {
+      const service = createDevice({ account: f.accounts[0], connectorKey: accounts[0].connectorKey, calendarTitles: true,
+        write: true, now, pace: f.pace, isHeld: () => false, checkpoint() {}, onFailure() {},
+        fetchImpl: async (input, init) => {
+          const response = await f.fetchImpl(input, init);
+          if (!String(input).includes("/schedule?")) return response;
+          const raw = await response.json() as { entries: { reservation: {
+            customer_profile: { new_entity: Record<string, string> }; new_menu_entity: { menu_name: string };
+          }[] }[] };
+          for (const row of raw.entries[0].reservation) {
+            row.customer_profile.new_entity = { first_name: "花子", last_name: "試験", phone_number: "never send" };
+            row.new_menu_entity.menu_name = "お試しコース";
+          }
+          return Response.json(raw);
+        } });
+      const client = providerFor({ account: accounts[0], now }, { fetch: service }, "apply");
+      const day = await client.getSchedule("2026-09-29");
+      expect(JSON.stringify(day)).not.toMatch(/試験|花子|お試し|never send/);
+      const before = f.requests.length;
+      const label = client.calendarLabel!;
+      await expect(label(tracked)).resolves.toEqual({ menu: "お試しコース", name: "試験 花子" });
+      for (const change of [{ staffId: "other" }, { id: "other" }, { startAt: "wrong" }, { endAt: "wrong" }]) {
+        await expect(label({ ...tracked, ...change })).resolves.toBeNull();
+      }
+      expect(f.requests).toHaveLength(before);
+      clock += 3600_001;
+      await expect(label(tracked)).resolves.toBeNull();
+      await client.getSchedule("2026-09-29");
+      f.booking("10:00", 1, false);
+      await client.getSchedule("2026-09-29");
+      await expect(label(tracked)).resolves.toBeNull();
+      f.booking("10:00");
+      await client.getSchedule("2026-09-29");
+      vi.mocked(f.fetchImpl).mockResolvedValueOnce(new Response(null, { status: 403 }));
+      await expect(client.getStaffIds()).rejects.toMatchObject({ code: "forbidden" });
+      await expect(label(tracked)).resolves.toBeNull();
+    } finally { f.db.sqlite.close(); }
+  });
   it("prevents a second salon login when a challenge response could not reach the scheduler", async () => {
     const { f, services, accounts, client, fetcher, now } = setup();
     try {
@@ -87,6 +131,19 @@ describe("Minimo private device", () => {
     const { f, client, now } = setup();
     try {
       await expect(client().getStaffIds(now() + 29998.25)).resolves.toEqual(["artist-kyoto"]);
+    } finally { f.db.sqlite.close(); }
+  });
+
+  it("requires explicit opt-in, an apply client and an observed booking for label access", async () => {
+    const { f, client, config, accounts, now } = setup();
+    try {
+      const target = { id: "shared-booking", staffId: "artist-kyoto", startAt: "2026-09-29T01:00:00.000Z",
+        endAt: "2026-09-29T02:30:00.000Z" };
+      const day = await client().getSchedule("2026-09-29");
+      expect(day.entries[0].reservations[0]).toMatchObject(target);
+      await expect(client().calendarLabel!(target)).resolves.toBeNull();
+      const viewer = providerFor({ account: accounts[0], now }, config.MINIMO_CONNECTOR, "preview");
+      expect(viewer.calendarLabel).toBeUndefined();
     } finally { f.db.sqlite.close(); }
   });
 

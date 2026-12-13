@@ -2,11 +2,15 @@ import { boundedBytes, isDurationMismatchError, MinimoClient, MinimoClientError 
 import type { ConnectorBinding, MinimoAccount } from "./config";
 import type { MinimoSchedule } from "./schedule";
 import { MINIMO_RESTRICTION_CODES } from "./state";
+import { CalendarLabels, type CalendarTarget, type MinimoLabel } from "./calendar-label";
 
 type Options = ConstructorParameters<typeof MinimoClient>[0];
 export type MinimoProvider = Pick<MinimoClient, "getStaffIds" | "getBookableMenuDurations" | "getReservationPage"
-  | "getReservation" | "getSchedule" | "postSchedule" | "sessionCookie">;
+  | "getReservation" | "getSchedule" | "postSchedule" | "sessionCookie"> & {
+    calendarLabel?(target: CalendarTarget): Promise<MinimoLabel | null>;
+  };
 type Command = { op: "staff" } | { op: "menus"; staff: string } | { op: "page"; page: number }
+  | { op: "calendarLabel"; target: CalendarTarget }
   | { op: "reservation"; id: string } | { op: "day"; date: string } | { op: "availability"; day: MinimoSchedule };
 type Call = { salon: string; at: number; until: number; command: Command };
 type Failure = { code: string; status: number; retryAfterMs: number | null };
@@ -106,6 +110,7 @@ export function providerFor(options: Options, binding: ConnectorBinding | undefi
   }
   return {
     sessionCookie: null,
+    calendarLabel: mode === "apply" ? target => invoke({ op: "calendarLabel", target }, now() + 3000) : undefined,
     getStaffIds: end => invoke({ op: "staff" }, end),
     getBookableMenuDurations: (staff, end) => invoke({ op: "menus", staff }, end),
     getReservationPage: (page, end) => invoke({ op: "page", page }, end),
@@ -119,6 +124,7 @@ export function providerFor(options: Options, binding: ConnectorBinding | undefi
 }
 
 type Device = Pick<Options, "account" | "now" | "pace" | "fetchImpl"> & {
+  calendarTitles?: boolean;
   connectorKey: string; write: boolean;
   checkpoint(store: string, at: number): void;
   isHeld(): boolean;
@@ -137,7 +143,7 @@ function checkWrite(account: MinimoAccount, proposed: MinimoSchedule, prior: Min
 
 type Session = { client: MinimoClient; expires: number; lastCall: number; fresh?: MinimoSchedule };
 
-async function execute(device: Device, session: Session, { command, until }: Call) {
+async function execute(device: Device, session: Session, { command, until }: Call, labels?: CalendarLabels) {
   const { client, fresh } = session;
   session.fresh = undefined;
   switch (command.op) {
@@ -148,7 +154,7 @@ async function execute(device: Device, session: Session, { command, until }: Cal
     case "page": return client.getReservationPage(command.page, until);
     case "reservation": return client.getReservation(command.id, until);
     case "day":
-      session.fresh = await client.getSchedule(command.date, until);
+      session.fresh = await client.getSchedule(command.date, until, labels);
       return session.fresh;
     case "availability":
       if (!device.write || !fresh) return invalid();
@@ -161,7 +167,14 @@ async function execute(device: Device, session: Session, { command, until }: Cal
 
 function makeDispatcher(device: Device, now: () => number) {
   let session: Session | undefined;
+  const labels = device.write && device.calendarTitles
+    ? new CalendarLabels(now, new Set(device.account.staff.map(s => s.rimaUserId))) : undefined;
   return async (call: Call) => {
+    if (call.command.op === "calendarLabel") {
+      const target = call.command.target;
+      const mapped = device.account.staff.some(s => s.rimaUserId === target.staffId);
+      return { value: mapped && labels ? labels.lookup(target) : null };
+    }
     const time = now();
     // A new sweep must verify the account again even if the local login is still valid.
     if (!session || session.expires <= time || time - session.lastCall > lifetime) {
@@ -170,11 +183,13 @@ function makeDispatcher(device: Device, now: () => number) {
       session = { client, expires: live?.expires ?? time + 6 * 60 * 60_000, lastCall: time };
     }
     session.lastCall = time;
-    try { return { value: await execute(device, session, call) }; }
+    try { return { value: await execute(device, session, call, labels) }; }
     catch (error) {
       const cause = failure(error);
-      if (MINIMO_RESTRICTION_CODES.has(cause.code)) session = undefined;
-      else if (!isDurationMismatchError(error)) session.lastCall = -Infinity;
+      if (MINIMO_RESTRICTION_CODES.has(cause.code)) {
+        session = undefined;
+        labels?.clear();
+      } else if (!isDurationMismatchError(error)) session.lastCall = -Infinity;
       device.onFailure(device.account.storeId, cause);
       return { error: cause };
     }
