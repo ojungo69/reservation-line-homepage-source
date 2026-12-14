@@ -38,11 +38,11 @@
     "@types/node": "^24.19.5",
     "@vitest/coverage-v8": "^4.1.12",
     "jsdom": "^31.0.1",
-    "knip": "^6.49.0",
+    "knip": "^6.53.0",
     "typescript": "^7.0.2",
     "typescript-ast": "npm:typescript@^6.0.3",
     "vitest": "^4.1.10",
-    "wrangler": "^4.171.0",
+    "wrangler": "^4.171.1",
     "yaml": "^2.9.0"
   },
   "overrides": {
