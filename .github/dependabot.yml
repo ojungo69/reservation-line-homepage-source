@@ -16,6 +16,9 @@ updates:
     ignore:
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
+      # Keep Node.js types aligned with the supported Node 24 runtime.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
       # Workers pool 0.22 requires Vitest 4. Remove both ignores together when the pool supports
       # the next major; upgrade Vitest and coverage together. admin-app uses this same root
       # installation for tests and coverage.

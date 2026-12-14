@@ -804,7 +804,7 @@ describe("ReservationDetailPanel の器", () => {
     // the modal popover makes the rest pointer-events: none, which user-event refuses.
     fireEvent.pointerDown(document.body);
     fireEvent.click(document.body);
-    expect(screen.getByText("書きかけの施術メモがあります")).toBeTruthy();
+    expect(await screen.findByText("書きかけの施術メモがあります")).toBeTruthy();
     expect(onClose).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "破棄して閉じる" }));
