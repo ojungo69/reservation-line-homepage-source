@@ -40,6 +40,7 @@ import {
 import { StoreSelect } from "@/components/ui/store-select";
 import { ReservationDetailPanel } from "@/components/schedule/reservation-detail-panel";
 import { PendingApprovalsCard } from "@/components/schedule/pending-approvals-card";
+import { useReturnFocus } from "@/components/calendar-v2/use-return-focus";
 import {
   ALL_SENTINEL,
   RESERVATION_STATUSES,
@@ -195,6 +196,8 @@ export default function ReservationsPage() {
   const [debouncedKeyword, setDebouncedKeyword] = useDebouncedValue(keyword);
   const isDebouncing = keyword.trim() !== debouncedKeyword;
   const [selectedReservationId, setSelectedReservationId] = useState<string | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const detailOpener = useReturnFocus(selectedReservationId !== null, searchRef);
   const [rawSortKey, setRawSortKey] = useState<SortKey>(restored?.sortKey ?? "startAt");
   const sortKey = effectiveSortKey(rawSortKey, showStore);
   const [sortDir, setSortDir] = useState<SortDir>(restored?.sortDir ?? "asc");
@@ -346,7 +349,17 @@ export default function ReservationsPage() {
     debouncedKeyword !== "";
 
   return (
-    <div ref={pageRef} className="space-y-4 p-4 sm:p-6">
+    <div
+      ref={pageRef}
+      className="space-y-4 p-4 sm:p-6"
+      onClickCapture={(event) => {
+        // The shared cards pass only the ID and a pointer press need not focus a button.
+        // Ignore clicks inside the detail, including the close button in its portal.
+        if (selectedReservationId === null && event.target instanceof Element) {
+          detailOpener.current = event.target.closest<HTMLElement>("button, tr[tabindex]") ?? document.body;
+        }
+      }}
+    >
       <h1 className="text-2xl font-bold">予約管理</h1>
       <fieldset className="flex min-w-0 flex-wrap gap-2 border-0 p-0" aria-label="表示する予約">
         {([
@@ -372,6 +385,7 @@ export default function ReservationsPage() {
             <Label htmlFor="keyword">{searchCopy.label}</Label>
             <Input
               id="keyword"
+              ref={searchRef}
               type="search"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
@@ -678,6 +692,7 @@ export default function ReservationsPage() {
                     if (e.target !== e.currentTarget) return;
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
+                      detailOpener.current = e.currentTarget;
                       setSelectedReservationId(r.id);
                     }
                   }}
