@@ -5,7 +5,8 @@ import { MINIMO_DEFAULT_INBOUND_MINUTES, minimoStaffPairs, parseMinimoConfig, ty
   type MinimoStaffPair } from "./config";
 import type { InboundResult } from "./inbound";
 import { pollMinimoInbound } from "./inbound-poll";
-import { loadAvailabilityInputs, planOutboundDay, scheduleKey, type AvailabilityInputs, type ScheduleOwnership } from "./outbound";
+import { loadAvailabilityInputs, planOutboundDay, reviewAvailability, scheduleKey,
+  type AvailabilityInputs, type AvailabilityReview, type ScheduleOwnership } from "./outbound";
 import type { MinimoSchedule } from "./schedule";
 import { openSession, sealSession } from "./session";
 import { claimStoreLease, minimoConnectionHash, fencedBatch, meterMinimoD1, recordSyncConflict, releaseStoreLease, renewStoreLease, recordMinimoFailure,
@@ -15,6 +16,7 @@ type SyncEnvironment = Parameters<typeof parseMinimoConfig>[0];
 export type MinimoStoreResult = InboundResult & {
   storeId: string; outcome: "skipped" | "complete" | "partial" | "attention" | "failed";
   dates: number; closed: number; reopened: number; error?: string;
+  availabilityReview?: AvailabilityReview;
 };
 type StoreContext = {
   db: D1Database; account: MinimoAccount; lease: StoreLease; client: MinimoProvider;
@@ -209,10 +211,15 @@ async function updateAvailability(context: StoreContext, schedule: MinimoSchedul
   // An uncertain POST is never resent: the day waits for operator reconcile.
   if (row?.status === "pending") throw new Error("minimo_write_review_required");
   const inputs = await loadAvailabilityInputs(db, account, schedule.date, context.now());
-  const plan = planOutboundDay(account, schedule, inputs, row ? readOwnership(row) : null, context.now(), row?.status === "blocked");
+  const previous = row ? readOwnership(row) : null;
+  const nowMs = context.now();
+  const plan = planOutboundDay(account, schedule, inputs, previous, nowMs, row?.status === "blocked");
   // A blocked day keeps its reviewed snapshot and ownership for reconcile, and only closes.
   const closeOnly = row?.status === "blocked" || plan.diverged;
   if (closeOnly) result.error = plan.diverged ? "minimo_remote_changed" : "minimo_write_review_required";
+  if (closeOnly && previous) {
+    result.availabilityReview = reviewAvailability(account.staff, previous, schedule, nowMs, result.availabilityReview);
+  }
   if (plan.diverged && context.mode === "apply") {
     await recordSyncConflict(db, context.lease, "minimo_remote_changed", schedule.date, context.now());
     await blockDay(context, schedule.date);

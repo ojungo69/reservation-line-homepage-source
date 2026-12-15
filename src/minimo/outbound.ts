@@ -16,6 +16,48 @@ export function availabilityKey(schedule: MinimoSchedule): string {
   })).sort((a, b) => compareMinimoIds(a.staffId, b.staffId)));
 }
 
+export type AvailabilityReview = {
+  days: number; matchingDays: number; staffChangedDays: number; emptyDays: number;
+  addedSlots: number; removedSlots: number; pastRemovedSlots: number; ownedOpenSlots: number;
+};
+
+// Compare the first read with the retained baseline. Only counts leave this function.
+// Equality covers all staff, just as it does for ownership. Slot counts cover mapped staff only.
+export function reviewAvailability(
+  staff: MinimoAccount["staff"], previous: ScheduleOwnership, observed: MinimoSchedule, nowMs: number,
+  totals: AvailabilityReview = {
+    days: 0, matchingDays: 0, staffChangedDays: 0, emptyDays: 0,
+    addedSlots: 0, removedSlots: 0, pastRemovedSlots: 0, ownedOpenSlots: 0
+  }
+): AvailabilityReview {
+  const review = { ...totals, days: totals.days + 1 };
+  if (availabilityKey(previous.snapshot) === availabilityKey(observed)) {
+    review.matchingDays += 1;
+    return review;
+  }
+  const before = new Map(previous.snapshot.entries.map(entry => [entry.staffId, entry.openSlots]));
+  const after = new Map(observed.entries.map(entry => [entry.staffId, entry.openSlots]));
+  if (before.size !== after.size || observed.entries.some(entry => !before.has(entry.staffId))) {
+    review.staffChangedDays += 1;
+  }
+  let previouslyOpen = 0;
+  let currentlyOpen = 0;
+  for (const { rimaUserId: id } of staff) {
+    const prior = new Set(before.get(id));
+    const current = new Set(after.get(id));
+    const removed = [...prior].filter(slot => !current.has(slot));
+    const owned = Object.hasOwn(previous.owned, id) ? previous.owned[id] : [];
+    previouslyOpen += prior.size;
+    currentlyOpen += current.size;
+    review.addedSlots += [...current].filter(slot => !prior.has(slot)).length;
+    review.removedSlots += removed.length;
+    review.pastRemovedSlots += removed.filter(slot => Date.parse(slot) <= nowMs).length;
+    review.ownedOpenSlots += owned.filter(slot => current.has(slot)).length;
+  }
+  if (previouslyOpen > 0 && currentlyOpen === 0) review.emptyDays += 1;
+  return review;
+}
+
 export function scheduleKey(schedule: MinimoSchedule): string {
   return JSON.stringify({ date: schedule.date, entries: schedule.entries.map((entry) => ({
     staffId: entry.staffId,
