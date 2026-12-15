@@ -592,11 +592,20 @@ describe("scheduled handler Sentry integration", () => {
     beforeEach(() => { vi.useFakeTimers(); });
     afterEach(() => { vi.useRealTimers(); });
 
-    it("does not register or claim when expiration fails", async () => {
+    it("does not register or claim after a non-retryable expiration failure", async () => {
       vi.mocked(expirePendingReservations).mockResolvedValueOnce({ ok: false, reason: "write_failed" });
       await expect(tick()).rejects.toThrow("pending_reservation_expiration_write_failed");
       expect(enqueueGoogleCalendarMaintenanceJobs).not.toHaveBeenCalled();
       expect(processDueGoogleCalendarImportJobs).not.toHaveBeenCalled();
+    });
+
+    it.each(["transient_d1", "d1_export_locked"] as const)("keeps both steps after expiration reports %s", async reason => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.mocked(expirePendingReservations).mockResolvedValueOnce({ ok: false, reason });
+      await tick();
+      expect(warn).toHaveBeenCalledWith(`pending_reservation_expiration_${reason}`, { event: reason });
+      expect(enqueueGoogleCalendarMaintenanceJobs).toHaveBeenCalledTimes(1);
+      expect(processDueGoogleCalendarImportJobs).toHaveBeenCalledTimes(1);
     });
 
     it.each([0, 2])("sees all four due jobs even if only %i are initially visible", async visible => {
