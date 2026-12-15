@@ -93,6 +93,7 @@ import { runRetentionSweepPhase1 } from "../src/retention-sweep";
 import { runAutoCompleteForCron } from "../src/reservations/auto-complete";
 import { notifyLowLineQuota, refreshLineQuotaSnapshot } from "../src/line/quota";
 import { ensureGoogleCalendarWatchChannels } from "../src/google/channel-watch";
+import { processDueCalendarSyncJobs } from "../src/google/calendar-sync";
 import { expirePendingReservations } from "../src/reservations/expiration";
 import {
   D1_DR_FREEZE_HEADER_NAME,
@@ -550,6 +551,8 @@ describe("scheduled handler Sentry integration", () => {
     expect(expirePendingReservations).toHaveBeenCalledWith(
       expect.objectContaining({ drain: false, maxReservations: 200 })
     );
+    expect(enqueueGoogleCalendarMaintenanceJobs).not.toHaveBeenCalled();
+    expect(processDueGoogleCalendarImportJobs).not.toHaveBeenCalled();
   });
 
   it("0 11 daily-ops prelude expiration is also bounded (drain:false)", async () => {
@@ -576,6 +579,106 @@ describe("scheduled handler Sentry integration", () => {
     // The hot path still dispatches notifications + processes import jobs.
     expect(processDueLineNotificationJobs).toHaveBeenCalledTimes(1);
     expect(processDueGoogleCalendarImportJobs).toHaveBeenCalledTimes(1);
+  });
+
+  describe("scheduled calendar registration and import", () => {
+    const tick = () => workerHandlers.scheduled(
+      { cron: "*/10 * * * *", scheduledTime: Date.now(), noRetry: vi.fn() },
+      { ...mockEnv, GOOGLE_IMPORT_ENABLED: "true" },
+      createMockCtx().ctx
+    );
+    const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+    const queued = { checked: 4, cronIncrementalQueued: 4, fullReconcileQueued: 0 };
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it("does not register or claim when expiration fails", async () => {
+      vi.mocked(expirePendingReservations).mockResolvedValueOnce({ ok: false, reason: "write_failed" });
+      await expect(tick()).rejects.toThrow("pending_reservation_expiration_write_failed");
+      expect(enqueueGoogleCalendarMaintenanceJobs).not.toHaveBeenCalled();
+      expect(processDueGoogleCalendarImportJobs).not.toHaveBeenCalled();
+    });
+
+    it.each([0, 2])("sees all four due jobs even if only %i are initially visible", async visible => {
+      let available = visible;
+      let claimed = 0;
+      vi.mocked(enqueueGoogleCalendarMaintenanceJobs).mockImplementationOnce(async () => {
+        await wait(1000);
+        available = 4;
+        return queued;
+      });
+      vi.mocked(processDueGoogleCalendarImportJobs).mockImplementationOnce(async () => {
+        claimed = available;
+        return { processed: claimed, succeeded: claimed, failed: 0, fullSyncQueued: 0, yielded: 0 };
+      });
+      const result = tick();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(processDueLineNotificationJobs).toHaveBeenCalledTimes(1);
+      expect(processDueCalendarSyncJobs).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      await result;
+      expect(claimed).toBe(4);
+      expect(processDueGoogleCalendarImportJobs).toHaveBeenCalledTimes(1);
+    });
+
+    it("drains previous jobs after registration rejects and reports the failure", async () => {
+      vi.mocked(enqueueGoogleCalendarMaintenanceJobs).mockRejectedValueOnce(new Error("enqueue failed"));
+      vi.mocked(refreshLineQuotaSnapshot).mockImplementationOnce(async () => {
+        await wait(1000);
+        return null;
+      });
+      const assertion = expect(tick()).rejects.toThrow("enqueue failed");
+      await vi.advanceTimersByTimeAsync(1000);
+      await assertion;
+      expect(processDueGoogleCalendarImportJobs).toHaveBeenCalledTimes(1);
+      expect(processDueLineNotificationJobs).toHaveBeenCalledTimes(1);
+    });
+
+    it("times out registration without cancelling the drain or blocking LINE", async () => {
+      vi.mocked(enqueueGoogleCalendarMaintenanceJobs).mockImplementationOnce(() => new Promise(() => {}));
+      const assertion = expect(tick()).rejects.toThrow("cron_task_timeout:enqueue_maintenance_jobs");
+      await vi.advanceTimersByTimeAsync(89_999);
+      expect(processDueLineNotificationJobs).toHaveBeenCalledTimes(1);
+      expect(processDueGoogleCalendarImportJobs).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await assertion;
+      expect(processDueGoogleCalendarImportJobs).toHaveBeenCalledTimes(1);
+    });
+
+    it("preserves the full import budget after slow registration and preparation", async () => {
+      vi.mocked(expirePendingReservations).mockImplementationOnce(async () => {
+        await wait(39_000);
+        return { ok: true, expiredCount: 0 };
+      });
+      vi.mocked(dispatchReservationReminders).mockImplementationOnce(async () => {
+        await wait(39_000);
+        return { scanned: 0, enqueued: 0 };
+      });
+      vi.mocked(refreshLineQuotaSnapshot).mockImplementationOnce(async () => {
+        await wait(39_000);
+        return null;
+      });
+      vi.mocked(enqueueGoogleCalendarMaintenanceJobs).mockImplementationOnce(async () => {
+        await wait(89_000);
+        return queued;
+      });
+      vi.mocked(processDueGoogleCalendarImportJobs).mockImplementationOnce(() => new Promise(() => {}));
+      const result = tick();
+      const assertion = expect(result).rejects.toThrow("cron_task_timeout:import_jobs");
+      const settled = vi.fn();
+      void Promise.resolve(result).then(settled, settled);
+      await vi.advanceTimersByTimeAsync(38_999);
+      expect(enqueueGoogleCalendarMaintenanceJobs).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(78_001);
+      expect(processDueLineNotificationJobs).toHaveBeenCalledTimes(1);
+      expect(processDueGoogleCalendarImportJobs).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(processDueGoogleCalendarImportJobs).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(269_999);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await assertion;
+    });
   });
 
   it("refresh_quota stays best-effort: a hung quota refresh is bounded but does NOT abort the tick", async () => {

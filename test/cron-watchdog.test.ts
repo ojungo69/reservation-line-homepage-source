@@ -171,6 +171,9 @@ describe("withTaskTimeout", () => {
       MAX_SEQUENTIAL_PRELUDE_TASKS * PRELUDE_TASK_TIMEOUT_MS +
         CLAIM_TASK_TIMEOUT_MS
     ).toBeLessThan(CRON_WATCHDOG_MS);
+    // The other path to import is expiration → calendar registration → claim.
+    expect(PRELUDE_TASK_TIMEOUT_MS + PER_TASK_TIMEOUT_MS + CLAIM_TASK_TIMEOUT_MS)
+      .toBeLessThan(CRON_WATCHDOG_MS);
     // Prelude tasks are light D1-only work, so their budget is well below the
     // generic per-task budget (they never perform an inline outbound send).
     expect(PRELUDE_TASK_TIMEOUT_MS).toBeLessThan(PER_TASK_TIMEOUT_MS);

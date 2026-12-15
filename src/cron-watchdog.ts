@@ -69,6 +69,8 @@ export const DAILY_TASK_TIMEOUT_MS = 300 * 1000;
 //   MAX_SEQUENTIAL_PRELUDE_TASKS * PRELUDE_TASK_TIMEOUT_MS
 //     + CLAIM_TASK_TIMEOUT_MS  <  CRON_WATCHDOG_MS
 //   (3 * 40s) + 270s = 390s  <  420s   (30s margin; asserted in tests)
+// Calendar registration overlaps reminders and quota after expiration.
+// The import starts after both paths: 40s + max(90s, 80s) + 270s = 400s.
 //
 // 40s is far above each prelude task's legitimate PER-TICK worst case — every
 // one is BOUNDED per tick and none performs an inline outbound send:
