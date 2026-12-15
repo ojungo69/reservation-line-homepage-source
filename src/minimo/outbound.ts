@@ -25,12 +25,13 @@ export type AvailabilityReview = {
 // Equality covers all staff, just as it does for ownership. Slot counts cover mapped staff only.
 export function reviewAvailability(
   staff: MinimoAccount["staff"], previous: ScheduleOwnership, observed: MinimoSchedule, nowMs: number,
-  totals: AvailabilityReview = {
+  totals?: AvailabilityReview
+): AvailabilityReview {
+  const review = totals ? { ...totals } : {
     days: 0, matchingDays: 0, staffChangedDays: 0, emptyDays: 0,
     addedSlots: 0, removedSlots: 0, pastRemovedSlots: 0, ownedOpenSlots: 0
-  }
-): AvailabilityReview {
-  const review = { ...totals, days: totals.days + 1 };
+  };
+  review.days += 1;
   if (availabilityKey(previous.snapshot) === availabilityKey(observed)) {
     review.matchingDays += 1;
     return review;

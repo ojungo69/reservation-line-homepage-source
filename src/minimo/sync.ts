@@ -217,9 +217,6 @@ async function updateAvailability(context: StoreContext, schedule: MinimoSchedul
   // A blocked day keeps its reviewed snapshot and ownership for reconcile, and only closes.
   const closeOnly = row?.status === "blocked" || plan.diverged;
   if (closeOnly) result.error = plan.diverged ? "minimo_remote_changed" : "minimo_write_review_required";
-  if (closeOnly && previous) {
-    result.availabilityReview = reviewAvailability(account.staff, previous, schedule, nowMs, result.availabilityReview);
-  }
   if (plan.diverged && context.mode === "apply") {
     await recordSyncConflict(db, context.lease, "minimo_remote_changed", schedule.date, context.now());
     await blockDay(context, schedule.date);
@@ -227,14 +224,16 @@ async function updateAvailability(context: StoreContext, schedule: MinimoSchedul
   if (context.mode === "preview") {
     result.closed += plan.closed;
     result.reopened += plan.reopened;
-    return;
+  } else if (plan.changed) {
+    await writeAvailabilityPlan(context, schedule, inputs, plan, closeOnly, Boolean(row));
+  } else if (row && !closeOnly) {
+    // Only recorded closures establish ownership.
+    await saveVerified(context, schedule, plan.owned);
   }
-  if (!plan.changed) {
-    // Keep no empty baseline row: only recorded closures establish ownership.
-    if (row && !closeOnly) await saveVerified(context, schedule, plan.owned);
-    return;
+  // A failed POST or read-back leaves an uncertain day. Exclude it even if its first read matched.
+  if (closeOnly && previous) {
+    result.availabilityReview = reviewAvailability(account.staff, previous, schedule, nowMs, result.availabilityReview);
   }
-  await writeAvailabilityPlan(context, schedule, inputs, plan, closeOnly, Boolean(row));
 }
 
 async function undoUnsent(context: StoreContext, date: string, closeOnly: boolean, hadState: boolean) {

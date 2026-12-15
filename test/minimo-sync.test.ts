@@ -588,6 +588,28 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
+  it.each(["post", "read-back"])("omits an initial match when the close-only %s leaves a pending write", async failure => {
+    const f = fixture("apply");
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+    const db = f.db as unknown as D1Database;
+    await runMinimoSync({ ...f, db });
+    f.db.sqlite.exec("UPDATE minimo_schedule_state SET status = 'blocked' WHERE store_id = 'kyoto'");
+    // The initial availability still matches, but a new local booking requires closing 16:00.
+    f.db.sqlite.prepare(`INSERT INTO external_blocks
+      (id, store_id, resource_id, source, start_at, end_at, status)
+      VALUES ('late', 'kyoto', ?, 'admin_block', '2026-09-29T07:00:00.000Z', '2026-09-29T08:00:00.000Z', 'active')`)
+      .run(f.accounts[0].staff[0].resourceId);
+    if (failure === "post") f.uncertain();
+    else f.answerPosts("200-not-applied");
+    f.advance(31 * 60_000);
+    const result = await runMinimoSync({ ...f, db });
+    expect(kyotoPosts(f)).toBe(2);
+    expect(f.db.sqlite.prepare("SELECT status FROM minimo_schedule_state WHERE store_id = 'kyoto' AND date = '2026-09-29'").get())
+      .toEqual({ status: "pending" });
+    expect(result.stores[0]).not.toHaveProperty("availabilityReview");
+    f.db.sqlite.close();
+  });
+
   it("keeps a day verified when only a Minimo reservation changes between its two reads, and writes it on the next run", async () => {
     const f = fixture("apply");
     f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);

@@ -52,7 +52,7 @@ Inbound and outbound success/error state are separate. Preview never advances ap
 
 ## Operator status and recovery
 
-The existing `minimo_sync_complete` log includes an optional `availabilityReview` for each store. It compares the first schedule read for each newly divergent or already blocked day with its retained baseline, before any close-only write. A missing summary means no eligible comparison ran. A pending write, failed read or warning carried from an earlier part of a sweep does not count as a comparison.
+The existing `minimo_sync_complete` log includes an optional `availabilityReview` for each store. For each newly divergent or already blocked day, the comparison uses the retained baseline and the first schedule read taken before any close-only write. A missing summary means no eligible comparison was recorded. The counts exclude failed reads, warnings carried from an earlier part of a sweep and days with pending writes, including a write left uncertain during this run.
 
 - `days` counts comparisons in this invocation. `matchingDays` counts full availability matches, including unmapped staff. `staffChangedDays` counts changes to the set of staff. A match by itself never lifts a hold.
 - For mapped staff only, `addedSlots` and `removedSlots` count changes by staff member and start time. `pastRemovedSlots` counts removed starts at or before the comparison time. `emptyDays` counts days that went from some mapped openings to none. `ownedOpenSlots` counts previously owned closures observed open.
