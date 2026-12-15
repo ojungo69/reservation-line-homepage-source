@@ -1,5 +1,6 @@
 import { ReservationMenuChangeProvider } from "@/providers/reservation-menu-change-provider";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, api } from "@/lib/api-client";
 import { createTestQueryClient, createQueryWrapper } from "@/test-utils/query-client";
@@ -18,14 +19,25 @@ vi.mock("@/hooks/use-stores", () => ({
 }));
 vi.mock("@/hooks/use-reservations", () => ({
   useReservationAction: () => ({ mutate: vi.fn(), isPending: false }),
+  usePendingReservations: () => ({
+    data: { ok: true, reservations: [{ ...response.reservations[0], serviceNames: "全身脱毛" }] },
+  }),
 }));
 vi.mock("@/hooks/use-media-query", () => ({
   NARROW_QUERY: "(max-width: 639px)",
   useMediaQuery: () => state.isNarrow,
 }));
-vi.mock("@/components/schedule/reservation-detail-panel", () => ({
-  ReservationDetailPanel: () => null,
-}));
+vi.mock("@/components/schedule/reservation-detail-panel", async () => {
+  // Keep the real triggerless Sheet so its focus management runs when the detail closes.
+  const { Sheet, SheetContent, SheetTitle } = await import("@/components/ui/sheet");
+  return {
+    ReservationDetailPanel: ({ reservationId, onClose }: { reservationId: string | null; onClose: () => void }) => (
+      <Sheet open={!!reservationId} onOpenChange={(open) => { if (!open) onClose(); }}>
+        <SheetContent aria-describedby={undefined}><SheetTitle>予約詳細</SheetTitle></SheetContent>
+      </Sheet>
+    ),
+  };
+});
 
 const response: ReservationSearchResponse = {
   ok: true,
@@ -63,6 +75,49 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe("予約詳細を閉じたときのフォーカス", () => {
+  it.each(["表のクリック", "表のEnter", "表のスペース", "カード", "承認待ち"])("%s で開いた起点に戻る", async (source) => {
+    const user = userEvent.setup();
+    state.isNarrow = source === "カード";
+    vi.spyOn(api, "get").mockResolvedValue(response);
+    const client = renderSearch();
+    await screen.findByText("架空 花子");
+    if (source === "承認待ち") await user.click(screen.getByRole("button", { name: source }));
+    const opener = source === "カード"
+      ? screen.getByRole("button", { name: "詳細" })
+      : source === "承認待ち"
+        ? screen.getByRole("button", { name: /架空 花子/ })
+        : screen.getByRole("row", { name: "架空 花子の予約詳細を開く" });
+    if (source === "表のEnter" || source === "表のスペース") {
+      opener.focus();
+      await user.keyboard(source === "表のEnter" ? "{Enter}" : " ");
+    } else {
+      // A pointer press need not focus its button. On the pending list the name is a nested span.
+      fireEvent.click(source === "承認待ち" ? screen.getByText("架空 花子") : opener);
+    }
+    expect(await screen.findByRole("dialog", { name: "予約詳細" })).toBeTruthy();
+    if (source === "カード") await user.click(screen.getByRole("button", { name: "閉じる" }));
+    else await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+    client.clear();
+  });
+
+  it("再取得で開いた行が消えたら検索欄に戻る", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, "get").mockResolvedValueOnce(response)
+      .mockResolvedValue({ ...response, reservations: [], totalCount: 0 });
+    const client = renderSearch();
+    const opener = await screen.findByRole("row", { name: "架空 花子の予約詳細を開く" });
+    await user.click(opener);
+    await screen.findByRole("dialog");
+    await client.invalidateQueries({ queryKey: ["reservations", "search"] });
+    await waitFor(() => expect(opener.isConnected).toBe(false));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("searchbox")));
+    client.clear();
+  });
 });
 
 describe("ReservationsPage search feedback", () => {
