@@ -77,6 +77,35 @@ describe("Google import calendar serialization", () => {
     nextSyncToken: `sync-${version}`
   });
 
+  it.each([
+    { reason: "cron_incremental", elapsedMs: 2_000 },
+    { reason: "full_reconcile", elapsedMs: 5_000 }
+  ])("timestamps $reason success after the import work finishes", async ({ reason, elapsedMs }) => {
+    enqueue("delayed-import");
+    d1.sqlite.prepare("UPDATE google_calendar_import_jobs SET reason = ? WHERE id = 'delayed-import'").run(reason);
+    let clock = NOW_MS;
+    const result = await processDueGoogleCalendarImportJobs({
+      db: d1 as unknown as D1Database,
+      env: ENV,
+      maxJobs: 1,
+      now: () => clock,
+      accessTokenProvider: async () => "test-access-token",
+      fetcher: async () => {
+        clock += 2_000;
+        return Response.json({ items: [], nextSyncToken: "sync-next" });
+      },
+      computeDrift: async () => {
+        clock += 3_000;
+        return { googleSweepCount: 0, d1SweepCount: 0, drift: 0 };
+      }
+    });
+
+    expect(result.succeeded).toBe(1);
+    expect(d1.sqlite.prepare(
+      "SELECT status, updated_at FROM google_calendar_import_jobs WHERE id = 'delayed-import'"
+    ).get()).toEqual({ status: "succeeded", updated_at: new Date(NOW_MS + elapsedMs).toISOString() });
+  });
+
   it("leaves a final-attempt claim expiring after the sweep for the next dead-letter sweep", async () => {
     enqueue("valid-job");
     enqueue("exhausted-job");

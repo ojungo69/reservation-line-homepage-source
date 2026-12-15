@@ -4687,7 +4687,7 @@ const processClaimedImportJob = async (input: ClaimedImportJobInput) => {
       };
     }
 
-    const completed = await markJobSuccess(input.db, input.row, input.claim, input.nowMs);
+    const completed = await markJobSuccess(input.db, input.row, input.claim, input.now());
     if (!completed) {
       return {
         ok: false as const
