@@ -1219,6 +1219,18 @@ function runScheduled(controller: ScheduledController, env: WorkerBindings, ctx:
           PRELUDE_TASK_TIMEOUT_MS
         );
 
+        // Register this tick's work while reminders and quota are prepared.
+        // Otherwise an empty or partially filled queue can miss the entire tick.
+        const registration = importEnabled
+          ? withTaskTimeout(
+              "enqueue_maintenance_jobs",
+              enqueueGoogleCalendarMaintenanceJobs({ db: env.DB }),
+              PER_TASK_TIMEOUT_MS
+            )
+          : Promise.resolve();
+        // Drain older jobs even on failure. allSettled below reports the original rejection.
+        const registrationFinished = registration.catch(() => undefined);
+
         let reminderEnqueued = 0;
         // B8: holds a reminder-dispatch failure until after the fan-out below,
         // which then re-throws it. The boolean is the sentinel, not the value:
@@ -1304,20 +1316,14 @@ function runScheduled(controller: ScheduledController, env: WorkerBindings, ctx:
               : Promise.resolve(),
             PER_TASK_TIMEOUT_MS
           ),
-          withTaskTimeout(
-            "enqueue_maintenance_jobs",
-            importEnabled
-              ? enqueueGoogleCalendarMaintenanceJobs({ db: env.DB }).then(() => undefined)
-              : Promise.resolve(),
-            PER_TASK_TIMEOUT_MS
-          ),
-          withTaskTimeout(
-            "import_jobs",
-            importEnabled
-              ? processDueGoogleCalendarImportJobs({ db: env.DB, env }).then(() => undefined)
-              : Promise.resolve(),
-            CLAIM_TASK_TIMEOUT_MS
-          ),
+          registration,
+          importEnabled
+            ? registrationFinished.then(() => withTaskTimeout(
+                "import_jobs",
+                processDueGoogleCalendarImportJobs({ db: env.DB, env }),
+                CLAIM_TASK_TIMEOUT_MS
+              ))
+            : Promise.resolve(),
           withTaskTimeout(
             "detect_conflict_bursts",
             importEnabled
