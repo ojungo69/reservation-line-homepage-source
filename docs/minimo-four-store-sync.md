@@ -52,6 +52,13 @@ Inbound and outbound success/error state are separate. Preview never advances ap
 
 ## Operator status and recovery
 
+The existing `minimo_sync_complete` log includes an optional `availabilityReview` for each store. For each newly divergent or already blocked day, the comparison uses the retained baseline and the first schedule read taken before any close-only write. A missing summary means no eligible comparison was recorded. The counts exclude failed reads, warnings carried from an earlier part of a sweep and days with pending writes, including a write left uncertain during this run.
+
+- `days` counts comparisons in this invocation. `matchingDays` counts full availability matches, including unmapped staff. `staffChangedDays` counts changes to the set of staff. A match by itself never lifts a hold.
+- For mapped staff only, `addedSlots` and `removedSlots` count changes by staff member and start time. `pastRemovedSlots` counts removed starts at or before the comparison time. `emptyDays` counts days that went from some mapped openings to none. `ownedOpenSlots` counts previously owned closures observed open.
+
+Counts reset each invocation. A date can be observed repeatedly. Do not add repeated sweeps to estimate the number of affected days. The cause of an edit and its impact on bookings require separate checks. The summary adds no identifiers, dates, start times or booking details to the log.
+
 Both endpoints require an authenticated `system_admin` and return non-cacheable responses. Staff and owner roles are denied. No dedicated management screen is included.
 
 - `GET /api/admin/sync/minimo` reads recorded state without contacting Minimo. It returns phase timestamps, progress, cooldown, safe reason codes, the count of stalled outbound runs in a row (`outboundStalls`) and opaque state tokens. A store whose first run fails locally before it has any state (for example a deactivated calendar) is listed with that error. It lists unresolved dates from today (JST) on, because the sweep never revisits a past date; `truncated: true` means more than 400 of them remain.

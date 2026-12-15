@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { availabilityKey, planOutboundDay, scheduleKey } from "../src/minimo/outbound";
+import { availabilityKey, planOutboundDay, reviewAvailability, scheduleKey } from "../src/minimo/outbound";
 
 const date = "2026-09-29";
 const at = (time: string) => `${date}T${time}:00.000Z`;
@@ -21,6 +21,43 @@ const inputs = {
 };
 
 describe("Minimo availability ownership", () => {
+  it("separates staff changes from mapped openings, including elapsed and owned starts", () => {
+    const previous = { snapshot: schedule, owned: { "artist-1": [at("04:00")] } };
+    const changed = { date, entries: [
+      { ...schedule.entries[0], openSlots: [at("04:00"), at("05:00")] },
+      { ...schedule.entries[1], staffId: "different", openSlots: [at("06:00")] }
+    ] };
+    const first = reviewAvailability(account.staff, previous, changed, Date.parse(at("01:00")));
+    expect(first).toEqual({
+      days: 1, matchingDays: 0, staffChangedDays: 1, emptyDays: 0,
+      addedSlots: 2, removedSlots: 2, pastRemovedSlots: 1, ownedOpenSlots: 1
+    });
+    const reordered = { date, entries: [...schedule.entries].reverse().map(entry => ({
+      ...entry, openSlots: [...entry.openSlots].reverse()
+    })) };
+    expect(reviewAvailability(account.staff, previous, reordered, now, first)).toEqual({
+      ...first, days: 2, matchingDays: 1
+    });
+  });
+
+  it("counts an unmapped edit as a mismatch without counting it as a mapped slot change", () => {
+    const observed = { date, entries: [schedule.entries[0], { ...schedule.entries[1], openSlots: [] }] };
+    expect(reviewAvailability(account.staff, { snapshot: schedule, owned: {} }, observed, now)).toEqual({
+      days: 1, matchingDays: 0, staffChangedDays: 0, emptyDays: 0,
+      addedSlots: 0, removedSlots: 0, pastRemovedSlots: 0, ownedOpenSlots: 0
+    });
+  });
+
+  it("compares starts per mapped artist when the same time moves between them", () => {
+    const staff = [...account.staff, { ...account.staff[0], rimaUserId: "artist-2", resourceId: "other" }];
+    const first = { ...schedule.entries[0], openSlots: [at("03:00")] };
+    const second = { ...first, staffId: "artist-2", openSlots: [] };
+    const snapshot = { date, entries: [first, second] };
+    const current = { date, entries: [{ ...first, openSlots: [] }, { ...second, openSlots: first.openSlots }] };
+    expect(reviewAvailability(staff, { snapshot, owned: { "artist-1": [at("04:00")] } }, current, now))
+      .toMatchObject({ days: 1, matchingDays: 0, staffChangedDays: 0, addedSlots: 1, removedSlots: 1, emptyDays: 0, ownedOpenSlots: 0 });
+  });
+
   it("orders canonically equivalent but distinct provider ids consistently", () => {
     const entries = schedule.entries.map((entry, index) => ({ ...entry, staffId: index ? "e\u0301" : "é" }));
     const reversed = { date, entries: [...entries].reverse() };
