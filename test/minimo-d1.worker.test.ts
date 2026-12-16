@@ -70,11 +70,12 @@ it("atomically preserves paired closures, references and both cancellation direc
     for (const table of tables) expect((await db.prepare(`SELECT * FROM ${table} ORDER BY id`).all()).results).toEqual(before.get(table));
   }
 
-  await applyD1Migrations(db, migrations);
+  await applyD1Migrations(db, [migration]);
   for (const table of tables.filter(table => table !== "d1_migrations")) {
     expect((await db.prepare(`SELECT * FROM ${table} ORDER BY id`).all()).results).toEqual(table === "external_blocks"
       ? before.get(table)!.map(row => ({ ...row, minimo_reservation_id: null, minimo_staff_id: null })) : before.get(table));
   }
+  await checkCalendarCreations(db);
   expect((await db.prepare("SELECT type,name,sql FROM sqlite_schema WHERE tbl_name='store_closures' ORDER BY name").all()).results).toEqual(closureSchema.map(row => row.name === "trg_store_closures_cancel_linked_block"
         ? { ...row, sql: String(row.sql).replace("updated_at = CURRENT_TIMESTAMP", "updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')") }
         : row));
@@ -116,3 +117,41 @@ it("atomically preserves paired closures, references and both cancellation direc
   // D1 rejects integrity_check; the populated SQLite migration suite checks it.
   expect((await db.prepare("SELECT name FROM sqlite_schema WHERE name LIKE '_0069_%'").all()).results).toEqual([]);
 });
+
+async function checkCalendarCreations(db: D1Database) {
+  await db.batch([
+    db.prepare("UPDATE stores SET google_calendar_id='calendar' WHERE id='kyoto'"),
+    db.prepare(`INSERT INTO external_blocks
+      (id,store_id,resource_id,source,start_at,end_at,status,minimo_reservation_id,minimo_staff_id,google_event_id)
+      VALUES
+        ('first','kyoto','linked_resource','minimo','2031-01-01T01:00:00Z','2031-01-01T02:00:00Z','active','one','staff',NULL),
+        ('second','kyoto','linked_resource','minimo','2031-01-02T01:00:00Z','2031-01-02T02:00:00Z','active','two','staff',NULL),
+        ('linked','kyoto','linked_resource','minimo','2031-01-03T01:00:00Z','2031-01-03T02:00:00Z','active','three','staff','existing'),
+        ('cancelled','kyoto','linked_resource','minimo','2031-01-04T01:00:00Z','2031-01-04T02:00:00Z','cancelled','four','staff',NULL)`)
+  ]);
+  const blocks = db.prepare("SELECT * FROM external_blocks ORDER BY id");
+  const before = (await blocks.all()).results;
+  await applyD1Migrations(db, migrations);
+  expect((await blocks.all()).results).toEqual(before);
+  const creations = db.prepare("SELECT * FROM minimo_calendar_creations");
+  expect((await creations.all()).results).toEqual([]);
+
+  const insert = db.prepare("INSERT INTO minimo_calendar_creations (external_block_id,calendar_id,google_event_id) VALUES (?,?,?)");
+  const eventId = "mn010123456789abcdef0123456789abcdef";
+  const otherId = "mn01fedcba9876543210fedcba9876543210";
+  await insert.bind("first", "calendar", eventId).run();
+  await expect(insert.bind("first", "calendar", otherId).run()).rejects.toThrow("minimo_calendar_creation_conflict");
+  await expect(insert.bind("second", "calendar", eventId).run()).rejects.toThrow("minimo_calendar_creation_conflict");
+  await expect(insert.bind("second", "calendar", "mn01" + "z".repeat(32)).run()).rejects.toThrow("CHECK");
+  await expect(insert.bind("second", "other-calendar", otherId).run()).rejects.toThrow("invalid_minimo_calendar_owner");
+  for (const id of ["linked", "cancelled", "linked_cancel"]) {
+    await expect(insert.bind(id, "calendar", otherId).run()).rejects.toThrow("invalid_minimo_calendar_owner");
+  }
+  await expect(db.prepare("UPDATE minimo_calendar_creations SET google_event_id=?").bind(otherId).run())
+    .rejects.toThrow("minimo_calendar_creation_immutable");
+  expect((await creations.all()).results).toEqual([{
+    external_block_id: "first", calendar_id: "calendar", google_event_id: eventId, created_at: expect.any(String)
+  }]);
+  expect((await blocks.all()).results).toEqual(before);
+  expect((await db.prepare("PRAGMA foreign_key_check").all()).results).toEqual([]);
+}
