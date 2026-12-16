@@ -49,6 +49,62 @@ const insertMinimo = (id: string, store = "kyoto", bookingId: string | null = "b
     VALUES (?,?,?,'minimo','2030-01-01T00:00:00Z','2030-01-01T01:00:00Z','active',?,?)`)
     .run(id, store, `resource_${store}_calendar`, bookingId, staffId);
 
+describe("0070 pending Minimo calendar creations", () => {
+  const migrateCreations = () => sqlite.exec(readFileSync(join(process.cwd(), "migrations/0070_minimo_calendar_creations.sql"), "utf8"));
+
+  it("adds an empty table without changing any existing schema object, block or lock", () => {
+    migrate();
+    insertMinimo("managed");
+    const before = () => ({
+      schema: sqlite.prepare(`SELECT type, name, sql FROM sqlite_schema
+        WHERE tbl_name <> 'minimo_calendar_creations' ORDER BY name`).all(),
+      blocks: sqlite.prepare("SELECT * FROM external_blocks ORDER BY id").all(),
+      locks: sqlite.prepare("SELECT * FROM slot_locks ORDER BY id").all(),
+      events: sqlite.prepare("SELECT * FROM google_calendar_events ORDER BY id").all()
+    });
+    const original = before();
+    migrateCreations();
+    expect(before()).toEqual(original);
+    expect(sqlite.prepare("SELECT * FROM minimo_calendar_creations").all()).toEqual([]);
+    expect(sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    expect(sqlite.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+  });
+
+  it("binds one immutable candidate to an active, unlinked Minimo owner and its store calendar", () => {
+    migrate();
+    migrateCreations();
+    sqlite.exec("UPDATE stores SET google_calendar_id='calendar' WHERE id='kyoto'");
+    insertMinimo("first");
+    insertMinimo("second", "kyoto", "next");
+    const intent = sqlite.prepare(`INSERT INTO minimo_calendar_creations (external_block_id, calendar_id, google_event_id)
+      VALUES (?, ?, ?)`);
+    const id = "mn01" + "a".repeat(32);
+    const other = "mn01" + "b".repeat(32);
+    for (const candidate of ["bad", "mn01" + "g".repeat(32), "mn01" + "A".repeat(32), id + "0", id + "\0x", "0000" + id.slice(4)]) {
+      expect(() => intent.run("first", "calendar", candidate)).toThrow(/CHECK constraint/);
+    }
+    for (const owner of ["legacy_google", "legacy_admin", "missing"]) {
+      expect(() => intent.run(owner, "calendar", id)).toThrow(/invalid_minimo_calendar_owner/);
+    }
+    expect(() => intent.run("first", "other-calendar", id)).toThrow(/invalid_minimo_calendar_owner/);
+    intent.run("first", "calendar", id);
+    const replace = sqlite.prepare(`INSERT OR REPLACE INTO minimo_calendar_creations
+      (external_block_id, calendar_id, google_event_id) VALUES (?, 'calendar', ?)`);
+    expect(() => replace.run("first", other)).toThrow(/minimo_calendar_creation_conflict/);
+    expect(() => replace.run("second", id)).toThrow(/minimo_calendar_creation_conflict/);
+    expect(() => sqlite.exec("UPDATE minimo_calendar_creations SET calendar_id='different'")).toThrow(/minimo_calendar_creation_immutable/);
+    sqlite.exec("UPDATE external_blocks SET status='cancelled' WHERE id='second'");
+    expect(() => intent.run("second", "calendar", other)).toThrow(/invalid_minimo_calendar_owner/);
+    sqlite.exec("UPDATE external_blocks SET status='active',google_event_id='linked' WHERE id='second'");
+    expect(() => intent.run("second", "calendar", other)).toThrow(/invalid_minimo_calendar_owner/);
+    sqlite.exec("UPDATE external_blocks SET status='cancelled' WHERE id='first'");
+    expect(sqlite.prepare("SELECT google_event_id FROM minimo_calendar_creations").get()).toEqual({ google_event_id: id });
+    sqlite.exec("DELETE FROM external_blocks WHERE id='first'");
+    expect(sqlite.prepare("SELECT * FROM minimo_calendar_creations").all()).toEqual([]);
+    expect(sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  });
+});
+
 describe("0069 Minimo migration from populated pre-Minimo data", () => {
   it.each([0, 1])("preserves linked all-day closures without cancellation and retains both cancellation directions (recursive=%i)", (recursive) => {
     sqlite.exec(`PRAGMA recursive_triggers = ${recursive}`);
