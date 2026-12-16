@@ -74,7 +74,7 @@ Only slots previously closed and still owned by this integration can reopen. Man
 
 ### Priority closure after a booking
 
-The first release allows priority signals only in `staging` with Minimo in `apply` mode. Keep staging isolated from production devices. Do not turn on an external connection to run a test. A separate deployment enables production after operator review.
+Priority signals are enabled in `production` and `staging` only when Minimo is in `apply` mode and writes are not frozen. Keep staging isolated from production devices. Do not turn on an external connection to run a test. Roll out the consumer before activating production on an existing installation.
 
 After a public or staff booking is saved, the Worker asks for a targeted check. Approval and committed staff moves or extensions also request one. The older staff reschedule route requests a check after any successful change. Failed requests, replays and checks without a save do not emit a signal. The booking response does not wait for Minimo. Calendar imports, other blocks, cancellations and reopening still use the regular sweep.
 

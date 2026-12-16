@@ -248,7 +248,26 @@ describe("Minimo priority queue", () => {
     expect(mock.capture).not.toHaveBeenCalled();
   });
 
-  it.each([{ ENVIRONMENT: "production" }, { ENVIRONMENT: "local" }, { MINIMO_SYNC_MODE: "off" }, { MINIMO_SYNC_MODE: "preview" }])(
+  it("routes a production close separately from the ordinary Google kick", async () => {
+    const send = vi.fn();
+    const live = { ENVIRONMENT: "production", GOOGLE_SYNC_QUEUE: { send } as unknown as Queue };
+    await enqueueMinimoClose({ ...env, ...live }, first);
+    expect(send).toHaveBeenCalledExactlyOnceWith(priority());
+    const close = message(priority());
+    await deliver(batch([message(google), close], "reservation-line-homepage-production-google-sync"), live);
+    expect(mock.run).toHaveBeenCalledExactlyOnceWith({ db: env.DB, env: { ...env, ...live }, reservationIds: [first] });
+    expect(close.ack).toHaveBeenCalledOnce();
+    expect(mock.push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ maxJobs: 1 }));
+    expect(mock.line).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { ENVIRONMENT: "local" }, { ENVIRONMENT: "" }, { ENVIRONMENT: "unexpected" },
+    { MINIMO_SYNC_MODE: "off" }, { MINIMO_SYNC_MODE: "preview" },
+    { ENVIRONMENT: "production", MINIMO_SYNC_MODE: "off" },
+    { ENVIRONMENT: "production", MINIMO_SYNC_MODE: "preview" },
+    { ENVIRONMENT: "production", EMERGENCY_D1_FREEZE: "true" }
+  ])(
     "keeps sending and delivery inactive for %j", async changes => {
       const send = vi.fn();
       await enqueueMinimoClose({ ...env, ...changes, GOOGLE_SYNC_QUEUE: { send } as unknown as Queue }, first);
