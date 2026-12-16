@@ -174,6 +174,22 @@ describe("Minimo catalogue reconciliation", () => {
     f.sqlite.close();
   });
 
+  it.each(["same time", "different time", "resumed pass"])("accepts a detail cancellation behind a stale confirmed catalogue (%s)", async scenario => {
+    const f = twoStylists();
+    if (scenario === "different time") f.booking.time = "11:00";
+    await runMinimoSync(f);
+    expect(f.locks()).toEqual([{ resource_id: f.accounts[0].staff[0].resourceId, n: 18 }]);
+    f.booking.status = scenario === "resumed pass" ? 12 : 11;
+    f.advance(11 * 60_000);
+    expect(await pollWithOldTime(f, scenario === "resumed pass")).toMatchObject({ cancelled: 1, updated: 0, conflicts: 0 });
+    expect(f.block()).toMatchObject({ status: "cancelled" });
+    expect(f.locks()).toEqual([]);
+    f.advance(11 * 60_000);
+    expect(await pollWithOldTime(f)).toMatchObject({ cancelled: 0, imported: 0, updated: 0 });
+    expect(f.sqlite.prepare("SELECT COUNT(*) AS n FROM calendar_sync_jobs WHERE google_action = 'delete'").get()).toEqual({ n: 1 });
+    f.sqlite.close();
+  });
+
   it("uses one detail read when the catalogue is stale and the new time is occupied", async () => {
     const f = twoStylists();
     await runMinimoSync(f);

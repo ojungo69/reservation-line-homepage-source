@@ -42,6 +42,14 @@ An early echo that matches a pending write records the observation without creat
 
 When investigating a failed write, check its current owner and the store's actual calendar first. Keep the pending entry through retries. Do not edit IDs, merge entries based on titles or replay a create as a new appointment. Before rolling back to a version without this handling, check for pending creates and outstanding calendar writes. An older Worker cannot disambiguate those responses.
 
+### When someone deletes a Minimo event in Google Calendar
+
+Google can report a deletion before the salon records or sees a cancellation in Minimo. Keep the booking and its locks. After verifying ownership, retire the deleted link and outstanding upserts together. The event ledger keeps a pending restoration marker, including when Google received the initial creation but the response was lost.
+
+On the next Minimo pass, the reservation detail must confirm the same ID, staff member and start as the validated daily schedule. Only then may an active, future booking use a new event ID. A missing or unknown result leaves the time protected. Explicit cancellation in the matching detail takes precedence over stale catalogue entries and releases only that booking's locks. Recheck prior deletions, including events restored by an older Worker and rows marked deleted during a full reconciliation.
+
+Check the active booking, its calendar and the pending marker before rolling back. An older Worker could immediately recreate the event or retry an old write. Do not clear markers, combine appointments by name, or treat Google deletion alone as permission to open a slot.
+
 ### Appointment changes and availability
 
 The inbound phase completes a bounded active-reservation catalogue before using absence. Confirmed statuses 1/2 must match a daily snapshot's reservation ID, staff and start time, with an exact validated duration. If an active import's catalogue entry still shows its stored time but the day disagrees, the poller checks the same ID by detail. A new confirmed time for that stylist must match the destination day. A move first listed after the old appointment ended also updates an existing import, even if the new time has passed. Each entry needs at most one detail read per attempt.

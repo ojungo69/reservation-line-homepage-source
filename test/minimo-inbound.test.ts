@@ -110,6 +110,29 @@ describe("Minimo imported bookings", () => {
     db.sqlite.close();
   });
 
+  it("releases a conflicted move only when the cancellation detail names the same booking", async () => {
+    const db = createMigratedSqliteD1();
+    const resourceId = "resource_kyoto_calendar";
+    const account = { storeId: "kyoto", salonId: "test", password: "synthetic", intervalMinutes: 30,
+      staff: [{ rimaUserId: "artist", resourceId, maxDurationMinutes: 90 }] };
+    const lease = (await claimStoreLease(db as unknown as D1Database, "kyoto", [resourceId], now))!;
+    const apply = (row: typeof booking, id: string, mode: "apply" | "preview") => applyInboundDay(db as unknown as D1Database, account,
+      { date: "2026-09-29", entries: [{ staffId: "artist", openSlots: [], reservations: [row] }] },
+      lease, mode, () => now, async () => ({ id, staffId: booking.staffId, status: "cancelled", startAt: null, date: null }));
+    expect(await apply(booking, booking.id, "apply")).toMatchObject({ imported: 1 });
+    const moved = { ...booking, startAt: "2026-09-29T03:00:00.000Z", endAt: "2026-09-29T04:30:00.000Z" };
+    addForeignMinimoLock(db.sqlite, "foreign-lock", "kyoto", resourceId, moved.startAt);
+    expect(await apply(moved, "other", "apply")).toMatchObject({ cancelled: 0, conflicts: 1 });
+    const before = db.sqlite.prepare("SELECT total_changes() AS n").get();
+    expect(await apply(moved, booking.id, "preview")).toMatchObject({ cancelled: 1, conflicts: 0 });
+    expect(db.sqlite.prepare("SELECT total_changes() AS n").get()).toEqual(before);
+    expect(await apply(moved, booking.id, "apply")).toMatchObject({ cancelled: 1, updated: 0, conflicts: 0 });
+    expect(db.sqlite.prepare("SELECT owner_id FROM slot_locks").all()).toEqual([{ owner_id: "foreign" }]);
+    expect(db.sqlite.prepare("SELECT status FROM external_blocks WHERE source='minimo'").get()).toEqual({ status: "cancelled" });
+    expect(db.sqlite.prepare("SELECT COUNT(*) AS n FROM calendar_sync_jobs WHERE google_action='delete'").get()).toEqual({ n: 1 });
+    db.sqlite.close();
+  });
+
   it("rolls a verified move back on audit failure and retries without losing another owner's lock", async () => {
     const db = createMigratedSqliteD1();
     const resourceId = "resource_kyoto_calendar";

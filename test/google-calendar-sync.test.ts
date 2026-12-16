@@ -1682,6 +1682,57 @@ describe("Google Calendar outbound sync", () => {
     (id,store_id,calendar_id,google_event_id,external_block_id,source_type,status)
     VALUES ('old-minimo','kyoto','calendar-a@example.invalid',?,'from-minimo','external_block','active')`).run(id);
 
+  const recordMinimoDeletion = (snapshot: string) => {
+    recordMinimoEvent("retired-id");
+    d1.sqlite.prepare("UPDATE google_calendar_events SET status='conflict',google_safe_snapshot_json=? WHERE id='old-minimo'")
+      .run(snapshot);
+  };
+
+  it.each([
+    ["unlinked", "queued"], ["unlinked", "retryable"], ["pending", "queued"], ["pending", "retryable"]
+  ] as const)(
+    "blocks POST for %s Minimo retries (%s) before reconfirmation", async (link, status) => {
+      queueMinimoBlock("upsert", link);
+      const before = pendingMinimoCreation();
+      d1.sqlite.prepare("UPDATE calendar_sync_jobs SET status=?,attempts=1 WHERE id='minimo-job'").run(status);
+      const hold = () => recordMinimoDeletion('{"pending_minimo_restore":true}');
+      if (status === "queued") hold();
+      const fetcher = vi.fn<typeof fetch>().mockImplementationOnce(async () => {
+        if (status === "retryable") hold();
+        return link === "pending" ? new Response(null, { status: 404 }) : Response.json({ items: [] });
+      }).mockResolvedValueOnce(new Response(null, { status: 409 }));
+      await syncMinimoJob(fetcher);
+      expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual(["GET"]);
+      expect(pendingMinimoCreation()).toEqual(before);
+      expect(linkedMinimoEvent()).toBeNull();
+    });
+
+  it("still deletes a verified pending Minimo event while its previous event awaits confirmation", async () => {
+    const id = queueMinimoBlock("delete", "pending");
+    recordMinimoDeletion('{"pending_minimo_restore":true}');
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(privateMinimoEvent(id)))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    expect((await syncMinimoJob(fetcher)).succeeded).toBe(1);
+    expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "DELETE"]);
+  });
+
+  it("ignores malformed history and another Minimo block's pending restoration", async () => {
+    queueMinimoBlock();
+    recordMinimoDeletion("invalid-json");
+    d1.sqlite.exec(`INSERT INTO external_blocks
+      (id,store_id,resource_id,source,start_at,end_at,status,minimo_reservation_id,minimo_staff_id)
+      SELECT 'other',store_id,resource_id,source,start_at,end_at,status,'other-booking',minimo_staff_id
+      FROM external_blocks WHERE id='from-minimo';
+      INSERT INTO google_calendar_events
+      (id,store_id,calendar_id,google_event_id,external_block_id,source_type,status,google_safe_snapshot_json)
+      SELECT 'other',store_id,calendar_id,'other-event','other',source_type,status,'{"pending_minimo_restore":true}'
+      FROM google_calendar_events WHERE id='old-minimo'`);
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ items: [] }))
+      .mockImplementationOnce(async (_url, init) => Response.json({ id: JSON.parse(String(init?.body)).id }));
+    expect((await syncMinimoJob(fetcher)).succeeded).toBe(1);
+    expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST"]);
+  });
+
   it.each(["conflict", "deleted"])("recovers a verified pending Minimo event after its ledger reported %s", async status => {
     const id = queueMinimoBlock("upsert", "pending");
     recordMinimoEvent(id);

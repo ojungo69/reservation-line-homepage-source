@@ -2322,15 +2322,22 @@ describe("Google Calendar import jobs", () => {
       expect(d1.sqlite.prepare("SELECT id FROM google_calendar_event_history").all()).toEqual([]);
     });
 
-    it.each([false, true])("retires a deleted pending ID and queues one restore (already observed: %s)", async observed => {
+    const expectMinimoRestoreHeld = () => {
+      expect(ledger()).toMatchObject({ source_type: "external_block", external_block_id: "auto", status: "conflict" });
+      expect(JSON.parse(String(ledger()?.google_safe_snapshot_json))).toMatchObject({
+        status: "cancelled", pending_minimo_restore: true
+      });
+      expect(d1.sqlite.prepare("SELECT google_event_id,status FROM external_blocks WHERE id='auto'").get())
+        .toEqual({ google_event_id: null, status: "active" });
+      expect(d1.sqlite.prepare("SELECT id FROM slot_locks WHERE owner_id='auto'").all()).toEqual([{ id: "auto-lock" }]);
+    };
+
+    it.each([false, true])("retires a deleted pending ID and waits for Minimo (already observed: %s)", async observed => {
       if (observed) await pull([first]);
       await pull([{ id: eventId, status: "cancelled", summary: first.summary }], "full_reconcile");
       expect(d1.sqlite.prepare("SELECT * FROM minimo_calendar_creations").get()).toBeUndefined();
-      expect(d1.sqlite.prepare("SELECT google_event_id,status FROM external_blocks").get())
-        .toEqual({ google_event_id: null, status: "active" });
-      expect(d1.sqlite.prepare("SELECT owner_id, google_action FROM calendar_sync_jobs").all())
-        .toEqual([{ owner_id: "auto", google_action: "upsert" }]);
-      expect(ledger()).toMatchObject({ external_block_id: "auto", status: "conflict" });
+      expectNoNewWork();
+      expectMinimoRestoreHeld();
       expect(d1.sqlite.prepare("SELECT source_type FROM google_calendar_event_history WHERE status='conflict'").all())
         .toEqual([{ source_type: "external_block" }]);
       const conflict = d1.sqlite.prepare("SELECT * FROM google_calendar_conflicts").get();
@@ -2373,13 +2380,78 @@ describe("Google Calendar import jobs", () => {
       expect(d1.sqlite.prepare("SELECT google_event_id FROM external_blocks WHERE id='auto'").get()?.google_event_id).toBe(eventId);
     });
 
-    it("still restores a live Minimo booking after someone deletes its current Google event", async () => {
+    it("holds a deleted Minimo link through repeated tombstones and stale observations", async () => {
       acknowledgeNewVersion();
+      const deleted = { id: eventId, status: "cancelled" };
+      await pull([deleted]);
+      expectNoNewWork();
+      expectMinimoRestoreHeld();
+      await pull([deleted, first], "full_reconcile");
+      expectNoNewWork();
+      expectMinimoRestoreHeld();
+      expect(d1.sqlite.prepare("SELECT COUNT(*) AS n FROM google_calendar_conflicts WHERE conflict_type='external_block_event_deleted'").get()?.n)
+        .toBe(1);
+    });
+
+    it("retains the Minimo restore hold when a later full walk sweeps the missing event", async () => {
       await pull([{ id: eventId, status: "cancelled" }]);
-      expect(d1.sqlite.prepare("SELECT google_event_id FROM external_blocks").get()?.google_event_id).toBeNull();
-      expect(d1.sqlite.prepare("SELECT owner_id, google_action FROM calendar_sync_jobs").all())
-        .toEqual([{ owner_id: "auto", google_action: "upsert" }]);
-      expect(ledger()).toMatchObject({ source_type: "external_block", status: "conflict" });
+      d1.sqlite.exec("UPDATE google_calendar_events SET last_seen_at='2020-01-01'");
+      await pull([], "full_reconcile");
+      expectNoNewWork();
+      expect(ledger()?.status).toBe("deleted");
+      expect(JSON.parse(String(ledger()?.google_safe_snapshot_json)).pending_minimo_restore).toBe(true);
+    });
+
+    it.each(["pending", "linked"])("supersedes only runnable upserts for the deleted %s Minimo event", async state => {
+      if (state === "linked") acknowledgeNewVersion();
+      d1.sqlite.exec(`INSERT INTO calendar_sync_jobs
+        (id, dedupe_key, owner_type, owner_id, google_action, status, locked_until)
+        VALUES ('q','q','external_block','auto','upsert','queued',NULL),
+          ('p','p','external_block','auto','upsert','processing','2099-01-01'),
+          ('r','r','external_block','auto','upsert','retryable',NULL),
+          ('h','h','external_block','auto','upsert','succeeded',NULL),
+          ('d','d','external_block','auto','delete','queued',NULL),
+          ('o','o','external_block','other','upsert','queued',NULL),
+          ('a','a','reservation','auto','upsert','queued',NULL)`);
+      await pull([{ id: eventId, status: "cancelled" }]);
+      expectMinimoRestoreHeld();
+      expect(d1.sqlite.prepare(`SELECT id FROM calendar_sync_jobs WHERE status='succeeded'
+        AND locked_until IS NULL AND last_error='superseded_by_minimo_google_deletion' ORDER BY id`).all())
+        .toEqual([{ id: "p" }, { id: "q" }, { id: "r" }]);
+      expect(d1.sqlite.prepare("SELECT id,status FROM calendar_sync_jobs WHERE last_error IS NULL ORDER BY id").all())
+        .toEqual([{ id: "a", status: "queued" }, { id: "d", status: "queued" },
+          { id: "h", status: "succeeded" }, { id: "o", status: "queued" }]);
+    });
+
+    it("keeps a replacement's processing claim when the old deletion loses the race", async () => {
+      acknowledgeNewVersion();
+      await pull([{ id: eventId, status: "cancelled" }], "push", () => {
+        d1.sqlite.exec(`UPDATE external_blocks SET google_event_id='replacement';
+          INSERT INTO calendar_sync_jobs (id, dedupe_key, owner_type, owner_id, google_action, status, locked_until)
+          VALUES ('new','new','external_block','auto','upsert','processing','2099-01-01')`);
+      });
+      expect(d1.sqlite.prepare("SELECT status,locked_until FROM calendar_sync_jobs").all())
+        .toEqual([{ status: "processing", locked_until: "2099-01-01" }]);
+      expect(ledger()?.google_safe_snapshot_json).toBe('{"version":"new"}');
+    });
+
+    it.each(["reservation", "block"])("ignores a pending deletion if another %s claims the ID before commit", async kind => {
+      if (kind === "reservation") await createConfirmedReservationWithGoogleEvent();
+      d1.sqlite.exec(`INSERT INTO calendar_sync_jobs (id,dedupe_key,owner_type,owner_id,google_action,status)
+        VALUES ('pending-write','pending-write','external_block','auto','upsert','retryable')`);
+      await pull([{ id: eventId, status: "cancelled" }], "push", () => {
+        if (kind === "reservation") {
+          d1.sqlite.prepare("UPDATE reservations SET google_event_id=?").run(eventId);
+        } else {
+          d1.sqlite.prepare(`INSERT INTO external_blocks (id,store_id,resource_id,source,start_at,end_at,status,google_event_id)
+            SELECT 'manual',store_id,resource_id,'google_calendar',start_at,end_at,status,? FROM external_blocks WHERE id='auto'`)
+            .run(eventId);
+        }
+      });
+      expect(d1.sqlite.prepare("SELECT status FROM calendar_sync_jobs WHERE id='pending-write'").get()?.status).toBe("retryable");
+      expect(d1.sqlite.prepare("SELECT google_event_id FROM minimo_calendar_creations").get()?.google_event_id).toBe(eventId);
+      expect(ledger()).toBeUndefined();
+      expect(d1.sqlite.prepare("SELECT id FROM google_calendar_conflicts").get()).toBeUndefined();
     });
 
     it("does not let a forged reservation marker displace a linked Minimo owner", async () => {
