@@ -1,6 +1,7 @@
 import { defaultGoogleCalendarAccessTokenProvider } from "./service-account";
 import { fetchStoreCalendars } from "./store-calendars";
 import { privateMinimoTitle } from "../minimo/calendar-label";
+import { finishMinimoCreation, hasPrivateMinimoOwner } from "./minimo-event";
 import { calculateGoogleRetryDelayMs } from "./retry-backoff";
 import { logGoogleEvent } from "../logging";
 import type { GoogleErrorClass } from "../logging";
@@ -146,6 +147,8 @@ type SafeGoogleSnapshot = {
   transparency: "opaque" | "transparent";
   all_day: boolean;
   recurring: boolean;
+  // Set locally only after checking the reserved ID and private ownership before acknowledgement.
+  pending_minimo_block_id?: string;
   /** Raw YYYY-MM-DD from Google `start.date` (all-day events only) */
   start_date?: string;
   /** Raw YYYY-MM-DD from Google `end.date` (all-day events only; exclusive) */
@@ -1280,6 +1283,7 @@ const buildGoogleEventHistoryInsert = (input: {
   status: "active" | "cancelled" | "deleted" | "conflict" | "ignored";
   safeSnapshot: SafeGoogleSnapshot;
   capturedAt: string;
+  afterUnlink?: boolean;
 }): D1PreparedStatement =>
   input.db
     .prepare(
@@ -1296,7 +1300,8 @@ const buildGoogleEventHistoryInsert = (input: {
           reason,
           snapshot_json,
           captured_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'upsert', ?, ?)
+        ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'upsert', ?, ?
+        ${input.afterUnlink ? "WHERE changes() = 1" : ""}
       `
     )
     .bind(
@@ -1325,8 +1330,25 @@ const upsertGoogleEvent = (input: {
   externalBlockId?: string | null;
   safeSnapshot: SafeGoogleSnapshot;
   nowIso?: string;
+  mode?: "afterUnlink" | "observe";
 }): GoogleEventUpsertStatements => {
   const capturedAt = input.nowIso ?? toIso(Date.now());
+  const observeActive = input.mode === "observe" && input.status === "active";
+  const identity = [input.calendarId, input.googleEventId, input.externalBlockId ?? null];
+  // A concurrent acknowledgement may already have installed a newer revision. A
+  // conflicting owner also needs last_seen_at so the full walk won't sweep it.
+  const onConflict = input.mode === "observe" ? `
+          last_seen_at = excluded.last_seen_at
+          WHERE google_calendar_events.store_id = excluded.store_id` : `
+          reservation_id = excluded.reservation_id,
+          external_block_id = excluded.external_block_id,
+          google_etag = excluded.google_etag,
+          google_updated_at = excluded.google_updated_at,
+          last_seen_at = excluded.last_seen_at,
+          last_imported_at = excluded.last_imported_at,
+          source_type = excluded.source_type,
+          status = excluded.status,
+          google_safe_snapshot_json = excluded.google_safe_snapshot_json`;
   const upsert = input.db
     .prepare(
       `
@@ -1344,17 +1366,18 @@ const upsertGoogleEvent = (input: {
           source_type,
           status,
           google_safe_snapshot_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, ?, ?)
-        ON CONFLICT(calendar_id, google_event_id) DO UPDATE SET
-          reservation_id = excluded.reservation_id,
-          external_block_id = excluded.external_block_id,
-          google_etag = excluded.google_etag,
-          google_updated_at = excluded.google_updated_at,
-          last_seen_at = excluded.last_seen_at,
-          last_imported_at = excluded.last_imported_at,
-          source_type = excluded.source_type,
-          status = excluded.status,
-          google_safe_snapshot_json = excluded.google_safe_snapshot_json
+        ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, ?, ?
+        ${input.mode === "afterUnlink" ? "WHERE changes() = 1" : ""}
+        ${observeActive ? `WHERE EXISTS (
+          SELECT 1 FROM google_calendar_events
+          WHERE calendar_id = ? AND google_event_id = ? AND external_block_id = ?
+          UNION ALL
+          SELECT 1 FROM minimo_calendar_creations c JOIN external_blocks b ON b.id = c.external_block_id
+          WHERE c.calendar_id = ? AND c.google_event_id = ? AND c.external_block_id = ?
+            AND b.google_event_id IS NULL AND b.source = 'minimo'
+            AND NOT EXISTS (SELECT 1 FROM google_calendar_events WHERE external_block_id = b.id AND status = 'active')
+        )` : ""}
+        ON CONFLICT(calendar_id, google_event_id) DO UPDATE SET ${onConflict}
       `
     )
     .bind(
@@ -1368,7 +1391,8 @@ const upsertGoogleEvent = (input: {
       input.googleUpdatedAt,
       input.sourceType,
       input.status,
-      JSON.stringify(input.safeSnapshot)
+      JSON.stringify(input.safeSnapshot),
+      ...(observeActive ? [...identity, ...identity] : [])
     );
   const history = buildGoogleEventHistoryInsert({
     db: input.db,
@@ -1380,6 +1404,7 @@ const upsertGoogleEvent = (input: {
     sourceType: input.sourceType,
     status: input.status,
     safeSnapshot: input.safeSnapshot,
+    afterUnlink: input.mode === "afterUnlink",
     capturedAt
   });
   return [upsert, history];
@@ -1408,17 +1433,30 @@ async function eventForEarlyConflict(db: D1Database, store: string, eventId: str
   return block?.source === "minimo" ? { ...event, summary: undefined } : event;
 }
 
+const currentBlockEventSql = `
+  id = ? AND store_id = ? AND (source <> 'minimo' OR status = 'active')
+  AND EXISTS (
+    SELECT 1 FROM stores s
+    LEFT JOIN minimo_calendar_creations c ON c.external_block_id = external_blocks.id
+      AND external_blocks.source = 'minimo' AND c.calendar_id = s.google_calendar_id
+    LEFT JOIN google_calendar_events e ON e.calendar_id = s.google_calendar_id
+      AND e.google_event_id = COALESCE(external_blocks.google_event_id, c.google_event_id)
+    WHERE s.id = external_blocks.store_id AND s.google_calendar_id = ?
+      AND COALESCE(external_blocks.google_event_id, c.google_event_id) = ?
+      AND (external_blocks.source <> 'minimo' OR NOT COALESCE(julianday(e.google_updated_at) > julianday(?), 0))
+      AND (external_blocks.source <> 'minimo' OR e.id IS NULL
+        OR (e.store_id = s.id AND e.external_block_id = external_blocks.id))
+  )`;
+
 const queueExternalBlockCanonicalRevert = (input: {
   db: D1Database;
+  job: ImportJobRow;
   externalBlockId: string;
   googleEventId: string;
   incomingGoogleEtag: string | null;
+  deletionTime?: string | null;
   nowIso: string;
 }) => {
-  logGoogleEvent({
-    event_type: "import_outbound_revert",
-    outcome: "success"
-  });
   return input.db
     .prepare(
       `
@@ -1430,7 +1468,8 @@ const queueExternalBlockCanonicalRevert = (input: {
           google_action,
           status,
           available_at
-        ) VALUES (?, ?, 'external_block', ?, 'upsert', 'queued', ?)
+        ) SELECT ?, ?, 'external_block', ?, 'upsert', 'queued', ?
+        WHERE EXISTS (SELECT 1 FROM external_blocks WHERE ${currentBlockEventSql})
       `
     )
     .bind(
@@ -1440,7 +1479,12 @@ const queueExternalBlockCanonicalRevert = (input: {
         "calendar-sync:external-block-restore"
       ),
       input.externalBlockId,
-      input.nowIso
+      input.nowIso,
+      input.externalBlockId,
+      input.job.store_id,
+      input.job.calendar_id,
+      input.googleEventId,
+      input.deletionTime ?? null
     );
 };
 
@@ -1453,14 +1497,6 @@ const insertExternalBlockDeletionConflict = (input: {
   event: GoogleEvent;
   safeSnapshot: SafeGoogleSnapshot;
 }) => {
-  logGoogleEvent({
-    event_type: "import_conflict_detected",
-    outcome: "failure",
-    calendar_id: input.job.calendar_id,
-    store_id: input.job.store_id,
-    conflict_type: "external_block_event_deleted",
-    error_class: "conflict_detected"
-  });
   return input.db
     .prepare(
       `
@@ -1475,15 +1511,16 @@ const insertExternalBlockDeletionConflict = (input: {
           resolution_status
         )
         SELECT ?, ?, ?, ?, ?, 'external_block_event_deleted', ?, 'open'
-        WHERE NOT EXISTS (
-          SELECT 1
-          FROM google_calendar_conflicts
-          WHERE calendar_id = ?
-            AND google_event_id = ?
-            AND external_block_id = ?
-            AND conflict_type = 'external_block_event_deleted'
-            AND resolution_status = 'open'
-        )
+        WHERE EXISTS (SELECT 1 FROM external_blocks WHERE ${currentBlockEventSql})
+          AND NOT EXISTS (
+            SELECT 1
+            FROM google_calendar_conflicts
+            WHERE calendar_id = ?
+              AND google_event_id = ?
+              AND external_block_id = ?
+              AND conflict_type = 'external_block_event_deleted'
+              AND resolution_status = 'open'
+          )
       `
     )
     .bind(
@@ -1493,6 +1530,11 @@ const insertExternalBlockDeletionConflict = (input: {
       input.googleEventId,
       input.externalBlockId,
       JSON.stringify(buildConflictSnapshot(input.safeSnapshot, input.event, input.source)),
+      input.externalBlockId,
+      input.job.store_id,
+      input.job.calendar_id,
+      input.googleEventId,
+      getGoogleEventMetadata(input.event).googleUpdatedAt,
       input.job.calendar_id,
       input.googleEventId,
       input.externalBlockId
@@ -1524,6 +1566,7 @@ const recordGoogleEventConflict = async (input: {
   sourceType?: "external_block" | "reservation" | "unknown";
   reservationId?: string | null;
   externalBlockId?: string | null;
+  observeOnly?: boolean;
   // "ignored" records the conflict pre-resolved (terminal) so it never surfaces as
   // actionable. Defaults to "open" for every other conflict type. resolvedBy stamps a
   // machine marker for forensic queries; resolved_at is set from the wall clock.
@@ -1563,6 +1606,7 @@ const recordGoogleEventConflict = async (input: {
       status: "conflict",
       reservationId: sourceType === "reservation" ? input.reservationId ?? null : null,
       externalBlockId: sourceType === "external_block" ? input.externalBlockId ?? null : null,
+      mode: input.observeOnly ? "observe" : undefined,
       safeSnapshot: input.safeSnapshot
     }),
     input.db
@@ -1705,6 +1749,7 @@ const handleNonGoogleExternalBlockEdit = async (input: {
     googleUpdatedAt: isNonEmptyString(input.event.updated, 64) ? input.event.updated : null,
     sourceType: "external_block",
     status: ownEcho ? "active" : "conflict",
+    mode: input.source === "minimo" ? "observe" : undefined,
     externalBlockId: input.externalBlockId,
     safeSnapshot: input.safeSnapshot,
     nowIso: input.nowIso
@@ -1713,9 +1758,10 @@ const handleNonGoogleExternalBlockEdit = async (input: {
     await input.db.batch([...eventStatements]);
     return;
   }
-  await input.db.batch([
+  const [queued] = await input.db.batch([
     queueExternalBlockCanonicalRevert({
       db: input.db,
+      job: input.job,
       externalBlockId: input.externalBlockId,
       googleEventId: input.googleEventId,
       incomingGoogleEtag: googleEtag,
@@ -1759,6 +1805,7 @@ const handleNonGoogleExternalBlockEdit = async (input: {
         input.externalBlockId
       )
   ]);
+  if (hasChangedRows(queued)) logGoogleEvent({ event_type: "import_outbound_revert", outcome: "success" });
 };
 
 type ExternalBlockImportInput = {
@@ -2021,32 +2068,22 @@ const cancelExternalBlock = async (input: {
   event: GoogleEvent;
   safeSnapshot: SafeGoogleSnapshot;
   nowIso: string;
-}) => {
+}, verifiedOwner?: ExternalBlockRow) => {
   const googleEventId = input.safeSnapshot.google_event_id;
-  const existing = await fetchExternalBlock(input.db, input.job.store_id, googleEventId);
-  const googleEtag = isNonEmptyString(input.event.etag, 512) ? input.event.etag : null;
-  const googleUpdatedAt = isNonEmptyString(input.event.updated, 64) ? input.event.updated : null;
+  const existing = verifiedOwner ?? await fetchExternalBlock(input.db, input.job.store_id, googleEventId);
+  const { googleEtag, googleUpdatedAt } = getGoogleEventMetadata(input.event);
   const statements: D1PreparedStatement[] = [];
 
   if (existing) {
     if (existing.source !== "google_calendar") {
-      await input.db.batch([
-        input.db
-          .prepare(
-            `
-              UPDATE external_blocks
-              SET google_event_id = NULL,
-                  google_event_etag = NULL,
-                  updated_at = CURRENT_TIMESTAMP
-              WHERE id = ?
-            `
-          )
-          .bind(existing.id),
+      const [queued, conflict] = await input.db.batch([
         queueExternalBlockCanonicalRevert({
           db: input.db,
+          job: input.job,
           externalBlockId: existing.id,
           googleEventId,
           incomingGoogleEtag: googleEtag,
+          deletionTime: googleUpdatedAt,
           nowIso: input.nowIso
         }),
         insertExternalBlockDeletionConflict({
@@ -2058,6 +2095,17 @@ const cancelExternalBlock = async (input: {
           event: input.event,
           safeSnapshot: input.safeSnapshot
         }),
+        input.db
+          .prepare(
+            `
+              UPDATE external_blocks
+              SET google_event_id = NULL,
+                  google_event_etag = NULL,
+                  updated_at = CURRENT_TIMESTAMP
+              WHERE ${currentBlockEventSql}
+            `
+          )
+          .bind(existing.id, input.job.store_id, input.job.calendar_id, googleEventId, googleUpdatedAt),
         ...upsertGoogleEvent({
           db: input.db,
           storeId: input.job.store_id,
@@ -2068,10 +2116,29 @@ const cancelExternalBlock = async (input: {
           sourceType: "external_block",
           status: "conflict",
           externalBlockId: existing.id,
+          mode: "afterUnlink",
           safeSnapshot: input.safeSnapshot,
           nowIso: input.nowIso
-        })
+        }),
+        // The guarded unlink, ledger and history propagate changes() to retire just this ID.
+        ...(existing.source === "minimo" ? [
+          finishMinimoCreation(input.db, existing.id, input.job.calendar_id, googleEventId),
+          // An older deletion still counts as an observation for a full reconciliation.
+          input.db.prepare(`UPDATE google_calendar_events SET last_seen_at=?
+            WHERE store_id=? AND calendar_id=? AND google_event_id=? AND external_block_id=?
+              AND julianday(google_updated_at)>julianday(?)`)
+            .bind(input.nowIso, input.job.store_id, input.job.calendar_id, googleEventId, existing.id, googleUpdatedAt)
+        ] : [])
       ]);
+      if (hasChangedRows(queued)) logGoogleEvent({ event_type: "import_outbound_revert", outcome: "success" });
+      if (hasChangedRows(conflict)) logGoogleEvent({
+        event_type: "import_conflict_detected",
+        outcome: "failure",
+        calendar_id: input.job.calendar_id,
+        store_id: input.job.store_id,
+        conflict_type: "external_block_event_deleted",
+        error_class: "conflict_detected"
+      });
       return;
     }
 
@@ -3642,6 +3709,147 @@ const processTransparentGoogleEvent = async (input: {
   await cancelExternalBlock(input);
 };
 
+type MinimoObservation = Omit<ExternalBlockImportInput, "resourceId">;
+
+type MinimoOwner = {
+  id: string;
+  kind: "pending" | "linked" | "released";
+  status: "active" | "cancelled";
+  google_event_etag: string | null;
+  eligible: number;
+};
+
+// The pending ID is authoritative until the outbound batch hands it to the ledger.
+// Read both in one statement so an acknowledgement cannot fall between the lookups.
+const findMinimoOwner = ({ db, job, event, safeSnapshot }: MinimoObservation, legacyIds: Set<string>) => {
+  const id = safeSnapshot.google_event_id;
+  if (!id.startsWith("mn01") && !event.extendedProperties?.private?.external_block_id
+    && safeSnapshot.status !== "cancelled" && !legacyIds.has(id)) return null;
+  return db.prepare(`
+    SELECT b.id, 'pending' AS kind, b.status, NULL AS google_event_etag,
+      (b.store_id = ? AND b.source = 'minimo' AND b.google_event_id IS NULL
+        AND c.calendar_id = ? AND s.google_calendar_id IS c.calendar_id
+        AND NOT EXISTS (SELECT 1 FROM external_blocks WHERE google_event_id = c.google_event_id)
+        AND NOT EXISTS (SELECT 1 FROM reservations WHERE google_event_id = c.google_event_id)
+        AND NOT EXISTS (
+          SELECT 1 FROM google_calendar_events e WHERE e.external_block_id = b.id AND e.status = 'active'
+            AND (e.calendar_id <> c.calendar_id OR e.google_event_id <> c.google_event_id)
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM google_calendar_events e
+          WHERE e.calendar_id = c.calendar_id AND e.google_event_id = c.google_event_id
+            AND (e.store_id <> b.store_id OR e.external_block_id IS NOT b.id)
+        )
+      ) AS eligible
+    FROM minimo_calendar_creations c
+    JOIN external_blocks b ON b.id = c.external_block_id
+    JOIN stores s ON s.id = b.store_id
+    WHERE c.google_event_id = ?
+    UNION ALL
+    SELECT b.id, 'linked', b.status, b.google_event_etag,
+      (s.google_calendar_id = ? AND e.external_block_id IS b.id AND e.store_id = b.store_id
+        AND NOT EXISTS (
+          SELECT 1 FROM google_calendar_events other
+          WHERE other.external_block_id = b.id AND other.google_event_id = b.google_event_id
+            AND other.calendar_id <> s.google_calendar_id
+        ))
+    FROM external_blocks b JOIN stores s ON s.id = b.store_id
+    LEFT JOIN google_calendar_events e ON e.calendar_id = s.google_calendar_id AND e.google_event_id = b.google_event_id
+    WHERE b.store_id = ? AND b.google_event_id = ? AND b.source = 'minimo'
+      AND NOT EXISTS (SELECT 1 FROM minimo_calendar_creations WHERE google_event_id = b.google_event_id)
+    UNION ALL
+    SELECT b.id, 'released', b.status, b.google_event_etag, NOT EXISTS (
+        SELECT 1 FROM external_blocks WHERE google_event_id = e.google_event_id AND id <> b.id
+      )
+    FROM google_calendar_events e
+    JOIN external_blocks b ON b.id = e.external_block_id AND b.store_id = e.store_id
+    JOIN stores s ON s.id = b.store_id AND s.google_calendar_id = e.calendar_id
+    WHERE e.store_id = ? AND e.calendar_id = ? AND e.google_event_id = ?
+      AND e.source_type = 'external_block' AND b.source = 'minimo'
+      AND NOT EXISTS (SELECT 1 FROM minimo_calendar_creations WHERE google_event_id = e.google_event_id)
+      AND NOT EXISTS (
+        SELECT 1 FROM external_blocks WHERE store_id = e.store_id AND google_event_id = e.google_event_id AND source = 'minimo'
+      )
+  `).bind(job.store_id, job.calendar_id, id, job.calendar_id, job.store_id, id, job.store_id, job.calendar_id, id)
+    .first<MinimoOwner>();
+};
+
+const verifiedMinimoTag = ({ event, job, safeSnapshot }: MinimoObservation, owner: MinimoOwner) => {
+  if (!owner.eligible || !hasPrivateMinimoOwner(event, job.store_id, owner.id)) return null;
+  if (safeSnapshot.all_day || safeSnapshot.recurring || safeSnapshot.transparency !== "opaque"
+    || !safeSnapshot.start_at || !safeSnapshot.end_at || safeSnapshot.start_at >= safeSnapshot.end_at) return null;
+  return event.etag;
+};
+
+const matchesSentMinimoVersion = async (input: MinimoObservation, owner: MinimoOwner, etag: string) => {
+  const { db, job, safeSnapshot } = input;
+  if (owner.kind === "pending" || (owner.kind === "linked" && etag === owner.google_event_etag)) return true;
+  const sent = await db.prepare(`
+    SELECT 1 FROM google_calendar_event_history
+    WHERE store_id = ? AND calendar_id = ? AND google_event_id = ? AND google_etag = ?
+      AND source_type = 'external_block' AND status = 'active' AND json_valid(snapshot_json)
+      AND json_extract(snapshot_json, '$.google_event_id') = google_event_id
+      AND (
+        (json_extract(snapshot_json, '$.direction') = 'outbound'
+          AND json_extract(snapshot_json, '$.owner_type') = 'external_block'
+          AND json_extract(snapshot_json, '$.owner_id') = ?
+          AND json_extract(snapshot_json, '$.status') = 'active')
+        OR (json_extract(snapshot_json, '$.pending_minimo_block_id') = ?
+          AND json_extract(snapshot_json, '$.status') = 'confirmed')
+      )
+      AND json_extract(snapshot_json, '$.start_at') = ? AND json_extract(snapshot_json, '$.end_at') = ?
+    LIMIT 1
+  `).bind(job.store_id, job.calendar_id, safeSnapshot.google_event_id, etag, owner.id, owner.id,
+    safeSnapshot.start_at, safeSnapshot.end_at).first();
+  return sent !== null;
+};
+
+const recordMinimoObservation = async (input: MinimoObservation, owner: MinimoOwner) => {
+  const { db, job, event, safeSnapshot, nowIso } = input;
+  const deleted = safeSnapshot.status === "cancelled";
+  await db.batch([...upsertGoogleEvent({
+    db, storeId: job.store_id, calendarId: job.calendar_id, googleEventId: safeSnapshot.google_event_id,
+    ...getGoogleEventMetadata(event), sourceType: "external_block", externalBlockId: owner.id,
+    status: deleted ? "deleted" : "active", nowIso, mode: "observe",
+    safeSnapshot: owner.kind === "pending" && !deleted
+      ? { ...safeSnapshot, pending_minimo_block_id: owner.id } : safeSnapshot
+  })]);
+};
+
+const processMinimoEvent = async (input: MinimoObservation, legacyIds: Set<string>) => {
+  const owner = await findMinimoOwner(input, legacyIds);
+  if (!owner) return false;
+
+  const { event, safeSnapshot } = input;
+  const cancelled = safeSnapshot.status === "cancelled";
+  const current = owner.kind !== "released" && owner.status === "active";
+  const deletion = owner.eligible && cancelled && !getReservationMarker(event);
+  if (current && deletion) {
+    await cancelExternalBlock(input, { ...owner, source: "minimo" });
+    return true;
+  }
+  const etag = verifiedMinimoTag(input, owner);
+  if ((deletion && (owner.kind === "released" || owner.status === "cancelled"))
+    || (etag && await matchesSentMinimoVersion(input, owner, etag))) {
+    await recordMinimoObservation(input, owner);
+    return true;
+  }
+  if (current && etag) {
+    await handleNonGoogleExternalBlockEdit({
+      ...input, source: "minimo", externalBlockId: owner.id,
+      googleEventId: safeSnapshot.google_event_id, outboundGoogleEtag: owner.google_event_etag
+    });
+    return true;
+  }
+  const blockId = owner.eligible ? owner.id : null;
+  await recordGoogleEventConflict({
+    ...input, event: { ...event, summary: undefined }, observeOnly: true,
+    sourceType: blockId ? "external_block" : "unknown", externalBlockId: blockId,
+    conflictType: cancelled ? "external_block_event_deleted" : "external_block_non_google_edit"
+  });
+  return true;
+};
+
 const processGoogleEvent = async (input: {
   db: D1Database;
   job: ImportJobRow;
@@ -3649,6 +3857,7 @@ const processGoogleEvent = async (input: {
   event: GoogleEvent;
   editModeEnabled: boolean;
   nowMs: number;
+  legacyIds: Set<string>;
 }) => {
   const safeSnapshot = createSafeSnapshot(input.event);
   if (!safeSnapshot) {
@@ -3656,61 +3865,21 @@ const processGoogleEvent = async (input: {
   }
 
   const nowIso = toIso(input.nowMs);
+  const incoming = { db: input.db, job: input.job, event: input.event, safeSnapshot, nowIso };
+  if (await processMinimoEvent(incoming, input.legacyIds)) return undefined;
   const reservationId = getReservationMarker(input.event);
   if (safeSnapshot.status === "cancelled") {
-    if (reservationId) {
-      const reservation = await fetchReservationForGoogleMove({
-        db: input.db,
-        job: input.job,
-        reservationId,
-        googleEventId: safeSnapshot.google_event_id
-      });
-      if (!reservation) {
-        await recordReservationTombstoneOrMarkerMismatch({
-          db: input.db,
-          job: input.job,
-          event: input.event,
-          safeSnapshot,
-          reservationId,
-          nowIso
-        });
-        return undefined;
-      }
-      await recordReservationEventDeletion({
-        db: input.db,
-        job: input.job,
-        event: input.event,
-        safeSnapshot,
-        reservationId: reservation.id,
-        nowIso
-      });
-      return undefined;
-    }
-
-    const reservation = await fetchReservationByGoogleEvent({
-      db: input.db,
-      job: input.job,
-      googleEventId: safeSnapshot.google_event_id
-    });
+    const lookup = { db: input.db, job: input.job, googleEventId: safeSnapshot.google_event_id };
+    const reservation = reservationId
+      ? await fetchReservationForGoogleMove({ ...lookup, reservationId })
+      : await fetchReservationByGoogleEvent(lookup);
     if (reservation) {
-      await recordReservationEventDeletion({
-        db: input.db,
-        job: input.job,
-        event: input.event,
-        safeSnapshot,
-        reservationId: reservation.id,
-        nowIso
-      });
-      return undefined;
+      await recordReservationEventDeletion({ ...incoming, reservationId: reservation.id });
+    } else if (reservationId) {
+      await recordReservationTombstoneOrMarkerMismatch({ ...incoming, reservationId });
+    } else {
+      await cancelExternalBlock(incoming);
     }
-
-    await cancelExternalBlock({
-      db: input.db,
-      job: input.job,
-      event: input.event,
-      safeSnapshot,
-      nowIso
-    });
     return undefined;
   }
 
@@ -3727,13 +3896,7 @@ const processGoogleEvent = async (input: {
   }
 
   if (safeSnapshot.transparency === "transparent") {
-    await processTransparentGoogleEvent({
-      db: input.db,
-      job: input.job,
-      event: input.event,
-      safeSnapshot,
-      nowIso
-    });
+    await processTransparentGoogleEvent(incoming);
     return undefined;
   }
 
@@ -3749,14 +3912,7 @@ const processGoogleEvent = async (input: {
     return undefined;
   }
 
-  return importExternalBlock({
-    db: input.db,
-    job: input.job,
-    resourceId: input.resourceId,
-    event: input.event,
-    safeSnapshot,
-    nowIso
-  });
+  return importExternalBlock({ ...incoming, resourceId: input.resourceId });
 };
 
 const updateChannelSyncToken = async (input: {
@@ -4006,12 +4162,30 @@ const processEventsListItems = async (input: {
   editModeEnabled: boolean;
   nowMs: number;
 }) => {
+  // Older linked IDs have no prefix, and a staff copy may have stripped its marker.
+  // Check those IDs by page instead of adding a round trip to each ordinary event.
+  const legacyIds = new Set<string>();
+  const ids = input.events.flatMap(({ id }) => isNonEmptyString(id, 1024) && !id.startsWith("mn01") ? [id] : []);
+  for (const chunk of chunkBindValues(ids)) {
+    const rows = await input.db.prepare(`
+      WITH candidates(id) AS (VALUES ${chunk.map(() => "(?)").join(",")})
+      SELECT google_event_id FROM external_blocks
+      WHERE store_id = ? AND source = 'minimo' AND google_event_id IN (SELECT id FROM candidates)
+      UNION ALL
+      SELECT g.google_event_id FROM google_calendar_events g
+      JOIN external_blocks b ON b.id = g.external_block_id AND b.store_id = g.store_id
+      WHERE g.store_id = ? AND g.calendar_id = ? AND g.source_type = 'external_block' AND b.source = 'minimo'
+        AND g.google_event_id IN (SELECT id FROM candidates)
+    `).bind(...chunk, input.job.store_id, input.job.store_id, input.job.calendar_id).all<{ google_event_id: string }>();
+    for (const row of rows.results) legacyIds.add(row.google_event_id);
+  }
   for (const event of input.events) {
     const failure = await processGoogleEvent({
       db: input.db,
       job: input.job,
       resourceId: input.resourceId,
       event,
+      legacyIds,
       editModeEnabled: input.editModeEnabled,
       nowMs: input.nowMs
     });

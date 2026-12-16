@@ -3,7 +3,7 @@ import type { AdminUser } from "../src/admin/access";
 import { createAdminReservation } from "../src/admin/reservation-create";
 import { rescheduleAdminReservation } from "../src/admin/reservation-reschedule";
 import { runAdminReservationAction } from "../src/admin/reservations";
-import { processDueCalendarSyncJobs } from "../src/google/calendar-sync";
+import { LOCK_TTL_MS, processDueCalendarSyncJobs } from "../src/google/calendar-sync";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
 const NOW_MS = Date.parse("2026-05-09T23:00:00.000Z");
@@ -77,6 +77,89 @@ describe("Google sync owner serialization", () => {
     };
     return { selected, resume };
   };
+
+  const queueMinimo = () => db.sqlite.exec(`
+    INSERT INTO external_blocks (id,store_id,resource_id,source,start_at,end_at,status,minimo_reservation_id,minimo_staff_id)
+      VALUES ('block','kyoto','resource_kyoto_calendar','minimo','2026-06-01T01:00:00.000Z','2026-06-01T02:00:00.000Z',
+        'active','booking','stylist');
+    INSERT INTO calendar_sync_jobs (id,dedupe_key,owner_type,owner_id,google_action,status,available_at)
+      VALUES ('write','write','external_block','block','upsert','queued','2026-05-09T00:00:00.000Z'),
+             ('retry','retry','external_block','block','upsert','retryable','2026-05-10T00:00:00.000Z')`);
+
+  describe.each(["active", "cancelled"])("Minimo block %s at acknowledgement", (state) => {
+    it.each(["expired", "relinked", "removed pending ID", "different calendar", "other active ID", "newer ledger", "newer ETag"])(
+      "ignores the entire stale success batch after %s", async (race) => {
+        queueMinimo();
+        const patch = race === "relinked" || race === "newer ETag";
+        if (patch) db.sqlite.exec("UPDATE external_blocks SET google_event_id='original', google_event_etag='before'");
+        const snapshot = () => ["external_blocks", "minimo_calendar_creations", "google_calendar_events",
+          "google_calendar_event_history", "google_calendar_outbound_writes", "audit_logs", "calendar_sync_jobs"]
+          .map(table => db.sqlite.prepare(`SELECT * FROM ${table}`).all());
+        let before: ReturnType<typeof snapshot> | undefined;
+        let now = NOW_MS;
+        const fetcher: typeof fetch = async (_url, init) => {
+          if (init?.method === "GET") return Response.json(patch ? {
+            id: "original", etag: "before", status: "confirmed", visibility: "private", extendedProperties: { private: {
+              app: "reservation-line-homepage", owner_type: "external_block", store_id: "kyoto", external_block_id: "block"
+            } }
+          } : { items: [] });
+          const id = patch ? "original" : JSON.parse(String(init?.body)).id;
+          db.sqlite.prepare("UPDATE external_blocks SET status=?").run(state);
+          if (race === "expired") now += LOCK_TTL_MS + 1;
+          if (race === "relinked") db.sqlite.exec("UPDATE external_blocks SET google_event_id='replacement', google_event_etag='new'");
+          if (race === "newer ETag") db.sqlite.exec("UPDATE external_blocks SET google_event_etag='new'");
+          if (race === "different calendar") db.sqlite.exec("UPDATE stores SET google_calendar_id='different' WHERE id='kyoto'");
+          if (race === "removed pending ID") db.sqlite.exec("DELETE FROM minimo_calendar_creations");
+          if (race === "newer ledger" || race === "other active ID") db.sqlite.prepare(`INSERT INTO google_calendar_events
+            (id,store_id,calendar_id,google_event_id,external_block_id,google_etag,google_updated_at,source_type,status)
+            SELECT 'ledger',id,google_calendar_id,?,'block','new','2026-05-09T23:00:00.100Z','external_block','active'
+            FROM stores WHERE id='kyoto'`).run(race === "newer ledger" ? id : "other");
+          before = snapshot();
+          return Response.json({ id, etag: "late", updated: "2026-05-09T23:00:00Z" });
+        };
+        const result = await processDueCalendarSyncJobs({ db: db as unknown as D1Database, env, fetcher,
+          now: () => now, accessTokenProvider: async () => "test", maxJobs: 1 });
+        expect(before).toBeDefined();
+        expect(snapshot()).toEqual(before);
+        expect(result).toEqual({ processed: 1, succeeded: 0, failed: 0 });
+      });
+  });
+
+  it("tracks the pending Minimo ID and schedules cleanup on a cancellation during POST", async () => {
+    queueMinimo();
+    let sentId: string | undefined;
+    const result = await process(async (_url, init) => {
+      if (init?.method === "GET") return Response.json({ items: [] });
+      sentId = JSON.parse(String(init?.body)).id;
+      db.sqlite.exec("UPDATE external_blocks SET status='cancelled'");
+      return Response.json({ id: sentId, etag: "posted" });
+    });
+    expect(result.succeeded).toBe(1);
+    expect(sentId).toBeDefined();
+    expect(db.sqlite.prepare("SELECT google_event_id FROM external_blocks").get()?.google_event_id).toBe(sentId);
+    expect(db.sqlite.prepare("SELECT google_event_id FROM google_calendar_events").get()?.google_event_id).toBe(sentId);
+    expect(db.sqlite.prepare("SELECT 1 FROM minimo_calendar_creations").get()).toBeUndefined();
+    expect(db.sqlite.prepare("SELECT status FROM calendar_sync_jobs WHERE google_action='delete'").all())
+      .toEqual([{ status: "queued" }]);
+  });
+
+  it("keeps the new Minimo time and queued update when the first POST is acknowledged", async () => {
+    queueMinimo();
+    let sentId: string | undefined;
+    const result = await process(async (_url, init) => {
+      if (init?.method === "GET") return Response.json({ items: [] });
+      sentId = JSON.parse(String(init?.body)).id;
+      db.sqlite.prepare("UPDATE external_blocks SET start_at=?,end_at='2026-06-01T04:00:00.000Z'").run(NEW_START);
+      db.sqlite.exec("UPDATE calendar_sync_jobs SET status='queued' WHERE id='retry'");
+      return Response.json({ id: sentId, etag: "posted" });
+    });
+    expect(result.succeeded).toBe(1);
+    expect(sentId).toBeDefined();
+    expect(db.sqlite.prepare("SELECT start_at,google_event_id FROM external_blocks").get())
+      .toEqual({ start_at: NEW_START, google_event_id: sentId });
+    expect(db.sqlite.prepare("SELECT status FROM calendar_sync_jobs WHERE id='retry'").get()?.status).toBe("queued");
+    expect(db.sqlite.prepare("SELECT 1 FROM minimo_calendar_creations").get()).toBeUndefined();
+  });
 
   it("keeps a moved reservation queued while the old upsert runs, then writes the latest time", async () => {
     const first = await createReservation("first");
