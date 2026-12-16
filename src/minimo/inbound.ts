@@ -1,6 +1,7 @@
 import { generateSlotTimesForRange, SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
 import { classifyReservationWriteError } from "../reservations/write-error";
 import type { MinimoAccount } from "./config";
+import type { MinimoReservationIndex } from "./reservations";
 import type { MinimoReservation, MinimoSchedule } from "./schedule";
 import { fencedBatch, recordSyncConflict, syncConflictAudit, type StoreLease } from "./state";
 
@@ -12,9 +13,12 @@ type ImportedBlock = {
   locks: number; interval_locks: number;
 };
 export type InboundResult = { imported: number; updated: number; cancelled: number; conflicts: number };
+type ImportAction = keyof InboundResult | "movedWithConflict";
+export type ReadBookingDetail = () => Promise<MinimoReservationIndex | null>;
 type ImportContext = {
   db: D1Database; account: MinimoAccount; lease: StoreLease;
   mode: "preview" | "apply"; now: () => number;
+  readDetail?: ReadBookingDetail;
 };
 
 type KeptInterval = { resourceId: string; startAt: string; endAt: string };
@@ -93,46 +97,69 @@ function blockWrite(db: D1Database, storeId: string, reservation: MinimoReservat
       .bind(blockId, storeId, resourceId, reservation.startAt, reservation.endAt, reservation.id, reservation.staffId, nowIso);
 }
 
-/**
- * A slot conflict still locks the free part of the booking's interval, so less of it stays bookable locally. An active
- * block keeps its interval and locks until the whole new one is free, and drops the locks of any earlier proposed
- * interval; a new or cancelled block takes the new interval.
- */
+// Only a time change corroborated by detail can release the old interval across a conflict.
+async function confirmedTimeMove(context: ImportContext, existing: ImportedBlock | null,
+  reservation: MinimoReservation, resourceId: string): Promise<boolean> {
+  if (existing?.status !== "active" || existing.start_at === reservation.startAt
+    || existing.minimo_staff_id !== reservation.staffId || existing.resource_id !== resourceId) return false;
+  const detail = await context.readDetail?.();
+  return detail?.status === "confirmed" && detail.id === reservation.id
+    && detail.staffId === reservation.staffId && detail.startAt === reservation.startAt;
+}
+
+/** Preserve every other owner and lock the free part of the latest proposed interval. */
 async function conflictImport(
   context: ImportContext, reservation: MinimoReservation, existing: ImportedBlock | null,
   resourceId: string, slots: string[], nowIso: string
-): Promise<"conflicts"> {
+): Promise<"conflicts" | "movedWithConflict"> {
   const { db, account, lease, now } = context;
+  const moved = await confirmedTimeMove(context, existing, reservation, resourceId);
   if (context.mode === "apply") {
     const blockId = existing?.id ?? crypto.randomUUID();
+    const keepOld = existing?.status === "active" && !moved;
+    const kept = [{ resourceId, startAt: reservation.startAt!, endAt: reservation.endAt! }];
+    if (keepOld) kept.push({ resourceId: existing.resource_id, startAt: existing.start_at, endAt: existing.end_at });
     // The audit row shares the locks' batch, so a failed write leaves neither the partial locks nor the audit.
     const audit = await syncConflictAudit(db, lease, "slot_conflict", reservation.id);
     await fencedBatch(db, lease, [
-      ...(existing?.status === "active" ? releaseBlockLocks(db, blockId, [
-        { resourceId: existing.resource_id, startAt: existing.start_at, endAt: existing.end_at },
-        { resourceId, startAt: reservation.startAt!, endAt: reservation.endAt! }
-      ]) : [blockWrite(db, account.storeId, reservation, existing, blockId, resourceId, nowIso),
+      ...(existing?.status === "active" ? releaseBlockLocks(db, blockId, kept) : []),
+      ...(keepOld ? [] : [blockWrite(db, account.storeId, reservation, existing, blockId, resourceId, nowIso),
         googleJob(db, blockId, "upsert", nowIso)]),
       ...createLocks(db, account.storeId, resourceId, blockId, slots, true),
       audit
     ], now());
   }
-  return "conflicts";
+  return moved ? "movedWithConflict" : "conflicts";
+}
+
+// Completing a partial lock set must not re-export an appointment that has already moved.
+async function repairLocks(context: ImportContext, block: ImportedBlock, slots: string[]) {
+  const { db, account } = context;
+  if (!slots.length) return releaseBlockLocks(db, block.id);
+  const held = await db.prepare(`SELECT slot_at FROM slot_locks
+    WHERE owner_type = 'external_block' AND owner_id = ? AND resource_id = ?`)
+    .bind(block.id, block.resource_id).all<{ slot_at: string }>();
+  const owned = new Set(held.results.map(row => row.slot_at));
+  return [
+    ...releaseBlockLocks(db, block.id, [{ resourceId: block.resource_id, startAt: block.start_at, endAt: block.end_at }]),
+    ...createLocks(db, account.storeId, block.resource_id, block.id, slots.filter(slot => !owned.has(slot)))
+  ];
 }
 
 async function writeImport(
   context: ImportContext, reservation: MinimoReservation, existing: ImportedBlock | null,
-  resourceId: string, slots: string[], nowIso: string
-): Promise<keyof InboundResult> {
+  resourceId: string, slots: string[], nowIso: string, sameInterval: boolean
+): Promise<ImportAction> {
   const { db, account, lease, now } = context;
   const blockId = existing?.id ?? crypto.randomUUID();
+  const statements = existing && sameInterval ? await repairLocks(context, existing, slots) : [
+    ...(existing ? releaseBlockLocks(db, blockId) : []),
+    blockWrite(db, account.storeId, reservation, existing, blockId, resourceId, nowIso),
+    ...createLocks(db, account.storeId, resourceId, blockId, slots),
+    googleJob(db, blockId, "upsert", nowIso)
+  ];
   try {
-    await fencedBatch(db, lease, [
-      ...(existing ? releaseBlockLocks(db, blockId) : []),
-      blockWrite(db, account.storeId, reservation, existing, blockId, resourceId, nowIso),
-      ...createLocks(db, account.storeId, resourceId, blockId, slots),
-      googleJob(db, blockId, "upsert", nowIso)
-    ], now());
+    await fencedBatch(db, lease, statements, now());
   } catch (error) {
     if (classifyReservationWriteError(error) !== "slot_unavailable") throw error;
     return conflictImport(context, reservation, existing, resourceId, slots, nowIso);
@@ -140,7 +167,7 @@ async function writeImport(
   return existing ? "updated" : "imported";
 }
 
-async function applyReservation(context: ImportContext, reservation: MinimoReservation): Promise<keyof InboundResult | null> {
+async function applyReservation(context: ImportContext, reservation: MinimoReservation): Promise<ImportAction | null> {
   const { db, account, now } = context;
   // Only confirmed and cancelled rows import or release; held and unknown rows never change imports.
   if (reservation.status !== "confirmed" && reservation.status !== "cancelled") return null;
@@ -166,36 +193,40 @@ async function applyReservation(context: ImportContext, reservation: MinimoReser
   return applyConfirmedReservation(context, reservation, existing, mapping.resourceId, nowIso);
 }
 
-async function applyConfirmedReservation(
-  context: ImportContext, reservation: MinimoReservation, existing: ImportedBlock | null, resourceId: string, nowIso: string
-): Promise<keyof InboundResult | null> {
-  const { db, account, mode, now } = context;
+function reservationSlots(reservation: MinimoReservation) {
   const slots = reservation.startAt && reservation.endAt ? generateSlotTimesForRange(
     new Date(reservation.startAt), new Date(reservation.endAt), SLOT_LOCK_INTERVAL_MINUTES,
     { maxDurationMs: 720 * 60_000 }
   ) : undefined;
   if (!slots?.length) throw new Error("minimo_invalid_reservation");
+  return slots;
+}
+
+async function applyConfirmedReservation(
+  context: ImportContext, reservation: MinimoReservation, existing: ImportedBlock | null, resourceId: string, nowIso: string
+): Promise<ImportAction | null> {
+  const { db, account, mode, now } = context;
+  const slots = reservationSlots(reservation);
   // Unchanged only while the block holds exactly this interval's locks for this stylist; a partial set left by a
   // conflict, or a stylist move at the same time, tries again.
-  if (existing?.status === "active" && existing.start_at === reservation.startAt && existing.end_at === reservation.endAt
-    && existing.minimo_staff_id === reservation.staffId && existing.resource_id === resourceId
-    && existing.locks === slots.length && existing.interval_locks === slots.length) return null;
+  const sameInterval = existing?.status === "active" && existing.start_at === reservation.startAt && existing.end_at === reservation.endAt
+    && existing.minimo_staff_id === reservation.staffId && existing.resource_id === resourceId;
+  if (sameInterval && existing.locks === slots.length && existing.interval_locks === slots.length) return null;
   // A time that has already ended cannot conflict with availability, so an active block follows the booking there in one
   // fenced batch that releases its locks and takes none. The poller never newly imports an ended booking.
-  if (existing?.status === "active" && Date.parse(reservation.endAt!) <= now()) {
-    return mode === "preview" ? "updated" : writeImport(context, reservation, existing, resourceId, [], nowIso);
-  }
+  const ended = existing?.status === "active" && Date.parse(reservation.endAt!) <= now();
+  if (ended && sameInterval && existing.locks === 0) return null;
   if (existing?.status !== "active" && await coveredByManualCopy(context, reservation, resourceId, slots.length)) {
     return null;
   }
-  const conflict = await db.prepare(`SELECT id FROM slot_locks
+  const conflict = !ended && await db.prepare(`SELECT id FROM slot_locks
     WHERE store_id = ? AND resource_id = ? AND slot_at >= ? AND slot_at < ?
       AND NOT (owner_type = 'external_block' AND owner_id = ?) LIMIT 1`)
     .bind(account.storeId, resourceId, reservation.startAt, reservation.endAt, existing?.id ?? "")
     .first<{ id: string }>();
   if (conflict) return conflictImport(context, reservation, existing, resourceId, slots, nowIso);
   if (mode === "preview") return existing ? "updated" : "imported";
-  return writeImport(context, reservation, existing, resourceId, slots, nowIso);
+  return writeImport(context, reservation, existing, resourceId, ended ? [] : slots, nowIso, sameInterval);
 }
 
 
@@ -223,14 +254,17 @@ async function coveredByManualCopy(
 
 export async function applyInboundDay(
   db: D1Database, account: MinimoAccount, schedule: MinimoSchedule,
-  lease: StoreLease, mode: "preview" | "apply", now: () => number
+  lease: StoreLease, mode: "preview" | "apply", now: () => number, readDetail?: ReadBookingDetail
 ): Promise<InboundResult> {
   const result: InboundResult = { imported: 0, updated: 0, cancelled: 0, conflicts: 0 };
-  const context = { db, account, lease, mode, now };
+  const context = { db, account, lease, mode, now, readDetail };
   for (const entry of schedule.entries) {
     for (const reservation of entry.reservations) {
       const action = await applyReservation(context, reservation);
-      if (action) result[action] += 1;
+      if (action === "movedWithConflict") {
+        result.updated += 1;
+        result.conflicts += 1;
+      } else if (action) result[action] += 1;
     }
   }
   return result;

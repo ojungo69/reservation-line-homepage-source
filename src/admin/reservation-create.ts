@@ -11,6 +11,7 @@ import {
   bookingCatalogGuard,
   generateSlotTimesForDuration,
   isBookingCatalogGuardError,
+  minimoSlotGuard,
   normalizeServiceIds,
   SLOT_LOCK_INTERVAL_MINUTES
 } from "../reservations/slot-times";
@@ -673,6 +674,10 @@ const buildAdminCreateReservationStatements = (input: {
     );
   }
 
+  statements.push(minimoSlotGuard({
+    db: input.db, storeId: input.context.storeId, resourceId: input.context.resourceId,
+    startAt: toIso(input.startAt), endAt: input.endAtIso
+  }));
   for (const slotAt of input.slotTimes) {
     const slotLockId = crypto.randomUUID();
     statements.push(

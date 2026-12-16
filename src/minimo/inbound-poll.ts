@@ -1,7 +1,7 @@
 import { isDurationMismatchError } from "./client";
 import type { MinimoProvider } from "./connector";
 import { compareMinimoIds, type MinimoAccount } from "./config";
-import { applyInboundDay, type InboundResult } from "./inbound";
+import { applyInboundDay, type InboundResult, type ReadBookingDetail } from "./inbound";
 import type { MinimoReservationIndex } from "./reservations";
 import type { MinimoReservation, MinimoSchedule } from "./schedule";
 import { fencedBatch, type StoreLease } from "./state";
@@ -91,10 +91,10 @@ async function reservationSnapshot(context: PollContext, row: MinimoReservationI
 }
 
 async function resolveIndexedBooking(context: PollContext, row: MinimoReservationIndex | undefined,
-  retained: Retained | undefined): Promise<MinimoReservationIndex | undefined> {
+  retained: Retained | undefined, readDetail: ReadBookingDetail): Promise<MinimoReservationIndex | undefined> {
   // A cancelled tombstone, and a booking whose stylist changed, need current detail before anything changes.
   if (retained && (row?.status !== "confirmed" || retained.status === "cancelled" || row.staffId !== retained.staffId)) {
-    row = await context.client.getReservation(retained.id, context.deadline) ?? undefined;
+    row = await readDetail() ?? undefined;
   }
   if (!row || row.status === "ignored") return undefined;
   // A move is followed only to a mapped stylist; otherwise the old block keeps occupying its time.
@@ -107,29 +107,52 @@ async function resolveIndexedBooking(context: PollContext, row: MinimoReservatio
   return row;
 }
 
-async function applyIndexed(context: PollContext, row: MinimoReservationIndex | undefined,
+// A catalogue entry saved between segments can still show the old time after the day changed.
+async function matchCurrentSchedule(context: PollContext, row: MinimoReservationIndex,
+  retained: Retained | undefined, days: Map<string, MinimoSchedule>, readDetail: ReadBookingDetail) {
+  const observed = await reservationSnapshot(context, row, days);
+  if (observed) return { row, observed };
+  if (retained?.status !== "active" || retained.startAt !== row.startAt) return null;
+  const detail = await readDetail();
+  if (detail?.status !== "confirmed" || detail.id !== retained.id
+    || detail.staffId !== retained.staffId || detail.startAt === row.startAt) return null;
+  const current = await reservationSnapshot(context, detail, days);
+  return current ? { row: detail, observed: current } : null;
+}
+
+async function applyIndexed(context: PollContext, listed: MinimoReservationIndex | undefined,
   retained: Retained | undefined, days: Map<string, MinimoSchedule>): Promise<InboundResult & { error?: string }> {
   const result: InboundResult & { error?: string } = { imported: 0, updated: 0, cancelled: 0, conflicts: 0 };
   // A saved entry whose block ended since its pass began has nothing left to check.
-  if (!retained && !row) return result;
-  if (!retained && row) {
+  const id = retained?.id ?? listed?.id;
+  if (!id) return result;
+  if (!retained && listed) {
+    // The catalogue can still show a stored, ended time while detail and the day have moved on.
     retained = await context.db.prepare(`SELECT minimo_reservation_id AS id, minimo_staff_id AS staffId, status, start_at AS startAt
-      FROM external_blocks WHERE store_id = ? AND source = 'minimo' AND minimo_reservation_id = ? AND status = 'cancelled'`)
-      .bind(context.account.storeId, row.id).first<Retained>() ?? undefined;
+      FROM external_blocks WHERE store_id = ? AND source = 'minimo' AND minimo_reservation_id = ?
+        AND (status = 'cancelled' OR ? = 'confirmed')`)
+      .bind(context.account.storeId, listed.id, listed.status).first<Retained>() ?? undefined;
   }
-  row = await resolveIndexedBooking(context, row, retained);
-  if (!row) return { ...result, error: "minimo_reservation_unresolved" };
-  const observed = await reservationSnapshot(context, row, days).catch((error: unknown) => {
+  // An absent or stale listing and a slot conflict may need the same detail. Read it at most once for this ID.
+  let detail: Promise<MinimoReservationIndex | null> | undefined;
+  const readDetail = () => {
+    detail ??= context.client.getReservation(id, context.deadline);
+    return detail;
+  };
+  const resolved = await resolveIndexedBooking(context, listed, retained, readDetail);
+  if (!resolved) return { ...result, error: "minimo_reservation_unresolved" };
+  const match = await matchCurrentSchedule(context, resolved, retained, days, readDetail).catch((error: unknown) => {
     if (isDurationMismatchError(error)) return "minimo_duration_mismatch" as const;
     throw error;
   });
-  if (observed === "minimo_duration_mismatch") return { ...result, error: observed };
-  if (!observed) return { ...result, error: "minimo_catalogue_changed" };
+  if (match === "minimo_duration_mismatch") return { ...result, error: match };
+  if (!match) return { ...result, error: "minimo_catalogue_changed" };
+  const { row, observed } = match;
   // An ended booking is not newly imported, but an active block still follows it, freeing the time Minimo no longer shows.
   if (observed.endAt && Date.parse(observed.endAt) <= context.now() && retained?.status !== "active") return result;
   const schedule: MinimoSchedule = { date: row.date ?? new Date(context.now() + 9 * 3_600_000).toISOString().slice(0, 10),
     entries: [{ staffId: row.staffId, openSlots: [], reservations: [observed] }] };
-  Object.assign(result, await applyInboundDay(context.db, context.account, schedule, context.lease, context.mode, context.now));
+  Object.assign(result, await applyInboundDay(context.db, context.account, schedule, context.lease, context.mode, context.now, readDetail));
   if (result.conflicts) result.error = "minimo_inbound_conflict";
   return result;
 }

@@ -73,6 +73,25 @@ describe("lock owner triggers with the real lock writers on D1", () => {
     expect(results.map((row) => row.name)).toEqual(LOCK_OWNER_TRIGGERS);
   });
 
+  it("rolls back public creation on D1 while a Minimo appointment has no locks", async () => {
+    await env.DB.prepare(`INSERT INTO external_blocks
+      (id, store_id, resource_id, source, start_at, end_at, status, minimo_reservation_id, minimo_staff_id)
+      VALUES ('busy', 'kyoto', 'resource_kyoto_calendar', 'minimo', '2026-06-01T07:00:00.000Z',
+        '2026-06-01T07:30:00.000Z', 'active', 'moved', 'artist')`).run();
+    const startAt = "2026-06-01T06:00:00.000Z";
+    expect(await createPublicReservation({
+      db: env.DB, now: () => Date.parse("2026-05-09T23:00:00.000Z"),
+      line: { lineUserId: "minimo_overlap", channelId: "line_channel_id" },
+      request: {
+        idempotencyKey: "minimo-overlap", storeId: "kyoto", resourceId: "resource_kyoto_calendar",
+        serviceId: "service_kyoto_default_60", startAt, customer: { displayName: "テスト", phone: "09012345678" },
+        consents: { noticeVersion: "notice-terms-2026-06", cancellationPolicyVersion: "cancel-2026-08-31", privacyPolicyVersion: "privacy-2026-06" }
+      }
+    })).toEqual({ ok: false, reason: "slot_unavailable" });
+    expect(await count("SELECT COUNT(*) AS count FROM reservations WHERE start_at = ?", startAt)).toBe(0);
+    expect(await count("SELECT COUNT(*) AS count FROM slot_locks WHERE slot_at = ?", startAt)).toBe(0);
+  });
+
   // One test on purpose: the approval needs the booking, so neither half can run alone.
   it("createPublicReservation writes locks owned by the pending reservation, and approving keeps that owner", async () => {
     const request: PublicReservationRequest = {

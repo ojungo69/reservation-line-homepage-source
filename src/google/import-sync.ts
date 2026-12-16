@@ -7,7 +7,7 @@ import type { GoogleErrorClass } from "../logging";
 import { parseDateJstToUtcIso } from "../date-parse";
 import { safeCaptureException } from "../sentry-helpers";
 import { cancelUnreadBody, defaultOutboundFetcher, isTransientAbortError, isTransientD1Error } from "../outbound-timeout";
-import { generateSlotTimesForRange } from "../reservations/slot-times";
+import { generateSlotTimesForRange, minimoSlotGuard } from "../reservations/slot-times";
 import { CUSTOMER_TIME_LOCK_PHONE_HASH_SQL } from "../reservations/transitions";
 import { WEEKDAY_MAP } from "../time-utils";
 import { mapConcurrent } from "../concurrency";
@@ -2815,9 +2815,10 @@ const classifyReservationMoveBatchError = async (input: {
   // outcomes; slot_locks was the uncovered table. Record a handled conflict (audit +
   // canonical revert) and advance the sync token instead of letting the throw escape
   // to the outer 'google-import-unhandled' catch, where it would burn retry budget
-  // and stall this calendar's incremental sync. Match the UNIQUE message specifically
-  // (not the bare table name) so any other slot_locks error still surfaces.
-  if (message.includes("UNIQUE constraint failed: slot_locks")) {
+  // and stall this calendar's incremental sync. Only handle a UNIQUE collision
+  // or the slot_at NOT NULL constraint used by minimoSlotGuard.
+  if (message.includes("UNIQUE constraint failed: slot_locks") ||
+      message.includes("NOT NULL constraint failed: slot_locks.slot_at")) {
     await rejectReservationMoveConflict({
       db: input.db,
       job: input.job,
@@ -2889,6 +2890,15 @@ const acceptReservationGoogleMove = async (input: {
         input.reservation.status,
         input.reservation.version
       ),
+    // validateReservationMoveCandidate checked both times. A lost UPDATE must stay a lost race.
+    minimoSlotGuard({
+      db: input.db,
+      storeId: input.reservation.store_id,
+      resourceId: input.reservation.resource_id,
+      startAt: input.safeSnapshot.start_at!,
+      endAt: input.safeSnapshot.end_at!,
+      afterUpdate: true
+    }),
     input.db
       .prepare(
         `

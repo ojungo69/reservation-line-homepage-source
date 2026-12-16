@@ -75,6 +75,56 @@ describe.each(["public", "admin"] as const)("%s booking catalog write boundary",
     expect(db.sqlite.prepare("SELECT COUNT(*) AS count FROM slot_locks").get()).toEqual({ count: 13 });
   });
 
+  const addMinimoOverlap = () => db.sqlite.prepare(`INSERT INTO external_blocks
+    (id, store_id, resource_id, source, start_at, end_at, status, minimo_reservation_id, minimo_staff_id)
+    VALUES ('moved', 'kyoto', ?, 'minimo', '2026-06-01T02:00:00.000Z', '2026-06-01T02:30:00.000Z',
+      'active', 'booking', 'artist')`).run(request.resourceId);
+
+  it("rejects a lockless Minimo overlap in the turnaround time, even after preflight", async () => {
+    const racingDb = {
+      prepare: db.prepare.bind(db),
+      batch: (statements: D1PreparedStatement[]) => {
+        addMinimoOverlap();
+        return db.batch(statements);
+      }
+    } as unknown as D1Database;
+    expect(await book(racingDb)).toEqual({ ok: false, reason: "slot_unavailable" });
+    for (const table of ["reservations", "customers", "slot_locks", "customer_time_locks", "idempotency_keys",
+      "notification_jobs", "calendar_sync_jobs"]) {
+      expect(db.sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });
+    }
+    expect(db.sqlite.prepare("SELECT status FROM external_blocks WHERE id = 'moved'").get()).toEqual({ status: "active" });
+  });
+
+  it("allows adjacent Minimo appointments, cancellations and overlaps on another resource", async () => {
+    addMinimoOverlap();
+    db.sqlite.exec(`UPDATE external_blocks SET status = 'cancelled' WHERE id = 'moved';
+      INSERT INTO store_resources (id, store_id, name) VALUES ('other', 'kyoto', 'Other');
+      INSERT INTO external_blocks
+        (id, store_id, resource_id, source, start_at, end_at, status, minimo_reservation_id, minimo_staff_id)
+      VALUES ('before', 'kyoto', 'resource_kyoto_calendar', 'minimo', '2026-06-01T00:30:00.000Z', '2026-06-01T01:00:00.000Z', 'active', 'before', 'artist'),
+             ('after', 'kyoto', 'resource_kyoto_calendar', 'minimo', '2026-06-01T02:05:00.000Z', '2026-06-01T02:35:00.000Z', 'active', 'after', 'artist'),
+             ('other', 'kyoto', 'other', 'minimo', '2026-06-01T01:00:00.000Z', '2026-06-01T02:00:00.000Z', 'active', 'other', 'other');`);
+    expect(await book(db as unknown as D1Database)).toMatchObject({ ok: true });
+  });
+
+  it("keeps the concurrent same-key winner when a Minimo overlap appears", async () => {
+    let winner: Awaited<ReturnType<typeof book>> | undefined;
+    const racingDb = {
+      prepare: db.prepare.bind(db),
+      batch: async (statements: D1PreparedStatement[]) => {
+        winner = await book(db as unknown as D1Database);
+        expect(winner.ok).toBe(true);
+        addMinimoOverlap();
+        return db.batch(statements);
+      }
+    } as unknown as D1Database;
+    const concurrent = await book(racingDb);
+    expect(concurrent).toEqual(flow === "public" ? { ok: false, reason: "idempotency_in_progress" } : { ...winner, replayed: true });
+    expect(await book(db as unknown as D1Database)).toEqual({ ...winner, replayed: true });
+    expect(db.sqlite.prepare("SELECT COUNT(*) AS n FROM reservations").get()).toEqual({ n: 1 });
+  });
+
   it.each(["primary", "secondary", "same-total"] as const)("rejects a %s duration change after preflight without writing stale locks", async (change) => {
     const serviceIds = [request.serviceId];
     if (change !== "primary") {

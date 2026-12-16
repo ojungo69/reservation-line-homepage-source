@@ -118,6 +118,24 @@ export type BookingService = { id: string; name: string; durationMinutes: number
 export const isBookingCatalogGuardError = (error: unknown): boolean =>
   /CHECK constraint failed:.*scope IN/s.test(String(error));
 
+// A competing lock may disappear before Minimo can reclaim the slot. Abort the batch via
+// slot_at NOT NULL, just as a normal lock collision would. When guarded, run directly after UPDATE.
+export const minimoSlotGuard = (input: {
+  db: D1Database;
+  storeId: string;
+  resourceId: string;
+  startAt: string;
+  endAt: string;
+  afterUpdate?: boolean;
+}): D1PreparedStatement => input.db.prepare(`
+  INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+  SELECT ?, store_id, resource_id, NULL, 'external_block', id, 'confirmed'
+  FROM external_blocks
+  WHERE store_id = ? AND resource_id = ? AND source = 'minimo' AND status = 'active'
+    AND start_at < ? AND end_at > ? ${input.afterUpdate ? "AND changes() = 1" : ""}
+  LIMIT 1
+`).bind(crypto.randomUUID(), input.storeId, input.resourceId, input.endAt, input.startAt);
+
 // The invalid scope CHECK rolls back if the booking catalog no longer matches preflight.
 export const bookingCatalogGuard = (input: {
   db: D1Database;
