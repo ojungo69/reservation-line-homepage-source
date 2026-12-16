@@ -4,9 +4,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestQueryClient as createClient } from "@/test-utils/query-client";
 import { mocks } from "@/test-utils/hook-mocks";
+import { ApiError } from "@/lib/api-client";
 import { useAuditLogs } from "./use-audit-logs";
 import { useAuth } from "./use-auth";
 import {
+  externalBlocksQuery,
   useExternalBlockCancel,
   useExternalBlockCreate,
   useExternalBlocks,
@@ -393,6 +395,132 @@ describe("useAuth", () => {
         wrapper: createWrapper(client, null),
       }),
     ).toThrow("useAuth must be inside AuthProvider");
+  });
+});
+
+describe("Minimo labels for visible days", () => {
+  const day = "2026-07-24";
+  const nextDay = "2026-07-25";
+  const raw = { ok: true, externalBlocks: [{ id: "one", status: "active", source: "minimo" }], truncated: false };
+  const labelled = { ...raw, externalBlocks: [{ ...raw.externalBlocks[0], minimoLabel: { menu: "カット" } }] };
+  const suffix = "&minimoLabels=1";
+  beforeEach(() => { mocks.api.get.mockReset(); });
+
+  it("shares a read per day, keeps base reads parallel and serializes only label requests", async () => {
+    const client = createClient();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const changed = { ok: true, externalBlocks: [], truncated: true };
+    mocks.api.get.mockImplementation(async (url: string) => {
+      if (!url.endsWith(suffix)) return raw;
+      if (url.includes(nextDay)) return changed;
+      await gate;
+      return labelled;
+    });
+    const first = client.fetchQuery(externalBlocksQuery(day));
+    const repeat = client.fetchQuery(externalBlocksQuery(day));
+    const next = client.fetchQuery(externalBlocksQuery(nextDay));
+    try {
+      await waitFor(() => expect(mocks.api.get.mock.calls.map(([url]) => url)).toEqual([
+        `/api/admin/external-blocks?from=${day}&to=${day}&status=active`,
+        `/api/admin/external-blocks?from=${nextDay}&to=${nextDay}&status=active`,
+        `/api/admin/external-blocks?from=${day}&to=${day}&status=active${suffix}`,
+      ]));
+    } finally {
+      release();
+    }
+    expect(await Promise.all([first, repeat, next])).toEqual([labelled, labelled, changed]);
+    expect(mocks.api.get).toHaveBeenCalledTimes(4);
+  });
+
+  it("never requests labels for cancelled or manually entered blocks", async () => {
+    mocks.api.get.mockResolvedValue({ ok: true, externalBlocks: [
+      { source: "minimo", status: "cancelled" }, { source: "google_calendar", status: "active" },
+    ] });
+    await createClient().fetchQuery(externalBlocksQuery(day));
+    expect(mocks.api.get).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the base list after a failed lookup and still reads the next day", async () => {
+    const client = createClient();
+    mocks.api.get.mockResolvedValueOnce(raw).mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(raw).mockResolvedValueOnce(labelled);
+    expect(await client.fetchQuery(externalBlocksQuery(day))).toEqual(raw);
+    expect(await client.fetchQuery(externalBlocksQuery(nextDay))).toEqual(labelled);
+  });
+
+  it.each([401, 403])("does not turn a %i label failure into a successful list", async (status) => {
+    const error = new ApiError(status, null);
+    mocks.api.get.mockResolvedValueOnce(raw).mockRejectedValueOnce(error);
+    await expect(createClient().fetchQuery(externalBlocksQuery(day))).rejects.toBe(error);
+  });
+
+  it.each([
+    ["base", new ApiError(401, null)], ["labels", new ApiError(403, null)], ["base", new Error("offline")],
+  ] as const)("drops previous names and menus after a %s refetch error, preserving the block and its age (%s)", async (step, error) => {
+    const client = createClient();
+    const query = externalBlocksQuery(day);
+    mocks.api.get.mockResolvedValueOnce(raw).mockResolvedValueOnce(labelled);
+    expect(await client.fetchQuery(query)).toEqual(labelled);
+    const first = client.getQueryState(query.queryKey)!;
+    client.setQueryData(query.queryKey, first.data, { updatedAt: 123 });
+    if (step === "labels") mocks.api.get.mockResolvedValueOnce(raw);
+    mocks.api.get.mockRejectedValueOnce(error);
+    await expect(client.fetchQuery(query)).rejects.toBe(error);
+    const failed = client.getQueryState(query.queryKey)!;
+    expect(failed.data).toEqual(raw);
+    expect(failed.dataUpdatedAt).toBe(123);
+    expect(failed.error).toBe(error);
+    expect(failed.status).toBe("error");
+  });
+
+  it("removes labels before a retry and reuses the repaired list if the retry also fails", async () => {
+    const client = createClient();
+    const query = { ...externalBlocksQuery(day), staleTime: 0 };
+    mocks.api.get.mockResolvedValueOnce(raw).mockResolvedValueOnce(labelled);
+    await client.fetchQuery(query);
+    let beforeRetry;
+    const offline = new Error("offline");
+    mocks.api.get.mockRejectedValueOnce(offline).mockImplementationOnce(async () => {
+      beforeRetry = client.getQueryData(query.queryKey);
+      throw offline;
+    });
+    await expect(client.fetchQuery({ ...query, retry: 1, retryDelay: 0 })).rejects.toBe(offline);
+    expect(beforeRetry).toEqual(raw);
+    expect(client.getQueryData(query.queryKey)).toBe(beforeRetry);
+  });
+
+  it("aborts in-flight enrichment and skips a cancelled day waiting in the queue", async () => {
+    const client = createClient();
+    const stopped = vi.fn();
+    mocks.api.get.mockImplementation((url: string, { signal }: { signal: AbortSignal }) => {
+      if (!url.endsWith(suffix)) return raw;
+      return new Promise((_, reject) => signal.addEventListener("abort", () => {
+        stopped();
+        reject(signal.reason);
+      }));
+    });
+    const reads = Promise.allSettled([day, nextDay].map(date => client.fetchQuery(externalBlocksQuery(date))));
+    await waitFor(() => expect(mocks.api.get).toHaveBeenCalledTimes(3));
+    await client.cancelQueries({ queryKey: ["external-blocks"] });
+    expect((await reads).map(r => r.status)).toEqual(["rejected", "rejected"]);
+    expect(stopped).toHaveBeenCalledOnce();
+    expect(mocks.api.get).toHaveBeenCalledTimes(3);
+  });
+
+  it("limits time spent waiting for labels across the whole week", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = createClient();
+      mocks.api.get.mockImplementation((url: string, { signal }: { signal: AbortSignal }) =>
+        url.endsWith(suffix) ? new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))) : raw);
+      const reads = [day, nextDay].map(date => client.fetchQuery(externalBlocksQuery(date)));
+      await vi.advanceTimersByTimeAsync(3_001);
+      expect(await Promise.all(reads)).toEqual([raw, raw]);
+      expect(mocks.api.get).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

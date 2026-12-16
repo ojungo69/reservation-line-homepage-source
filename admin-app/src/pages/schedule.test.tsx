@@ -68,6 +68,7 @@ const blocksQuery = {
   dataUpdatedAt: Date.parse("2026-07-24T01:00:00Z"),
   refetch: vi.fn(),
 };
+const blocksByDate = new Map<string, Omit<typeof blocksQuery, "data"> & { data?: typeof blocksQuery.data }>();
 
 vi.mock("react-router", () => ({
   useLocation: () => routerState.location,
@@ -112,7 +113,7 @@ vi.mock("@/hooks/use-settings", () => ({
 }));
 
 vi.mock("@/hooks/use-external-blocks", () => ({
-  useExternalBlocks: vi.fn(() => blocksQuery),
+  useExternalBlocks: vi.fn((date: string) => blocksByDate.get(date) ?? blocksQuery),
   useExternalBlockCancel: () => ({ mutate: cancelBlock, isPending: false }),
 }));
 
@@ -256,6 +257,7 @@ beforeEach(() => {
   settingsQuery.dataUpdatedAt = Date.parse("2026-07-24T01:00:00Z");
   vi.mocked(useSettings).mockClear();
   vi.mocked(useExternalBlocks).mockClear();
+  blocksByDate.clear();
   blocksQuery.data = { ok: true, truncated: false, externalBlocks: [trainingBlock] };
   vi.mocked(useReservations).mockClear();
   for (const query of [settingsQuery, blocksQuery]) {
@@ -374,11 +376,20 @@ describe("SchedulePage", () => {
     expect(scroller.scrollLeft).toBe(0);
 
     loadingReservationDate = null;
+    blocksByDate.set("2026-08-06", { ...blocksQuery, isPending: true });
+    rerender(<main id="main-content"><SchedulePage /></main>);
+    expect(scroller.scrollTop).toBe(0);
+
+    blocksByDate.clear();
     rerender(<main id="main-content"><SchedulePage /></main>);
 
     expect(main.scrollTop).toBe(45);
     expect(scroller.scrollTop).toBe(625);
     expect(scroller.scrollLeft).toBe(80);
+    scroller.scrollTop = 120;
+    blocksByDate.set("2026-08-06", { ...blocksQuery, dataUpdatedAt: blocksQuery.dataUpdatedAt + 30_000 });
+    rerender(<main id="main-content"><SchedulePage /></main>);
+    expect(scroller.scrollTop).toBe(120);
   });
 
   it("狭幅の一覧に戻ると読込後に本文スクロールを一度だけ復元し、広幅では元の週表示へ戻る", () => {
@@ -581,6 +592,35 @@ describe("SchedulePage", () => {
     expect((screen.getByLabelText("編集中の詳細メモ") as HTMLInputElement).value).toBe("確認中");
   });
 
+  it("スマホのミニモ予約は読み取り専用で、別日と別店舗の一覧には出さない", async () => {
+    isNarrow = true;
+    const imported = { ...trainingBlock, id: "minimo-1", source: "minimo", storeName: "渋谷店", minimoLabel: { name: "予約 サンプル" } };
+    blocksQuery.data.externalBlocks = [trainingBlock, imported];
+    const { rerender } = render(<SchedulePage />);
+    const list = screen.getByRole("list", { name: "ミニモ予約" });
+    expect(screen.getByRole("heading", { level: 3, name: "ミニモ予約（1件）" })).toBeTruthy();
+    expect(list.textContent).toContain("10:00–11:00");
+    expect(list.textContent).toContain("渋谷店");
+    expect(list.textContent).toContain("予約 サンプル");
+    expect(list.textContent).not.toContain("研修");
+    expect(list.querySelector("button")).toBeNull();
+    expect(screen.queryByText("この日の予約はありません")).toBeNull();
+    selectedStoreId = "store-2";
+    rerender(<SchedulePage />);
+    expect(screen.queryByRole("list", { name: "ミニモ予約" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /ミニモ予約/ })).toBeNull();
+    selectedStoreId = null;
+    const other = { ...imported, id: "minimo-2", storeId: "store-2", storeName: "新宿店" };
+    blocksQuery.data.externalBlocks = [trainingBlock, imported, other];
+    rerender(<SchedulePage />);
+    expect(screen.getByRole("list", { name: "ミニモ予約" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "ミニモ予約（2件）" })).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("button", { name: "翌日へ" }));
+    expect(screen.queryByRole("list", { name: "ミニモ予約" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /ミニモ予約/ })).toBeNull();
+    expect(screen.getByText("この日の予約はありません")).toBeTruthy();
+  });
+
   it("スマホの店舗・日付変更と空状態を区別し、時間軸のブロックへ戻れる", async () => {
     const user = userEvent.setup();
     isNarrow = true;
@@ -594,6 +634,19 @@ describe("SchedulePage", () => {
     expect(screen.getByRole("heading", { name: /7月25日.*全店舗/ })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "時間軸へ" }));
     expect(screen.getByRole("button", { name: "既存ブロック" })).toBeTruthy();
+  });
+
+  it("スマホで外部予定だけ読み込めなかった日は、通常予約の空状態と全体の空状態を区別する", () => {
+    isNarrow = true;
+    blocksQuery.isError = true;
+    const { rerender } = render(<SchedulePage />);
+    expect(screen.getByRole("alert").textContent).toContain("ブロック");
+    expect(screen.getByText("通常の予約はありません")).toBeTruthy();
+    expect(screen.queryByText("この日の予約はありません")).toBeNull();
+    blocksQuery.isError = false;
+    blocksQuery.data.truncated = true;
+    rerender(<SchedulePage />);
+    expect(screen.getByText("通常の予約はありません")).toBeTruthy();
   });
 
   it("PCの週表示とスマホの時間軸選択を幅変更後も別々に復元する", async () => {
@@ -653,6 +706,63 @@ describe("SchedulePage", () => {
     await userEvent.setup().click(screen.getByRole("button", { name: "週表示へ" }));
     expect(screen.getAllByRole("button", { name: /完了.*予約 花子|予約 花子.*完了/ })).toHaveLength(7);
   });
+  it("週表示は選択日を含む7日分を日ごとに読み、時刻が重なる通常予約とミニモ予約を両方残す", async () => {
+    const imported = {
+      ...trainingBlock, id: "minimo", source: "minimo", storeName: "渋谷店", minimoLabel: { name: "予約 サンプル", menu: "ヘッドスパ" },
+    };
+    const monday = { ...imported, id: "monday", startAt: "2026-07-20T12:30:00+09:00", endAt: "2026-07-20T13:30:00+09:00" };
+    const elsewhere = { ...monday, id: "other", storeId: "store-2", storeName: "別店舗" };
+    blocksByDate.set("2026-07-20", { ...blocksQuery, data: { ...blocksQuery.data, externalBlocks: [monday, elsewhere] } });
+    blocksByDate.set("2026-07-24", { ...blocksQuery, data: { ...blocksQuery.data, externalBlocks: [imported] } });
+    reservationsQuery.data = { ok: true, reservations: [{
+      id: "overlapping", status: "confirmed", source: "admin", storeId: "store-1", storeName: "渋谷店",
+      serviceId: "svc", serviceName: "カット", resourceId: "resource-1", resourceName: "担当A",
+      startAt: imported.startAt, endAt: imported.endAt, customerId: "customer", customerDisplayName: "予約 太郎",
+      lineFriendStatus: null, cancellationFeeUnpaidAt: null,
+    }] };
+    render(<SchedulePage />);
+    await userEvent.setup().click(screen.getByRole("button", { name: "週表示へ" }));
+    expect(vi.mocked(useExternalBlocks).mock.calls.slice(-7).map(([date]) => date).sort()).toEqual(
+      Array.from({ length: 7 }, (_, index) => `2026-07-${19 + index}`),
+    );
+    const lists = screen.getAllByRole("list", { name: "ミニモ予約" });
+    expect(lists).toHaveLength(2);
+    expect(screen.queryByRole("heading", { name: /ミニモ予約/ })).toBeNull();
+    expect(lists[0].textContent).toContain("12:30–13:30");
+    expect(lists[1].textContent).toContain("10:00–11:00");
+    expect(lists[1].textContent).toContain("予約 サンプル");
+    expect(lists[1].textContent).toContain("ヘッドスパ");
+    expect(lists[1].querySelector("button")).toBeNull();
+    expect(screen.queryByText("別店舗")).toBeNull();
+    expect(screen.queryByText("研修")).toBeNull();
+    await userEvent.setup().click(screen.getAllByRole("button", { name: /予約 太郎/ })[5]);
+    expect(screen.getByText("予約詳細: overlapping")).toBeTruthy();
+  });
+
+  it("週表示でミニモ予約の読込中・取得失敗・件数上限を空日と区別し、失敗した日だけ再試行する", async () => {
+    const retry = vi.fn();
+    blocksByDate.set("2026-07-20", { ...blocksQuery, isPending: true });
+    blocksByDate.set("2026-07-21", { ...blocksQuery, isError: true, refetch: retry });
+    blocksByDate.set("2026-07-22", { ...blocksQuery, data: { ...blocksQuery.data, truncated: true } });
+    render(<SchedulePage />);
+    await userEvent.setup().click(screen.getByRole("button", { name: "週表示へ" }));
+    expect(screen.getAllByText("—")).toHaveLength(4);
+    expect(screen.getByText("ミニモ予約を読み込み中…")).toBeTruthy();
+    expect(screen.getByText(/ミニモ予約の更新に失敗/)).toBeTruthy();
+    expect(screen.getByText(/表示上限/)).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("button", { name: "再試行" }));
+    expect(retry).toHaveBeenCalledOnce();
+    expect(blocksQuery.refetch).not.toHaveBeenCalled();
+  });
+
+  it("選択日のミニモ予約だけ初回取得できなければ、その日だけに失敗を示し空日には含めない", async () => {
+    blocksByDate.set("2026-07-24", { ...blocksQuery, data: undefined, isError: true, dataUpdatedAt: 0 });
+    render(<SchedulePage />);
+    await userEvent.setup().click(screen.getByRole("button", { name: "週表示へ" }));
+    expect(screen.getByRole("alert").textContent).toContain("ミニモ予約の読み込みに失敗");
+    expect(screen.getAllByText("—")).toHaveLength(6);
+  });
+
   it("週表示でも日ごとの更新時刻と更新失敗を区別する", async () => {
     const { rerender } = render(<SchedulePage />);
     await userEvent.setup().click(screen.getByRole("button", { name: "週表示へ" }));

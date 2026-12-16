@@ -41,6 +41,65 @@ beforeEach(() => {
 });
 
 describe("ExternalBlockCard", () => {
+  it.each([null, "minimo予約", "非公開の内容"])("ミニモの自動予定は予約元だけを示し、解除できない（%s）", async (titleSnapshot) => {
+    const onBlockClick = vi.fn();
+    render(<ExternalBlockCard
+      block={{ ...block("minimo"), titleSnapshot }}
+      style={{ ...style, minutes: 15 }} slotPx={24} onBlockClick={onBlockClick}
+    />);
+    const card = screen.getByTitle("ミニモ予約 10:00–11:00");
+    expect(card.textContent).toBe("ミニモ予約10:00–11:00");
+    expect(screen.queryByRole("button")).toBeNull();
+    await userEvent.setup().click(screen.getByText("ミニモ予約"));
+    expect(onBlockClick).not.toHaveBeenCalled();
+    expect(mocks.cancel.mutate).not.toHaveBeenCalled();
+  });
+
+  it("Google 予定はタイトルに minimo が含まれていても書き換えない", () => {
+    render(<ExternalBlockCard
+      block={{ ...block("google_calendar"), titleSnapshot: "minimo予約の確認" }}
+      style={style} slotPx={SLOT_PX}
+    />);
+    expect(screen.getByText("minimo予約の確認")).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it.each([
+    { name: "長いお客様の氏名", menu: "長いメニュー / 追加施術", minutes: 15 },
+    { name: "山田 花子", menu: "カット", minutes: 30 },
+    { name: "山田 花子", menu: "カラー", minutes: 45 },
+    { name: "山田 花子", menu: "  ", minutes: 60 },
+    { name: "", menu: "ヘッドスパ", minutes: 15 },
+  ])("取得済みの項目だけをミニモ枠と読み上げ・ホバーに表示する（$minutes分）", ({ name, menu, minutes }) => {
+    render(<ExternalBlockCard
+      block={{ ...block("minimo"), titleSnapshot: "推測に使えないタイトル", minimoLabel: { name, menu } }}
+      style={{ ...style, minutes }} slotPx={24}
+    />);
+    const details = [name, menu].filter(value => value.trim());
+    const fullText = ["ミニモ予約", "10:00–11:00", ...details].join(" ");
+    const card = screen.getByTitle(fullText);
+    expect(screen.getByText(fullText).classList.contains("sr-only")).toBe(true);
+    expect(card.textContent).not.toContain("推測に使えないタイトル");
+    expect(screen.getByText("ミニモ予約")).toBeTruthy();
+    for (const field of details) {
+      const text = screen.getByText(field);
+      expect(text.closest(".sr-only")).toBeNull();
+      expect(text.classList.contains("truncate")).toBe(true);
+    }
+    expect(screen.queryByRole("button")).toBeNull();
+    if (minutes >= 30) expect(screen.getByText("10:00–11:00")).toBeTruthy();
+  });
+
+  it.each([
+    ["minimo", "cancelled"], ["google_calendar", "active"], ["admin_block", "active"],
+  ])("別の種類や取消済みの予定には追加情報を出さない（%s / %s）", (source, status) => {
+    const { container } = render(<ExternalBlockCard
+      block={{ ...block(source), status, minimoLabel: { name: "対象外の氏名", menu: "対象外の施術" } }}
+      style={style} slotPx={SLOT_PX}
+    />);
+    expect(container.innerHTML).not.toContain("対象外");
+  });
+
   it("Google 由来ブロックは解除ボタンなしで表示し、時間帯を弱調行に出す", () => {
     render(<ExternalBlockCard block={block("google_event")} style={style} slotPx={SLOT_PX} />);
     expect(screen.queryByRole("button")).toBeNull();

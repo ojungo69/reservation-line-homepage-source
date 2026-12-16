@@ -32,6 +32,12 @@ The existing Google export queue writes private, busy events without attendees. 
 
 ## Import and availability behavior
 
+### Staff calendar labels
+
+The authenticated, single-day list of active blocks can show a menu and name for a verified Minimo appointment when requested with `minimoLabels=1`. The calendar requests these fields serially for visible days with Minimo appointments. Only the opted-in device's temporary label index supplies these fields. The list never initiates a salon login or a new schedule read. Staff can see their own store only. Both the booking and the requesting administrator are checked before and after the lookup.
+
+The lookup has a shared time budget and at most twelve candidates per day request. Missing, expired, mismatched or unsafe fields are omitted. The calendar still shows the Minimo source and time. Neither a Google title nor the title of an overlapping manual block supplies a label. The label is absent from stored blocks and from the public booking site.
+
 ### Initial Google Calendar creation
 
 Apply migration 0070 before deploying the Worker that uses it. Only new Minimo exports allocate a Calendar event ID before the initial POST. They store the intended calendar and ID in `minimo_calendar_creations` while the outcome is unknown. A confirmed association stays in `external_blocks.google_event_id`. An existing Google ID is never renumbered. Titles, menu names, customer names and response bodies are absent from the creation table.

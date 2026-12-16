@@ -1,4 +1,5 @@
 import { useRef } from "react";
+import { renderMinimoAgenda } from "@/components/schedule/minimo-agenda";
 import { ReservationListCard } from "@/components/schedule/reservation-list-card";
 import { isScheduleVisibleReservationStatus, jstWeekday, parseHHMM } from "@/lib/timeline";
 import { cn } from "@/lib/utils";
@@ -274,16 +275,19 @@ export function DayList({
     .sort((a, b) => Date.parse(a.startAt) - Date.parse(b.startAt));
   const rows = layers.pending ? all : all.filter((reservation) => reservation.status !== "pending_approval");
   const hidden = all.length - rows.length;
-  const loading = !day || day.reservationsStatus === "pending";
-  // A capped or failed list may be missing bookings: never call it empty (UX-21),
-  // nor a day whose bookings 表示する予定 hides.
-  const empty = day?.reservationsStatus === "ready" && all.length === 0;
+  const minimo = day && renderMinimoAgenda(day.blocks, day.dateKey, storeId, "calendar-v2");
+  const loading = !day || day.reservationsStatus === "pending" || (day.loading && !all.length);
+  const empty = day?.reservationsStatus === "ready" && !day.loading && !all.length && !minimo;
   return (
     <section aria-label="選択日の予約" className="px-4 py-3">
       {/* Always there, so a screen reader hears the day's state after 前/次. */}
       <output className={cn("block text-sm", (loading || empty || hidden > 0) && "mb-2")}>
         {loading && "予定を読み込み中…"}
-        {empty && <span className="block rounded-md border border-cal-grid p-6 text-center">この日の予約はありません</span>}
+        {empty && (
+          <span className="block rounded-md border border-cal-grid p-6 text-center">
+            {day.failed.length || day.capped ? "通常の予約はありません" : "この日の予約はありません"}
+          </span>
+        )}
         {hidden > 0 && `承認待ちの予約${hidden}件を「表示する予定」で隠しています。`}
       </output>
       {rows.length > 0 && (
@@ -301,6 +305,7 @@ export function DayList({
           ))}
         </ul>
       )}
+      {minimo}
     </section>
   );
 }

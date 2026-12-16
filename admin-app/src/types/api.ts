@@ -111,6 +111,7 @@ export type ExternalBlock = {
   resourceId: string;
   resourceName: string;
   source: string;
+  minimoLabel?: { name?: string; menu?: string };
   titleSnapshot: string | null;
   startAt: string;
   endAt: string;

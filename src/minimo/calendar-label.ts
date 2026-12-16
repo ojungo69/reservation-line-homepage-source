@@ -24,8 +24,16 @@ function project(raw: unknown): MinimoLabel {
   return { menu, name: family && given ? clean(family + " " + given, 71) : "" };
 }
 
+export function displayMinimoLabel(label?: MinimoLabel | null): Partial<MinimoLabel> | undefined {
+  const menu = clean(label?.menu, 110);
+  const name = clean(label?.name, 71);
+  if (!menu && !name) return undefined;
+  return { ...(menu && { menu }), ...(name && { name }) };
+}
+
 export function privateMinimoTitle(label?: MinimoLabel | null): string {
-  const title = ["ミニモ予約（自動連携）", clean(label?.menu, 110), clean(label?.name, 71)].filter(Boolean).join("｜");
+  const safe = displayMinimoLabel(label);
+  const title = ["ミニモ予約（自動連携）", safe?.menu, safe?.name].filter(Boolean).join("｜");
   return Array.from(title).slice(0, 240).join("");
 }
 

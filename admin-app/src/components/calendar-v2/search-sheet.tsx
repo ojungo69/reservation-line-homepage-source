@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { SEARCH_DAYS_AHEAD, SEARCH_DAYS_BACK, useCalendarReservationSearch } from "@/hooks/use-reservation-search";
+import { displayServiceName } from "@/lib/service-pricing";
 import { formatDateTime, isScheduleVisibleReservationStatus, statusLabel } from "@/lib/timeline";
 import type { ReservationSearchItem } from "@/types/api";
 
@@ -40,7 +41,8 @@ function Results({
         {reservations.map((reservation) => (
           <li key={reservation.id}>
             <button type="button" onClick={() => onSelect(reservation)} className={ROW}>
-              <span className="font-medium">{reservation.customerDisplayName}</span>
+              <span className="font-medium wrap-anywhere">{reservation.customerDisplayName}</span>
+              {reservation.serviceName && <span className="wrap-anywhere">{displayServiceName(reservation.serviceName)}</span>}
               <span>
                 {formatDateTime(reservation.startAt)}
                 {showStore && `・${reservation.storeName}`}・{statusLabel(reservation.status)}

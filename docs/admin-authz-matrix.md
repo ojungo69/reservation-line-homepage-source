@@ -118,7 +118,7 @@ PR-C（2026-12-07）で、予約のメニュー変更の切り替えに `product
 
 | Endpoint | staff | owner | system_admin | 既存ガード位置 | Phase 0b 作業 |
 |---|---|---|---|---|---|
-| `GET /api/admin/external-blocks` | ✅ readonly | ✅ | ✅ | role 制約なし (一覧 read は全 role) | 変更なし |
+| `GET /api/admin/external-blocks` | ✅ 自店舗のみ・未所属は空 | ✅ | ✅ | 日別の有効なミニモ予約に限り、連携端末で照合できた氏名・メニューを返す。取得前後に管理者と担当店舗・予約を確認し、追加情報は保存しない | 読み取りのみ |
 | `POST /api/admin/external-blocks` (作成) | ❌ | ✅ | ✅ | `createAdminExternalBlock` で staff forbidden (external-blocks.ts) | 変更なし |
 | `POST /api/admin/external-blocks/:id/cancel` | ❌ | ✅ `admin_block` のみ | ✅ `admin_block` のみ | `cancelAdminExternalBlock` で staff forbidden。source と active 状態を事前確認し、同じ UPDATE でも照合する。Minimo/Google/system 管理ブロックは解除不可 | source 所有権ガード |
 

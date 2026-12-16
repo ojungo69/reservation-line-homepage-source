@@ -223,6 +223,68 @@ describe("Google Calendar outbound sync", () => {
     expect(outboundCount.count).toBe(1);
   });
 
+  const postedReservationSummary = async () => {
+    const fetcher = googleUpsertFetchMock({ id: "event_title" });
+    const result = await processDueCalendarSyncJobs({
+      db: d1 as unknown as D1Database,
+      env: { GOOGLE_SERVICE_ACCOUNT_EMAIL: "calendar@example.invalid", GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: "unused" },
+      fetcher,
+      accessTokenProvider: async () => "mock",
+      now: () => ACTIVE_SYNC_NOW_MS
+    });
+    expect(result).toMatchObject({ succeeded: 1, failed: 0 });
+    const payload = await new Response(writeCall(fetcher)[1]?.body).json<{ summary: string; visibility: string }>();
+    expect(payload.visibility).toBe("private");
+    expect(payload).not.toHaveProperty("attendees");
+    return payload.summary;
+  };
+
+  it.each([0, 1])("retains the customer and menu in long titles (linked_by_admin=%i)", async linked => {
+    const id = await createReservationWithGoogleJob();
+    d1.sqlite.prepare("UPDATE line_identities SET linked_by_admin = ? WHERE customer_id = (SELECT customer_id FROM reservations WHERE id = ?)")
+      .run(linked, id);
+    const first = `メンズ｜${"長".repeat(118)} 60分`;
+    d1.sqlite.prepare("UPDATE reservation_services SET name_snapshot = ? WHERE reservation_id = ?").run(first, id);
+    d1.sqlite.exec("INSERT INTO services (id, store_id, name, duration_minutes) VALUES ('other', 'kyoto', 'New label', 45)");
+    d1.sqlite.prepare(`INSERT INTO reservation_services (reservation_id, service_id, display_order, name_snapshot, duration_minutes)
+      VALUES (?, 'other', 1, ?, 45)`).run(id, `ケア｜${"🌿".repeat(131)} 45分`);
+
+    const summary = await postedReservationSummary();
+    expect(Array.from(summary)).toHaveLength(240);
+    expect(summary.startsWith(`${linked ? "" : "新規予約 | "}${first} / 🌿`)).toBe(true);
+    expect(summary.endsWith("🌿… | 予約 太郎")).toBe(true);
+  });
+
+  it("uses the same-store service name for a legacy booking with no menu snapshots", async () => {
+    const id = await createReservationWithGoogleJob();
+    d1.sqlite.prepare("DELETE FROM reservation_services WHERE reservation_id = ?").run(id);
+    d1.sqlite.prepare("UPDATE services SET name = 'ケア｜現行 60分' WHERE id = (SELECT service_id FROM reservations WHERE id = ?)").run(id);
+    expect(await postedReservationSummary()).toBe("新規予約 | 現行 60分 | 予約 太郎");
+  });
+
+  it("never falls back to a legacy booking's mismatched store or a contact-like name", async () => {
+    const id = await createReservationWithGoogleJob();
+    d1.sqlite.prepare("DELETE FROM reservation_services WHERE reservation_id = ?").run(id);
+    // Simulate a historical reference from before migration 0056.
+    d1.sqlite.exec(`
+      INSERT INTO stores (id, name) VALUES ('other_store', 'Different store');
+      INSERT INTO services (id, store_id, name, duration_minutes) VALUES ('other_service', 'other_store', 'Other menu', 60);
+      DROP TRIGGER trg_reservations_store_reference_update;
+    `);
+    d1.sqlite.prepare("UPDATE reservations SET service_id = 'other_service' WHERE id = ?").run(id);
+    d1.sqlite.prepare("UPDATE customers SET display_name = 'sample@example.invalid' WHERE id = (SELECT customer_id FROM reservations WHERE id = ?)").run(id);
+    expect(await postedReservationSummary()).toBe("新規予約 | メニュー未登録 | ご予約");
+  });
+
+  it("keeps exactly 240 code points intact, including a full-length name", async () => {
+    const id = await createReservationWithGoogleJob();
+    const customer = "𠮷".repeat(120);
+    const service = "施".repeat(110);
+    d1.sqlite.prepare("UPDATE customers SET display_name = ? WHERE id = (SELECT customer_id FROM reservations WHERE id = ?)").run(customer, id);
+    d1.sqlite.prepare("UPDATE reservation_services SET name_snapshot = ? WHERE reservation_id = ?").run(service, id);
+    expect(await postedReservationSummary()).toBe(`新規予約 | ${service} | ${customer}`);
+  });
+
   describe("sanitizeServiceNamesForCalendarSummary", () => {
     it.each([
       ["脱毛｜A 60分", "A 60分"],

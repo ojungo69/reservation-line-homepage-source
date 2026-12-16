@@ -14,22 +14,60 @@ describe("eventLines", () => {
     expect(texts({ ...booking, heightPx: 60, widthPx: 140 })).toEqual(["山田 花子", "10:00–11:00", "カット"]);
   });
 
-  it("puts a short booking on one row with its start time first", () => {
+  it("shares one line between the name and the menu on a short booking", () => {
     const result = eventLines({ ...booking, heightPx: 24, widthPx: 140 });
     expect(result.inline).toBe(true);
-    expect(result.lines.map((line) => line.text)).toEqual(["10:00", "山田 花子"]);
+    expect(result.lines.map((line) => line.text)).toEqual(["山田 花子", "カット"]);
+    expect(texts({ ...booking, heightPx: 18, widthPx: 230 })).toEqual(["10:00", "山田 花子", "カット"]);
   });
 
-  it("drops the time before the name on a narrow block", () => {
-    expect(texts({ ...booking, heightPx: 24, widthPx: 60 })).toEqual(["山田 花子"]);
-    expect(texts({ ...booking, heightPx: 60, widthPx: 60 })).toEqual(["山田 花子", "10:00"]);
+  it("keeps both labels at the default one-hour height, including narrow columns", () => {
+    for (const widthPx of [60, 95, 140, 260]) {
+      expect(texts({ ...booking, heightPx: 48, widthPx })).toEqual(["山田 花子", "カット"]);
+    }
+    expect(texts({ ...booking, heightPx: 24, widthPx: 60 })).toEqual(["山田 花子", "カット"]);
+    expect(texts({ ...booking, heightPx: 60, widthPx: 60 })).toEqual(["山田 花子", "カット"]);
   });
 
-  it("keeps a one-row block's time only where time and name both fit", () => {
-    // At 74px "10:00 山田 花子" cut both to a character in a browser.
-    expect(texts({ ...booking, heightPx: 24, widthPx: 74 })).toEqual(["山田 花子"]);
-    expect(texts({ ...pending, heightPx: 24, widthPx: 74 })).toEqual(["承認待ち"]);
-    expect(texts({ ...booking, heightPx: 24, widthPx: 100 })).toEqual(["10:00", "山田 花子"]);
+  it("puts a clock beside the name only when there is room for it", () => {
+    const first = (widthPx: number, scale = 1) =>
+      eventLines({ ...booking, heightPx: 48 * scale, widthPx, scale }).lines[0];
+    expect(first(99).trailingTime).toBeUndefined();
+    expect(first(100).trailingTime).toBe("10:00");
+    expect(first(164).trailingTime).toBe("10:00–11:00");
+    expect(first(164, 2).trailingTime).toBeUndefined();
+  });
+
+  it("shows a source without an empty title, even at the smallest height", () => {
+    const minimo = { ...base, marker: "ミニモ予約", title: "", detail: "" };
+    expect(texts({ ...minimo, heightPx: 18, widthPx: 165 })).toEqual(["ミニモ予約"]);
+    expect(texts({ ...minimo, heightPx: 48, widthPx: 54 })).toEqual(["ミニモ予約"]);
+    expect(texts({ ...minimo, heightPx: 90, widthPx: 110 })).toEqual(["ミニモ予約", "10:00–11:00"]);
+  });
+
+  it("keeps Minimo and both available fields on small cards", () => {
+    const minimo = { ...base, marker: "ミニモ予約", tone: "external" } as const;
+    expect(texts({ ...minimo, heightPx: 24, widthPx: 95 })).toEqual(["ミニモ", "山田 花子", "カット"]);
+    expect(texts({ ...minimo, heightPx: 24, widthPx: 260 })).toEqual(["ミニモ予約", "10:00", "山田 花子", "カット"]);
+    expect(texts({ ...minimo, heightPx: 48, widthPx: 56 })).toEqual(["ミニモ", "山田 花子", "カット"]);
+    expect(texts({ ...minimo, heightPx: 48, widthPx: 95 })).toEqual(["ミニモ", "山田 花子", "カット"]);
+    expect(eventLines({ ...minimo, heightPx: 48, widthPx: 110 }).lines[0].trailingTime).toBe("10:00");
+    expect(eventLines({ ...minimo, heightPx: 48, widthPx: 42 }).lines[0].trailingTime).toBeUndefined();
+    expect(texts({ ...minimo, heightPx: 24, widthPx: 60, detail: "" })).toEqual(["ミニモ", "山田 花子"]);
+    expect(texts({ ...minimo, heightPx: 24, widthPx: 42 })).toEqual(["ミニモ"]);
+    expect(texts({ ...minimo, heightPx: 80, widthPx: 160 })).toEqual(["ミニモ予約", "山田 花子", "10:00–11:00", "カット"]);
+  });
+
+  it("keeps a booking without a menu readable without an empty line", () => {
+    expect(texts({ ...booking, detail: "", heightPx: 24, widthPx: 74 })).toEqual(["山田 花子"]);
+    expect(texts({ ...pending, heightPx: 24, widthPx: 74 })).toEqual(["待ち", "山田 花子", "カット"]);
+    expect(texts({ ...booking, detail: "", heightPx: 24, widthPx: 100 })).toEqual(["10:00", "山田 花子"]);
+  });
+
+  it("clips the marked heading only if the ellipsis would replace the entire name", () => {
+    const first = (widthPx: number) => eventLines({ ...pending, heightPx: 48, widthPx }).lines[0];
+    expect(first(56).clip).toBe(true);
+    expect(first(68).clip).toBe(false);
   });
 
   it("lets the name of a narrow tall block wrap instead of cutting it", () => {
@@ -40,23 +78,31 @@ describe("eventLines", () => {
   });
 
   it("never drops the marker, which the fill alone does not convey", () => {
-    expect(texts({ ...pending, heightPx: 24, widthPx: 60 })).toEqual(["承認待ち"]);
-    expect(texts({ ...pending, heightPx: 24, widthPx: 140 })).toEqual(["承認待ち", "山田 花子"]);
-    expect(texts({ ...pending, heightPx: 40, widthPx: 140 })).toEqual(["承認待ち・山田 花子", "10:00–11:00"]);
-    expect(texts({ ...pending, heightPx: 60, widthPx: 140 })).toEqual(["承認待ち", "山田 花子", "10:00–11:00"]);
+    expect(texts({ ...pending, heightPx: 24, widthPx: 60 })).toEqual(["待ち", "山田 花子", "カット"]);
+    expect(texts({ ...pending, heightPx: 24, widthPx: 140 })).toEqual(["承認待ち", "山田 花子", "カット"]);
+    expect(texts({ ...pending, heightPx: 40, widthPx: 140 })).toEqual(["承認待ち・山田 花子", "カット"]);
+    expect(texts({ ...pending, heightPx: 60, widthPx: 140 })).toEqual(["承認待ち", "山田 花子", "カット"]);
     expect(texts({ ...pending, heightPx: 70, widthPx: 140 })).toEqual(["承認待ち", "山田 花子", "10:00–11:00", "カット"]);
-    expect(texts({ ...pending, heightPx: 60, widthPx: 60 })).toEqual(["承認待ち", "山田 花子"]);
+    expect(texts({ ...pending, heightPx: 60, widthPx: 60 })).toEqual(["承認待ち", "山田 花子", "カット"]);
+  });
+
+  it("reserves room for the customer and menu on short or narrow pending bookings", () => {
+    expect(texts({ ...pending, heightPx: 24, widthPx: 95 })).toEqual(["待ち", "山田 花子", "カット"]);
+    expect(texts({ ...pending, heightPx: 48, widthPx: 56 })).toEqual(["待ち 山田 花子", "カット"]);
+    expect(texts({ ...pending, heightPx: 24, widthPx: 42 })).toEqual(["待ち"]);
+    expect(texts({ ...pending, heightPx: 48, widthPx: 95 })).toEqual(["待ち 山田 花子", "カット"]);
   });
 
   it("names the source of a short external event, not just its color", () => {
     const external = { ...base, title: "歯科", marker: "Google", detail: "" };
     expect(texts({ ...external, heightPx: 24, widthPx: 140 })).toEqual(["Google", "歯科"]);
     expect(texts({ ...external, heightPx: 40, widthPx: 140 })).toEqual(["Google・歯科", "10:00–11:00"]);
+    expect(texts({ ...external, heightPx: 40, widthPx: 56 })).toEqual(["Google", "歯科"]);
   });
 
-  it("shows the menu line only where it fits below the other lines", () => {
+  it("gives the time its own row once there is room for the name and menu", () => {
     // Three 16px lines and the 4px padding: 52px.
-    expect(texts({ ...booking, heightPx: 51, widthPx: 140 })).toEqual(["山田 花子", "10:00–11:00"]);
+    expect(texts({ ...booking, heightPx: 51, widthPx: 140 })).toEqual(["山田 花子", "カット"]);
     expect(texts({ ...booking, heightPx: 52, widthPx: 140 })).toEqual(["山田 花子", "10:00–11:00", "カット"]);
     // With a marker on its own line and the 承認待ち border (2px), four lines need 70px.
     expect(texts({ ...pending, heightPx: 69, widthPx: 140 })).toHaveLength(3);
@@ -92,7 +138,7 @@ describe("text size", () => {
     const scale = rootFontScale();
     expect(scale).toBe(1.5);
     expect(texts({ ...booking, heightPx: 54, widthPx: 140 })).toHaveLength(3);
-    expect(texts({ ...booking, heightPx: 54, widthPx: 140, scale })).toEqual(["山田 花子", "10:00–11:00"]);
+    expect(texts({ ...booking, heightPx: 54, widthPx: 140, scale })).toEqual(["山田 花子", "カット"]);
     expect(eventLines({ ...booking, heightPx: 40, widthPx: 140, scale }).inline).toBe(true);
   });
 
@@ -103,6 +149,8 @@ describe("text size", () => {
     expect(texts({ ...booking, heightPx: 104, widthPx: 300, scale: 2 })).toEqual(["山田 花子", "10:00–11:00", "カット"]);
     expect(texts({ ...pending, heightPx: 137, widthPx: 300, scale: 2 })).toHaveLength(3);
     expect(texts({ ...pending, heightPx: 138, widthPx: 300, scale: 2 })).toHaveLength(4);
+    expect(eventLines({ ...pending, heightPx: 37, widthPx: 140 }).inline).toBe(true);
+    expect(eventLines({ ...pending, heightPx: 38, widthPx: 140 }).inline).toBe(false);
   });
 
   it("is read again for every column, from one hidden probe, when the text size changes", () => {
@@ -161,6 +209,48 @@ describe("short block line height", () => {
     expect(el.className).toContain("leading-4");
     expect(el.className).not.toContain(CAPPED);
     expect(el.style.fontSize).toBe("");
+  });
+
+  it("keeps a short booking's labels together above the cleaning rule", () => {
+    const { getByRole } = render(createElement(CalendarEvent, {
+      tone: "confirmed", ...eventLines({ ...booking, heightPx: 18, widthPx: 640 }),
+      label: "短時間", style: { height: 18 }, cleaning: { top: 8, height: 4 }, onSelect: vi.fn(),
+    }));
+    const card = getByRole("button", { name: "短時間" });
+    for (const text of [...card.children].filter(e => e.textContent)) {
+      expect(text.classList.contains("bg-inherit")).toBe(true);
+      expect(text.classList.contains("max-w-fit")).toBe(true);
+    }
+    expect(card.querySelector("[data-cleaning]")?.getAttribute("style")).toContain("top: 8px");
+  });
+
+  it("shares the row between long names and menus without losing the accessible text", () => {
+    const fields = { ...booking, title: "予約者名".repeat(10), detail: "メニュー".repeat(10) };
+    const label = `${fields.title}、${fields.detail}`;
+    const { getByRole } = render(createElement(CalendarEvent, {
+      tone: "confirmed", ...eventLines({ ...fields, heightPx: 22, widthPx: 56 }),
+      label, style: { height: 22 }, onSelect: vi.fn(),
+    }));
+    const card = getByRole("button", { name: label });
+    expect(card.classList.contains("px-0.5")).toBe(true);
+    expect(card.classList.contains("gap-1")).toBe(true);
+    expect([...card.children].map((child) => child.textContent)).toEqual([fields.title, fields.detail]);
+    for (const child of card.children) expect(child.className).toMatch(/\bflex-1\b/);
+  });
+
+  it.each([
+    [booking, 42, true], [booking, 56, false], [pending, 60, true], [pending, 95, false],
+  ] as const)("keeps the first glyph when there is no room for it and an ellipsis (%o, %ipx)", (data, widthPx, clip) => {
+    const label = "山田 花子、カット";
+    const { getByRole } = render(createElement(CalendarEvent, {
+      tone: data.marker ? "pending" : "confirmed", ...eventLines({ ...data, heightPx: 18, widthPx }),
+      label, style: { height: 18 }, onSelect: vi.fn(),
+    }));
+    const card = getByRole("button", { name: label });
+    expect(card.title).toBe(label);
+    const pair = [...card.children].slice(-2);
+    expect(pair.map((span) => span.textContent)).toEqual(["山田 花子", "カット"]);
+    for (const child of pair) expect(child.classList.contains("text-clip")).toBe(clip);
   });
 });
 

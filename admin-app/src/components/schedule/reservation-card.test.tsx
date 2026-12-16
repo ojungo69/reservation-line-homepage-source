@@ -47,12 +47,12 @@ describe("ReservationCard", () => {
     expect(screen.queryByText("10:00–10:30")).toBeNull();
   });
 
-  it("compact の15分予約 (24px) は顧客名と状態を1行で表示する", () => {
+  it("compact の15分予約 (24px) は顧客名・メニュー・状態を1行で表示する", () => {
     render(
       <ReservationCard reservation={reservation(15)} style={style(15)} slotPx={24} onClick={() => {}} />,
     );
     expect(screen.getByText("田中 美咲")).toBeTruthy();
-    expect(screen.queryByText("カット")).toBeNull();
+    expect(screen.getByText("カット").parentElement).toBe(screen.getByText("田中 美咲").parentElement);
     expect(screen.getByText("確定")).toBeTruthy();
     expect(screen.queryByText("10:00–10:15")).toBeNull();
     // 視覚行を落としても、隠した情報の到達手段は読み上げ名に残す
@@ -77,8 +77,23 @@ describe("ReservationCard", () => {
     expect(screen.getByText(label).parentElement).toBe(screen.getByText("田中 美咲").parentElement);
     expect(screen.getByText("料未")).toBeTruthy();
     expect(screen.queryByText("⚠️")).toBeNull();
-    expect(screen.queryByText("カット")).toBeNull();
+    expect(screen.getByText("カット").parentElement).toBe(screen.getByText("田中 美咲").parentElement);
     expect(screen.getByRole("button").getAttribute("aria-label")).toContain(fullLabel);
+  });
+
+  it("短い枠でも氏名と複数メニューを独立して省略し、全文を読み上げる", () => {
+    const customer = "サンプル 長いお客様名";
+    render(<ReservationCard
+      reservation={{ ...reservation(15), customerDisplayName: customer, serviceName: "ヘア｜カット / ヘア｜カラー" }}
+      style={style(15)} slotPx={24} onClick={() => {}}
+    />);
+    const name = screen.getByText(customer);
+    const menu = screen.getByText("カット / カラー");
+    expect(menu.parentElement).toBe(name.parentElement);
+    expect(name.classList.contains("truncate")).toBe(true);
+    expect(menu.classList.contains("truncate")).toBe(true);
+    const label = `確定 ${customer} カット / カラー 10:00–10:15`;
+    expect(screen.getByRole("button", { name: label }).title).toBe(label);
   });
 
   it("表示窓で clip された予約は clip 後の高さで行を間引く (60分予約が30分分しか描画されない場合)", () => {

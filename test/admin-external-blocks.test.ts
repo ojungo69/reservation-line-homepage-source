@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { AdminUser } from "../src/admin/access";
 import {
@@ -7,6 +7,12 @@ import {
 } from "../src/admin/external-blocks";
 import { seedLockOwnerReservation } from "./helpers/lock-owner";
 import { createMigratedSqliteD1 as createBaseD1 } from "./helpers/sqlite-d1";
+import { createApp } from "../src/app";
+import { CalendarLabels } from "../src/minimo/calendar-label";
+import { createDevice, providerFor } from "../src/minimo/connector";
+import { minimoConnectionHash } from "../src/minimo/state";
+import { createMinimoFixture } from "./helpers/minimo";
+import { createAccessJwksFetchMock, createAccessJwtFixture, createAccessSigningKey, insertAdminUser } from "./helpers/admin-access";
 
 const OWNER_ADMIN: AdminUser = {
   id: "admin_owner_1",
@@ -39,6 +45,212 @@ const BASE_CREATE_REQUEST = {
   endAt: "2099-07-01T02:00:00.000Z",
   title: "店内作業"
 };
+
+describe("daily Minimo labels in the admin calendar", () => {
+  const signingKey = createAccessSigningKey("calendar");
+  const daily = "from=2026-09-29&to=2026-09-29&status=active";
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  async function calendar(role: AdminUser["role"] = "owner", assigned = true) {
+    const f = createMinimoFixture("apply");
+    const { db, accounts } = f;
+    onTestFinished(() => db.sqlite.close());
+    vi.spyOn(Date, "now").mockImplementation(f.now);
+    const issuer = "https://calendar-labels.cloudflareaccess.com";
+    const auth = createAccessJwtFixture({ issuer, audience: "calendar", keyId: "calendar", signingKey,
+      claims: { email: "calendar@example.test", sub: "calendar" } });
+    vi.stubGlobal("fetch", createAccessJwksFetchMock(issuer, auth.jwk));
+    const member = role === "staff" && assigned ? "calendar-staff" : null;
+    if (member) db.sqlite.prepare("INSERT INTO staff_members(id,store_id,display_name,role) VALUES (?,'kyoto','Staff','staff')").run(member);
+    insertAdminUser(db, { id: "calendar", email: "calendar@example.test", accessSubject: "calendar", role, staffMemberId: member });
+
+    const devices = new Map<string, ReturnType<typeof createDevice>>();
+    const paired = accounts.slice(0, 2).map(({ password: _password, ...account }, index) => ({
+      ...account, connectorKey: btoa(String.fromCharCode(56 + index).repeat(32))
+    }));
+    for (const [index, account] of paired.entries()) {
+      const { storeId, connectorKey, staff } = account;
+      const device = createDevice({
+        account: accounts[index], connectorKey, calendarTitles: true, write: true, pace: f.pace,
+        isHeld: () => false, checkpoint() {}, onFailure() {},
+        fetchImpl: async (input, init) => {
+          const response = await f.fetchImpl(input, init);
+          if (!String(input).includes("/schedule?")) return response;
+          const day = await response.json() as { entries: { reservation: Record<string, unknown>[] }[] };
+          const row = day.entries[0].reservation[0];
+          row.customer_profile = { new_entity: { last_name: "試験", first_name: index ? "太郎" : "花子" } };
+          row.new_menu_entity = { time_required: 90, menu_name: index ? "店外メニュー" : "体験メニュー" };
+          return Response.json(day);
+        }
+      });
+      devices.set(storeId, device);
+      await providerFor({ account }, { fetch: device }, "apply").getSchedule("2026-09-29");
+      db.sqlite.prepare(`INSERT INTO minimo_sync_state(store_id,config_hash,next_attempt_at,sweep_mode)
+        VALUES (?,?,'2026-09-29T00:00:00.000Z','apply')`).run(storeId, await minimoConnectionHash(account));
+      db.sqlite.prepare(`INSERT INTO external_blocks(id,store_id,resource_id,source,title_snapshot,start_at,end_at,status,
+        minimo_reservation_id,minimo_staff_id) VALUES (?,?,?,'minimo','minimo予約','2026-09-29T01:00:00.000Z',
+        '2026-09-29T02:30:00.000Z','active','shared-booking',?)`).run(`auto-${storeId}`, storeId, staff[0].resourceId, staff[0].rimaUserId);
+    }
+    const deliver = (request: Request) => devices.get(request.headers.get("x-minimo-store")!)!(request);
+    const fetch = vi.fn(deliver);
+    const env = { ...f.env, MINIMO_SYNC_MODE: "apply", DB: db, ACCESS_TEAM_DOMAIN: issuer, ACCESS_AUD: "calendar",
+      MINIMO_ACCOUNTS_JSON: JSON.stringify(paired), MINIMO_CONNECTOR: { fetch } };
+    const count = f.requests.length;
+    const app = createApp();
+    const get = async (query = `${daily}&minimoLabels=1`) => {
+      const response = await app.request(`/api/admin/external-blocks?${query}`,
+        { headers: { "Cf-Access-Jwt-Assertion": auth.token } }, env);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toContain("no-store");
+      expect(f.requests).toHaveLength(count);
+      const body = await response.json() as { externalBlocks: { id: string; source: string; minimoLabel?: unknown }[] };
+      expect(JSON.stringify(body)).not.toMatch(/shared-booking|artist-|minimoStaffId|minimoReservationId|connectorKey/);
+      return body.externalBlocks;
+    };
+    return { db, env, get, fetch, deliver };
+  }
+
+  it.each(["owner", "system_admin", "staff"] as const)("returns only %s's authorized cached labels", async role => {
+    const { db, get, fetch } = await calendar(role);
+    const blocks = await get();
+    expect(blocks.find(b => b.id === "auto-kyoto")?.minimoLabel).toEqual({ name: "試験 花子", menu: "体験メニュー" });
+    const second = blocks.find(b => b.id === "auto-osaka");
+    if (role === "staff") expect(second).toBeUndefined();
+    else expect(second?.minimoLabel).toEqual({ name: "試験 太郎", menu: "店外メニュー" });
+    expect(fetch).toHaveBeenCalledTimes(role === "staff" ? 1 : 2);
+    expect(blocks.filter(b => b.source !== "minimo").every(b => !("minimoLabel" in b))).toBe(true);
+    for (const table of ["external_blocks", "minimo_sync_state", "audit_logs"]) {
+      expect(JSON.stringify(db.sqlite.prepare(`SELECT * FROM ${table}`).all())).not.toMatch(/試験|体験メニュー|店外メニュー/);
+    }
+  });
+
+  it("keeps ordinary daily reads anonymous unless the calendar explicitly requests labels", async () => {
+    const { get, fetch } = await calendar("staff");
+    for (const suffix of ["", "&minimoLabels=0", "&minimoLabels=true"]) {
+      const blocks = await get(daily + suffix);
+      expect(blocks.some(b => b.source === "minimo")).toBe(true);
+      expect(blocks.every(b => !("minimoLabel" in b))).toBe(true);
+      expect(fetch).not.toHaveBeenCalled();
+    }
+  });
+
+  it("does not contact the device for unassigned staff or non-daily, cancelled and manual events", async () => {
+    const { get, fetch, db } = await calendar("staff", false);
+    expect(await get()).toEqual([]);
+    db.sqlite.exec("UPDATE admin_users SET role='owner' WHERE id='calendar'");
+    expect(await get("status=active&minimoLabels=1")).toHaveLength(6);
+    expect(await get("from=2026-09-29&to=2026-09-30&status=active&minimoLabels=1")).toHaveLength(6);
+    db.sqlite.exec("UPDATE external_blocks SET status='cancelled' WHERE source='minimo'");
+    const cancelled = await get("from=2026-09-29&to=2026-09-29&status=cancelled&minimoLabels=1");
+    expect(cancelled).toHaveLength(2);
+    expect(cancelled.every(b => !("minimoLabel" in b))).toBe(true);
+    expect(await get()).toHaveLength(4);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("requires a live connector with a matching store and no outstanding hold", async () => {
+    const { get, fetch, db, env } = await calendar("staff");
+    for (const mode of ["off", "preview"]) {
+      env.MINIMO_SYNC_MODE = mode;
+      expect(await get()).toHaveLength(2);
+    }
+    env.MINIMO_SYNC_MODE = "apply";
+    db.sqlite.exec("UPDATE minimo_sync_state SET paused_reason='forbidden' WHERE store_id='osaka'");
+    expect(await get()).toHaveLength(2);
+    db.sqlite.exec("UPDATE minimo_sync_state SET paused_reason=NULL, rate_limited_until='2099-01-01T00:00:00.000Z'");
+    expect(await get()).toHaveLength(2);
+    db.sqlite.exec("UPDATE minimo_sync_state SET rate_limited_until=NULL, sweep_mode='preview'");
+    expect(await get()).toHaveLength(2);
+    db.sqlite.exec("UPDATE minimo_sync_state SET sweep_mode='apply', config_hash='changed'");
+    expect(await get()).toHaveLength(2);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps the anonymous block after a device failure, appointment mismatch or missing label", async () => {
+    const { get, fetch, db } = await calendar("staff");
+    fetch.mockRejectedValueOnce(new Error("device unavailable"));
+    const anonymous = async () => expect((await get()).find(b => b.id === "auto-kyoto"))
+      .not.toHaveProperty("minimoLabel");
+    await anonymous();
+    expect(fetch).toHaveBeenCalledOnce();
+    db.sqlite.exec("UPDATE external_blocks SET end_at='2026-09-29T02:00:00.000Z' WHERE id='auto-kyoto'");
+    await anonymous();
+    db.sqlite.exec("UPDATE external_blocks SET end_at='2026-09-29T02:30:00.000Z', minimo_reservation_id='other' WHERE id='auto-kyoto'");
+    await anonymous();
+    db.sqlite.exec("UPDATE external_blocks SET minimo_reservation_id='shared-booking', minimo_staff_id='unmapped' WHERE id='auto-kyoto'");
+    await anonymous();
+  });
+
+  it("returns ordinary results for invalid setup and a stalled label lookup", async () => {
+    const { get, env, fetch } = await calendar("staff");
+    const config = env.MINIMO_ACCOUNTS_JSON;
+    env.MINIMO_ACCOUNTS_JSON = "[]";
+    expect(await get()).toHaveLength(2);
+    expect(fetch).not.toHaveBeenCalled();
+    env.MINIMO_ACCOUNTS_JSON = config;
+    const deadline = new AbortController();
+    const timer = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => ms === 1500 ? deadline.signal : timer(ms));
+    fetch.mockImplementationOnce(() => {
+      deadline.abort();
+      return new Promise<Response>(() => {});
+    });
+    const blocks = await get();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(blocks).toHaveLength(2);
+    expect(blocks.every(b => !("minimoLabel" in b))).toBe(true);
+  });
+
+  it("serializes lookups in one store and caps the optional work without truncating the schedule", async () => {
+    const { db, get, fetch, deliver } = await calendar("staff");
+    const insert = db.sqlite.prepare(`INSERT INTO external_blocks(id,store_id,resource_id,source,start_at,end_at,status,
+      minimo_reservation_id,minimo_staff_id)
+      SELECT ?,store_id,resource_id,source,start_at,end_at,status,?,minimo_staff_id FROM external_blocks WHERE id='auto-kyoto'`);
+    for (let i = 1; i <= 12; i++) insert.run(`extra-${i}`, `other-${i}`);
+    let pending = 0;
+    let peak = 0;
+    fetch.mockImplementation(async request => {
+      peak = Math.max(peak, ++pending);
+      try { return await deliver(request); } finally { pending--; }
+    });
+    const blocks = await get();
+    expect(blocks).toHaveLength(14);
+    expect(fetch).toHaveBeenCalledTimes(12);
+    expect(peak).toBe(1);
+  });
+
+  it.each([
+    "UPDATE external_blocks SET status='cancelled' WHERE id='auto-kyoto'",
+    "UPDATE external_blocks SET minimo_reservation_id='replacement' WHERE id='auto-kyoto'",
+    "UPDATE external_blocks SET start_at='2026-09-29T01:15:00.000Z' WHERE id='auto-kyoto'",
+    "UPDATE external_blocks SET minimo_staff_id='another' WHERE id='auto-kyoto'",
+    "UPDATE minimo_sync_state SET config_hash='changed' WHERE store_id='kyoto'",
+    "UPDATE staff_members SET store_id='osaka' WHERE id='calendar-staff'",
+    "UPDATE admin_users SET active=0 WHERE id='calendar'",
+    "UPDATE minimo_sync_state SET paused_reason='forbidden' WHERE store_id='osaka'"
+  ])("does not expose a label if its authorization changes during lookup: %s", async change => {
+    const { db, get, fetch, deliver } = await calendar("staff");
+    fetch.mockImplementationOnce(async request => {
+      const response = await deliver(request);
+      db.sqlite.exec(change);
+      return response;
+    });
+    expect((await get()).every(b => !("minimoLabel" in b))).toBe(true);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it("projects only safe fields even from an authenticated device", async () => {
+    const { get } = await calendar("staff");
+    const lookup = vi.spyOn(CalendarLabels.prototype, "lookup");
+    const label = async () => (await get()).find(b => b.id === "auto-kyoto")?.minimoLabel;
+    lookup.mockReturnValueOnce({ menu: "体験", name: "090-1234-5678" });
+    expect(await label()).toEqual({ menu: "体験" });
+    lookup.mockReturnValueOnce({ menu: "example@example.test", name: "試験 花子" });
+    expect(await label()).toEqual({ name: "試験 花子" });
+    lookup.mockReturnValueOnce({ menu: "https://example.test", name: "氏名未登録" });
+    expect(await label()).toBeUndefined();
+  });
+});
 
 describe("createAdminExternalBlock staff gate", () => {
   it("rejects staff before idempotency lookup, returning forbidden", async () => {

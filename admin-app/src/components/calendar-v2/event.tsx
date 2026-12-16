@@ -5,24 +5,26 @@ export type EventTone = "confirmed" | "pending" | "external";
 
 // wrap: a narrow block lets the name run onto a second line rather than cut it
 // to one character.
-export type EventLine = Readonly<{ part: "marker" | "title" | "time" | "detail"; text: string; strong?: boolean; wrap?: boolean }>;
+export type EventLine = Readonly<{
+  part: "marker" | "title" | "time" | "detail";
+  text: string;
+  strong?: boolean;
+  wrap?: boolean;
+  clip?: boolean;
+  trailingTime?: string;
+}>;
 
-// Below these heights a block has room for one row, then for a marker and a name
-// on one line (the approved prototype's steps).
-const ONE_ROW_PX = 34;
-const TIGHT_PX = 52;
-// A line (leading-4), a block's padding (py-0.5) and, on a 承認待ち block only
-// (TONE_CLASSES), its border: the menu line shows only where it fits below the
-// others. The line and the padding are rem and grow with the text size; the 1px
-// border, top and bottom (2px), does not.
+// The line (leading-4) and padding (py-0.5) scale with the text; the 1px border
+// at the top and bottom of a pending booking does not.
 const LINE_PX = 16;
 const PAD_PX = 4;
 const BORDER_PX = 2;
-// Under this usable width a block keeps only the name, or only its marker.
+// Narrow blocks use their space for the source, name and menu before the time.
 const NARROW_PX = 72;
-// A one-row block shows its start time (or a marked block its name) only from
-// this width: below it, both would be cut to a character.
 const INLINE_TIME_PX = 100;
+const INLINE_RANGE_PX = 164;
+// A pair of 12px glyphs plus two ellipses, the inline gap and side padding.
+const PAIR_PX = 56;
 const BASE_FONT_PX = 16;
 
 /**
@@ -76,21 +78,56 @@ export function useRootFontScale(): number {
   return useSyncExternalStore(watchRootFontScale, () => sharedScale ?? rootFontScale(), () => 1);
 }
 
-// One row: the marker and, when wide enough, the name; else the start time and
-// the name.
-function oneRowLines(marker: string | null, title: string, start: string, roomy: boolean): EventLine[] {
-  if (marker) return [{ part: "marker", text: marker, strong: true }, ...(roomy ? [{ part: "title" as const, text: title }] : [])];
-  return [...(roomy ? [{ part: "time" as const, text: start }] : []), { part: "title", text: title, strong: true }];
+function fitMarker(marker: string | null, width: number, rows: number, hasTitle: boolean): string | null {
+  if (marker === "承認待ち" && (width < 54 || (rows < 3 && width < 120))) return "待ち";
+  if (marker === "ミニモ予約") {
+    if (hasTitle && (width < 64 || (rows < 3 && width < 140))) return "ミニモ";
+    if (width < (rows < 2 ? 64 : 38)) return "ミニモ";
+  }
+  return marker;
+}
+
+function oneRowLines(marker: string | null, title: string, start: string, detail: string, width: number): EventLine[] {
+  const lines: EventLine[] = [];
+  let labelWidth = width;
+  if (marker) {
+    lines.push({ part: "marker", text: marker, strong: true });
+    if (marker === "ミニモ予約" && width >= 224) lines.push({ part: "time", text: start });
+    // Leave space for the status, its gap and the pending border.
+    labelWidth -= marker.length * 12 + 6;
+    const showTitle = detail ? labelWidth >= 26 : width >= INLINE_TIME_PX || (marker === "ミニモ" && labelWidth >= 14);
+    if (!title || !showTitle) return lines;
+  } else if (width >= (detail ? INLINE_RANGE_PX : INLINE_TIME_PX)) {
+    lines.push({ part: "time", text: start });
+  }
+  const clip = labelWidth < (detail ? PAIR_PX : 24);
+  lines.push({ part: "title", text: title, strong: !marker, clip });
+  if (detail) lines.push({ part: "detail", text: detail, clip });
+  return lines;
+}
+
+// With no title the source can use both lines on a narrow lane.
+function headingLines(marker: string | null, title: string, width: number, rows: number, hasMenu: boolean): EventLine[] {
+  const narrow = width < NARROW_PX;
+  const name: EventLine = { part: "title", text: title, strong: true, wrap: narrow && !marker && rows > 2 };
+  if (!marker) return [name];
+  if (!title) return [{ part: "marker", text: marker, strong: true, wrap: narrow }];
+  if (rows === 2 && (!narrow || hasMenu)) {
+    const compact = marker === "待ち" || marker === "ミニモ";
+    const labelWidth = width - marker.length * 12 - (compact ? 3 : 12) - (narrow ? 6 : 12);
+    return [{ ...name, text: `${marker}${compact ? " " : "・"}${title}`, clip: hasMenu && labelWidth < 24 }];
+  }
+  return [{ part: "marker", text: marker }, name];
 }
 
 /**
  * What a block can show at its drawn size. The marker (承認待ち, or the source of
  * an external event) is never dropped: the fill alone must not be what tells
- * those blocks apart from a booking (DESIGN.md §3). The time and the name go
- * first.
+ * those blocks apart from a booking (DESIGN.md §3). Give the menu a row before
+ * reserving a whole row for the time.
  */
 export function eventLines({
-  marker,
+  marker: fullMarker,
   heightPx,
   widthPx,
   title,
@@ -110,21 +147,41 @@ export function eventLines({
   tone?: EventTone;
   // rootFontScale(): the thresholds are for 16px text.
   scale?: number;
-}>): { inline: boolean; lines: EventLine[] } {
-  const narrow = widthPx !== null && widthPx < NARROW_PX * scale;
-  if (heightPx < ONE_ROW_PX * scale) {
-    return { inline: true, lines: oneRowLines(marker, title, start, widthPx === null || widthPx >= INLINE_TIME_PX * scale) };
+}>): { inline: boolean; lines: EventLine[]; textWidth: number; narrowLayout?: "pair" | "stack" } {
+  const width = (widthPx ?? Infinity) / scale;
+  const border = tone === "pending" ? BORDER_PX : 0;
+  const rows = Math.floor(((heightPx - border) / scale - PAD_PX) / LINE_PX);
+  const marker = fitMarker(fullMarker, width, rows, Boolean(title));
+  if (rows < 2) {
+    return { inline: true, textWidth: width, lines: oneRowLines(marker, title, start, detail, width) };
   }
-  let head: EventLine[] = [{ part: "title", text: title, strong: true, wrap: narrow }];
-  if (marker) {
-    head = heightPx < TIGHT_PX * scale
-      ? [{ part: "title", text: `${marker}・${title}`, strong: true }]
-      : [{ part: "marker", text: marker, wrap: narrow }, ...head];
+  if (marker === "ミニモ" && detail && rows === 2) {
+    // Three 14px lines fit a one-hour block. Keep the name and menu side by side only below that.
+    if (heightPx / scale >= PAD_PX + 3 * 14) {
+      return { inline: false, textWidth: width, narrowLayout: "stack", lines: [
+        { part: "marker", text: marker, trailingTime: width >= 88 ? start : undefined },
+        { part: "title", text: title, strong: true },
+        { part: "detail", text: detail },
+      ] };
+    }
+    const lines = [{ part: "marker" as const, text: marker }, ...oneRowLines(null, title, start, detail, width)];
+    return { inline: false, textWidth: width, lines, narrowLayout: "pair" };
   }
-  const time: EventLine[] = marker && narrow ? [] : [{ part: "time", text: narrow ? start : range }];
-  const fitsMore = heightPx >= ((head.length + time.length + 1) * LINE_PX + PAD_PX) * scale + (tone === "pending" ? BORDER_PX : 0);
-  const more: EventLine[] = fitsMore && !narrow && detail ? [{ part: "detail", text: detail }] : [];
-  return { inline: false, lines: [...head, ...time, ...more] };
+  return { inline: false, textWidth: width, lines: multiRowLines(marker, title, start, range, detail, width, rows) };
+}
+
+function multiRowLines(
+  marker: string | null, title: string, start: string, range: string, detail: string, width: number, rows: number,
+): EventLine[] {
+  const narrow = width < NARROW_PX;
+  const lines = headingLines(marker, title, width, rows, Boolean(detail));
+  if (detail && rows === 2 && width >= (marker ? 224 : INLINE_TIME_PX)) {
+    lines[0] = { ...lines[0], trailingTime: width >= INLINE_RANGE_PX ? range : start };
+  }
+  const canFitTime = !narrow || (!marker && !detail);
+  if (canFitTime && rows > lines.length + (detail ? 1 : 0)) lines.push({ part: "time", text: narrow ? start : range });
+  if (detail) lines.push({ part: "detail", text: detail });
+  return lines;
 }
 
 const TONE_CLASSES: Record<EventTone, string> = {
@@ -136,6 +193,16 @@ const TONE_CLASSES: Record<EventTone, string> = {
   external: "bg-cal-external text-cal-on-external",
 };
 
+function eventBoxStyle(style: CSSProperties, inline: boolean, tone: EventTone): CSSProperties {
+  if (!inline || typeof style.height !== "number") return style;
+  // The font follows the line (12:16 as in the default look), so glyphs fit the short box too.
+  return {
+    ...style,
+    "--event-line": `${style.height - (tone === "pending" ? BORDER_PX : 0)}px`,
+    fontSize: "min(0.75rem, calc(var(--event-line) * 0.75))",
+  } as CSSProperties;
+}
+
 /**
  * One booking or external event on the time grid. A surface-colored ring keeps
  * touching blocks apart; the selected one gets a primary ring outside a surface
@@ -146,6 +213,8 @@ export function CalendarEvent({
   tone,
   lines,
   inline,
+  textWidth = Infinity,
+  narrowLayout,
   label,
   style,
   selected = false,
@@ -158,6 +227,8 @@ export function CalendarEvent({
   tone: EventTone;
   lines: readonly EventLine[];
   inline: boolean;
+  textWidth?: number;
+  narrowLayout?: "pair" | "stack";
   label: string;
   style: CSSProperties;
   selected?: boolean;
@@ -171,23 +242,22 @@ export function CalendarEvent({
   onSelect?: (opener: HTMLElement) => void;
   onPointerDown?: PointerEventHandler<HTMLButtonElement>;
 }>) {
+  const shareRow = inline && lines.some((line) => line.part === "detail");
   const className = cn(
     "absolute z-10 overflow-hidden rounded-md px-1.5 text-left text-xs ring-1 ring-cal-surface",
     // A one-row block's line is capped at the box's own height, so a larger text size
     // (1rem grows, the box's px height does not) cannot spill the text out of it.
     inline ? "flex items-center gap-1.5 py-0 leading-[min(1rem,var(--event-line,1rem))]" : "flex flex-col py-0.5 leading-4",
+    textWidth < NARROW_PX && "px-0.5",
+    shareRow && "gap-1 px-0.5",
+    textWidth < PAIR_PX && "px-px",
+    inline && textWidth < NARROW_PX && lines[0]?.part === "marker" && "px-px gap-px",
+    narrowLayout === "pair" && "grid grid-cols-2 content-start gap-x-0.5",
+    narrowLayout === "stack" && "leading-[0.875rem]",
     TONE_CLASSES[tone],
     selected && "z-20 ring-2 ring-cal-primary ring-offset-2 ring-offset-cal-surface",
   );
-  // The font follows the line (12:16 as in the default look), so glyphs fit the short box too.
-  const boxStyle =
-    inline && typeof style.height === "number"
-      ? ({
-          ...style,
-          "--event-line": `${style.height - (tone === "pending" ? BORDER_PX : 0)}px`,
-          fontSize: "min(0.75rem, calc(var(--event-line) * 0.75))",
-        } as CSSProperties)
-      : style;
+  const boxStyle = eventBoxStyle(style, inline, tone);
   const band = cleaning && (
     <span
       aria-hidden="true"
@@ -196,14 +266,32 @@ export function CalendarEvent({
       style={{ top: cleaning.top, height: cleaning.height }}
     />
   );
-  const body = lines.map((line) => (
-    <span key={line.part} className={cn("min-w-0", line.wrap ? "line-clamp-2 wrap-anywhere" : "truncate", line.strong && "font-semibold")}>
-      {line.text}
-    </span>
-  ));
+  const body = lines.map((line) => {
+    if (line.trailingTime) return (
+      <span key={line.part} className="flex min-w-0 justify-between gap-1">
+        <span className="truncate font-semibold">{line.text}</span>
+        <span className="shrink-0">{line.trailingTime}</span>
+      </span>
+    );
+    return (
+      <span key={line.part} className={cn(
+        "min-w-0", line.wrap ? "line-clamp-2 wrap-anywhere" : "truncate", line.strong && "font-semibold",
+        line.clip && "text-clip",
+        narrowLayout === "pair" && line.part === "marker" && "col-span-2",
+        textWidth < 48 && line.part === "marker" && line.text === "Google" && "tracking-tighter",
+        inline && line.part === "marker" && "max-w-full shrink-0",
+        shareRow && (line.part === "title" || line.part === "detail") && "flex-1",
+        // Keep short labels together and avoid drawing the cleaning boundary through the letters.
+        (inline || cleaning) && "max-w-fit",
+        cleaning && "bg-inherit",
+      )}>
+        {line.text}
+      </span>
+    );
+  });
   if (!onSelect) {
     return (
-      <div className={className} style={boxStyle} data-event-tone={tone}>
+      <div className={className} style={boxStyle} data-event-tone={tone} title={label}>
         <span className="sr-only">{label}</span>
         <span aria-hidden="true" className="contents">
           {body}
@@ -216,6 +304,7 @@ export function CalendarEvent({
     <button
       type="button"
       aria-label={label}
+      title={label}
       aria-haspopup="dialog"
       aria-expanded={expanded}
       aria-current={selected || undefined}

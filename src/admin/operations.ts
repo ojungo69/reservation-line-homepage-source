@@ -1,4 +1,6 @@
 import type { AdminUser } from "./access";
+import { addMinimoLabels, type LabelEnvironment } from "./minimo-labels";
+import type { MinimoLabel } from "../minimo/calendar-label";
 import { OWN_STORE_MEMBERSHIP_ARMS, staffCanAccessCustomer } from "./customers";
 import {
   escapeLikePattern,
@@ -473,6 +475,7 @@ export type AdminExternalBlockListItem = {
   resourceId: string;
   resourceName: string;
   source: string;
+  minimoLabel?: Partial<MinimoLabel>;
   titleSnapshot: string | null;
   startAt: string;
   endAt: string;
@@ -1592,6 +1595,7 @@ const buildExternalBlockFilters = (input: { from?: string; to?: string; status?:
 export async function listAdminExternalBlocks(input: {
   db: D1Database;
   admin: AdminUser;
+  env?: LabelEnvironment;
   from?: string;
   to?: string;
   status?: string;
@@ -1649,10 +1653,7 @@ export async function listAdminExternalBlocks(input: {
       updated_at: string;
     }>();
 
-  return {
-    ok: true as const,
-    truncated: (result.results ?? []).length > 200,
-    externalBlocks: (result.results ?? []).slice(0, 200).map((block): AdminExternalBlockListItem => ({
+  const externalBlocks = (result.results ?? []).slice(0, 200).map((block): AdminExternalBlockListItem => ({
       id: block.id,
       storeId: block.store_id,
       storeName: block.store_name,
@@ -1666,8 +1667,11 @@ export async function listAdminExternalBlocks(input: {
       googleEventId: block.google_event_id,
       createdBy: block.created_by,
       updatedAt: block.updated_at
-    }))
-  };
+  }));
+  if (input.env && input.status === "active" && input.from && input.from === input.to) {
+    await addMinimoLabels(input.db, input.admin, input.env, externalBlocks);
+  }
+  return { ok: true as const, truncated: (result.results ?? []).length > 200, externalBlocks };
 }
 
 export async function getAdminSettingsSnapshot(input: {

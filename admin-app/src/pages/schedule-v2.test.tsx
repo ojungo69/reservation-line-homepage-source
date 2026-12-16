@@ -1137,6 +1137,56 @@ describe("ScheduleV2Page の上部バー", () => {
 });
 
 describe("ScheduleV2Page の狭い画面", () => {
+  it("通常予約の下に当日・選択店舗のミニモ予約だけを時刻順に一度ずつ表示し、操作は付けない", async () => {
+    narrow = true;
+    const day = "2026-11-20";
+    const menu = "カット・カラー・ヘッドスパ".repeat(6);
+    const imported = block("minimo-1", {
+      source: "minimo", titleSnapshot: "非表示の予定名", googleEventId: "linked", minimoLabel: { name: "予約 サンプル", menu },
+    });
+    blocksByDay[day].push(
+      imported,
+      block("minimo-2", { source: "minimo", startAt: jst(day, "09:00"), endAt: jst(day, "09:30"), minimoLabel: { menu: "眉カット" } }),
+      imported,
+      block("other", { source: "minimo", storeId: "s2" }),
+      block("cancelled", { source: "minimo", status: "cancelled", minimoLabel: { name: "非表示の氏名" } }),
+      block("outside", { source: "minimo", startAt: jst("2026-11-19", "23:00"), endAt: jst(day, "00:00") }),
+      block("manual", { source: "google_calendar", titleSnapshot: "ミニモ予約", minimoLabel: { name: "非表示の氏名" } }),
+    );
+    renderPage();
+    const list = within(await screen.findByRole("region", { name: "選択日の予約" }));
+    const minimo = await list.findByRole("list", { name: "ミニモ予約" });
+    expect(list.getAllByRole("list")[1]).toBe(minimo);
+    expect(list.getByRole("heading", { level: 2, name: "ミニモ予約（2件）" }).nextElementSibling).toBe(minimo);
+    expect(list.getAllByRole("button", { name: "詳細" })).toHaveLength(2);
+    const items = within(minimo).getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    expect(items[0].textContent).toContain("09:00–09:30");
+    expect(items[0].textContent).toContain("眉カット");
+    expect(items[1].textContent).toContain("16:00–17:00");
+    expect(items[1].textContent).toContain("予約 サンプル");
+    expect(items[1].textContent).toContain(menu);
+    expect(minimo.textContent).not.toContain("非表示の氏名");
+    expect(minimo.textContent).toContain("ミニモ予約");
+    expect(minimo.textContent).toContain("本店");
+    expect(minimo.textContent).not.toContain("非表示の予定名");
+    expect(within(minimo).queryByRole("button")).toBeNull();
+  });
+
+  it("ミニモ予約だけの日を空と表示せず、日をまたぐ予定は当日の範囲と実際の日時を伝える", async () => {
+    narrow = true;
+    reservationsByDay["2026-11-20"] = [];
+    blocksByDay["2026-11-20"] = [block("minimo-night", {
+      source: "minimo", startAt: jst("2026-11-19", "23:00"), endAt: jst("2026-11-20", "01:00"),
+    })];
+    renderPage();
+    const list = within(await screen.findByRole("region", { name: "選択日の予約" }));
+    const minimo = await list.findByRole("list", { name: "ミニモ予約" });
+    expect(minimo.textContent).toContain("00:00–01:00");
+    expect(minimo.textContent).toContain("11月19日（木）、23:00から11月20日（金）01:00");
+    expect(list.queryByText("この日の予約はありません")).toBeNull();
+  });
+
   it("予定一覧から始め、週のボタンを出さず、予約を時刻順に並べる", async () => {
     narrow = true;
     storeState.selected = null;
@@ -1408,12 +1458,14 @@ describe("ScheduleV2Page の空き枠と予約の描き方 (Codex の指摘)", (
 });
 
 describe("ScheduleV2Page の一覧 (CodeRabbit の指摘)", () => {
-  it("外部予定だけ取れなかった日でも、予約が0件と分かれば「予約はありません」と、読み上げの領域で示す", async () => {
+  it("外部予定が取れない日は、通常予約だけが0件と読み上げ、ミニモを含む空日とは断定しない", async () => {
     narrow = true;
     reservationsByDay["2026-11-20"] = [];
     failingBlockDays.add("2026-11-20");
     renderPage();
-    const empty = await within(shownBody()).findByText("この日の予約はありません");
+    const empty = await within(shownBody()).findByText("通常の予約はありません");
+    expect(within(shownBody()).queryByText("この日の予約はありません")).toBeNull();
+    expect(within(shownBody()).queryByRole("heading", { name: /ミニモ予約/ })).toBeNull();
     expect(empty.closest("output")).not.toBeNull();
   });
 
@@ -1486,6 +1538,25 @@ describe("ScheduleV2Page の一覧と時間軸の状態 (UX-21)", () => {
     expect(list.queryByRole("button", { name: "詳細" })).toBeNull();
   });
 
+  it("外部予定の更新に失敗した一覧には前回のミニモの氏名・メニューを出さず時刻とエラーを残す", async () => {
+    narrow = true;
+    const date = "2026-11-20";
+    const row = block("auto", { source: "minimo" });
+    blocksByDay[date] = [row];
+    const labels = blocksUrl(date) + "&minimoLabels=1";
+    mocks.api.get.mockImplementation((url: string) => url === labels
+      ? Promise.resolve({ ok: true, externalBlocks: [{ ...row, minimoLabel: { name: "試験 五郎", menu: "眉ケア" } }] })
+      : respond(url));
+    const { client } = renderPage();
+    const list = () => within(shownBody()).getByRole("list", { name: "ミニモ予約" });
+    await waitFor(() => expect(list().textContent).toContain("試験 五郎"));
+    failingBlockDays.add(date);
+    await act(() => client.invalidateQueries({ queryKey: ["external-blocks", date] }));
+    expect(await screen.findByText("11月20日（金）のブロックの更新に失敗しました。")).toBeTruthy();
+    expect(list().textContent).toContain("16:00–17:00");
+    expect(list().textContent).not.toMatch(/試験 五郎|眉ケア/);
+  });
+
   it("予約の更新に失敗すると、時間軸と一覧に前の予約と更新エラーを表示し、空き枠は出さない", async () => {
     const user = userEvent.setup();
     const { client } = renderPage();
@@ -1515,6 +1586,7 @@ describe("ScheduleV2Page の一覧と時間軸の状態 (UX-21)", () => {
 
     const list = within(screen.getByRole("region", { name: "選択日の予約" }));
     expect(await list.findByText("この日の予約はありません")).toBeTruthy();
+    expect(list.queryByRole("heading", { name: /ミニモ予約/ })).toBeNull();
     expect(list.queryByRole("button", { name: "詳細" })).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "日" }));
@@ -2893,6 +2965,27 @@ describe("ScheduleV2Page のすべるフリック（T006 の 3 つ目）", () =>
     expect(scroller().scrollTop).toBe(0);
   });
 
+  it("隣の日は先読みでミニモを照会せず、表示したときにだけ氏名とメニューを読む", async () => {
+    narrow = true;
+    const date = "2026-11-21";
+    const row = block("auto", { source: "minimo", startAt: jst(date, "15:00"), endAt: jst(date, "16:00") });
+    blocksByDay[date] = [row];
+    const labels = blocksUrl(date) + "&minimoLabels=1";
+    const reads = () => mocks.api.get.mock.calls.filter(([url]) => url === labels).length;
+    mocks.api.get.mockImplementation((url: string) => url === labels
+      ? Promise.resolve({ ok: true, externalBlocks: [{ ...row, minimoLabel: { name: "試験 五郎", menu: "眉ケア" } }] })
+      : respond(url));
+    const { client } = renderPage();
+    await screen.findByRole("region", { name: "選択日の予約" });
+    await waitFor(() => expect(client.getQueryData(["external-blocks", date])).toBeDefined());
+    expect(reads()).toBe(0);
+    swipe(scroller(), -80);
+    act(() => flights()[0].finish());
+    await waitFor(() => expect(shownBody().textContent).toContain("試験 五郎"));
+    expect(shownBody().textContent).toContain("眉ケア");
+    expect(reads()).toBe(1);
+  });
+
   it("先読みの応答が変更の後に届いても、表示に入った日は予約もブロックも新しく読み、変更を見せる", async () => {
     narrow = true;
     // The next day's reads ahead are sent before the change and answer after it.
@@ -4165,11 +4258,38 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
   });
 
   it("一覧では、その日の外部の予定がまだ届いていなくても、予約が届けば縦の位置と詳細を戻す", async () => {
+    blocksByDay["2026-11-18"] = [block("minimo-resume", {
+      source: "minimo", startAt: jst("2026-11-18", "09:00"), endAt: jst("2026-11-18", "09:30"),
+    })];
     const release = holdRequests(blockRequest("2026-11-18"));
     renderPage({ state: savedState({ view: "list", dayFromWeek: false, scrollTop: 300 }) });
     await waitFor(() => expect(captured.detail?.reservationId).toBe("res-d"));
     expect(scroller().scrollTop).toBe(300);
     await release();
+    await within(shownBody()).findByRole("list", { name: "ミニモ予約" });
+    expect(scroller().scrollTop).toBe(300);
+    expect(captured.detail?.reservationId).toBe("res-d");
+    act(() => captured.detail?.onClose());
+    expect(captured.detail?.reservationId).toBeNull();
+    expect(scroller().scrollTop).toBe(300);
+    expect(within(shownBody()).getByRole("heading", { name: "ミニモ予約（1件）" })).toBeTruthy();
+  });
+
+  it("通常予約が0件で外部予定の到着待ちなら、空日と断定せずミニモ予約を待つ", async () => {
+    narrow = true;
+    reservationsByDay["2026-11-20"] = [];
+    blocksByDay["2026-11-20"] = [block("minimo-delayed", { source: "minimo" })];
+    const release = holdRequests(blockRequest("2026-11-20"));
+    const { client } = renderPage();
+    await waitFor(() => expect(client.getQueryState(["reservations", "2026-11-20"])?.status).toBe("success"));
+    const list = within(await screen.findByRole("region", { name: "選択日の予約" }));
+    expect(list.queryByText("この日の予約はありません")).toBeNull();
+    expect(list.getByText("予定を読み込み中…")).toBeTruthy();
+    expect(list.queryByRole("heading", { name: /ミニモ予約/ })).toBeNull();
+    await release();
+    expect(await list.findByRole("list", { name: "ミニモ予約" })).toBeTruthy();
+    expect(list.getByRole("heading", { name: "ミニモ予約（1件）" })).toBeTruthy();
+    expect(list.queryByText("予定を読み込み中…")).toBeNull();
   });
 
   it("その日の予約の読み込みに失敗すると、一覧の縦の位置と詳細は、あとで予約が届いてから戻す", async () => {
