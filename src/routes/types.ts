@@ -7,6 +7,7 @@ export type AppEnvironment = {
 export type QueueKickTarget = {
   google?: boolean;
   line?: boolean;
+  minimoReservationId?: string;
 };
 
 export type ConflictHttpStatus = 200 | 400 | 403 | 404 | 409 | 500;

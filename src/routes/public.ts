@@ -344,7 +344,9 @@ publicRoutes.post("/reservations", async (c) => {
   });
 
   if (result.ok) {
-    scheduleQueueKicks(c, { google: true, line: true });
+    scheduleQueueKicks(c, {
+      google: true, line: true, minimoReservationId: result.replayed ? undefined : result.reservationId
+    });
     if (!result.replayed) {
       notifyAdminPush(c, { event: "reservation_created", reservationId: result.reservationId });
     }

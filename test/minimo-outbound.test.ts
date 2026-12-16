@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
-import { availabilityKey, planOutboundDay, reviewAvailability, scheduleKey } from "../src/minimo/outbound";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { availabilityKey, loadAvailabilityInputs, planOutboundDay, reviewAvailability, scheduleKey } from "../src/minimo/outbound";
+import { seedLockOwnerReservation } from "./helpers/lock-owner";
+import { createMinimoFixture } from "./helpers/minimo";
 
 const date = "2026-09-29";
 const at = (time: string) => `${date}T${time}:00.000Z`;
@@ -19,6 +21,82 @@ const inputs = {
   intervals: [{ resourceId: "resource-osaka", startAt: at("02:00"), endAt: at("03:00") }],
   hours: [{ opensAt: "10:00", closesAt: "20:00" }]
 };
+
+describe("priority Minimo closures", () => {
+  const ids = new Set(["new"]);
+  const target = { ...inputs.intervals[0], reservationId: "new" };
+  const previous = { snapshot: schedule, owned: { "artist-1": [at("04:00")] } };
+
+  it("identifies only local reservations in the day read, excluding expired approval holds", async () => {
+    const { db, accounts } = createMinimoFixture("apply");
+    onTestFinished(() => db.sqlite.close());
+    for (const id of ["new", "held", "expired"]) {
+      seedLockOwnerReservation(db.sqlite, {
+        id, customerId: "customer", startAt: at("02:00"), endAt: at("03:00"),
+        status: id === "new" ? "confirmed" : "pending_approval"
+      });
+    }
+    db.sqlite.prepare("UPDATE reservations SET pending_expires_at = ? WHERE id = 'expired'").run(at("00:00"));
+    const day = await loadAvailabilityInputs(db as unknown as D1Database, accounts[0], date, now);
+    expect(day.intervals.map(row => row.reservationId)).toEqual(["held", "new", undefined]);
+  });
+
+  it("closes both half-hour starts for an hour booking and a third for a second booking with five minutes of overlap", () => {
+    const halfHour = { ...account, staff: [{ ...account.staff[0], maxDurationMinutes: 30 }] };
+    const entry = { ...schedule.entries[0], openSlots: ["09:30", "10:00", "10:30", "11:00", "11:30"].map(at) };
+    const day = { intervals: [
+      { ...target, startAt: at("10:00"), endAt: at("11:00") },
+      { ...target, reservationId: "second", startAt: at("11:25"), endAt: at("11:30") }
+    ], hours: [] };
+    const plan = planOutboundDay(halfHour, { date, entries: [entry] }, day, null, now, false, new Set(["new", "second"]));
+    expect(plan.schedule.entries[0].openSlots).toEqual([at("09:30"), at("11:30")]);
+    expect(plan.owned).toEqual({ "artist-1": [at("10:00"), at("10:30"), at("11:00")] });
+  });
+
+  it("limits closures to the selected booking and retains ownership until the regular sweep", () => {
+    const unrelated = { ...target, reservationId: "other", startAt: at("03:15"), endAt: at("03:30") };
+    const day = { hours: [], intervals: [target, unrelated, { ...unrelated, reservationId: undefined, resourceId: null }] };
+    const plan = planOutboundDay(account, schedule, day, previous, now, false, ids);
+    expect(plan).toMatchObject({
+      closed: 1, reopened: 0, owned: { "artist-1": [at("01:00"), at("04:00")] },
+      schedule: { entries: [{ openSlots: [at("03:00")] }, { openSlots: [at("01:00")] }] }
+    });
+    const verified = { snapshot: plan.schedule, owned: plan.owned };
+    expect(planOutboundDay(account, plan.schedule, day, verified, now, false, ids))
+      .toMatchObject({ changed: false, reopened: 0, owned: plan.owned });
+    expect(planOutboundDay(account, plan.schedule, { ...inputs, intervals: [] }, verified, now))
+      .toMatchObject({ reopened: 2, owned: {} });
+  });
+
+  it("preserves unrelated and elapsed starts, even on a closed day or with stale delivery", () => {
+    const staff = [...account.staff, { ...account.staff[0], rimaUserId: "unmapped", resourceId: "other" }];
+    const day = { intervals: [target], hours: [] };
+    expect(planOutboundDay({ ...account, staff }, schedule, day, null, now, false, ids).schedule.entries[1])
+      .toEqual(schedule.entries[1]);
+    expect(planOutboundDay(account, schedule, day, previous, Date.parse(at("01:00")), false, ids))
+      .toMatchObject({ changed: false, schedule, owned: previous.owned });
+    expect(planOutboundDay(account, schedule, day, previous, now, false, new Set()))
+      .toMatchObject({ changed: false, schedule, owned: previous.owned });
+  });
+
+  it("does not claim a closed start or forget a manual edit on blocked and diverging days", () => {
+    const day = { intervals: [target], hours: [] };
+    const manual = { ...schedule, entries: [{ ...schedule.entries[0], openSlots: [at("03:00")] }] };
+    expect(planOutboundDay(account, manual, day, null, now, false, ids))
+      .toMatchObject({ changed: false, schedule: manual, owned: {} });
+    expect(planOutboundDay(account, schedule, day, previous, now, true, ids))
+      .toMatchObject({ closed: 1, reopened: 0, diverged: false, owned: {} });
+    expect(planOutboundDay(account, schedule, day, { ...previous, snapshot: manual }, now, false, ids))
+      .toMatchObject({ closed: 1, reopened: 0, diverged: true, owned: {} });
+  });
+
+  it("skips a local Minimo copy covered by the same stylist's remote booking", () => {
+    const remote = { id: "remote", staffId: "artist-1", status: "confirmed" as const, startAt: target.startAt, endAt: target.endAt };
+    const observed = { date, entries: [{ ...schedule.entries[0], reservations: [remote] }] };
+    const day = { intervals: [{ ...target, minimoOrigin: true }], hours: [] };
+    expect(planOutboundDay(account, observed, day, null, now, false, ids)).toMatchObject({ changed: false, owned: {} });
+  });
+});
 
 describe("Minimo availability ownership", () => {
   it("separates staff changes from mapped openings, including elapsed and owned starts", () => {

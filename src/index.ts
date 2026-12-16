@@ -13,6 +13,7 @@ import {
 } from "./google/import-sync";
 import { processDueLineNotificationJobs } from "./line/notifications";
 import { runMinimoSync } from "./minimo/sync";
+import { consumeMinimoCloses, isMinimoClose } from "./queue/minimo-close";
 import { notifyLowLineQuota, refreshLineQuotaSnapshot } from "./line/quota";
 import {
   CLAIM_TASK_TIMEOUT_MS,
@@ -1385,6 +1386,30 @@ function runScheduled(controller: ScheduledController, env: WorkerBindings, ctx:
   return aggregated;
 }
 
+async function processGoogleSignals(env: WorkerBindings, maxJobs: number) {
+  if (maxJobs === 0) return;
+  await expireReservationsBeforeSideEffects(env.DB);
+  if (isGoogleImportEnabled(env)) {
+    await processDueGoogleCalendarImportJobs({ db: env.DB, env, maxJobs });
+  }
+  await processDueCalendarSyncJobs({ db: env.DB, env, maxJobs });
+}
+
+function retryFrozenBatch(batch: MessageBatch, env: WorkerBindings, closes: readonly Message[]) {
+  // A prolonged freeze can outlast a close signal. Let the sweep recompute it instead of filling the DLQ.
+  for (const message of closes) message.ack();
+  if (closes.length && closes.length === batch.messages.length) return;
+  console.warn(JSON.stringify({
+    event_type: "d1_dr_freeze_queue_retry",
+    outcome: "retry",
+    environment: typeof env.ENVIRONMENT === "string" ? env.ENVIRONMENT : "unknown",
+    queue: batch.queue,
+    message_count: batch.messages.length - closes.length,
+    delay_seconds: D1_DR_FREEZE_RETRY_DELAY_SECONDS
+  }));
+  batch.retryAll({ delaySeconds: D1_DR_FREEZE_RETRY_DELAY_SECONDS });
+}
+
 const queue: ExportedHandler<WorkerBindings>["queue"] = async (batch, env) => {
   try {
     const queueKind = classifyReservationQueue(batch.queue);
@@ -1411,36 +1436,19 @@ const queue: ExportedHandler<WorkerBindings>["queue"] = async (batch, env) => {
       return;
     }
 
-    if (isD1DrFreezeMaintenanceMode(env)) {
-      console.warn(JSON.stringify({
-        event_type: "d1_dr_freeze_queue_retry",
-        outcome: "retry",
-        environment: typeof env.ENVIRONMENT === "string" ? env.ENVIRONMENT : "unknown",
-        queue: batch.queue,
-        message_count: batch.messages.length,
-        delay_seconds: D1_DR_FREEZE_RETRY_DELAY_SECONDS
-      }));
-      batch.retryAll({ delaySeconds: D1_DR_FREEZE_RETRY_DELAY_SECONDS });
-      return;
-    }
-
-    await expireReservationsBeforeSideEffects(env.DB);
+    const closes = queueKind === "google_sync" ? batch.messages.filter(isMinimoClose) : [];
+    if (isD1DrFreezeMaintenanceMode(env)) return retryFrozenBatch(batch, env, closes);
 
     if (queueKind === "google_sync") {
-      if (isGoogleImportEnabled(env)) {
-        await processDueGoogleCalendarImportJobs({
-          db: env.DB,
-          env,
-          maxJobs: batch.messages.length
-        });
-      }
-      await processDueCalendarSyncJobs({
-        db: env.DB,
-        env,
-        maxJobs: batch.messages.length
-      });
-    }
-    if (queueKind === "line_notifications") {
+      // Individual Minimo acks/retries take precedence over the batch result, including on Google failure.
+      const [google, minimo] = await Promise.allSettled([
+        processGoogleSignals(env, batch.messages.length - closes.length),
+        consumeMinimoCloses(env, closes)
+      ]);
+      if (minimo.status === "rejected") console.warn("minimo_priority_delivery_failed");
+      if (google.status === "rejected") throw google.reason;
+    } else {
+      await expireReservationsBeforeSideEffects(env.DB);
       await processDueLineNotificationJobs({
         db: env.DB,
         env,

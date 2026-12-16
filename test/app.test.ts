@@ -963,7 +963,7 @@ describe("reservation worker API", () => {
     }
   });
 
-  it("kicks Google and LINE queues again on public reservation replay without duplicating admin push", async () => {
+  it("kicks Google and LINE again on replay without duplicating admin push or the Minimo closure", async () => {
     // Freeze only Date (keep real timers for async queue flow) so the hard-coded
     // 2026-06-01 slot stays in the future regardless of wall-clock run date.
     vi.useFakeTimers({ now: new Date("2026-05-09T00:00:00.000Z"), toFake: ["Date"] });
@@ -1021,6 +1021,8 @@ describe("reservation worker API", () => {
           TURNSTILE_EXPECTED_HOSTNAME: "reservation.test",
           TURNSTILE_EXPECTED_ACTION: "reservation-submit",
           DB: d1 as unknown as D1Database,
+          ENVIRONMENT: "staging",
+          MINIMO_SYNC_MODE: "apply",
           GOOGLE_SYNC_QUEUE: googleQueue,
           LINE_NOTIFICATION_QUEUE: lineQueue
         },
@@ -1029,8 +1031,12 @@ describe("reservation worker API", () => {
 
       const response = await submit();
       expect(response.status).toBe(201);
+      const { reservationId, status } = await response.json() as { reservationId: string; status: string };
+      expect(status).toBe("pending_approval");
       await Promise.all(waitUntilPromises);
       expect(googleQueue.send).toHaveBeenCalledWith({ type: "google_sync_job_available" });
+      expect(googleQueue.send).toHaveBeenCalledWith({ type: "minimo_close_v1", reservationId });
+      expect(googleQueue.send).toHaveBeenCalledTimes(2);
       expect(lineQueue.send).toHaveBeenCalledWith({ type: "line_notification_job_available" });
       expect(notify).toHaveBeenCalledOnce();
       googleQueue.send.mockClear();

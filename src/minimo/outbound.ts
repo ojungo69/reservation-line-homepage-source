@@ -3,7 +3,10 @@ import { compareMinimoIds, type MinimoAccount } from "./config";
 import { GOOGLE_MINIMO_COPY_SQL } from "./inbound";
 import type { MinimoSchedule } from "./schedule";
 
-type BusyInterval = { resourceId: string | null; startAt: string; endAt: string; reopenOnly?: boolean; minimoOrigin?: boolean };
+type BusyInterval = {
+  resourceId: string | null; startAt: string; endAt: string;
+  reservationId?: string; pendingExpiresAt?: string | null; reopenOnly?: boolean; minimoOrigin?: boolean;
+};
 export type AvailabilityInputs = {
   intervals: BusyInterval[];
   hours: { opensAt: string; closesAt: string }[];
@@ -82,7 +85,8 @@ export function planOutboundDay(
   inputs: AvailabilityInputs,
   previous: ScheduleOwnership | null,
   nowMs: number,
-  blocked = false
+  blocked = false,
+  priorityIds?: ReadonlySet<string>
 ): { schedule: MinimoSchedule; owned: Record<string, string[]>; closed: number; reopened: number; changed: boolean;
   diverged: boolean } {
   const diverged = !blocked && previous !== null && Object.values(previous.owned).some((slots) => slots.length > 0)
@@ -110,6 +114,8 @@ export function planOutboundDay(
     start: Date.parse(`${schedule.date}T${row.opensAt}:00+09:00`),
     end: Date.parse(`${schedule.date}T${row.closesAt}:00+09:00`)
   }));
+  const intervals = priorityIds ? inputs.intervals.filter(row =>
+    row.resourceId !== null && row.reservationId !== undefined && priorityIds.has(row.reservationId)) : inputs.intervals;
   const owned: Record<string, string[]> = Object.create(null);
   const previousOwned: Record<string, string[]> = closeOnly ? {} : previous?.owned ?? {};
   let closed = 0;
@@ -129,11 +135,16 @@ export function planOutboundDay(
       || (interval.minimoOrigin === true && remote.some((booking) => Date.parse(booking.startAt) <= Math.max(start, Date.parse(interval.startAt))
         && Date.parse(booking.endAt) >= Math.min(end, Date.parse(interval.endAt))));
     const openSlots = candidates.flatMap((slot) => {
+      // A priority delivery never reopens a slot. Preserve its ownership for the regular sweep.
+      if (priorityIds && !current.has(slot)) {
+        retained.push(slot);
+        return [];
+      }
       const start = Date.parse(slot);
       if (start <= nowMs) return current.has(slot) ? [slot] : [];
       const end = start + mapping.maxDurationMinutes * 60_000;
-      const available = hours.some((hour) => start >= hour.start && end <= hour.end)
-        && !inputs.intervals.some((interval) =>
+      const available = (priorityIds !== undefined || hours.some((hour) => start >= hour.start && end <= hour.end))
+        && !intervals.some((interval) =>
           (!reopenOnly(interval, start, end) || !current.has(slot))
           && (interval.resourceId === null || interval.resourceId === mapping.resourceId) && overlaps(start, end, interval));
       const remoteBusy = !current.has(slot) && remote.some((booking) => overlaps(start, end, booking));
@@ -163,12 +174,13 @@ export async function loadAvailabilityInputs(
   const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
   // Read one consistent view and make one D1 request for the day.
   const [reservations, blocks, closures, hours] = await db.batch([
-    db.prepare(`SELECT resource_id AS resourceId, start_at AS startAt, end_at AS endAt,
+    db.prepare(`SELECT id AS reservationId, resource_id AS resourceId, start_at AS startAt, end_at AS endAt,
+        CASE WHEN status='pending_approval' THEN strftime('%Y-%m-%dT%H:%M:%fZ',pending_expires_at) END AS pendingExpiresAt,
         reservation_origin = 'minimo' AS minimoOrigin FROM reservations
       WHERE store_id = ? AND start_at < ? AND end_at > ?
         AND (status = 'confirmed' OR (status = 'pending_approval'
           AND (pending_expires_at IS NULL OR julianday(pending_expires_at) > julianday(?))))
-      ORDER BY resource_id, start_at, end_at`)
+      ORDER BY resource_id, start_at, end_at, id`)
       .bind(account.storeId, end, start, new Date(nowMs).toISOString()),
     db.prepare(`SELECT resource_id AS resourceId, start_at AS startAt, end_at AS endAt,
         source = 'minimo' AS reopenOnly, (${GOOGLE_MINIMO_COPY_SQL}) AS minimoOrigin FROM external_blocks
