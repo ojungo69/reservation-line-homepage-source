@@ -30,7 +30,7 @@ async function currentTargets(db: D1Database, admin: AdminUser, blocks: AdminExt
   const current = new Map(rows.results.map(row => [row.id, row]));
   return blocks.flatMap(block => {
     const row = current.get(block.id);
-    return row && row.store === block.storeId && row.resource === block.resourceId
+    return row?.store === block.storeId && row.resource === block.resourceId
       && row.startAt === block.startAt && row.endAt === block.endAt ? [row] : [];
   });
 }

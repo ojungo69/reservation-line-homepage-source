@@ -149,7 +149,6 @@ export function eventLines({
   scale?: number;
 }>): { inline: boolean; lines: EventLine[]; textWidth: number; narrowLayout?: "pair" | "stack" } {
   const width = (widthPx ?? Infinity) / scale;
-  const narrow = width < NARROW_PX;
   const border = tone === "pending" ? BORDER_PX : 0;
   const rows = Math.floor(((heightPx - border) / scale - PAD_PX) / LINE_PX);
   const marker = fitMarker(fullMarker, width, rows, Boolean(title));
@@ -168,6 +167,13 @@ export function eventLines({
     const lines = [{ part: "marker" as const, text: marker }, ...oneRowLines(null, title, start, detail, width)];
     return { inline: false, textWidth: width, lines, narrowLayout: "pair" };
   }
+  return { inline: false, textWidth: width, lines: multiRowLines(marker, title, start, range, detail, width, rows) };
+}
+
+function multiRowLines(
+  marker: string | null, title: string, start: string, range: string, detail: string, width: number, rows: number,
+): EventLine[] {
+  const narrow = width < NARROW_PX;
   const lines = headingLines(marker, title, width, rows, Boolean(detail));
   if (detail && rows === 2 && width >= (marker ? 224 : INLINE_TIME_PX)) {
     lines[0] = { ...lines[0], trailingTime: width >= INLINE_RANGE_PX ? range : start };
@@ -175,7 +181,7 @@ export function eventLines({
   const canFitTime = !narrow || (!marker && !detail);
   if (canFitTime && rows > lines.length + (detail ? 1 : 0)) lines.push({ part: "time", text: narrow ? start : range });
   if (detail) lines.push({ part: "detail", text: detail });
-  return { inline: false, textWidth: width, lines };
+  return lines;
 }
 
 const TONE_CLASSES: Record<EventTone, string> = {
@@ -186,6 +192,16 @@ const TONE_CLASSES: Record<EventTone, string> = {
   pending: "border border-cal-outline bg-cal-pending text-cal-on-pending",
   external: "bg-cal-external text-cal-on-external",
 };
+
+function eventBoxStyle(style: CSSProperties, inline: boolean, tone: EventTone): CSSProperties {
+  if (!inline || typeof style.height !== "number") return style;
+  // The font follows the line (12:16 as in the default look), so glyphs fit the short box too.
+  return {
+    ...style,
+    "--event-line": `${style.height - (tone === "pending" ? BORDER_PX : 0)}px`,
+    fontSize: "min(0.75rem, calc(var(--event-line) * 0.75))",
+  } as CSSProperties;
+}
 
 /**
  * One booking or external event on the time grid. A surface-colored ring keeps
@@ -241,15 +257,7 @@ export function CalendarEvent({
     TONE_CLASSES[tone],
     selected && "z-20 ring-2 ring-cal-primary ring-offset-2 ring-offset-cal-surface",
   );
-  // The font follows the line (12:16 as in the default look), so glyphs fit the short box too.
-  const boxStyle =
-    inline && typeof style.height === "number"
-      ? ({
-          ...style,
-          "--event-line": `${style.height - (tone === "pending" ? BORDER_PX : 0)}px`,
-          fontSize: "min(0.75rem, calc(var(--event-line) * 0.75))",
-        } as CSSProperties)
-      : style;
+  const boxStyle = eventBoxStyle(style, inline, tone);
   const band = cleaning && (
     <span
       aria-hidden="true"

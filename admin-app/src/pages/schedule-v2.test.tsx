@@ -1157,6 +1157,7 @@ describe("ScheduleV2Page の狭い画面", () => {
     const list = within(await screen.findByRole("region", { name: "選択日の予約" }));
     const minimo = await list.findByRole("list", { name: "ミニモ予約" });
     expect(list.getAllByRole("list")[1]).toBe(minimo);
+    expect(list.getByRole("heading", { level: 2, name: "ミニモ予約（2件）" }).nextElementSibling).toBe(minimo);
     expect(list.getAllByRole("button", { name: "詳細" })).toHaveLength(2);
     const items = within(minimo).getAllByRole("listitem");
     expect(items).toHaveLength(2);
@@ -1464,6 +1465,7 @@ describe("ScheduleV2Page の一覧 (CodeRabbit の指摘)", () => {
     renderPage();
     const empty = await within(shownBody()).findByText("通常の予約はありません");
     expect(within(shownBody()).queryByText("この日の予約はありません")).toBeNull();
+    expect(within(shownBody()).queryByRole("heading", { name: /ミニモ予約/ })).toBeNull();
     expect(empty.closest("output")).not.toBeNull();
   });
 
@@ -1584,6 +1586,7 @@ describe("ScheduleV2Page の一覧と時間軸の状態 (UX-21)", () => {
 
     const list = within(screen.getByRole("region", { name: "選択日の予約" }));
     expect(await list.findByText("この日の予約はありません")).toBeTruthy();
+    expect(list.queryByRole("heading", { name: /ミニモ予約/ })).toBeNull();
     expect(list.queryByRole("button", { name: "詳細" })).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "日" }));
@@ -4266,6 +4269,10 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
     await within(shownBody()).findByRole("list", { name: "ミニモ予約" });
     expect(scroller().scrollTop).toBe(300);
     expect(captured.detail?.reservationId).toBe("res-d");
+    act(() => captured.detail?.onClose());
+    expect(captured.detail?.reservationId).toBeNull();
+    expect(scroller().scrollTop).toBe(300);
+    expect(within(shownBody()).getByRole("heading", { name: "ミニモ予約（1件）" })).toBeTruthy();
   });
 
   it("通常予約が0件で外部予定の到着待ちなら、空日と断定せずミニモ予約を待つ", async () => {
@@ -4278,8 +4285,10 @@ describe("ScheduleV2Page のカルテからの復帰（T007）", () => {
     const list = within(await screen.findByRole("region", { name: "選択日の予約" }));
     expect(list.queryByText("この日の予約はありません")).toBeNull();
     expect(list.getByText("予定を読み込み中…")).toBeTruthy();
+    expect(list.queryByRole("heading", { name: /ミニモ予約/ })).toBeNull();
     await release();
     expect(await list.findByRole("list", { name: "ミニモ予約" })).toBeTruthy();
+    expect(list.getByRole("heading", { name: "ミニモ予約（1件）" })).toBeTruthy();
     expect(list.queryByText("予定を読み込み中…")).toBeNull();
   });
 

@@ -23,7 +23,7 @@ export function renderMinimoAgenda(blocks: readonly ExternalBlock[], dayKey: str
     "rounded-md p-3 text-sm": !look,
     "rounded px-1.5 py-1 text-xs": week,
   });
-  return (
+  const list = (
     <ul aria-label="ミニモ予約" className={week ? "space-y-0.5" : "mt-3 space-y-2"}>
       {rows.map(({ block, span }) => (
         <li key={block.id} className={card}>
@@ -38,5 +38,15 @@ export function renderMinimoAgenda(blocks: readonly ExternalBlock[], dayKey: str
         </li>
       ))}
     </ul>
+  );
+  if (week) return list;
+  const Heading = v2 ? "h2" : "h3";
+  return (
+    <>
+      <Heading className={cn("mt-4 border-t pt-3 text-sm font-semibold", v2 ? "border-cal-grid text-cal-text-secondary" : "text-muted-foreground")}>
+        ミニモ予約（{rows.length}件）
+      </Heading>
+      {list}
+    </>
   );
 }

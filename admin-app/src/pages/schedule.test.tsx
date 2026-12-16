@@ -598,6 +598,7 @@ describe("SchedulePage", () => {
     blocksQuery.data.externalBlocks = [trainingBlock, imported];
     const { rerender } = render(<SchedulePage />);
     const list = screen.getByRole("list", { name: "ミニモ予約" });
+    expect(screen.getByRole("heading", { level: 3, name: "ミニモ予約（1件）" })).toBeTruthy();
     expect(list.textContent).toContain("10:00–11:00");
     expect(list.textContent).toContain("渋谷店");
     expect(list.textContent).toContain("予約 サンプル");
@@ -607,11 +608,16 @@ describe("SchedulePage", () => {
     selectedStoreId = "store-2";
     rerender(<SchedulePage />);
     expect(screen.queryByRole("list", { name: "ミニモ予約" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /ミニモ予約/ })).toBeNull();
     selectedStoreId = null;
+    const other = { ...imported, id: "minimo-2", storeId: "store-2", storeName: "新宿店" };
+    blocksQuery.data.externalBlocks = [trainingBlock, imported, other];
     rerender(<SchedulePage />);
     expect(screen.getByRole("list", { name: "ミニモ予約" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "ミニモ予約（2件）" })).toBeTruthy();
     await userEvent.setup().click(screen.getByRole("button", { name: "翌日へ" }));
     expect(screen.queryByRole("list", { name: "ミニモ予約" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /ミニモ予約/ })).toBeNull();
     expect(screen.getByText("この日の予約はありません")).toBeTruthy();
   });
 
@@ -721,6 +727,7 @@ describe("SchedulePage", () => {
     );
     const lists = screen.getAllByRole("list", { name: "ミニモ予約" });
     expect(lists).toHaveLength(2);
+    expect(screen.queryByRole("heading", { name: /ミニモ予約/ })).toBeNull();
     expect(lists[0].textContent).toContain("12:30–13:30");
     expect(lists[1].textContent).toContain("10:00–11:00");
     expect(lists[1].textContent).toContain("予約 サンプル");
