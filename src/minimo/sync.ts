@@ -209,6 +209,15 @@ async function blockDay(context: StoreContext, date: string): Promise<void> {
     .bind(ISO(context.now()), context.account.storeId, date)], context.now());
 }
 
+async function retainDayHold(context: StoreContext, date: string, diverged: boolean) {
+  // Cron reports retained holds. A priority close that honours the hold is already complete.
+  if (!context.priority) context.result.error = diverged ? "minimo_remote_changed" : "minimo_write_review_required";
+  if (diverged && context.mode === "apply") {
+    await recordSyncConflict(context.db, context.lease, "minimo_remote_changed", date, context.now());
+    await blockDay(context, date);
+  }
+}
+
 async function updateAvailability(context: StoreContext, schedule: MinimoSchedule): Promise<void> {
   const { db, account, result } = context;
   const row = await db.prepare("SELECT snapshot_json, owned_json, status FROM minimo_schedule_state WHERE store_id = ? AND date = ?")
@@ -227,12 +236,7 @@ async function updateAvailability(context: StoreContext, schedule: MinimoSchedul
   const plan = planOutboundDay(account, schedule, inputs, previous, nowMs, row?.status === "blocked", targets);
   // A blocked day keeps its reviewed snapshot and ownership for reconcile, and only closes.
   const closeOnly = row?.status === "blocked" || plan.diverged;
-  // Cron reports retained holds. A priority close that honours the hold is already complete.
-  if (closeOnly && !targets) result.error = plan.diverged ? "minimo_remote_changed" : "minimo_write_review_required";
-  if (plan.diverged && context.mode === "apply") {
-    await recordSyncConflict(db, context.lease, "minimo_remote_changed", schedule.date, context.now());
-    await blockDay(context, schedule.date);
-  }
+  if (closeOnly) await retainDayHold(context, schedule.date, plan.diverged);
   if (context.mode === "preview") {
     result.closed += plan.closed;
     result.reopened += plan.reopened;
@@ -493,6 +497,16 @@ async function runInbound(context: StoreContext, state: SyncState | undefined): 
   await finishInbound(context, partial);
 }
 
+function classifyStoreError(error: unknown, previous: string | undefined) {
+  // A request cut off by the store's own time says nothing about the provider: the phase ends partial and resumes.
+  const aborted = error instanceof MinimoClientError && error.code === "aborted";
+  // Such a cut-off does not hide an error the sweep already carries.
+  const code = aborted && previous ? previous : safeError(error);
+  // A hold that waits for review is reported, not failed, so it does not keep the shared cron monitor red.
+  const needsReview = !(error instanceof MinimoClientError) && reviewCodes.has(code);
+  return { aborted, code, needsReview };
+}
+
 async function recordStoreError(
   input: RunStoreInput, lease: StoreLease, result: MinimoStoreResult, context: StoreContext | undefined, error: unknown
 ): Promise<void> {
@@ -503,12 +517,8 @@ async function recordStoreError(
     result.outcome = result.error === "minimo_write_review_required" ? "attention" : "partial";
     return;
   }
-  // A request cut off by the store's own time says nothing about the provider: the phase ends partial and resumes.
-  const aborted = error instanceof MinimoClientError && error.code === "aborted";
-  // Such a cut-off does not hide an error the sweep already carries.
-  result.error = aborted && result.error ? result.error : safeError(error);
-  // A hold that waits for review is reported, not failed, so it does not keep the shared cron monitor red.
-  const needsReview = !(error instanceof MinimoClientError) && reviewCodes.has(result.error);
+  const { aborted, code, needsReview } = classifyStoreError(error, result.error);
+  result.error = code;
   result.outcome = needsReview ? "attention" : "failed";
   if (aborted) result.outcome = "partial";
   // A local failure ends an outbound run's stall count as finishStore does: an aborted run with no date counts, any other
@@ -672,7 +682,7 @@ async function processPriorityDays(run: PriorityRun, groups: PriorityDay[], tota
   let stopped = Boolean(providerBlock(states, now()));
   for (const day of groups) {
     const state = states.get(day.account.storeId);
-    if (stopped || !state || state.sweep_mode !== "apply" || Date.parse(state.next_attempt_at) > now()) {
+    if (stopped || state?.sweep_mode !== "apply" || Date.parse(state.next_attempt_at) > now()) {
       total.deferred += day.reservationIds.size;
       continue;
     }
