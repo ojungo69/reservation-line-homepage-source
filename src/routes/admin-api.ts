@@ -50,7 +50,8 @@ import {
   listPendingReservations,
   listUnpaidCancellationFees,
   runAdminReservationAction,
-  type AdminReservationAction
+  type AdminReservationAction,
+  type AdminReservationActionResult
 } from "../admin/reservations";
 import {
   createAdminReservation,
@@ -779,6 +780,21 @@ const authenticateOwnerWithJsonBody = async (
 
 // Reservation action helper
 
+function scheduleActionKicks(
+  c: Context<AppEnvironment>,
+  action: AdminReservationAction,
+  result: Extract<AdminReservationActionResult, { ok: true }>
+) {
+  const confirmed = result.status === "confirmed" && !result.replayed;
+  const workflow = confirmed && isWorkflowEnabled(c.env);
+  if (workflow) triggerReservationWorkflow(c, result.reservationId, result.version);
+  scheduleQueueKicks(c, {
+    google: !workflow,
+    line: !workflow,
+    minimoReservationId: confirmed && action === "approve" ? result.reservationId : undefined
+  });
+}
+
 const runReservationActionRoute = async (
   c: Context<AppEnvironment>,
   action: AdminReservationAction,
@@ -818,13 +834,7 @@ const runReservationActionRoute = async (
     request: expectedVersion !== undefined ? { ...request, expectedVersion } : request
   });
 
-  if (result.ok) {
-    if (result.status === "confirmed" && !result.replayed && isWorkflowEnabled(c.env)) {
-      triggerReservationWorkflow(c, result.reservationId, result.version);
-    } else {
-      scheduleQueueKicks(c, { google: true, line: true });
-    }
-  }
+  if (result.ok) scheduleActionKicks(c, action, result);
 
   return c.json(result, statusForAdminActionResult(result));
 };
@@ -895,7 +905,9 @@ adminApiRoutes.post("/reservations", async (c) => {
   });
 
   if (result.ok) {
-    scheduleQueueKicks(c, { google: true, line: true });
+    scheduleQueueKicks(c, {
+      google: true, line: true, minimoReservationId: result.replayed ? undefined : result.reservationId
+    });
   }
 
   return c.json(result, statusForAdminCreateReservationResult(result));
@@ -3358,7 +3370,10 @@ adminApiRoutes.post("/reservations/:id/reschedule", async (c) => {
   });
 
   if (result.ok) {
-    scheduleQueueKicks(c, { google: true, line: true });
+    // The legacy result omits the previous interval. Recheck the saved interval even on a resize.
+    scheduleQueueKicks(c, {
+      google: true, line: true, minimoReservationId: result.replayed ? undefined : result.reservationId
+    });
   }
 
   return c.json(result, statusForAdminRescheduleReservationResult(result));
@@ -3437,7 +3452,12 @@ adminApiRoutes.post("/reservations/:id/reschedule/commit", async (c) => {
     check: modes[0] === "check",
   });
   if (result.ok && !result.replayed) {
-    scheduleQueueKicks(c, { google: true, line: Boolean(result.effects.notification.jobId) });
+    const { before, after } = result.change;
+    const movedOrExtended = before.startAt !== after.startAt || before.occupancyMinutes < after.occupancyMinutes;
+    scheduleQueueKicks(c, {
+      google: true, line: Boolean(result.effects.notification.jobId),
+      minimoReservationId: movedOrExtended ? result.reservation.id : undefined
+    });
   }
   return c.json(result, result.ok ? 200 : RESCHEDULE_COMMIT_FAILURE_STATUS[result.reason], ADMIN_PRIVATE_HEADERS);
 });
@@ -3507,7 +3527,11 @@ adminApiRoutes.post("/reservations/:id/menu-change/commit", async (c) => {
     check: mode.check,
   });
   if (result.ok && !result.replayed) {
-    scheduleQueueKicks(c, { google: true, line: false });
+    const { before, after } = result.change;
+    scheduleQueueKicks(c, {
+      google: true, line: false,
+      minimoReservationId: before.occupancyMinutes < after.occupancyMinutes ? result.reservation.id : undefined
+    });
   }
   return c.json(result, result.ok ? 200 : MENU_CHANGE_COMMIT_FAILURE_STATUS[result.reason], ADMIN_PRIVATE_HEADERS);
 });

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createApp } from "../src/app";
 import type { WorkerBindings } from "../src/bindings";
@@ -83,7 +83,9 @@ const insertAdminUser = (db: SqliteD1Database, role: AdminRole = "owner") =>
     updatedAt: "2026-05-09T00:00:00.000Z",
   });
 
-const insertPendingReservation = (db: SqliteD1Database, status: "pending_approval" | "confirmed" = "pending_approval") => {
+const insertPendingReservation = (
+  db: SqliteD1Database, status: "pending_approval" | "confirmed" = "pending_approval", reservationId = RESERVATION_ID
+) => {
   db.sqlite
     .prepare(
       `
@@ -159,7 +161,7 @@ const insertPendingReservation = (db: SqliteD1Database, status: "pending_approva
         )
       `
     )
-    .run(RESERVATION_ID, CUSTOMER_ID, LINE_IDENTITY_ID, status);
+    .run(reservationId, CUSTOMER_ID, LINE_IDENTITY_ID, status);
 
   for (const [index, slotAt] of [
     "2026-06-01T01:00:00.000Z",
@@ -190,7 +192,7 @@ const insertPendingReservation = (db: SqliteD1Database, status: "pending_approva
           ) VALUES (?, 'kyoto', 'resource_kyoto_calendar', ?, 'reservation', ?, ?, '2099-01-01T00:00:00.000Z')
         `
       )
-      .run(`slot_lock_admin_${index}`, slotAt, RESERVATION_ID, status === "confirmed" ? "confirmed" : "pending");
+      .run(`slot_lock_admin_${index}`, slotAt, reservationId, status === "confirmed" ? "confirmed" : "pending");
     db.sqlite
       .prepare(
         `
@@ -205,7 +207,7 @@ const insertPendingReservation = (db: SqliteD1Database, status: "pending_approva
           ) VALUES (?, ?, ?, 'reservation', ?, ?, '2099-01-01T00:00:00.000Z')
         `
       )
-      .run(`customer_lock_admin_${index}`, CUSTOMER_ID, slotAt, RESERVATION_ID, status === "confirmed" ? "confirmed" : "pending");
+      .run(`customer_lock_admin_${index}`, CUSTOMER_ID, slotAt, reservationId, status === "confirmed" ? "confirmed" : "pending");
   }
 };
 
@@ -760,6 +762,105 @@ describe("admin reservation API", () => {
     expect(result).toEqual({
       ok: false,
       reason: "invalid_request"
+    });
+  });
+
+  describe("Minimo priority closes", () => {
+    let db: SqliteD1Database;
+    let token: string;
+    const send = vi.fn<(message: { type: string }) => Promise<void>>().mockResolvedValue(undefined);
+    const closeCalls = () => send.mock.calls.filter(([message]) => message.type === "minimo_close_v1");
+    const post = (suffix: string, body: Record<string, unknown>, bindings: Record<string, unknown> = {}) =>
+      adminRequest(db, `/api/admin/reservations${suffix}`, token, body, {
+        ENVIRONMENT: "staging", ADMIN_CALENDAR_V2_ENABLED: "true", MINIMO_SYNC_MODE: "apply",
+        GOOGLE_SYNC_QUEUE: { send }, ...bindings,
+      });
+
+    beforeEach(() => {
+      vi.useFakeTimers({ now: new Date("2026-05-09T00:00:00Z"), toFake: ["Date"] });
+      db = createMigratedSqliteD1();
+      insertAdminUser(db);
+      const access = createAccessJwtFixture();
+      token = access.token;
+      vi.stubGlobal("fetch", createFetchMock(access.jwk));
+      send.mockClear();
+    });
+
+    afterEach(() => {
+      db.sqlite.close();
+      vi.useRealTimers();
+    });
+
+    it("requests a close only when a phone booking or direct reschedule is saved", async () => {
+      const booking = {
+        idempotencyKey: "minimo-booking", source: "phone_admin", storeId: "kyoto",
+        serviceIds: ["service_kyoto_default_60"], resourceId: "resource_kyoto_calendar",
+        startAt: "2026-06-01T01:00:00.000Z", customer: { displayName: "電話 予約", phone: "075-000-0000" },
+      };
+      const first = await post("", booking);
+      expect(first.status).toBe(201);
+      const { reservationId } = await first.json() as { reservationId: string };
+      const move = { idempotencyKey: "minimo-move", startAt: "2026-06-01T03:00:00.000Z" };
+      const close = [{ type: "minimo_close_v1", reservationId }];
+      expect(closeCalls()).toEqual([close]);
+      expect((await post("", booking)).status).toBe(200);
+      expect((await post("", { ...booking, idempotencyKey: "busy-booking" })).status).toBe(409);
+      expect(closeCalls()).toEqual([close]);
+      expect((await post(`/${reservationId}/reschedule`, move)).status).toBe(200);
+      expect((await post(`/${reservationId}/reschedule`, move)).status).toBe(200);
+      expect((await post(`/${reservationId}/cancel`, { idempotencyKey: "minimo-cancel" })).status).toBe(200);
+      expect(closeCalls()).toEqual([close, close]);
+    });
+
+    it.each([
+      { name: "move", intent: { kind: "move", startAt: "2026-06-01T05:00:00.000Z" }, closes: true },
+      { name: "extend", intent: { kind: "resize", treatmentMinutes: 70 }, closes: true },
+      { name: "shorten", intent: { kind: "resize", treatmentMinutes: 45 }, closes: false },
+      { name: "longer menu", serviceIds: ["service_kyoto_default_60", "service_kyoto_hair_removal_upper_focus_45"], closes: true },
+      { name: "shorter menu", serviceIds: ["service_kyoto_hair_removal_upper_focus_45"], closes: false },
+    ])("checks newly occupied time on commit ($name), skips previews and replays", async ({ intent, serviceIds, closes }) => {
+      const id = crypto.randomUUID();
+      insertPendingReservation(db, "confirmed", id);
+      db.sqlite.prepare(`INSERT INTO reservation_services
+        (reservation_id, service_id, display_order, name_snapshot, duration_minutes)
+        VALUES (?, 'service_kyoto_default_60', 0, 'カット', 55)`).run(id);
+      const route = `/${id}/${intent ? "reschedule" : "menu-change"}`;
+      const contractVersion = intent ? "calendar-interactions-v1" : "reservation-menu-change-v1";
+      const applyChange = async (next: object, expectedVersion: number, shouldClose: boolean) => {
+        const preview = { contractVersion, expectedVersion, ...next };
+        const response = await post(`${route}/preview`, preview);
+        expect(response.status).toBe(200);
+        expect(send).not.toHaveBeenCalled();
+        const { previewFingerprint } = await response.json() as { previewFingerprint: string };
+        const key = `${intent ? "calendar" : "menu"}-v1:${crypto.randomUUID()}:${sha256Hex(previewFingerprint)}`;
+        const body = { ...preview, previewFingerprint, idempotencyKey: key };
+        const saved = await post(`${route}/commit`, body);
+        expect(saved.status).toBe(200);
+        expect(closeCalls()).toEqual(shouldClose ? [[{ type: "minimo_close_v1", reservationId: id }]] : []);
+        send.mockClear();
+        expect((await post(`${route}/commit?mode=check`, body)).status).toBe(200);
+        expect((await post(`${route}/commit`, body)).status).toBe(200);
+        expect(send).not.toHaveBeenCalled();
+        return await saved.json() as { operationId: string };
+      };
+      const saved = await applyChange(intent ? { intent } : { serviceIds }, 1, closes);
+      if (intent?.kind === "move") await applyChange({ intent: { kind: "undo", inverseOfOperationId: saved.operationId } }, 2, true);
+    });
+
+    it.each(["true", "false"])("requests one close on approval with workflow=%s", async (enabled) => {
+      const reservationId = crypto.randomUUID();
+      insertPendingReservation(db, "pending_approval", reservationId);
+      const create = vi.fn(async () => undefined);
+      const approve = () => post(`/${reservationId}/approve`, { idempotencyKey: "minimo-approve" }, {
+        WORKFLOW_ENABLED: enabled, RESERVATION_WORKFLOW: { create },
+      });
+      expect((await approve()).status).toBe(200);
+      expect(send).toHaveBeenCalledWith({ type: "minimo_close_v1", reservationId });
+      expect(send).toHaveBeenCalledTimes(enabled === "true" ? 1 : 2);
+      expect(create).toHaveBeenCalledTimes(enabled === "true" ? 1 : 0);
+      send.mockClear();
+      await expect((await approve()).json()).resolves.toMatchObject({ ok: true, replayed: true });
+      expect(send.mock.calls).toEqual([[{ type: "google_sync_job_available" }]]);
     });
   });
 

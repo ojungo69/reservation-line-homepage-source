@@ -23,6 +23,7 @@ import type { LineWebhookResult } from "../line/webhook";
 import type { PublicReservationResult } from "../reservations/public-submit";
 import type { PublicAvailabilityResult } from "../reservations/public-options";
 import { sendQueueKick } from "../queue/queue-kick";
+import { enqueueMinimoClose } from "../queue/minimo-close";
 import { VALID_RESERVATION_STATUSES } from "../admin/operations";
 import { staffCanAccessCustomer } from "../admin/customers";
 import { escapeLikePattern, exceedsLikePatternBudget, jstDayRangeFromKey } from "../admin/shared";
@@ -102,6 +103,9 @@ export const scheduleQueueKicks = (
   }
   if (target.line) {
     tasks.push(sendQueueKick(c.env.LINE_NOTIFICATION_QUEUE, { type: "line_notification_job_available" }));
+  }
+  if (target.minimoReservationId) {
+    tasks.push(enqueueMinimoClose(c.env, target.minimoReservationId));
   }
   if (tasks.length === 0) {
     return;
