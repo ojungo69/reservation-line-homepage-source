@@ -9,7 +9,8 @@ const RETRY_DELAYS = [15, 30, 60, 120];
 const TTL_MS = 10 * 60_000;
 
 function enabled(env: Partial<WorkerBindings>) {
-  return env.ENVIRONMENT === "staging" && env.MINIMO_SYNC_MODE === "apply" && !isD1DrFreezeMaintenanceMode(env);
+  return (env.ENVIRONMENT === "staging" || env.ENVIRONMENT === "production")
+    && env.MINIMO_SYNC_MODE === "apply" && !isD1DrFreezeMaintenanceMode(env);
 }
 
 export async function enqueueMinimoClose(env: Partial<WorkerBindings>, reservationId: string): Promise<void> {

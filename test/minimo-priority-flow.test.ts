@@ -17,7 +17,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("protects a one-hour public booking on the first queued delivery without another sweep", async () => {
+it.each(["staging", "production"])("protects an hour booking on the first %s delivery without another sweep", async environment => {
   const f = createMinimoFixture("apply");
   const db = f.db.sqlite;
   const date = "2026-09-30";
@@ -36,7 +36,7 @@ it("protects a one-hour public booking on the first queued delivery without anot
     checkpoint() {}, onFailure() {}, isHeld: () => false
   });
   const env = {
-    ...f.env, DB: f.db, ENVIRONMENT: "staging", LINE_CHANNEL_ID: "example",
+    ...f.env, DB: f.db, ENVIRONMENT: environment, LINE_CHANNEL_ID: "example",
     MINIMO_CONNECTOR: { fetch: device },
     MINIMO_ACCOUNTS_JSON: JSON.stringify([{ ...account, password: undefined, connectorKey }]),
     TURNSTILE_SECRET_KEY: "fixture", TURNSTILE_EXPECTED_HOSTNAME: "reservation.test",
@@ -85,7 +85,7 @@ it("protects a one-hour public booking on the first queued delivery without anot
     const ack = vi.fn();
     const message = { body, attempts: 1, id: "test", timestamp: new Date(), ack, retry: vi.fn() };
     const batch = {
-      queue: "reservation-line-homepage-staging-google-sync", messages: [message], ackAll: vi.fn(), retryAll: vi.fn(),
+      queue: `reservation-line-homepage-${environment}-google-sync`, messages: [message], ackAll: vi.fn(), retryAll: vi.fn(),
       metadata: {} as MessageBatchMetadata
     };
     await worker.queue(batch, env, ctx);
