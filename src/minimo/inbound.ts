@@ -1,6 +1,7 @@
 import { generateSlotTimesForRange, SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
 import { classifyReservationWriteError } from "../reservations/write-error";
 import type { MinimoAccount } from "./config";
+import { cancelRestore } from "./calendar-restore";
 import type { MinimoReservationIndex } from "./reservations";
 import type { MinimoReservation, MinimoSchedule } from "./schedule";
 import { fencedBatch, recordSyncConflict, syncConflictAudit, type StoreLease } from "./state";
@@ -79,6 +80,7 @@ async function cancelImport(context: ImportContext, existing: ImportedBlock | nu
     ...releaseBlockLocks(db, existing.id),
     db.prepare("UPDATE external_blocks SET status = 'cancelled', updated_at = ? WHERE id = ? AND store_id = ? AND source = 'minimo'")
       .bind(nowIso, existing.id, account.storeId),
+    cancelRestore(db, existing.id, account.storeId),
     googleJob(db, existing.id, "delete", nowIso)
   ], now());
   return "cancelled";
@@ -98,22 +100,26 @@ function blockWrite(db: D1Database, storeId: string, reservation: MinimoReservat
 }
 
 // Only a time change corroborated by detail can release the old interval across a conflict.
-async function confirmedTimeMove(context: ImportContext, existing: ImportedBlock | null,
-  reservation: MinimoReservation, resourceId: string): Promise<boolean> {
+async function checkTimeMove(context: ImportContext, existing: ImportedBlock | null,
+  reservation: MinimoReservation, resourceId: string): Promise<"confirmed" | "cancelled" | "unknown"> {
   if (existing?.status !== "active" || existing.start_at === reservation.startAt
-    || existing.minimo_staff_id !== reservation.staffId || existing.resource_id !== resourceId) return false;
+    || existing.minimo_staff_id !== reservation.staffId || existing.resource_id !== resourceId) return "unknown";
   const detail = await context.readDetail?.();
-  return detail?.status === "confirmed" && detail.id === reservation.id
-    && detail.staffId === reservation.staffId && detail.startAt === reservation.startAt;
+  if (detail?.id !== reservation.id) return "unknown";
+  if (detail.status === "cancelled") return "cancelled";
+  return detail.status === "confirmed" && detail.staffId === reservation.staffId
+    && detail.startAt === reservation.startAt ? "confirmed" : "unknown";
 }
 
 /** Preserve every other owner and lock the free part of the latest proposed interval. */
 async function conflictImport(
   context: ImportContext, reservation: MinimoReservation, existing: ImportedBlock | null,
   resourceId: string, slots: string[], nowIso: string
-): Promise<"conflicts" | "movedWithConflict"> {
+): Promise<ImportAction | null> {
   const { db, account, lease, now } = context;
-  const moved = await confirmedTimeMove(context, existing, reservation, resourceId);
+  const checked = await checkTimeMove(context, existing, reservation, resourceId);
+  if (checked === "cancelled") return cancelImport(context, existing, nowIso);
+  const moved = checked === "confirmed";
   if (context.mode === "apply") {
     const blockId = existing?.id ?? crypto.randomUUID();
     const keepOld = existing?.status === "active" && !moved;
@@ -149,7 +155,7 @@ async function repairLocks(context: ImportContext, block: ImportedBlock, slots: 
 async function writeImport(
   context: ImportContext, reservation: MinimoReservation, existing: ImportedBlock | null,
   resourceId: string, slots: string[], nowIso: string, sameInterval: boolean
-): Promise<ImportAction> {
+): Promise<ImportAction | null> {
   const { db, account, lease, now } = context;
   const blockId = existing?.id ?? crypto.randomUUID();
   const statements = existing && sameInterval ? await repairLocks(context, existing, slots) : [

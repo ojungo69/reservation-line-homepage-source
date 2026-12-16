@@ -1,5 +1,6 @@
 import { isDurationMismatchError } from "./client";
 import type { MinimoProvider } from "./connector";
+import { restoreConfirmed, retainedBookingSql } from "./calendar-restore";
 import { compareMinimoIds, type MinimoAccount } from "./config";
 import { applyInboundDay, type InboundResult, type ReadBookingDetail } from "./inbound";
 import type { MinimoReservationIndex } from "./reservations";
@@ -34,7 +35,7 @@ async function readCatalogue(context: PollContext): Promise<Map<string, MinimoRe
   return indexed;
 }
 
-type Retained = { id: string; staffId: string; status: string; startAt: string };
+type Retained = { id: string; staffId: string; status: string; startAt: string; deletion: string | null; linked: number };
 type PollResult = InboundResult & { error?: string; partial: boolean };
 /** A pass's work item: a catalogue row, or null for a retained booking the catalogue did not list. */
 type PassEntry = { id: string; row: MinimoReservationIndex | null };
@@ -93,10 +94,10 @@ async function reservationSnapshot(context: PollContext, row: MinimoReservationI
 async function resolveIndexedBooking(context: PollContext, row: MinimoReservationIndex | undefined,
   retained: Retained | undefined, readDetail: ReadBookingDetail): Promise<MinimoReservationIndex | undefined> {
   // A cancelled tombstone, and a booking whose stylist changed, need current detail before anything changes.
-  if (retained && (row?.status !== "confirmed" || retained.status === "cancelled" || row.staffId !== retained.staffId)) {
+  if (retained && (retained.deletion || row?.status !== "confirmed" || retained.status === "cancelled" || row.staffId !== retained.staffId)) {
     row = await readDetail() ?? undefined;
   }
-  if (!row || row.status === "ignored") return undefined;
+  if (!row || row.status === "ignored" || (retained && row.id !== retained.id)) return undefined;
   // A move is followed only to a mapped stylist; otherwise the old block keeps occupying its time.
   const staffId = row.staffId;
   if (retained && staffId !== retained.staffId && !context.account.staff.some((staff) => staff.rimaUserId === staffId)) {
@@ -112,9 +113,13 @@ async function matchCurrentSchedule(context: PollContext, row: MinimoReservation
   retained: Retained | undefined, days: Map<string, MinimoSchedule>, readDetail: ReadBookingDetail) {
   const observed = await reservationSnapshot(context, row, days);
   if (observed) return { row, observed };
-  if (retained?.status !== "active" || retained.startAt !== row.startAt) return null;
+  if (retained?.status !== "active") return null;
   const detail = await readDetail();
-  if (detail?.status !== "confirmed" || detail.id !== retained.id
+  if (detail?.id !== retained.id) return null;
+  if (detail.status === "cancelled") {
+    return { row: detail, observed: { ...detail, startAt: null, endAt: null } };
+  }
+  if (retained.startAt !== row.startAt || detail.status !== "confirmed"
     || detail.staffId !== retained.staffId || detail.startAt === row.startAt) return null;
   const current = await reservationSnapshot(context, detail, days);
   return current ? { row: detail, observed: current } : null;
@@ -128,8 +133,7 @@ async function applyIndexed(context: PollContext, listed: MinimoReservationIndex
   if (!id) return result;
   if (!retained && listed) {
     // The catalogue can still show a stored, ended time while detail and the day have moved on.
-    retained = await context.db.prepare(`SELECT minimo_reservation_id AS id, minimo_staff_id AS staffId, status, start_at AS startAt
-      FROM external_blocks WHERE store_id = ? AND source = 'minimo' AND minimo_reservation_id = ?
+    retained = await context.db.prepare(`${retainedBookingSql} AND minimo_reservation_id = ?
         AND (status = 'cancelled' OR ? = 'confirmed')`)
       .bind(context.account.storeId, listed.id, listed.status).first<Retained>() ?? undefined;
   }
@@ -153,6 +157,9 @@ async function applyIndexed(context: PollContext, listed: MinimoReservationIndex
   const schedule: MinimoSchedule = { date: row.date ?? new Date(context.now() + 9 * 3_600_000).toISOString().slice(0, 10),
     entries: [{ staffId: row.staffId, openSlots: [], reservations: [observed] }] };
   Object.assign(result, await applyInboundDay(context.db, context.account, schedule, context.lease, context.mode, context.now, readDetail));
+  if (context.mode === "apply" && retained?.deletion && !retained.linked && observed.status === "confirmed") {
+    await restoreConfirmed(context, retained.deletion, observed);
+  }
   if (result.conflicts) result.error = "minimo_inbound_conflict";
   return result;
 }
@@ -173,8 +180,7 @@ export async function pollMinimoInbound(context: PollContext): Promise<PollResul
   const staffIds = await client.getStaffIds(deadline);
   if (account.staff.some(staff => !staffIds.includes(staff.rimaUserId))) throw new Error("minimo_staff_missing");
   // A block also stays in view while a lock it took for a conflicted move is still ahead, so a cancellation can free it.
-  const retainedRows = await db.prepare(`SELECT minimo_reservation_id AS id, minimo_staff_id AS staffId, status, start_at AS startAt
-    FROM external_blocks WHERE store_id = ? AND source = 'minimo' AND (end_at > ? OR EXISTS (SELECT 1 FROM slot_locks
+  const retainedRows = await db.prepare(`${retainedBookingSql} AND (end_at > ? OR EXISTS (SELECT 1 FROM slot_locks
       WHERE owner_type = 'external_block' AND owner_id = external_blocks.id AND slot_at >= ?))`)
     .bind(account.storeId, new Date(now()).toISOString(), new Date(now()).toISOString()).all<Retained>();
   const retained = new Map(retainedRows.results.map(row => [row.id, row]));

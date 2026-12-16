@@ -1,4 +1,5 @@
 import { sha256Hex } from "../crypto-utils";
+import { pendingMinimoRestoreSql } from "../minimo/calendar-restore";
 import { cancelUnreadBody } from "../outbound-timeout";
 
 type MinimoEvent = {
@@ -64,7 +65,8 @@ async function authorize(input: MinimoRequest, id: string, create = false) {
         AND (g.store_id<>b.store_id OR g.source_type<>'external_block' OR g.external_block_id IS NOT b.id))
       AND NOT EXISTS (SELECT 1 FROM google_calendar_events g WHERE g.external_block_id=b.id
         AND ((g.status='active' AND g.google_event_id<>?)
-          OR (g.google_event_id=? AND (g.store_id<>b.store_id OR g.calendar_id<>s.google_calendar_id))))`;
+          OR (g.google_event_id=? AND (g.store_id<>b.store_id OR g.calendar_id<>s.google_calendar_id))
+          OR (j.google_action='upsert' AND b.google_event_id IS NULL AND (${pendingMinimoRestoreSql}))))`;
   const args = [row.owner_id, row.store_id, row.calendar_id, row.google_action === "delete" ? "cancelled" : "active",
     row.block_resource, row.minimo_reservation_id, row.minimo_staff_id, row.start_at, row.end_at,
     row.job_id, row.google_action, claim.attempts, claim.lockedUntil, new Date(input.now()).toISOString(), id, id, id, id, id];
