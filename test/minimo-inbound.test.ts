@@ -110,6 +110,41 @@ describe("Minimo imported bookings", () => {
     db.sqlite.close();
   });
 
+  it("rolls a verified move back on audit failure and retries without losing another owner's lock", async () => {
+    const db = createMigratedSqliteD1();
+    const resourceId = "resource_kyoto_calendar";
+    const account = { storeId: "kyoto", salonId: "test", password: "synthetic", intervalMinutes: 30,
+      staff: [{ rimaUserId: "artist", resourceId, maxDurationMinutes: 90 }] };
+    const lease = (await claimStoreLease(db as unknown as D1Database, "kyoto", [resourceId], now))!;
+    const apply = (row: typeof booking, mode: "apply" | "preview") => applyInboundDay(db as unknown as D1Database, account,
+      { date: "2026-09-29", entries: [{ staffId: "artist", openSlots: [], reservations: [row] }] },
+      lease, mode, () => now, async () => ({ ...row, date: "2026-09-29" }));
+    await apply(booking, "apply");
+    const moved = { ...booking, startAt: "2026-09-29T02:00:00.000Z", endAt: "2026-09-29T03:30:00.000Z" };
+    addForeignMinimoLock(db.sqlite, "foreign-lock", "kyoto", resourceId, "2026-09-29T03:00:00.000Z");
+    const state = () => ["external_blocks", "slot_locks", "slot_lock_history", "calendar_sync_jobs", "audit_logs"]
+      .map(table => db.sqlite.prepare(`SELECT * FROM ${table} ORDER BY id`).all());
+    const before = state();
+    expect(await apply(moved, "preview")).toMatchObject({ updated: 1, conflicts: 1 });
+    expect(state()).toEqual(before);
+    db.sqlite.exec(`CREATE TRIGGER audit_down BEFORE INSERT ON audit_logs WHEN NEW.action = 'minimo_sync_conflict'
+      BEGIN SELECT RAISE(ABORT, 'audit_down'); END`);
+    await expect(apply(moved, "apply")).rejects.toThrow("audit_down");
+    expect(state()).toEqual(before);
+    db.sqlite.exec("DROP TRIGGER audit_down");
+    expect(await apply(moved, "apply")).toMatchObject({ updated: 1, conflicts: 1 });
+    expect(db.sqlite.prepare("SELECT COUNT(*) AS n FROM slot_lock_history WHERE action = 'released'").get()).toEqual({ n: 12 });
+    expect(db.sqlite.prepare("SELECT COUNT(*) AS n FROM slot_locks WHERE slot_at >= ? AND slot_at < ?")
+      .get(moved.startAt, moved.endAt)).toEqual({ n: 18 });
+    expect(db.sqlite.prepare("SELECT owner_id FROM slot_locks WHERE id='foreign-lock'").get()).toEqual({ owner_id: "foreign" });
+    db.sqlite.exec("DELETE FROM slot_locks WHERE id='foreign-lock'");
+    expect(await apply(moved, "apply")).toMatchObject({ updated: 1, conflicts: 0 });
+    expect(db.sqlite.prepare("SELECT COUNT(*) AS n FROM slot_locks").get()).toEqual({ n: 18 });
+    expect(db.sqlite.prepare("SELECT COUNT(*) AS n FROM calendar_sync_jobs").get()).toEqual({ n: 2 });
+    expect(db.sqlite.prepare("SELECT COUNT(*) AS n FROM slot_lock_history WHERE action='released'").get()).toEqual({ n: 12 });
+    db.sqlite.close();
+  });
+
   it("commits a conflict's block and partial locks only together with its audit row", async () => {
     const db = createMigratedSqliteD1();
     const { id: resourceId } = db.sqlite.prepare("SELECT id FROM store_resources WHERE store_id = 'osaka' AND active = 1 LIMIT 1")

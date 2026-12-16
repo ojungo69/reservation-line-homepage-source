@@ -469,10 +469,13 @@ const getClosures = async (
   db: Pick<D1Database, "prepare">,
   input: {
     storeId: string;
+    resourceId: string;
     dayStart: Date;
     dayEnd: Date;
   }
 ) => {
+  // Another owner can release a shared slot before the next Minimo import fills the gap in its locks.
+  const range = [input.storeId, toIso(input.dayEnd), toIso(input.dayStart)];
   const rows = await db
     .prepare(
       `
@@ -481,9 +484,17 @@ const getClosures = async (
         WHERE store_id = ?
           AND starts_at < ?
           AND ends_at > ?
+        UNION ALL
+        SELECT start_at, end_at
+        FROM external_blocks
+        WHERE store_id = ?
+          AND start_at < ?
+          AND end_at > ?
+          AND resource_id = ?
+          AND source = 'minimo' AND status = 'active'
       `
     )
-    .bind(input.storeId, toIso(input.dayEnd), toIso(input.dayStart))
+    .bind(...range, ...range, input.resourceId)
     .all<ClosureRow>();
   return rows.results ?? [];
 };
@@ -861,6 +872,7 @@ const computeAvailabilitySlots = async (input: {
     }),
     getClosures(input.db, {
       storeId: context.storeId,
+      resourceId: context.resourceId,
       dayStart,
       dayEnd
     })

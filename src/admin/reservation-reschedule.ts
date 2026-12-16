@@ -6,6 +6,7 @@ import { ensureBusinessTime } from "../reservations/business-hours";
 import {
   generateSlotTimesForDuration,
   MAX_TOTAL_SERVICE_DURATION_MINUTES,
+  minimoSlotGuard,
   RESERVATION_INTERVAL_MINUTES,
   SLOT_LOCK_INTERVAL_MINUTES
 } from "../reservations/slot-times";
@@ -734,6 +735,13 @@ const buildRescheduleStatements = (input: {
       nextVersion,
       adminId: input.admin.id,
       nowIso: input.nowIso
+    }),
+    minimoSlotGuard({
+      db: input.db,
+      storeId: input.reservation.store_id,
+      resourceId: input.reservation.resource_id,
+      startAt: toIso(input.startAt),
+      endAt: endAtIso
     }),
     ...transition.slice(1)
   ];

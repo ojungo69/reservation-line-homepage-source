@@ -423,7 +423,7 @@ describe("admin reservation reschedule API", () => {
     }
   });
 
-  it("rolls back to original locks when the new slot conflicts", async () => {
+  it.each(["reservation", "minimo"])("rolls back to original locks when the new slot conflicts with %s", async (source) => {
     const db = createMigratedSqliteD1();
     const access = createAdminRescheduleAccessFixture();
     vi.stubGlobal("fetch", createAccessJwksFetchMock(TEAM_DOMAIN, access.jwk));
@@ -431,14 +431,22 @@ describe("admin reservation reschedule API", () => {
     try {
       insertAdminUser(db);
       insertConfirmedReservation(db);
-      insertConfirmedReservation(db, {
-        id: "reservation_conflict_1",
-        customerId: "customer_conflict_1",
-        lineIdentityId: "line_identity_conflict_1",
-        lineUserId: "line_user_conflict_1",
-        startAt: "2026-06-01T03:00:00.000Z",
-        endAt: "2026-06-01T04:00:00.000Z"
-      });
+      if (source === "minimo") {
+        // The former holder released the overlapping locks before the next Minimo poll.
+        db.sqlite.exec(`INSERT INTO external_blocks
+          (id, store_id, resource_id, source, start_at, end_at, status, minimo_reservation_id, minimo_staff_id)
+          VALUES ('minimo-block', 'kyoto', 'resource_kyoto_calendar', 'minimo', '2026-06-01T03:55:00.000Z',
+            '2026-06-01T04:15:00.000Z', 'active', 'booking', 'stylist')`);
+      } else {
+        insertConfirmedReservation(db, {
+          id: "reservation_conflict_1",
+          customerId: "customer_conflict_1",
+          lineIdentityId: "line_identity_conflict_1",
+          lineUserId: "line_user_conflict_1",
+          startAt: "2026-06-01T03:00:00.000Z",
+          endAt: "2026-06-01T04:00:00.000Z"
+        });
+      }
 
       const response = await postReschedule(db, access.token, RESERVATION_ID, {
         idempotencyKey: "admin-reschedule-conflict-1",
@@ -469,6 +477,8 @@ describe("admin reservation reschedule API", () => {
         startAt: "2026-06-01T01:00:00.000Z",
         originalLockCount: 4
       });
+      expect(db.sqlite.prepare("SELECT COUNT(*) AS n FROM notification_jobs WHERE reservation_id = ?")
+        .get(RESERVATION_ID)).toEqual({ n: 0 });
     } finally {
       db.sqlite.close();
     }

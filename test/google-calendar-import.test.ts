@@ -4052,7 +4052,12 @@ describe("Google Calendar import jobs", () => {
     expect(lockHashes).toEqual([{ phone_hash: expectedPhoneHash }]);
   });
 
-  it("does not persist a Google reservation move when slot replacement loses a race", async () => {
+  const insertUnlockedMinimoBlock = () => d1.sqlite.exec(`INSERT INTO external_blocks
+    (id, store_id, resource_id, source, start_at, end_at, status, minimo_reservation_id, minimo_staff_id)
+    VALUES ('minimo-block', 'kyoto', 'resource_kyoto_calendar', 'minimo', '2026-06-01T02:45:00.000Z',
+      '2026-06-01T03:05:00.000Z', 'active', 'booking', 'stylist')`);
+
+  it.each(["slot lock", "minimo"])("does not persist a Google reservation move when %s wins a race", async (source) => {
     const reservationId = await createConfirmedReservationWithGoogleEvent();
     insertActiveChannel(null);
     insertImportJob("full_reconcile");
@@ -4086,8 +4091,12 @@ describe("Google Calendar import jobs", () => {
     const racingDb = {
       prepare: d1.prepare.bind(d1),
       batch: async (statements: D1PreparedStatement[]) => {
-        if (!injectedRace) {
+        if (!injectedRace && containsSql(statements, "UPDATE reservations")) {
           injectedRace = true;
+          if (source === "minimo") {
+            insertUnlockedMinimoBlock();
+            return d1.batch(statements);
+          }
           // 0067: the lock's owner must exist first.
           seedLockOwnerBlock(d1.sqlite, { id: "external_block_google_move_race_1" });
           d1.sqlite
@@ -4307,7 +4316,7 @@ describe("Google Calendar import jobs", () => {
     });
   });
 
-  it("does not advance the sync token when a Google reservation move loses its status guard", async () => {
+  it.each([false, true])("preserves a lost Google move race even with a Minimo conflict (%s)", async (overlaps) => {
     const reservationId = await createConfirmedReservationWithGoogleEvent();
     insertActiveChannel(null);
     insertImportJob("full_reconcile");
@@ -4343,6 +4352,7 @@ describe("Google Calendar import jobs", () => {
       batch: async (statements: D1PreparedStatement[]) => {
         if (!injectedRace && containsSql(statements, "UPDATE reservations")) {
           injectedRace = true;
+          if (overlaps) insertUnlockedMinimoBlock();
           d1.sqlite
             .prepare(
               `

@@ -171,6 +171,36 @@ describe("public availability — per-store booking window (store_settings.booki
   });
 });
 
+it("keeps the full Minimo interval busy after another owner releases its locks, including service buffer overlap", async () => {
+  const d1 = createMigratedSqliteD1();
+  try {
+    const starts = async () => {
+      const result = await requestAvailability(d1, "2026-06-01");
+      if (!result.ok) throw new Error(result.reason);
+      return result.slots.map(slot => slot.startAt.slice(11, 16));
+    };
+    expect(await starts()).toEqual(expect.arrayContaining(["01:00", "02:00", "02:30", "02:45"]));
+    // The next import has not reclaimed the locks yet. Exactly 65 minutes remain between the two active bookings.
+    d1.sqlite.exec("INSERT INTO store_resources (id, store_id, name) VALUES ('other', 'kyoto', 'Other')");
+    const block = d1.sqlite.prepare(`INSERT INTO external_blocks
+      (id, store_id, resource_id, source, start_at, end_at, status, minimo_reservation_id, minimo_staff_id)
+      VALUES (?, 'kyoto', ?, 'minimo', ?, ?, ?, ?, ?)`);
+    const add = (id: string, start: string, end: string, resource = "resource_kyoto_calendar", status = "active") =>
+      block.run(id, resource, `2026-06-01T${start}:00.000Z`, `2026-06-01T${end}:00.000Z`, status, id, resource);
+    add("first", "02:00", "02:30");
+    add("second", "03:35", "04:00");
+    add("cancelled", "02:30", "03:35", "resource_kyoto_calendar", "cancelled");
+    add("elsewhere", "02:30", "03:35", "other");
+    const slots = await starts();
+    expect(slots).not.toContain("01:00"); // Only the five-minute buffer overlaps the first booking.
+    expect(slots).not.toContain("02:00");
+    expect(slots).toContain("02:30");
+    expect(slots).not.toContain("02:45");
+  } finally {
+    d1.sqlite.close();
+  }
+});
+
 describe("public availability — Kyoto men's menu hours", () => {
   let d1: SqliteD1Database;
 
