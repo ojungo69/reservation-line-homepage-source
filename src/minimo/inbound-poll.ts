@@ -115,7 +115,7 @@ async function matchCurrentSchedule(context: PollContext, row: MinimoReservation
   if (observed) return { row, observed };
   if (retained?.status !== "active") return null;
   const detail = await readDetail();
-  if (!detail || detail.id !== retained.id) return null;
+  if (detail?.id !== retained.id) return null;
   if (detail.status === "cancelled") {
     return { row: detail, observed: { ...detail, startAt: null, endAt: null } };
   }
