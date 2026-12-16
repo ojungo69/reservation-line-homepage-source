@@ -32,6 +32,18 @@ The existing Google export queue writes private, busy events without attendees. 
 
 ## Import and availability behavior
 
+### Initial Google Calendar creation
+
+Apply migration 0070 before deploying the Worker that uses it. Only new Minimo exports allocate a Calendar event ID before the initial POST. They store the intended calendar and ID in `minimo_calendar_creations` while the outcome is unknown. A confirmed association stays in `external_blocks.google_event_id`. An existing Google ID is never renumbered. Titles, menu names, customer names and response bodies are absent from the creation table.
+
+Subsequent attempts read the reserved ID directly. A missing event on a pending creation can be posted again only under the same ID. A duplicate response requires another read. An owner marker on its own cannot authorize an update or deletion, even when there is one search result. A confirmed private event must match the calendar, event ID, store and block and have no attendees. Changes use the current ETag and turn off invitations. A different calendar, an uncertain owner or an ambiguous response leaves the work for the normal retry and review process.
+
+An early echo that matches a pending write records the observation without creating a second appointment, reclaiming the old time or prematurely completing the outbound job. An older verified version cannot replace the latest calendar snapshot. A cancellation retains an unconfirmed ID across missing responses. A confirmed deletion leaves a record of the old ID so a late notification cannot restore the appointment. A subsequent reactivation can use a new ID after deletion is confirmed.
+
+When investigating a failed write, check its current owner and the store's actual calendar first. Keep the pending entry through retries. Do not edit IDs, merge entries based on titles or replay a create as a new appointment. Before rolling back to a version without this handling, check for pending creates and outstanding calendar writes. An older Worker cannot disambiguate those responses.
+
+### Appointment changes and availability
+
 The inbound phase completes a bounded active-reservation catalogue before using absence. Confirmed statuses 1/2 must match a daily snapshot's reservation ID, staff and start time, with an exact validated duration. If an active import's catalogue entry still shows its stored time but the day disagrees, the poller checks the same ID by detail. A new confirmed time for that stylist must match the destination day. A move first listed after the old appointment ended also updates an existing import, even if the new time has passed. Each entry needs at most one detail read per attempt.
 
 On first import, a confirmed local reservation marked `minimo` or a Google block labelled `minimo` or `ミニモ` can already cover the whole booking on the mapped resource with its own locks. In that case the manual entry stays in place, the audit reason is `mirror_covered` and no duplicate is created. Partial coverage and moves of an existing import onto another owner's time remain conflicts.

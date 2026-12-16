@@ -1520,14 +1520,41 @@ describe("Google Calendar outbound sync", () => {
     });
   });
 
+  const queueMinimoBlock = (action: "upsert" | "delete" = "upsert", link: "unlinked" | "linked" | "pending" = "unlinked") => {
+    d1.sqlite.exec("UPDATE stores SET google_calendar_id='calendar-a@example.invalid' WHERE id='kyoto'");
+    d1.sqlite.exec(`INSERT INTO external_blocks
+      (id,store_id,resource_id,source,title_snapshot,start_at,end_at,status,created_by,minimo_reservation_id,minimo_staff_id)
+      VALUES ('from-minimo','kyoto','resource_kyoto_calendar','minimo','private note',
+      '2026-06-01T00:00:00.000Z','2026-06-01T00:15:00.000Z','active','minimo_sync','booking','stylist');`);
+    d1.sqlite.prepare(`INSERT INTO calendar_sync_jobs(id,dedupe_key,owner_type,owner_id,google_action,status,available_at)
+      VALUES ('minimo-job','minimo-job','external_block','from-minimo',?,'queued','2026-05-09T00:00:00.000Z')`).run(action);
+    const id = link === "pending" ? "mn01" + "a".repeat(32) : "managed-google";
+    if (link === "pending") d1.sqlite.prepare(`INSERT INTO minimo_calendar_creations(external_block_id,calendar_id,google_event_id)
+      SELECT 'from-minimo', google_calendar_id, ? FROM stores WHERE id='kyoto'`).run(id);
+    if (link === "linked") d1.sqlite.prepare("UPDATE external_blocks SET google_event_id=? WHERE id='from-minimo'").run(id);
+    if (action === "delete") d1.sqlite.exec("UPDATE external_blocks SET status='cancelled' WHERE id='from-minimo'");
+    return id;
+  };
+
+  const minimoEventsPath = "/calendar/v3/calendars/calendar-a%40example.invalid/events";
+  const pendingMinimoCreation = () =>
+    d1.sqlite.prepare("SELECT external_block_id, calendar_id, google_event_id FROM minimo_calendar_creations").get();
+  const linkedMinimoEvent = () =>
+    d1.sqlite.prepare("SELECT google_event_id FROM external_blocks WHERE id='from-minimo'").get()?.google_event_id;
+  const minimoOwner = (overrides = {}) => ({ extendedProperties: { private: {
+    app: "reservation-line-homepage", store_id: "kyoto", owner_type: "external_block", external_block_id: "from-minimo", ...overrides
+  } } });
+  const privateMinimoEvent = (id: string) => ({
+    id, status: "confirmed", visibility: "private", etag: '"before"', attendees: [], ...minimoOwner()
+  });
+  const syncMinimoJob = (fetcher: typeof fetch, now = ACTIVE_SYNC_NOW_MS, jobIdsFilter?: string[]) =>
+    processDueCalendarSyncJobs({ db: d1 as unknown as D1Database,
+      env: { GOOGLE_SERVICE_ACCOUNT_EMAIL: "unused", GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: "unused" },
+      fetcher, accessTokenProvider: async () => "test", now: () => now, maxJobs: 1, jobIdsFilter });
+
   it.each(["match", "unavailable", "expired", "changed", "unmapped", "preview", "cancelled", "paused"] as const)(
     "checks a Minimo calendar title before exporting a private block (%s)", async scenario => {
-      d1.sqlite.exec(`INSERT INTO external_blocks
-        (id,store_id,resource_id,source,title_snapshot,start_at,end_at,status,created_by,minimo_reservation_id,minimo_staff_id)
-        VALUES ('from-minimo','kyoto','resource_kyoto_calendar','minimo','private note',
-        '2026-06-01T00:00:00.000Z','2026-06-01T00:15:00.000Z','active','minimo_sync','booking','stylist');
-        INSERT INTO calendar_sync_jobs(id,dedupe_key,owner_type,owner_id,google_action,status,available_at)
-        VALUES ('minimo-job','minimo-job','external_block','from-minimo','upsert','queued','2026-05-09T00:00:00.000Z');`);
+      queueMinimoBlock();
       if (scenario === "paused") d1.sqlite.exec(`INSERT INTO minimo_sync_state (store_id,config_hash,next_attempt_at,paused_reason)
         VALUES ('osaka','test-hash','2026-01-01T00:00:00.000Z','challenge')`);
       const account = { storeId: "kyoto", salonId: "test", connectorKey: btoa("x".repeat(32)),
@@ -1541,9 +1568,14 @@ describe("Google Calendar outbound sync", () => {
         return scenario === "expired" ? null : { menu: "お試しコース", name: "試験 花子" };
       });
       const spy = vi.spyOn(device, "providerFor").mockReturnValue({ ...provider, calendarLabel });
-      const fetchMock = googleUpsertFetchMock({ id: "synthetic-minimo", etag: "verified-etag" });
+      let pendingAtPost: unknown;
+      const fetchMock = vi.fn<typeof fetch>(async (_url, init) => {
+        if (init?.method !== "POST") return Response.json({ items: [] });
+        pendingAtPost = { pending: pendingMinimoCreation(), linked: linkedMinimoEvent() };
+        return Response.json({ id: JSON.parse(String(init.body)).id, etag: "verified-etag" });
+      });
       try {
-        await processDueCalendarSyncJobs({ db: d1 as unknown as D1Database,
+        const result = await processDueCalendarSyncJobs({ db: d1 as unknown as D1Database,
           env: { GOOGLE_SERVICE_ACCOUNT_EMAIL: "unused", GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: "unused",
             MINIMO_SYNC_MODE: scenario === "preview" ? "preview" : "apply", MINIMO_SESSION_KEY: btoa("y".repeat(32)),
             MINIMO_ACCOUNTS_JSON: JSON.stringify([account]), MINIMO_CONNECTOR: { fetch: vi.fn() } as unknown as Fetcher },
@@ -1553,10 +1585,18 @@ describe("Google Calendar outbound sync", () => {
           startAt: "2026-06-01T00:00:00.000Z", endAt: "2026-06-01T00:15:00.000Z" });
         if (scenario === "changed" || scenario === "cancelled") {
           expect(fetchMock).not.toHaveBeenCalled();
+          expect(pendingMinimoCreation()).toBeUndefined();
           return;
         }
         const [, init] = writeCall(fetchMock);
         const event = JSON.parse(String(init?.body));
+        expect(event.id).toMatch(/^mn01[0-9a-f]{32}$/);
+        expect(pendingAtPost).toEqual({ linked: null, pending: {
+          external_block_id: "from-minimo", calendar_id: "calendar-a@example.invalid", google_event_id: event.id
+        } });
+        expect(result.succeeded).toBe(1);
+        expect(linkedMinimoEvent()).toBe(event.id);
+        expect(pendingMinimoCreation()).toBeUndefined();
         expect(event).toMatchObject({ summary: scenario === "match"
           ? "ミニモ予約（自動連携）｜お試しコース｜試験 花子" : "ミニモ予約（自動連携）",
           visibility: "private", transparency: "opaque", extendedProperties: { private: { external_block_id: "from-minimo" } } });
@@ -1565,6 +1605,63 @@ describe("Google Calendar outbound sync", () => {
         expect(JSON.stringify(d1.sqlite.prepare("SELECT * FROM external_blocks WHERE id='from-minimo'").get()))
           .not.toContain("試験 花子");
       } finally { spy.mockRestore(); }
+    });
+
+  it.each(["lost response", "different response id"])(
+    "reuses the pending Minimo id after a %s, a reschedule and a 404/409 race", async scenario => {
+      queueMinimoBlock();
+      const first = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ items: [] }));
+      if (scenario === "lost response") first.mockRejectedValueOnce(new Error("connection lost"));
+      else first.mockResolvedValueOnce(Response.json({ id: "other-google", etag: "wrong" }));
+      expect((await syncMinimoJob(first)).failed).toBe(1);
+      expect(first.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST"]);
+      expect(new URL(String(first.mock.calls[0][0])).searchParams.getAll("privateExtendedProperty"))
+        .toContain("external_block_id=from-minimo");
+      const { id } = JSON.parse(String(first.mock.calls[1][1]?.body));
+      expect(id).toMatch(/^mn01[0-9a-f]{32}$/);
+      expect(pendingMinimoCreation()?.google_event_id).toBe(id);
+      expect(linkedMinimoEvent()).toBeNull();
+      expect(d1.sqlite.prepare("SELECT 1 FROM google_calendar_events").get()).toBeUndefined();
+
+      const moved = "2026-06-02T02:00:00.000Z";
+      d1.sqlite.prepare("UPDATE external_blocks SET start_at=?, end_at='2026-06-02T02:15:00.000Z' WHERE id='from-minimo'").run(moved);
+      d1.sqlite.exec(`INSERT INTO calendar_sync_jobs(id,dedupe_key,owner_type,owner_id,google_action,status,available_at)
+        VALUES ('moved','moved','external_block','from-minimo','upsert','queued','2026-05-09T00:00:00.000Z')`);
+      const conflict = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(new Response(null, { status: 404 }))
+        .mockResolvedValueOnce(new Response(null, { status: 409 }));
+      expect((await syncMinimoJob(conflict)).failed).toBe(1);
+      expect(conflict.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST"]);
+      expect(new URL(String(conflict.mock.calls[0][0])).pathname).toBe(`${minimoEventsPath}/${id}`);
+      expect(new URL(String(conflict.mock.calls[1][0])).pathname).toBe(minimoEventsPath);
+      expect(JSON.parse(String(conflict.mock.calls[1][1]?.body))).toMatchObject({ id, start: { dateTime: moved } });
+      expect(d1.sqlite.prepare("SELECT status,last_error FROM calendar_sync_jobs WHERE id='moved'").get())
+        .toEqual({ status: "retryable", last_error: "google-http-409" });
+      expect(pendingMinimoCreation()?.google_event_id).toBe(id);
+      expect(linkedMinimoEvent()).toBeNull();
+
+      const retry = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json(privateMinimoEvent(id)))
+        .mockResolvedValueOnce(Response.json({ id, etag: "after" }));
+      expect((await syncMinimoJob(retry, ACTIVE_SYNC_NOW_MS + 3 * 60_000)).succeeded).toBe(1);
+      expect(retry.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "PATCH"]);
+      for (const [url] of retry.mock.calls) expect(new URL(String(url)).pathname).toBe(`${minimoEventsPath}/${id}`);
+      const patch = retry.mock.calls[1][1];
+      expect(new Headers(patch?.headers).get("If-Match")).toBe('"before"');
+      expect(JSON.parse(String(patch?.body)).start.dateTime).toBe(moved);
+      expect(linkedMinimoEvent()).toBe(id);
+      expect(pendingMinimoCreation()).toBeUndefined();
+    });
+
+  it.each([["upsert", 1], ["upsert", 2], ["delete", 1], ["delete", 2]] as const)(
+    "does not %s an unlinked Minimo event based on %i marker match(es)", async (action, count) => {
+      queueMinimoBlock(action);
+      const items = [privateMinimoEvent("copy-one"), privateMinimoEvent("copy-two")].slice(0, count);
+      const fetcher = vi.fn<typeof fetch>(async () => Response.json(items[0])).mockResolvedValueOnce(Response.json({ items }));
+      expect((await syncMinimoJob(fetcher)).failed).toBe(1);
+      expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual(["GET"]);
+      expect(pendingMinimoCreation()).toBeUndefined();
+      expect(linkedMinimoEvent()).toBeNull();
     });
 
   it("filters contact-like values and clips long labels before sending a calendar title", () => {
@@ -1581,35 +1678,218 @@ describe("Google Calendar outbound sync", () => {
     expect(privateMinimoTitle({ menu: "カット", name: "" })).toBe("ミニモ予約（自動連携）｜カット");
   });
 
-  it.each(["verified", "guest", "omitted", "wrong-owner", "no-etag", "public", "deleted", "failed"] as const)(
-    "rechecks privacy, owner and ETag on existing Minimo events (%s)", async scenario => {
+  const recordMinimoEvent = (id: string) => d1.sqlite.prepare(`INSERT INTO google_calendar_events
+    (id,store_id,calendar_id,google_event_id,external_block_id,source_type,status)
+    VALUES ('old-minimo','kyoto','calendar-a@example.invalid',?,'from-minimo','external_block','active')`).run(id);
+
+  it.each(["conflict", "deleted"])("recovers a verified pending Minimo event after its ledger reported %s", async status => {
+    const id = queueMinimoBlock("upsert", "pending");
+    recordMinimoEvent(id);
+    d1.sqlite.prepare("UPDATE google_calendar_events SET status=? WHERE id='old-minimo'").run(status);
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(privateMinimoEvent(id)))
+      .mockResolvedValueOnce(Response.json({ id, etag: "current", updated: "2026-05-10T03:00:00.000Z" }));
+    expect(await syncMinimoJob(fetcher)).toMatchObject({ succeeded: 1, failed: 0 });
+    expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "PATCH"]);
+    expect(linkedMinimoEvent()).toBe(id);
+    expect(pendingMinimoCreation()).toBeUndefined();
+    expect(d1.sqlite.prepare("SELECT status,google_etag FROM google_calendar_events WHERE id='old-minimo'").get())
+      .toEqual({ status: "active", google_etag: "current" });
+  });
+
+  it.each([
+    ["upsert", "pending"], ["delete", "pending"], ["upsert", "linked"], ["delete", "linked"]
+  ] as const)("does not %s a %s Minimo event on a different calendar", async (action, link) => {
+    const id = queueMinimoBlock(action, link);
+    if (link === "linked") recordMinimoEvent(id);
+    const pending = pendingMinimoCreation();
+    d1.sqlite.exec("UPDATE stores SET google_calendar_id='other@example.invalid' WHERE id='kyoto'");
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json(privateMinimoEvent(id)));
+    expect((await syncMinimoJob(fetcher)).failed).toBe(1);
+    if (link === "pending") expect(fetcher).not.toHaveBeenCalled();
+    for (const [, init] of fetcher.mock.calls) expect(init?.method).toBe("GET");
+    expect(pendingMinimoCreation()).toEqual(pending);
+    expect(linkedMinimoEvent()).toBe(link === "linked" ? id : null);
+  });
+
+  it("rechecks a pending Minimo cancellation when a late POST appears after repeated 404s", async () => {
+    const id = queueMinimoBlock("delete", "pending");
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(Response.json(privateMinimoEvent(id)))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    for (const minutes of [0, 3]) {
+      expect((await syncMinimoJob(fetcher, ACTIVE_SYNC_NOW_MS + minutes * 60_000)).failed).toBe(1);
+      expect(pendingMinimoCreation()?.google_event_id).toBe(id);
+      expect(d1.sqlite.prepare("SELECT status FROM calendar_sync_jobs WHERE id='minimo-job'").get()?.status).toBe("retryable");
+    }
+    expect((await syncMinimoJob(fetcher, ACTIVE_SYNC_NOW_MS + 7 * 60_000)).succeeded).toBe(1);
+    expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "GET", "GET", "DELETE"]);
+    for (const [url] of fetcher.mock.calls) expect(new URL(String(url)).pathname).toBe(`${minimoEventsPath}/${id}`);
+    expect(new Headers(fetcher.mock.calls[3][1]?.headers).get("If-Match")).toBe('"before"');
+    expect(pendingMinimoCreation()).toBeUndefined();
+  });
+
+  it.each(["before", "during"] as const)("skips a stale Minimo delete when reactivated %s the ownership check", async when => {
+    const id = queueMinimoBlock("delete", "linked");
+    const reactivate = () => d1.sqlite.exec("UPDATE external_blocks SET status='active' WHERE id='from-minimo'");
+    if (when === "before") reactivate();
+    const fetcher = vi.fn<typeof fetch>(async () => {
+      reactivate();
+      return Response.json(privateMinimoEvent(id));
+    });
+    const result = await syncMinimoJob(fetcher);
+    if (result.failed) await syncMinimoJob(fetcher, ACTIVE_SYNC_NOW_MS + 3 * 60_000);
+    expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual(when === "before" ? [] : ["GET"]);
+    expect(d1.sqlite.prepare("SELECT status,last_error FROM calendar_sync_jobs WHERE id='minimo-job'").get())
+      .toEqual({ status: "succeeded", last_error: "superseded_by_minimo_reactivation" });
+    expect(linkedMinimoEvent()).toBe(id);
+  });
+
+  const reactivateMinimo = () => d1.sqlite.exec(`UPDATE external_blocks SET status='active' WHERE id='from-minimo';
+    INSERT INTO calendar_sync_jobs(id,dedupe_key,owner_type,owner_id,google_action,status,available_at)
+    VALUES ('again','again','external_block','from-minimo','upsert','queued','2026-05-09T00:00:00.000Z')`);
+  const expectFreshMinimoEvent = async (old: string, now = ACTIVE_SYNC_NOW_MS) => {
+    const create = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ items: [{ id: old, status: "cancelled" }] }))
+      .mockImplementationOnce(async (_url, init) => Response.json({ id: JSON.parse(String(init?.body)).id }));
+    expect((await syncMinimoJob(create, now, ["again"])).succeeded).toBe(1);
+    expect(create.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST"]);
+    expect(linkedMinimoEvent()).toMatch(/^mn01[0-9a-f]{32}$/);
+    expect(linkedMinimoEvent()).not.toBe(old);
+    expect(pendingMinimoCreation()).toBeUndefined();
+  };
+
+  it.each(["during", "after"] as const)("issues a new Minimo id for reactivation %s a successful DELETE", async when => {
+    const old = queueMinimoBlock("delete", "pending");
+    const remove = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(privateMinimoEvent(old)))
+      .mockImplementationOnce(async () => {
+        if (when === "during") reactivateMinimo();
+        return new Response(null, { status: 204 });
+      });
+    expect((await syncMinimoJob(remove)).succeeded).toBe(1);
+    expect(remove.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "DELETE"]);
+    expect(pendingMinimoCreation()).toBeUndefined();
+    if (when === "after") reactivateMinimo();
+    await expectFreshMinimoEvent(old);
+  });
+
+  it.each([
+    ["linked", "cancelled"], ["linked", "gone"], ["pending", "cancelled"], ["pending", "gone"]
+  ] as const)("retires a %s Minimo id after a lost DELETE response and a %s event", async (link, outcome) => {
+    const old = queueMinimoBlock("delete", link);
+    recordMinimoEvent(old);
+    const remove = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(privateMinimoEvent(old)))
+      .mockRejectedValueOnce(new Error("lost DELETE response"));
+    expect((await syncMinimoJob(remove)).failed).toBe(1);
+    expect(remove.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "DELETE"]);
+    expect(linkedMinimoEvent() ?? pendingMinimoCreation()?.google_event_id).toBe(old);
+    reactivateMinimo();
+    const inspect = vi.fn<typeof fetch>().mockResolvedValueOnce(outcome === "gone"
+      ? new Response(null, { status: 410 }) : Response.json({ id: old, status: "cancelled" }));
+    expect((await syncMinimoJob(inspect)).failed).toBe(1);
+    expect(inspect.mock.calls.map(([, init]) => init?.method)).toEqual(["GET"]);
+    expect(new URL(String(inspect.mock.calls[0][0])).pathname).toBe(`${minimoEventsPath}/${old}`);
+    expect(linkedMinimoEvent()).toBeNull();
+    expect(pendingMinimoCreation()).toBeUndefined();
+    expect(d1.sqlite.prepare("SELECT status FROM google_calendar_events WHERE id='old-minimo'").get()?.status).toBe("deleted");
+    await expectFreshMinimoEvent(old, ACTIVE_SYNC_NOW_MS + 3 * 60_000);
+  });
+
+  it("keeps the Minimo link on 410 when only the pre-delete GET failed", async () => {
+    const id = queueMinimoBlock("delete", "linked");
+    recordMinimoEvent(id);
+    const fetcher = vi.fn<typeof fetch>().mockRejectedValueOnce(new Error("lost GET response"))
+      .mockResolvedValueOnce(new Response(null, { status: 410 }));
+    expect((await syncMinimoJob(fetcher)).failed).toBe(1);
+    reactivateMinimo();
+    expect((await syncMinimoJob(fetcher)).failed).toBe(1);
+    expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "GET"]);
+    expect(linkedMinimoEvent()).toBe(id);
+    expect(d1.sqlite.prepare("SELECT status FROM google_calendar_events WHERE id='old-minimo'").get()?.status).toBe("active");
+  });
+
+  it("does not clear a newer Minimo link when the old DELETE completes", async () => {
+    const old = queueMinimoBlock("delete", "linked");
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(privateMinimoEvent(old)))
+      .mockImplementationOnce(async () => {
+        d1.sqlite.exec("UPDATE external_blocks SET status='active', google_event_id='new-google' WHERE id='from-minimo'");
+        return new Response(null, { status: 204 });
+      });
+    await syncMinimoJob(fetcher);
+    expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "DELETE"]);
+    expect(new URL(String(fetcher.mock.calls[1][0])).pathname).toBe(`${minimoEventsPath}/${old}`);
+    expect(linkedMinimoEvent()).toBe("new-google");
+  });
+
+  const wrongId = { id: "original-google" };
+  const guest = { attendees: [{ responseStatus: "accepted" }] };
+  it.each([
+    ["linked", "upsert", "verified", {}], ["linked", "delete", "verified", {}],
+    ["pending", "upsert", "verified", {}], ["pending", "delete", "verified", {}],
+    ["linked", "delete", "recurrence", { recurrence: ["RRULE:FREQ=DAILY"] }],
+    ["linked", "upsert", "instance", { recurringEventId: "series" }],
+    ["pending", "delete", "date-only", { start: { date: "2026-06-01" } }],
+    ["linked", "upsert", "guest", guest], ["linked", "upsert", "omitted", { attendeesOmitted: true }],
+    ["linked", "upsert", "wrong-owner", minimoOwner({ external_block_id: "manual" })],
+    ["linked", "upsert", "no-etag", { etag: null }], ["linked", "upsert", "public", { visibility: "public" }],
+    ["linked", "upsert", "deleted", { status: "cancelled" }], ["linked", "upsert", "not-found", {}],
+    ["linked", "upsert", "gone", {}], ["pending", "upsert", "gone", {}],
+    ["linked", "upsert", "wrong-id", wrongId], ["linked", "delete", "wrong-id", wrongId],
+    ["linked", "delete", "guest", guest], ["linked", "delete", "wildcard", { etag: "*" }],
+    ["linked", "delete", "wrong-store", minimoOwner({ store_id: "osaka" })],
+    ["pending", "upsert", "wrong-app", minimoOwner({ app: "different-app" })],
+    ["pending", "upsert", "wrong-id", wrongId], ["pending", "delete", "wrong-id", wrongId],
+    ["pending", "upsert", "unavailable", {}], ["pending", "upsert", "stale", {}],
+    ["pending", "delete", "wrong-type", minimoOwner({ owner_type: "reservation" })],
+    ["pending", "delete", "public", { visibility: "public" }], ["pending", "delete", "tentative", { status: "tentative" }],
+    ["pending", "delete", "unavailable", {}], ["pending", "delete", "stale", {}],
+    ["linked", "upsert", "response-mismatch", {}], ["pending", "upsert", "response-mismatch", {}]
+  ] as const)(
+    "rechecks %s Minimo events before %s (%s)", async (link, action, scenario, overrides) => {
+      const id = queueMinimoBlock(action, link);
       d1.sqlite.exec(`INSERT INTO external_blocks
-        (id,store_id,resource_id,source,title_snapshot,start_at,end_at,status,created_by,minimo_reservation_id,minimo_staff_id,google_event_id)
-        VALUES ('managed','kyoto','resource_kyoto_calendar','minimo','anonymous',
-        '2026-06-01T00:00:00.000Z','2026-06-01T00:15:00.000Z','active','minimo_sync','booking','stylist','managed-google'),
-        ('manual','kyoto','resource_kyoto_calendar','google_calendar','ミニモ',
-        '2026-06-01T00:10:00.000Z','2026-06-01T00:30:00.000Z','active','operator',NULL,NULL,'original-google');
-        INSERT INTO calendar_sync_jobs(id,dedupe_key,owner_type,owner_id,google_action,status,available_at)
-        VALUES ('label-check','label-check','external_block','managed','upsert','queued','2026-05-09T00:00:00.000Z');`);
+        (id,store_id,resource_id,source,title_snapshot,start_at,end_at,status,created_by,google_event_id)
+        VALUES ('manual','kyoto','resource_kyoto_calendar','google_calendar','ミニモ',
+        '2026-06-01T00:10:00.000Z','2026-06-01T00:30:00.000Z','active','operator','original-google')`);
       const before = d1.sqlite.prepare("SELECT * FROM external_blocks WHERE id='manual'").get();
-      const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
-        if (init?.method === "PATCH") return Response.json({ id: "managed-google", etag: "after" });
-        if (scenario === "failed") return new Response(null, { status: 404 });
-        return Response.json({ status: scenario === "deleted" ? "cancelled" : "confirmed",
-          visibility: scenario === "public" ? "public" : "private", etag: scenario === "no-etag" ? null : '"before"',
-          attendees: scenario === "guest" ? [{ responseStatus: "accepted" }] : [],
-          attendeesOmitted: scenario === "omitted", extendedProperties: { private: { app: "reservation-line-homepage",
-            store_id: "kyoto", owner_type: "external_block", external_block_id: scenario === "wrong-owner" ? "manual" : "managed" } } });
-      }) as unknown as typeof fetch;
-      await processDueCalendarSyncJobs({ db: d1 as unknown as D1Database,
-        env: { GOOGLE_SERVICE_ACCOUNT_EMAIL: "unused", GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: "unused" },
-        fetcher: fetchMock, accessTokenProvider: async () => "test", now: () => ACTIVE_SYNC_NOW_MS });
-      const [url, init] = writeCall(fetchMock);
-      expect(vi.mocked(fetchMock).mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
-      if (scenario === "verified") {
-        expect(String(url)).toContain("/managed-google?sendUpdates=none");
+      const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+        if (init?.method !== "GET") {
+          if (scenario === "stale") return new Response(null, { status: 412 });
+          if (scenario === "response-mismatch") return Response.json(wrongId);
+          return action === "upsert" ? Response.json({ id, etag: "after" }) : new Response(null, { status: 204 });
+        }
+        if (scenario === "not-found") return new Response(null, { status: 404 });
+        if (scenario === "gone") return new Response(null, { status: 410 });
+        if (scenario === "unavailable") return new Response(null, { status: 503 });
+        return Response.json({ ...privateMinimoEvent(id), ...overrides });
+      });
+      const result = await syncMinimoJob(fetcher);
+      const [url, get] = fetcher.mock.calls[0];
+      expect(get?.method).toBe("GET");
+      expect(get?.signal).toBeInstanceOf(AbortSignal);
+      expect(new URL(String(url)).pathname).toBe(`${minimoEventsPath}/${id}`);
+      expect(new URL(String(url)).searchParams.get("fields")?.split(",")).toContain("id");
+      if (scenario === "verified" || scenario === "stale" || scenario === "response-mismatch") {
+        expect(fetcher).toHaveBeenCalledTimes(2);
+        const [target, init] = fetcher.mock.calls[1];
+        expect(new URL(String(target)).pathname).toBe(`${minimoEventsPath}/${id}`);
+        expect(new URL(String(target)).searchParams.get("sendUpdates")).toBe("none");
+        expect(init?.method).toBe(action === "upsert" ? "PATCH" : "DELETE");
         expect(new Headers(init?.headers).get("If-Match")).toBe('"before"');
-      } else expect(init).toBeUndefined();
+      } else expect(fetcher).toHaveBeenCalledTimes(1);
+      if (scenario === "verified") {
+        expect(result.succeeded).toBe(1);
+        expect(linkedMinimoEvent()).toBe(action === "upsert" ? id : null);
+        expect(pendingMinimoCreation()).toBeUndefined();
+      } else {
+        expect(result.failed).toBe(1);
+        expect(linkedMinimoEvent()).toBe(link === "linked" ? id : null);
+        expect(pendingMinimoCreation()?.google_event_id).toBe(link === "pending" ? id : undefined);
+        const job = d1.sqlite.prepare("SELECT status,last_error FROM calendar_sync_jobs WHERE id='minimo-job'").get();
+        expect(job?.status).toBe("retryable");
+        if (scenario === "unavailable") expect(job?.last_error).toBe("google-http-503");
+        if (scenario.startsWith("wrong-")) expect(job?.last_error).toBe("minimo-calendar-event-unverified");
+      }
       expect(d1.sqlite.prepare("SELECT * FROM external_blocks WHERE id='manual'").get()).toEqual(before);
     });
 

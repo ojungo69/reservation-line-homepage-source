@@ -14,6 +14,9 @@
  *      removes the orphan from Google Calendar.
  */
 
+import { minimoWriteClaim } from "./minimo-claim";
+import { finishMinimoCreation } from "./minimo-event";
+
 // Types (re-declared locally to keep the module self-contained; the canonical
 // types remain in calendar-sync.ts and are structurally compatible)
 
@@ -541,6 +544,9 @@ export const persistStaleExternalBlockGoogleEventCleanup = async (
   const outboundExpiresAt = toIso(nowMs + OUTBOUND_WRITE_TTL_MS);
   const etag = event.etag ?? null;
   const updated = event.updated ?? null;
+  const guard = row.block_source === "minimo"
+    ? minimoWriteClaim(row, event, claim, nowIso, "cancelled")
+    : { sql: calendarSyncJobClaimOrExternalBlockSupersededSql, bindings: calendarSyncJobClaimBindings(row, claim) };
 
   const results = await db.batch([
     // [0] Update external_blocks with the new google_event_id (guarded by
@@ -554,10 +560,11 @@ export const persistStaleExternalBlockGoogleEventCleanup = async (
               updated_at = ?
           WHERE id = ?
             AND status = 'cancelled'
-            AND EXISTS (${calendarSyncJobClaimOrExternalBlockSupersededSql})
+            AND EXISTS (${guard.sql})
         `
       )
-      .bind(event.id, etag, nowIso, row.external_block_id, ...calendarSyncJobClaimBindings(row, claim)),
+      .bind(event.id, etag, nowIso, row.external_block_id, ...guard.bindings),
+    ...(row.block_source === "minimo" ? [finishMinimoCreation(db, row.external_block_id, row.calendar_id, event.id)] : []),
     // [1] Record in google_calendar_events tracking table
     db
       .prepare(
@@ -583,7 +590,7 @@ export const persistStaleExternalBlockGoogleEventCleanup = async (
             WHERE id = ?
               AND status = 'cancelled'
           )
-          AND EXISTS (${calendarSyncJobClaimOrExternalBlockSupersededSql})
+          AND EXISTS (${guard.sql})
           ON CONFLICT(calendar_id, google_event_id) DO UPDATE SET
             reservation_id = NULL,
             external_block_id = excluded.external_block_id,
@@ -615,7 +622,7 @@ export const persistStaleExternalBlockGoogleEventCleanup = async (
           stale_after_write: true
         }),
         row.external_block_id,
-        ...calendarSyncJobClaimBindings(row, claim)
+        ...guard.bindings
       ),
     // [2] Record in outbound_writes for echo suppression
     db
@@ -641,7 +648,7 @@ export const persistStaleExternalBlockGoogleEventCleanup = async (
             WHERE id = ?
               AND status = 'cancelled'
           )
-          AND EXISTS (${calendarSyncJobClaimOrExternalBlockSupersededSql})
+          AND EXISTS (${guard.sql})
         `
       )
       .bind(
@@ -655,7 +662,7 @@ export const persistStaleExternalBlockGoogleEventCleanup = async (
         etag,
         outboundExpiresAt,
         row.external_block_id,
-        ...calendarSyncJobClaimBindings(row, claim)
+        ...guard.bindings
       ),
     // [3] Enqueue follow-up delete job
     db
@@ -677,7 +684,7 @@ export const persistStaleExternalBlockGoogleEventCleanup = async (
             WHERE id = ?
               AND status = 'cancelled'
           )
-          AND EXISTS (${calendarSyncJobClaimOrExternalBlockSupersededSql})
+          AND EXISTS (${guard.sql})
         `
       )
       .bind(
@@ -686,7 +693,7 @@ export const persistStaleExternalBlockGoogleEventCleanup = async (
         row.external_block_id,
         nowIso,
         row.external_block_id,
-        ...calendarSyncJobClaimBindings(row, claim)
+        ...guard.bindings
       ),
     // [4] Audit log
     db
@@ -708,7 +715,7 @@ export const persistStaleExternalBlockGoogleEventCleanup = async (
             WHERE id = ?
               AND status = 'cancelled'
           )
-          AND EXISTS (${calendarSyncJobClaimOrExternalBlockSupersededSql})
+          AND EXISTS (${guard.sql})
         `
       )
       .bind(
@@ -720,7 +727,7 @@ export const persistStaleExternalBlockGoogleEventCleanup = async (
           calendar_sync_job_id: row.job_id
         }),
         row.external_block_id,
-        ...calendarSyncJobClaimBindings(row, claim)
+        ...guard.bindings
       ),
     // [5] Mark the original upsert job as succeeded (superseded)
     db
@@ -732,10 +739,10 @@ export const persistStaleExternalBlockGoogleEventCleanup = async (
               last_error = 'superseded_by_external_block_cancellation_after_google_write',
               updated_at = ?
           WHERE id = ?
-            AND EXISTS (${calendarSyncJobClaimOrExternalBlockSupersededSql})
+            AND EXISTS (${guard.sql})
         `
       )
-      .bind(nowIso, row.job_id, ...calendarSyncJobClaimBindings(row, claim))
+      .bind(nowIso, row.job_id, ...guard.bindings)
   ]);
-  return hasChangedRows(results[5]) ? "succeeded" : "skipped";
+  return hasChangedRows(results.at(-1)!) ? "succeeded" : "skipped";
 };

@@ -3,6 +3,8 @@ import { INSTANCE_CONFIG } from "../instance-config";
 import { parseMinimoConfig } from "../minimo/config";
 import { providerFor } from "../minimo/connector";
 import { privateMinimoTitle } from "../minimo/calendar-label";
+import { minimoWriteClaim } from "./minimo-claim";
+import { finishMinimoCreation, noteUncertainMinimoDelete, prepareMinimoTarget } from "./minimo-event";
 import { calculateGoogleRetryDelayMs } from "./retry-backoff";
 import { buildEventHistoryInsert } from "./event-history";
 import { logGoogleEvent } from "../logging";
@@ -488,7 +490,7 @@ const fetchNextCalendarSyncJob = async (
               calendar_sync_jobs.owner_type = 'external_block'
               AND external_blocks.id IS NOT NULL
               AND calendar_sync_jobs.google_action = 'delete'
-              AND external_blocks.status = 'cancelled'
+              AND (external_blocks.status = 'cancelled' OR external_blocks.source = 'minimo')
             )
           )
           AND NOT EXISTS (${OTHER_ACTIVE_OWNER_CLAIM_SQL})
@@ -720,8 +722,8 @@ const markCalendarSyncJobSuperseded = async (
 // the 30s default and push calendar_sync's worst case to 30 + 5×(30+30) = 330s,
 // over the 270s CLAIM_TASK_TIMEOUT_MS budget that cron-watchdog.ts sizes as
 // "calendar ≤5 × (10s owner-marker lookup + 30s write|delete)". Write and
-// delete each do at most one lookup + one mutation, so the per-job ceiling
-// stays 40s and the batch worst case stays 30 + 5×(10+30) = 230s (#563).
+// delete each do at most one lookup + one mutation. A Minimo title can add 3s
+// per job, so the HTTP budget is at most 30 + 5×(3+10+30) = 245s (#563).
 const OWNER_MARKER_LOOKUP_TIMEOUT_MS = 10_000;
 // Runaway guard only. The shared deadline above is what actually bounds this;
 // a calendar would need thousands of matching events to reach it.
@@ -748,6 +750,11 @@ const buildOwnerMarkerQuery = (
   includeDeleted: boolean
 ): URLSearchParams | null => {
   const params = new URLSearchParams();
+  if (row.block_source === "minimo" && row.external_block_id) {
+    // An unlinked Minimo lookup checks for a collision on this block only.
+    params.set("privateExtendedProperty", `external_block_id=${row.external_block_id}`);
+    return params;
+  }
   params.append("privateExtendedProperty", "app=reservation-line-homepage");
   if (row.owner_type === "reservation" && row.reservation_id) {
     params.append("privateExtendedProperty", "owner_type=reservation");
@@ -876,6 +883,8 @@ type OwnerMarkerLookup =
       hasMore: boolean;
       alreadyDeleted: boolean;
       tombstoneIds: string[];
+      tag?: string;
+      createId?: string;
     }
   | { ok: false; reason: string };
 
@@ -1021,58 +1030,37 @@ const findGoogleEventByOwnerMarker = async (
 // unchanged to stay aligned with mapSyncErrorToClass and last_error.
 // D1 short-circuit never searched, so hasMore/alreadyDeleted are false and
 // tombstoneIds is empty there (#570 / #589-1).
-const resolveGoogleEventId = async (
-  row: CalendarSyncJobRow,
-  accessToken: string,
-  fetcher: typeof fetch,
-  options: { includeDeleted: boolean }
-): Promise<OwnerMarkerLookup> =>
-  row.google_event_id
-    ? {
-        ok: true,
-        eventId: row.google_event_id,
-        hasMore: false,
-        alreadyDeleted: false,
-        tombstoneIds: []
-      }
-    : findGoogleEventByOwnerMarker(row, accessToken, fetcher, options);
+type GoogleMutation = {
+  db: D1Database;
+  row: CalendarSyncJobRow;
+  claim: CalendarSyncJobClaim;
+  accessToken: string;
+  fetcher: typeof fetch;
+  now: () => number;
+};
 
-// A PATCH retains omitted attendees. Verify privacy and ownership, then bind the write to this revision.
-async function privateMinimoEventTag(url: string, row: CalendarSyncJobRow, accessToken: string, fetcher: typeof fetch) {
-  const fields = "etag,status,visibility,attendeesOmitted,attendees(responseStatus),extendedProperties(private)";
-  const response = await fetcher(url + "?" + new URLSearchParams({ fields }), {
-    method: "GET", signal: AbortSignal.timeout(3000), headers: { Authorization: `Bearer ${accessToken}` }
-  });
-  if (!response.ok) {
-    await cancelUnreadBody(response);
-    return null;
+const resolveGoogleEventId = async (input: GoogleMutation, includeDeleted: boolean): Promise<OwnerMarkerLookup> => {
+  const { row, accessToken, fetcher } = input;
+  if (row.owner_type === "external_block" && row.block_source === "minimo") {
+    const target = await prepareMinimoTarget({
+      ...input, calendarPath: `${GOOGLE_CALENDAR_API_BASE}/${encodeURIComponent(row.calendar_id)}/events`,
+      lookup: () => findGoogleEventByOwnerMarker(row, accessToken, fetcher, { includeDeleted: false })
+    });
+    if (!target.ok) return target;
+    return { ...target, hasMore: false, alreadyDeleted: target.alreadyDeleted ?? false, tombstoneIds: [] };
   }
-  const event = await response.json() as {
-    etag?: unknown; status?: unknown; visibility?: unknown; attendees?: unknown; attendeesOmitted?: unknown;
-    extendedProperties?: { private?: Record<string, unknown> };
-  };
-  const owner = event.extendedProperties?.private;
-  if (event.status !== "confirmed" || event.visibility !== "private" || event.attendeesOmitted) return null;
-  if (event.attendees !== undefined && (!Array.isArray(event.attendees) || event.attendees.length)) return null;
-  if (owner?.app !== "reservation-line-homepage" || owner.owner_type !== "external_block"
-    || owner.store_id !== row.store_id || owner.external_block_id !== row.external_block_id) return null;
-  return typeof event.etag === "string" && event.etag && event.etag !== "*" ? event.etag : null;
-}
+  if (!row.google_event_id) return findGoogleEventByOwnerMarker(row, accessToken, fetcher, { includeDeleted });
+  return { ok: true, eventId: row.google_event_id, hasMore: false, alreadyDeleted: false, tombstoneIds: [] };
+};
 
-const writeGoogleEvent = async (
-  row: CalendarSyncJobRow,
-  payload: GoogleCalendarEventPayload,
-  accessToken: string,
-  fetcher: typeof fetch
-) => {
+const writeGoogleEvent = async (input: GoogleMutation, payload: GoogleCalendarEventPayload) => {
+  const { row, accessToken, fetcher } = input;
   const calendarPath = `${GOOGLE_CALENDAR_API_BASE}/${encodeURIComponent(row.calendar_id)}/events`;
 
   // A resolved id means PATCH, a null one means POST a new event.
   // includeDeleted: false — never match cancelled tombstones or we would
   // PATCH them back into life (see buildOwnerMarkerQuery).
-  const resolved = await resolveGoogleEventId(row, accessToken, fetcher, {
-    includeDeleted: false
-  });
+  const resolved = await resolveGoogleEventId(input, false);
   if (!resolved.ok) {
     return {
       ok: false as const,
@@ -1091,15 +1079,11 @@ const writeGoogleEvent = async (
       Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json"
     };
     const managed = row.owner_type === "external_block" && row.block_source === "minimo";
-    if (managed && targetEventId) {
-      const tag = await privateMinimoEventTag(url, row, accessToken, fetcher);
-      if (!tag) return { ok: false as const, reason: "minimo-calendar-event-unverified" };
-      headers["If-Match"] = tag;
-    }
+    if (resolved.tag) headers["If-Match"] = resolved.tag;
     response = await fetcher(managed ? url + "?sendUpdates=none" : url, {
       method,
       headers,
-      body: JSON.stringify(payload)
+      body: JSON.stringify(resolved.createId ? { ...payload, id: resolved.createId } : payload)
     });
   } catch {
     // Outbound timeout / transport error: surface as a retryable failure so
@@ -1141,17 +1125,15 @@ const writeGoogleEvent = async (
     };
   }
 
-  return {
-    ok: true as const,
-    event: body as GoogleEventResponse
-  };
+  const event = body as GoogleEventResponse;
+  if (row.block_source === "minimo" && event.id !== (resolved.createId ?? targetEventId)) {
+    return { ok: false as const, reason: "invalid-google-response" };
+  }
+  return { ok: true as const, event };
 };
 
-const deleteGoogleEvent = async (
-  row: CalendarSyncJobRow,
-  accessToken: string,
-  fetcher: typeof fetch
-) => {
+const deleteGoogleEvent = async (input: GoogleMutation) => {
+  const { row, accessToken, fetcher } = input;
   // A resolved id is the orphan we must reclaim even when D1 lost it (#563).
   // One DELETE per attempt (I1/I4 budget: 1 lookup + 1 mutation). If the marker
   // search already saw further live matches (`hasMore`), we still DELETE this
@@ -1163,9 +1145,7 @@ const deleteGoogleEvent = async (
   // includeDeleted: true so a cancelled tombstone is not misread as "proven
   // absence" — that left google_calendar_events status='active' and import
   // raised a false reservation_event_deleted conflict (#589-1).
-  const resolved = await resolveGoogleEventId(row, accessToken, fetcher, {
-    includeDeleted: true
-  });
+  const resolved = await resolveGoogleEventId(input, true);
   if (!resolved.ok) {
     return {
       ok: false as const,
@@ -1211,12 +1191,14 @@ const deleteGoogleEvent = async (
     response = await fetcher(url, {
       method: "DELETE",
       headers: {
-        Authorization: `Bearer ${accessToken}`
+        Authorization: `Bearer ${accessToken}`,
+        ...(resolved.tag ? { "If-Match": resolved.tag } : {})
       }
     });
   } catch {
     // Outbound timeout / transport error: retryable failure (see writeGoogleEvent).
     // I2: HTTP/transport failure wins over moreRemaining.
+    if (row.block_source === "minimo") await noteUncertainMinimoDelete(input.db, row, targetEventId);
     return {
       ok: false as const,
       reason: "google-fetch-failed"
@@ -1230,6 +1212,7 @@ const deleteGoogleEvent = async (
   // ("Resource has been deleted"); this is unrelated to import-sync's 410,
   // which signals sync-token invalidation.
   if (!response.ok && response.status !== 404 && response.status !== 410) {
+    if (row.block_source === "minimo" && response.status >= 500) await noteUncertainMinimoDelete(input.db, row, targetEventId);
     // I2: DELETE failure reason beats duplicates-remaining.
     return {
       ok: false as const,
@@ -1773,6 +1756,9 @@ const persistExternalBlockGoogleEventSuccess = async (
   const outboundExpiresAt = toIso(nowMs + OUTBOUND_WRITE_TTL_MS);
   const etag = event.etag ?? null;
   const updated = event.updated ?? null;
+  const guard = row.block_source === "minimo"
+    ? minimoWriteClaim(row, event, claim, nowIso, "active")
+    : { sql: calendarSyncJobClaimExistsSql, bindings: calendarSyncJobClaimBindings(row, claim) };
 
   // Mirror reservation pattern (persistGoogleEventSuccess): every statement is
   // guarded by `external_blocks.status = 'active'` so that if the block was
@@ -1790,10 +1776,11 @@ const persistExternalBlockGoogleEventSuccess = async (
               updated_at = ?
           WHERE id = ?
             AND status = 'active'
-            AND EXISTS (${calendarSyncJobClaimExistsSql})
+            AND EXISTS (${guard.sql})
         `
       )
-      .bind(event.id, etag, nowIso, row.external_block_id, ...calendarSyncJobClaimBindings(row, claim)),
+      .bind(event.id, etag, nowIso, row.external_block_id, ...guard.bindings),
+    ...(row.block_source === "minimo" ? [finishMinimoCreation(db, row.external_block_id, row.calendar_id, event.id)] : []),
     db
       .prepare(
         `
@@ -1816,7 +1803,7 @@ const persistExternalBlockGoogleEventSuccess = async (
             SELECT 1 FROM external_blocks
             WHERE id = ? AND status = 'active'
           )
-          AND EXISTS (${calendarSyncJobClaimExistsSql})
+          AND EXISTS (${guard.sql})
           ON CONFLICT(calendar_id, google_event_id) DO UPDATE SET
             reservation_id = NULL,
             external_block_id = excluded.external_block_id,
@@ -1847,7 +1834,7 @@ const persistExternalBlockGoogleEventSuccess = async (
           end_at: row.end_at
         }),
         row.external_block_id,
-        ...calendarSyncJobClaimBindings(row, claim)
+        ...guard.bindings
       ),
     db
       .prepare(
@@ -1870,7 +1857,7 @@ const persistExternalBlockGoogleEventSuccess = async (
             SELECT 1 FROM external_blocks
             WHERE id = ? AND status = 'active'
           )
-          AND EXISTS (${calendarSyncJobClaimExistsSql})
+          AND EXISTS (${guard.sql})
         `
       )
       .bind(
@@ -1884,7 +1871,7 @@ const persistExternalBlockGoogleEventSuccess = async (
         etag,
         outboundExpiresAt,
         row.external_block_id,
-        ...calendarSyncJobClaimBindings(row, claim)
+        ...guard.bindings
       ),
     db
       .prepare(
@@ -1903,7 +1890,7 @@ const persistExternalBlockGoogleEventSuccess = async (
             SELECT 1 FROM external_blocks
             WHERE id = ? AND status = 'active'
           )
-          AND EXISTS (${calendarSyncJobClaimExistsSql})
+          AND EXISTS (${guard.sql})
         `
       )
       .bind(
@@ -1915,9 +1902,21 @@ const persistExternalBlockGoogleEventSuccess = async (
           calendar_sync_job_id: row.job_id
         }),
         row.external_block_id,
-        ...calendarSyncJobClaimBindings(row, claim)
+        ...guard.bindings
       )
   ];
+
+  // A later job can recover the first POST while its original job is waiting to retry.
+  if (row.block_source === "minimo") {
+    statements.push(db.prepare(`UPDATE calendar_sync_jobs
+      SET status='succeeded', locked_until=NULL, last_error='superseded_by_minimo_upsert', updated_at=?
+      WHERE owner_type='external_block' AND owner_id=? AND google_action='upsert' AND status='retryable' AND id<>?
+        AND EXISTS (SELECT 1 FROM external_blocks WHERE id=? AND status='active' AND source='minimo'
+          AND google_event_id=? AND start_at=? AND end_at=? AND resource_id=? AND minimo_staff_id=?)
+        AND EXISTS (${guard.sql})`)
+      .bind(nowIso, row.external_block_id, row.job_id, row.external_block_id, event.id, row.start_at, row.end_at,
+        row.block_resource, row.minimo_staff_id, ...guard.bindings));
+  }
 
   // Outbound snapshot history for external_block upsert — read-only shadow.
   statements.push(
@@ -1933,7 +1932,7 @@ const persistExternalBlockGoogleEventSuccess = async (
           WHERE EXISTS (
             SELECT 1 FROM external_blocks WHERE id = ? AND status = 'active'
           )
-          AND EXISTS (${calendarSyncJobClaimExistsSql})
+          AND EXISTS (${guard.sql})
         `
       )
       .bind(
@@ -1946,7 +1945,7 @@ const persistExternalBlockGoogleEventSuccess = async (
         buildOutboundSnapshotJson(row, event.id, "active"),
         nowIso,
         row.external_block_id,
-        ...calendarSyncJobClaimBindings(row, claim)
+        ...guard.bindings
       ),
     db
       .prepare(
@@ -1961,10 +1960,10 @@ const persistExternalBlockGoogleEventSuccess = async (
               SELECT 1 FROM external_blocks
               WHERE id = ? AND status = 'active'
             )
-            AND EXISTS (${calendarSyncJobClaimExistsSql})
+            AND EXISTS (${guard.sql})
         `
       )
-      .bind(nowIso, row.job_id, row.external_block_id, ...calendarSyncJobClaimBindings(row, claim))
+      .bind(nowIso, row.job_id, row.external_block_id, ...guard.bindings)
   );
 
   const results = await db.batch(statements);
@@ -2035,6 +2034,17 @@ const persistExternalBlockGoogleDeleteSuccess = async (
           ...calendarSyncJobClaimBindings(row, claim)
         )
     );
+    if (row.block_source === "minimo" && deletedEventId) {
+      statements.push(finishMinimoCreation(db, row.external_block_id, row.calendar_id, deletedEventId));
+      // A cancellation can finish before the first successful import or export has created a ledger row.
+      statements.push(db.prepare(`INSERT INTO google_calendar_events
+        (id,store_id,calendar_id,google_event_id,external_block_id,source_type,status,last_seen_at,last_imported_at,google_safe_snapshot_json)
+        SELECT ?,?,?,?,?,'external_block','deleted',?,?,?
+        WHERE EXISTS (${calendarSyncJobClaimExistsSql})
+        ON CONFLICT(calendar_id,google_event_id) DO NOTHING`)
+        .bind(crypto.randomUUID(), row.store_id, row.calendar_id, deletedEventId, row.external_block_id, nowIso, nowIso,
+          buildOutboundSnapshotJson(row, deletedEventId, "deleted"), ...calendarSyncJobClaimBindings(row, claim)));
+    }
   }
 
   statements.push(
@@ -2226,17 +2236,10 @@ const mapSyncErrorToClass = (reason: string): GoogleErrorClass => {
   return "unexpected";
 };
 
-const processGoogleDeleteJob = async (input: {
-  db: D1Database;
-  row: CalendarSyncJobRow;
-  claim: CalendarSyncJobClaim;
-  accessToken: string;
-  fetcher: typeof fetch;
-  now: () => number;
-}): Promise<CalendarSyncJobOutcome> => {
+const processGoogleDeleteJob = async (input: GoogleMutation): Promise<CalendarSyncJobOutcome> => {
   // Fail-closed on lookup failure: the staff cancel is already committed
   // locally, so retry until the marker search can prove presence or absence.
-  const googleDelete = await deleteGoogleEvent(input.row, input.accessToken, input.fetcher);
+  const googleDelete = await deleteGoogleEvent(input);
   // Re-read the clock like processGoogleWriteJob does: the marker lookup plus
   // the DELETE can burn ~40s, and a stale timestamp back-dates audit rows and
   // shortens the retry backoff computed from it.
@@ -2292,14 +2295,9 @@ const processGoogleDeleteJob = async (input: {
   });
 };
 
-const processGoogleWriteJob = async (input: {
-  db: D1Database;
+const processGoogleWriteJob = async (input: GoogleMutation & {
   env: CalendarSyncEnv;
   row: ReservationCalendarSyncJobRow | ExternalBlockCalendarSyncJobRow;
-  claim: CalendarSyncJobClaim;
-  accessToken: string;
-  fetcher: typeof fetch;
-  now: () => number;
   nowMs: number;
 }): Promise<CalendarSyncJobOutcome> => {
   const summary = isExternalBlockSyncJob(input.row)
@@ -2352,7 +2350,7 @@ const processGoogleWriteJob = async (input: {
     ? buildReservationCalendarEvent(input.row)
     : buildExternalBlockCalendarEvent(input.row, summary);
   const payloadFingerprint = await sha256Hex(JSON.stringify(payload));
-  const googleWrite = await writeGoogleEvent(input.row, payload, input.accessToken, input.fetcher);
+  const googleWrite = await writeGoogleEvent(input, payload);
   const afterWriteMs = input.now();
   if (!googleWrite.ok) {
     logGoogleEvent({
@@ -2413,6 +2411,10 @@ const processCalendarSyncJob = async (input: {
   now: () => number;
   nowMs: number;
 }): Promise<CalendarSyncJobOutcome> => {
+  // Re-confirmation supersedes an unstarted cancellation of the same Minimo block.
+  if (input.row.block_source === "minimo" && input.row.google_action === "delete" && input.row.status === "active") {
+    return markCalendarSyncJobSuperseded(input.db, input.row, "superseded_by_minimo_reactivation", input.claim, input.nowMs);
+  }
   // Delete always needs a token: even when D1 has no google_event_id we may
   // still own an orphan on Google and must look it up by owner markers (#563).
   const accessToken = await resolveCalendarAccessToken(input);
