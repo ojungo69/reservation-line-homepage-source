@@ -2035,15 +2035,17 @@ const persistExternalBlockGoogleDeleteSuccess = async (
         )
     );
     if (row.block_source === "minimo" && deletedEventId) {
-      statements.push(finishMinimoCreation(db, row.external_block_id, row.calendar_id, deletedEventId));
       // A cancellation can finish before the first successful import or export has created a ledger row.
-      statements.push(db.prepare(`INSERT INTO google_calendar_events
-        (id,store_id,calendar_id,google_event_id,external_block_id,source_type,status,last_seen_at,last_imported_at,google_safe_snapshot_json)
-        SELECT ?,?,?,?,?,'external_block','deleted',?,?,?
-        WHERE EXISTS (${calendarSyncJobClaimExistsSql})
-        ON CONFLICT(calendar_id,google_event_id) DO NOTHING`)
-        .bind(crypto.randomUUID(), row.store_id, row.calendar_id, deletedEventId, row.external_block_id, nowIso, nowIso,
-          buildOutboundSnapshotJson(row, deletedEventId, "deleted"), ...calendarSyncJobClaimBindings(row, claim)));
+      statements.push(
+        finishMinimoCreation(db, row.external_block_id, row.calendar_id, deletedEventId),
+        db.prepare(`INSERT INTO google_calendar_events
+          (id,store_id,calendar_id,google_event_id,external_block_id,source_type,status,last_seen_at,last_imported_at,google_safe_snapshot_json)
+          SELECT ?,?,?,?,?,'external_block','deleted',?,?,?
+          WHERE EXISTS (${calendarSyncJobClaimExistsSql})
+          ON CONFLICT(calendar_id,google_event_id) DO NOTHING`)
+          .bind(crypto.randomUUID(), row.store_id, row.calendar_id, deletedEventId, row.external_block_id, nowIso, nowIso,
+            buildOutboundSnapshotJson(row, deletedEventId, "deleted"), ...calendarSyncJobClaimBindings(row, claim))
+      );
     }
   }
 

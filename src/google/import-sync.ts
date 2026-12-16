@@ -2071,8 +2071,7 @@ const cancelExternalBlock = async (input: {
 }, verifiedOwner?: ExternalBlockRow) => {
   const googleEventId = input.safeSnapshot.google_event_id;
   const existing = verifiedOwner ?? await fetchExternalBlock(input.db, input.job.store_id, googleEventId);
-  const googleEtag = isNonEmptyString(input.event.etag, 512) ? input.event.etag : null;
-  const googleUpdatedAt = isNonEmptyString(input.event.updated, 64) ? input.event.updated : null;
+  const { googleEtag, googleUpdatedAt } = getGoogleEventMetadata(input.event);
   const statements: D1PreparedStatement[] = [];
 
   if (existing) {
@@ -3722,7 +3721,7 @@ type MinimoOwner = {
 
 // The pending ID is authoritative until the outbound batch hands it to the ledger.
 // Read both in one statement so an acknowledgement cannot fall between the lookups.
-const findMinimoOwner = async ({ db, job, event, safeSnapshot }: MinimoObservation, legacyIds: Set<string>) => {
+const findMinimoOwner = ({ db, job, event, safeSnapshot }: MinimoObservation, legacyIds: Set<string>) => {
   const id = safeSnapshot.google_event_id;
   if (!id.startsWith("mn01") && !event.extendedProperties?.private?.external_block_id
     && safeSnapshot.status !== "cancelled" && !legacyIds.has(id)) return null;
