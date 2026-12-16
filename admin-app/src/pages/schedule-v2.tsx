@@ -535,8 +535,8 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   // The rest comes back once the shown days' bookings (the list's height, the booking
   // drawn) and usable settings are in too: the grid has no columns without them, and
   // the list goes to the top when they arrive. After the effect above, in the same
-  // commit. A failed read waits for a later one that succeeds. The list shows no
-  // blocks, so it waits for the bookings only. On the grid, a saved booking already
+  // commit. A failed read waits for a later one that succeeds. Minimo rows follow the
+  // bookings in the list, so they cannot shift one. On the grid, a saved booking already
   // drawn waits only for its own day's blocks: another day's rows cannot move it there.
   const savedDay = view === "list" || saved === null
     ? undefined

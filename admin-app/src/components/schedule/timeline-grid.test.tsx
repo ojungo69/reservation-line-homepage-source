@@ -53,6 +53,26 @@ describe("TimelineGridの描画負荷", () => {
 });
 
 describe("TimelineGridの店舗表示", () => {
+  it("同じ時刻のミニモ予約とGoogle予定を並べ、隣接する予定は分割しない", () => {
+    const google: ExternalBlock = {
+      id: "google", storeId: "store-1", storeName: "渋谷店", resourceId: "resource-1", resourceName: "同じ担当者",
+      source: "google_calendar", titleSnapshot: "先約", startAt: "2026-09-29T10:00:00+09:00", endAt: "2026-09-29T11:00:00+09:00",
+      status: "active", googleEventId: "event-1", createdBy: null, updatedAt: "2026-09-29T00:00:00Z",
+    };
+    const { rerender } = render(<TimelineGrid {...props} externalBlocks={[
+      google, { ...google, id: "minimo", source: "minimo", titleSnapshot: "minimo予約", googleEventId: "event-2" },
+      { ...google, id: "next", titleSnapshot: "休憩", startAt: google.endAt, endAt: "2026-09-29T11:30:00+09:00" },
+    ]} />);
+    const earlier = screen.getByTitle("先約 10:00–11:00");
+    const minimo = screen.getByTitle("ミニモ予約 10:00–11:00");
+    expect(earlier.style.right).toContain("50%");
+    expect(minimo.style.left).toContain("50%");
+    expect(minimo.style.top).toBe(earlier.style.top);
+    expect(screen.getByTitle("休憩 11:00–11:30").style.left).toBe("");
+    rerender(<TimelineGrid {...props} externalBlocks={[google]} />);
+    expect(screen.getByTitle("先約 10:00–11:00").style.right).toBe("");
+  });
+
   it("StrictModeでeffectが再実行されても復元済みのスクロール位置を保つ", () => {
     let savedPosition: number | null = 1800;
     const onReady = vi.fn(() => {

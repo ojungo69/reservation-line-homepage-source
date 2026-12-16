@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import { displayServiceName } from "@/lib/service-pricing";
 import { readScheduleContext } from "@/lib/schedule-context";
 import { ScheduleHeader } from "@/components/schedule/schedule-header";
+import { renderMinimoAgenda } from "@/components/schedule/minimo-agenda";
 import { ReservationListCard } from "@/components/schedule/reservation-list-card";
 import { TimelineGrid } from "@/components/schedule/timeline-grid";
 import { PendingApprovalsCard } from "@/components/schedule/pending-approvals-card";
@@ -100,7 +101,8 @@ export default function SchedulePage() {
   } = useReservations(dateKey);
   const { data: pendingData, isPending: pendingLoading, isError: pendingError } = usePendingReservations();
   const { data: settingsData, isPending: settingsLoading, isError: settingsError, dataUpdatedAt: settingsUpdatedAt, refetch: refetchSettings } = useSettings({ live: true });
-  const { data: blocksData, isPending: blocksLoading, isError: blocksError, dataUpdatedAt: blocksUpdatedAt, refetch: refetchBlocks } = useExternalBlocks(dateKey);
+  const selectedBlocks = useExternalBlocks(dateKey);
+  const { data: blocksData, isPending: blocksLoading, isError: blocksError, dataUpdatedAt: blocksUpdatedAt, refetch: refetchBlocks } = selectedBlocks;
   const cancelBlockMutation = useExternalBlockCancel();
 
   const settings = settingsData?.ok ? settingsData.settings : null;
@@ -352,10 +354,11 @@ export default function SchedulePage() {
           onSelect={handlePendingSelect}
           heldReservationId={heldReservationId}
         />
-        {/* 週の各日の予約失敗は WeekView 内で表示する。 */}
-        {(settingsError || blocksError) && renderDataStatus()}
+        {/* 予約とブロックの失敗は WeekView 内で日ごとに表示する。 */}
+        {settingsError && renderDataStatus()}
         <WeekView
           date={date}
+          selectedBlocks={selectedBlocks}
           storeId={selectedStoreId}
           onReady={restorePosition}
           onReservationClick={handleReservationClick}
@@ -383,8 +386,10 @@ export default function SchedulePage() {
           storeId={selectedStoreId}
           stores={settings?.stores}
           reservations={filteredReservations}
+          blocks={filteredBlocks}
+          blocksIncomplete={blocksError || Boolean(blocksData?.ok && blocksData.truncated)}
           isLoading={scheduleLoading}
-          isError={scheduleError}
+          isError={reservationsError || settingsError}
           onReservationClick={handleReservationClick}
         />
       ) : !scheduleError && (
@@ -420,11 +425,13 @@ export default function SchedulePage() {
   );
 }
 
-function DayAgenda({ date, storeId, stores, reservations, isLoading, isError, onReservationClick }: Readonly<{
+function DayAgenda({ date, storeId, stores, reservations, blocks, blocksIncomplete, isLoading, isError, onReservationClick }: Readonly<{
   date: Date;
   storeId: string | null;
   stores?: Store[];
   reservations: Reservation[];
+  blocks: ExternalBlock[];
+  blocksIncomplete: boolean;
   isLoading: boolean;
   isError: boolean;
   onReservationClick: (id: string) => void;
@@ -432,13 +439,18 @@ function DayAgenda({ date, storeId, stores, reservations, isLoading, isError, on
   const storeName = storeId
     ? stores?.find((store) => store.id === storeId)?.name ?? "選択中の店舗"
     : "全店舗";
+  const minimo = !isError && !isLoading && renderMinimoAgenda(blocks, formatJstDate(date), storeId);
   let body: ReactNode = null;
   if (!isError) {
     if (isLoading) {
       body = <output aria-label="予定を読み込み中" className="block text-sm text-muted-foreground">予定を読み込み中…</output>;
-    } else if (reservations.length === 0) {
-      body = <p className="rounded-md border p-6 text-center text-sm text-muted-foreground">この日の予約はありません</p>;
-    } else {
+    } else if (reservations.length === 0 && !minimo) {
+      body = (
+        <p className="rounded-md border p-6 text-center text-sm text-muted-foreground">
+          {blocksIncomplete ? "通常の予約はありません" : "この日の予約はありません"}
+        </p>
+      );
+    } else if (reservations.length > 0) {
       body = (
         <ul className="space-y-2">
           {reservations.map((reservation) => (
@@ -455,20 +467,62 @@ function DayAgenda({ date, storeId, stores, reservations, isLoading, isError, on
     <section aria-label="選択日の予約" className="min-w-0 space-y-3 px-4 py-3">
       <h2 className="text-sm font-semibold">{formatDateDisplay(date)} · {storeName}</h2>
       {body}
+      {minimo}
     </section>
   );
 }
 
 const weekdays = ["日", "月", "火", "水", "木", "金", "土"];
 
+type BlockQuery = ReturnType<typeof useExternalBlocks>;
+
+// One day per query avoids the all-store row limit for the week. The page already observes the selected day.
+function useWeekBlocks(dayKeys: string[], selected: number, selectedBlocks: BlockQuery) {
+  const rest = dayKeys.filter((_, i) => i !== selected);
+  const queries = [
+    useExternalBlocks(rest[0]), useExternalBlocks(rest[1]), useExternalBlocks(rest[2]),
+    useExternalBlocks(rest[3]), useExternalBlocks(rest[4]), useExternalBlocks(rest[5]),
+  ];
+  queries.splice(selected, 0, selectedBlocks);
+  return queries;
+}
+
+function WeekMinimo({ blocks, dayKey, storeId, noBookings, capped }: Readonly<{
+  blocks: BlockQuery;
+  dayKey: string;
+  storeId: string | null;
+  noBookings: boolean;
+  capped: boolean;
+}>) {
+  const list = blocks.data?.ok && renderMinimoAgenda(blocks.data.externalBlocks, dayKey, storeId, "week");
+  return (
+    <>
+      {blocks.isPending && <output className="block py-1 text-xs text-muted-foreground">ミニモ予約を読み込み中…</output>}
+      {blocks.isError && (
+        <div role="alert" className="py-1 text-center text-xs text-destructive">
+          <div>ミニモ予約の{blocks.data ? "更新" : "読み込み"}に失敗しました</div>
+          <button type="button" className="min-h-11 min-w-11 underline" onClick={() => blocks.refetch()}>再試行</button>
+        </div>
+      )}
+      {capped && <p role="alert" className="text-xs text-destructive">表示上限のため一部の予定のみ表示しています</p>}
+      {list}
+      {noBookings && !blocks.isPending && !blocks.isError && !capped && !list && (
+        <div className="py-4 text-center text-xs text-muted-foreground">—</div>
+      )}
+    </>
+  );
+}
+
 function WeekView({
   date,
+  selectedBlocks,
   storeId,
   onReady,
   onReservationClick,
   onDayClick,
 }: Readonly<{
   date: Date;
+  selectedBlocks: BlockQuery;
   storeId: string | null;
   onReady: () => void;
   onReservationClick: (id: string) => void;
@@ -498,7 +552,9 @@ function WeekView({
   const day6 = useReservations(dayKeys[6]);
 
   const dayQueries = [day0, day1, day2, day3, day4, day5, day6];
-  const ready = dayQueries.every((query) => !query.isPending);
+  const blockQueries = useWeekBlocks(dayKeys, jstWeekday(date), selectedBlocks);
+  // Both lists contribute to scroll height. Restore the saved position once the last column has its rows.
+  const ready = dayQueries.every((query, i) => !query.isPending && !blockQueries[i].isPending);
   useEffect(() => {
     if (ready) onReady();
   }, [ready, onReady]);
@@ -508,6 +564,8 @@ function WeekView({
       {days.map((d, i) => {
         const dayKey = dayKeys[i];
         const query = dayQueries[i];
+        const blocks = blockQueries[i];
+        const updatedAt = Math.min(query.dataUpdatedAt, blocks.dataUpdatedAt);
         const dayReservations = query.data?.ok ? query.data.reservations : [];
         const filtered = dayReservations.filter(
           (r) =>
@@ -548,8 +606,8 @@ function WeekView({
                   </button>
                 </div>
               )}
-              {!query.isPending && !query.isError && query.dataUpdatedAt > 0 && (
-                <p className="pb-1 text-xs text-muted-foreground">最終更新: {formatDateTime(new Date(query.dataUpdatedAt).toISOString())}</p>
+              {!query.isPending && !query.isError && !blocks.isPending && !blocks.isError && updatedAt > 0 && (
+                <p className="pb-1 text-xs text-muted-foreground">最終更新: {formatDateTime(new Date(updatedAt).toISOString())}</p>
               )}
               {!query.isPending && !query.isError && filtered.map((r) => (
                 <button
@@ -568,9 +626,13 @@ function WeekView({
                   <div className="truncate">{displayServiceName(r.serviceName)}</div>
                 </button>
               ))}
-              {!query.isPending && !query.isError && filtered.length === 0 && (
-                <div className="py-4 text-center text-xs text-muted-foreground">—</div>
-              )}
+              <WeekMinimo
+                blocks={blocks}
+                dayKey={dayKey}
+                storeId={storeId}
+                noBookings={!query.isPending && !query.isError && filtered.length === 0}
+                capped={dayReservations.length >= 200 || Boolean(blocks.data?.truncated)}
+              />
             </div>
           </div>
         );

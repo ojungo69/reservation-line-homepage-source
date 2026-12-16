@@ -34,7 +34,7 @@ export type DayData = Readonly<{
   // refresh of data already shown (更新), e.g. 予約の更新.
   failed: readonly string[];
   capped: boolean;
-  // The bookings' own fetch, for the list, which shows no blocks.
+  // The list can show bookings while its separate Minimo rows are still loading.
   reservationsStatus: "pending" | "failed" | "capped" | "ready";
   // Bookings have been read, and are kept through a failed refresh: the way back from the chart waits for them.
   reservationsRead: boolean;
@@ -66,7 +66,7 @@ export function useCalendarDays(dayKeys: readonly string[], { preview = false, s
     return { ...reread, ...(dateKey === todayKey ? {} : { refetchInterval: OTHER_DAY_POLL_MS }) };
   };
   const reservations = useQueries({ queries: dayKeys.map((dateKey) => ({ ...reservationsQuery(dateKey), ...poll(dateKey) })) });
-  const blocks = useQueries({ queries: dayKeys.map((dateKey) => ({ ...externalBlocksQuery(dateKey), ...poll(dateKey) })) });
+  const blocks = useQueries({ queries: dayKeys.map((dateKey) => ({ ...externalBlocksQuery(dateKey, preview), ...poll(dateKey) })) });
   // Each day is read ahead once when it comes next door (with the usual retry),
   // and not again while it stays there.
   const keys = dayKeys.join(" ");
@@ -95,7 +95,7 @@ export function useCalendarDays(dayKeys: readonly string[], { preview = false, s
     for (const dateKey of near) {
       if (readAhead.current.has(dateKey)) continue;
       void client.prefetchQuery({ ...reservationsQuery(dateKey), staleTime: OTHER_DAY_POLL_MS });
-      void client.prefetchQuery({ ...externalBlocksQuery(dateKey), staleTime: OTHER_DAY_POLL_MS });
+      void client.prefetchQuery({ ...externalBlocksQuery(dateKey, true), staleTime: OTHER_DAY_POLL_MS });
     }
     readAhead.current = new Set(near);
   }, [client, keys, preview, scope]);

@@ -189,6 +189,17 @@ afterEach(() => {
 });
 
 describe("予約を探すボタン", () => {
+  it("開く前の検索結果に予約時のメニューを順番に表示する", async () => {
+    answers.佐藤 = [{ ...item("res-1", "佐藤 一郎", "2026-11-25"), serviceName: "ヘア｜カット / メンズ｜カラー" }];
+    const user = userEvent.setup();
+    renderPage();
+    await ready();
+    await search(user, "佐藤");
+    const row = await within(sheet() as HTMLElement).findByRole("button", { name: /佐藤 一郎/ });
+    expect(row.textContent).toContain("カット / メンズ｜カラー");
+    expect(row.textContent).not.toContain("ヘア｜");
+  });
+
   it("押すと検索の画面が開き、検索欄にフォーカスがある。Esc で閉じ、ボタンへフォーカスが戻る", async () => {
     const user = userEvent.setup();
     renderPage();

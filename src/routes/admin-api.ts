@@ -2848,6 +2848,7 @@ adminApiRoutes.get("/external-blocks", async (c) => {
   const result = await listAdminExternalBlocks({
     db: gate.db,
     admin: gate.admin,
+    env: c.req.query("minimoLabels") === "1" ? c.env : undefined,
     from: c.req.query("from"),
     to: c.req.query("to"),
     status: c.req.query("status")

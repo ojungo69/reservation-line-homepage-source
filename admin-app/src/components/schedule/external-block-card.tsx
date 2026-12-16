@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { formatTime, formatDateTime } from "@/lib/timeline";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -20,7 +21,7 @@ type ExternalBlockCardProps = {
   // minutes は getCardStyle が返す「表示窓で clip 済み」の分数 (ReservationCard
   // と同じ契約)。営業時間外へはみ出すブロックは実尺より短く描画されるため、
   // 行出し分けはこちらを使う。
-  style: { top: string; height: string; minutes: number };
+  style: { top: string; height: string; minutes: number; left?: string; right?: string };
   // 15分スロット1行の高さ(px)。カード実高 = style.minutes/15 × slotPx。
   // style.height は % 文字列のため px はここから導出する。
   slotPx: number;
@@ -33,6 +34,35 @@ type ExternalBlockCardProps = {
 // gray-600 で縞上でも AA を満たす。
 const BASE_CLASS_NAME =
   "stripe-hairline absolute left-0.5 right-0.5 overflow-hidden rounded border border-gray-300 px-1.5 py-0.5 text-left text-xs text-gray-600 dark:border-gray-600 dark:text-gray-400";
+
+function minimoDetails(block: ExternalBlock, time: string, heightPx: number) {
+  if (block.source !== "minimo" || block.status !== "active") return null;
+  const name = block.minimoLabel?.name?.trim();
+  const menu = block.minimoLabel?.menu?.trim();
+  if (!name && !menu) return null;
+  const title = ["ミニモ予約", time, name, menu].filter(Boolean).join(" ");
+  // 16px の行を最大4行。1行枠でも氏名とメニューは別々に省略する。
+  const rows = Math.floor((heightPx - 6) / 16);
+  return {
+    title,
+    body: (
+      <>
+        <span className="sr-only">{title}</span>
+        <div aria-hidden="true" className={rows < 2 ? "flex gap-px" : undefined}>
+          <div className="flex max-h-4 shrink-0 flex-wrap gap-x-1 overflow-hidden">
+            <span className="shrink-0 font-medium">ミニモ予約</span>
+            {rows === 2 && <span className="shrink-0">{time}</span>}
+          </div>
+          <div className={rows < 4 ? "flex min-w-0 gap-0.5" : undefined}>
+            {name && <div className="min-w-[2em] truncate font-medium">{name}</div>}
+            {menu && <div className="min-w-[2em] truncate">{menu}</div>}
+          </div>
+          {rows >= 3 && <div className="truncate">{time}</div>}
+        </div>
+      </>
+    ),
+  };
+}
 
 export function ExternalBlockCard({
   block,
@@ -50,7 +80,7 @@ export function ExternalBlockCard({
   // 限定（バックエンドが staff を拒否するため UI も privileged に揃える）。
   const isCancellable = block.source === "admin_block" && isPrivileged;
 
-  const label = block.titleSnapshot ?? "ブロック";
+  const label = block.source === "minimo" ? "ミニモ予約" : block.titleSnapshot ?? "ブロック";
   const timeLabel = `${formatTime(block.startAt)}–${formatTime(block.endAt)}`;
 
   // 縞背景は共有トークン側の .stripe-hairline (glass-tokens.css)。生値の
@@ -58,9 +88,9 @@ export function ExternalBlockCard({
   // minHeight 22px = text-xs 1 行 16px + py 4px + border 2px。20px だと
   // 5 分ブロックのようにスロット未満の高さでラベル行そのものが clip される
   // (実測 scrollHeight 20 > clientHeight 18)。
+  const { minutes, ...position } = style;
   const inlineStyle = {
-    top: style.top,
-    height: style.height,
+    ...position,
     minHeight: "22px",
     zIndex: 5,
   } as const;
@@ -69,7 +99,7 @@ export function ExternalBlockCard({
   // 収まらない (15分 compact = 24px、text-xs 2行は 32px + py 4px + border 2px
   // = 38px 必要)。overflow-hidden で途中まで見える切れ方をさせず、収まる行だけ
   // 描画する (ReservationCard と同じ扱い、codex P2)。
-  const heightPx = (style.minutes / 15) * slotPx;
+  const heightPx = (minutes / 15) * slotPx;
   const showTime = heightPx >= 38;
 
   const cardBody = (
@@ -94,16 +124,17 @@ export function ExternalBlockCard({
   );
 
   if (!isCancellable) {
+    const details = minimoDetails(block, timeLabel, heightPx);
     return (
       // 解除できないブロックは aria-label を持つ button ではないため、時刻行を
       // 隠したときに時間帯の到達手段が消える — title で補う。
       <div
-        className={BASE_CLASS_NAME}
+        className={cn(BASE_CLASS_NAME, details && !showTime && "px-px")}
         style={inlineStyle}
         data-duration-geometry=""
-        title={`${label} ${timeLabel}`}
+        title={details?.title ?? `${label} ${timeLabel}`}
       >
-        {cardBody}
+        {details?.body ?? cardBody}
       </div>
     );
   }

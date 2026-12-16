@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Reservation, ExternalBlock } from "@/types/api";
 import type { TimeSlot } from "@/lib/timeline";
 import { getCardStyle } from "@/lib/timeline";
+import { layoutLanes } from "../calendar-v2/geometry";
 import { ReservationCard } from "./reservation-card";
 import { ExternalBlockCard } from "./external-block-card";
 
@@ -42,11 +43,25 @@ export function TimelineColumn({
   const initialIndex = openingIndex < 0 ? Math.max(0, slots.length - 1) : openingIndex;
   const [activeIndex, setActiveIndex] = useState(initialIndex);
   const slotRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const cards = useMemo(() => {
+    const duration = dayEndMinutes - dayStartMinutes;
+    // 同じ時刻の手入力とミニモの両方を残す。最小描画高（1% または22px）も含めて重なりを判定する。
+    const minMinutes = Math.max(duration / 100, (22 * 15) / slotPx);
+    const entries = [...reservations.map(reservation => ({ reservation })), ...externalBlocks.map(block => ({ block }))];
+    return layoutLanes(entries.flatMap((entry) => {
+      const { startAt, endAt } = "reservation" in entry ? entry.reservation : entry.block;
+      const style = getCardStyle(startAt, endAt, dayStartMinutes, dayEndMinutes, dayDateKey);
+      if (!style) return [];
+      const start = Math.round(Number.parseFloat(style.top) * duration / 100);
+      return [{ item: { entry, style }, start, end: start + Math.max(style.minutes, minMinutes) }];
+    }));
+  }, [reservations, externalBlocks, dayStartMinutes, dayEndMinutes, dayDateKey, slotPx]);
+  const laneCount = cards.reduce((max, card) => Math.max(max, card.lanes), 1);
   useEffect(() => {
     setActiveIndex(initialIndex);
   }, [dayDateKey, resourceId, resourceName, initialFocusMinutes, initialIndex]);
   return (
-    <div data-timeline-resource="" className="relative flex min-w-[120px] flex-1 flex-col border-r last:border-r-0">
+    <div data-timeline-resource="" className="relative flex flex-1 flex-col border-r last:border-r-0" style={{ minWidth: 120 * laneCount }}>
       {/* Opaque on purpose: a blurred header inside the scroller is re-blurred
           on every scroll frame per column (research R1; iPad battery). */}
       <div className="sticky top-0 z-20 h-[30px] whitespace-nowrap border-b bg-muted px-2 py-1.5 text-center text-xs font-medium">
@@ -96,28 +111,25 @@ export function TimelineColumn({
           />
         ))}
 
-        {reservations.map((r) => {
-          const style = getCardStyle(r.startAt, r.endAt, dayStartMinutes, dayEndMinutes, dayDateKey);
-          if (!style) return null;
-          return (
+        {cards.map(({ item: { entry, style }, lane, lanes, span }) => {
+          const position = lanes === 1 ? style : {
+            ...style,
+            left: `calc(${(lane / lanes) * 100}% + 2px)`,
+            right: `calc(${((lanes - lane - span) / lanes) * 100}% + 2px)`,
+          };
+          return "reservation" in entry ? (
             <ReservationCard
-              key={r.id}
-              reservation={r}
-              style={style}
+              key={`reservation-${entry.reservation.id}`}
+              reservation={entry.reservation}
+              style={position}
               slotPx={slotPx}
               onClick={onReservationClick}
             />
-          );
-        })}
-
-        {externalBlocks.map((b) => {
-          const style = getCardStyle(b.startAt, b.endAt, dayStartMinutes, dayEndMinutes, dayDateKey);
-          if (!style) return null;
-          return (
+          ) : (
             <ExternalBlockCard
-              key={b.id}
-              block={b}
-              style={style}
+              key={`block-${entry.block.id}`}
+              block={entry.block}
+              style={position}
               slotPx={slotPx}
               onBlockClick={onBlockClick}
             />

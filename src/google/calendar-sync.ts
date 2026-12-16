@@ -261,16 +261,14 @@ function buildReservationCalendarEvent(row: ReservationCalendarSyncJobRow): Goog
   // complete / no_show は calendar 再 sync を発火しないため、completion で来店歴が
   // 増えてもタイトルが後から書き換わることはない (新規予約 のまま固定)。
   const isNewCustomer = (row.valid_visit_count ?? 0) === 0 && (row.linked_by_admin ?? 0) !== 1;
-  const baseSummary = isNewCustomer
-    ? `新規予約 | ${services} | ${customerName}`
-    : `${services} | ${customerName}`;
-  // String.prototype.slice は UTF-16 code unit ベースで動くため、240 番目が
-  // surrogate pair の途中にあたるとサロゲート half が残り Google Calendar API が
-  // 拒否する可能性がある。code point 単位で切り出して unpaired surrogate が
-  // 残らないようにする。
-  const summary = Array.from(baseSummary).slice(0, 240).join("");
+  // 氏名（最大120文字）と区切りを確保し、長いメニューだけをコードポイント単位で省略する。
+  const prefix = isNewCustomer ? "新規予約 | " : "";
+  const suffix = ` | ${Array.from(customerName).slice(0, 120).join("")}`;
+  const menuLimit = 240 - Array.from(prefix + suffix).length;
+  const menu = Array.from(services);
+  const visibleMenu = menu.length > menuLimit ? `${menu.slice(0, menuLimit - 1).join("")}…` : services;
   return {
-    summary,
+    summary: prefix + visibleMenu + suffix,
     start: {
       dateTime: row.start_at,
       timeZone: row.timezone
@@ -397,7 +395,7 @@ const fetchNextCalendarSyncJob = async (
           COALESCE(reservations.status, external_blocks.status) AS status,
           COALESCE(reservations.start_at, external_blocks.start_at) AS start_at,
           COALESCE(reservations.end_at, external_blocks.end_at) AS end_at,
-          (
+          COALESCE((
             SELECT GROUP_CONCAT(name_snapshot, ' / ')
             FROM (
               SELECT name_snapshot
@@ -405,7 +403,10 @@ const fetchNextCalendarSyncJob = async (
               WHERE reservation_id = reservations.id
               ORDER BY display_order ASC
             )
-          ) AS service_names,
+          ), (
+            SELECT name FROM services
+            WHERE id = reservations.service_id AND store_id = reservations.store_id
+          )) AS service_names,
           customers.display_name AS customer_name,
           (
             SELECT COUNT(*)

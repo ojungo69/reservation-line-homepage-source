@@ -92,20 +92,35 @@ function present(item: CalendarItem, dayLabel: string, dateKey: string) {
   // drawn in this day's column, and the label says its real days and times.
   const start = gridTime(item.span.start);
   const end = gridTime(item.span.end);
-  const title = block.titleSnapshot ?? "外部予定";
-  // Only Google's own blocks say Google; the store's and the system's are blocks.
-  const google = block.source === "google_calendar";
-  return {
+  const when = spanLabel(block.startAt, block.endAt);
+  const timing = {
     id: block.id,
     tone: "external" as EventTone,
-    // The source is the marker, so a short block still says where it came from.
-    marker: google ? "Google" : "ブロック",
-    title,
     start,
     range: `${start}–${end}`,
-    detail: "",
     cleaning: null,
-    label: `${title}、${spanLabel(block.startAt, block.endAt)}、${google ? "Googleカレンダー" : "ブロック"}`,
+  };
+  if (block.source === "minimo") {
+    // Only the current label can identify the booking. The stored title is a placeholder.
+    const fields = block.status === "active" ? block.minimoLabel : undefined;
+    const name = fields?.name?.trim();
+    const menu = fields?.menu?.trim();
+    return {
+      ...timing,
+      marker: "ミニモ予約",
+      title: name || menu || "",
+      detail: name && menu ? menu : "",
+      label: ["ミニモ予約", when, name, menu].filter(Boolean).join("、"),
+    };
+  }
+  const title = block.titleSnapshot ?? "外部予定";
+  const google = block.source === "google_calendar";
+  return {
+    ...timing,
+    marker: google ? "Google" : "ブロック",
+    title,
+    detail: "",
+    label: `${title}、${when}、${google ? "Googleカレンダー" : "ブロック"}`,
   };
 }
 
@@ -317,7 +332,7 @@ export const CalendarColumnView = memo(function CalendarColumnView({
         const top = start * pxPerMinute;
         const height = (end - start) * pxPerMinute;
         const shown = present(item, dayLabel, column.dateKey);
-        const { inline, lines } = eventLines({
+        const layout = eventLines({
           marker: shown.marker,
           heightPx: height,
           widthPx: widthPx === null ? null : (widthPx * span) / lanes - 4,
@@ -353,8 +368,7 @@ export const CalendarColumnView = memo(function CalendarColumnView({
           <Fragment key={`${item.kind}-${shown.id}`}>
             <CalendarEvent
               tone={shown.tone}
-              lines={lines}
-              inline={inline}
+              {...layout}
               label={shown.label}
               selected={selected}
               expanded={detailId === shown.id}
