@@ -2,6 +2,7 @@ import { timeInvocation } from "./worker-timing";
 import * as Sentry from "@sentry/cloudflare";
 import type { ErrorEvent, TransactionEvent } from "@sentry/core";
 
+import { getPath } from "hono/utils/url";
 import { createApp, isAdminHost, isAdminPrivatePath, isMachineOnlyHost, isMachineOnlyPath } from "./app";
 import { ensureGoogleCalendarWatchChannels } from "./google/channel-watch";
 import { processDueCalendarSyncJobs } from "./google/calendar-sync";
@@ -508,10 +509,11 @@ async function routeRequest(
   // Reverse guard: block admin paths on non-admin hosts in production.
   // Prevents reserve.example.invalid (or workers.dev) from exposing
   // admin UI shell, static assets, or API endpoints.
+  // Judged on the path Hono routes by: it decodes "/api/%61dmin", url.pathname does not.
   if (
     env.ENVIRONMENT === "production" &&
     !isAdminHost(host) &&
-    isAdminPrivatePath(url.pathname)
+    isAdminPrivatePath(getPath(request))
   ) {
     return new Response("Not Found", { status: 404 });
   }

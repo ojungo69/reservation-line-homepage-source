@@ -1794,6 +1794,24 @@ describe("admin SPA serving at canonical /admin", () => {
     }
   });
 
+  it.each(["/api/admin/me", "/api/%61dmin/me", "/api/adm%69n/me?x=1", "/api/%61%64%6d%69%6e/reservations", "/api/%61dmin"])(
+    "404s the admin API path %s on a public host in production",
+    async (path) => {
+      const host = "reservation-line-homepage-production.example.workers.dev";
+      const db = createMigratedSqliteD1();
+      try {
+        const res = await worker.fetch(
+          new Request(`https://${host}${path}`, { headers: { host } }),
+          { ...baseEnv(db), ENVIRONMENT: "production", ASSETS: stubAssetsBinding() } as unknown as WorkerBindings,
+          stubCtx()
+        );
+        expect([res.status, await res.text()]).toEqual([404, "Not Found"]);
+      } finally {
+        db.sqlite.close();
+      }
+    }
+  );
+
   it("404s /admin-next on a public host too — no customer SPA leak (prod + non-prod, incl. encoded)", async () => {
     // Public host: the explicit entrypoint 404 decodes the path once (catching
     // encoded aliases) and runs before the host split; production also has the
