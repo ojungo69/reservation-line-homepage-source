@@ -30,19 +30,19 @@ CI も同じ standalone helper を使います。取得済み npm の lock に�
 
 ## 間接依存の固定
 
-ルートの `package.json` には `overrides` が5件あり、`admin-app` は0件です。表の解決版は 2026-12-14 時点の `package-lock.json` に基づきます。
+ルートの `package.json` には `overrides` が5件あり、`admin-app` は0件です。表の解決版は 2026-12-23 時点の `package-lock.json` に基づきます。
 
 | 依存 | 設定範囲 | 解決版 | 固定理由と解除条件 |
 | --- | --- | --- | --- |
-| `esbuild` | `0.28.1` | `0.28.1` | 旧版の監査対策で追加し、承認したインストールスクリプトを1版に揃えています。旧 Vitest pool は `0.28.1`、Wrangler 4.171.0 は `0.28.2` を要求します。外すときは新たに解決される版のスクリプトを確認し、`allowScripts` を解決版に揃えます。[esbuild 0.28.2](https://github.com/evanw/esbuild/releases/tag/v0.28.2) |
+| `esbuild` | `0.28.1` | `0.28.1` | 旧版の監査対策で追加し、承認したインストールスクリプトを1版に揃えています。旧 Vitest pool は `0.28.1`、Wrangler 4.173.1 は `0.28.2` を要求します。外すときは新たに解決される版のスクリプトを確認し、`allowScripts` を解決版に揃えます。[esbuild 0.28.2](https://github.com/evanw/esbuild/releases/tag/v0.28.2) |
 | `ws` | `^8.20.1` | `8.23.1` | 元の監査指摘は `8.20.1` で修正されました。旧 Vitest pool の Miniflare は `8.21.0` を固定しているため、各 Miniflare が新しい指摘の修正版 `8.23.0` 以上を要求するまで残します。[元の advisory](https://github.com/advisories/GHSA-58qx-3vcg-4xpx) · [新しい advisory](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) |
-| `miniflare.undici` | `^7.28.0` | `7.30.2` | 旧 Vitest pool の Miniflare が要求する `7.29.0` を置き換えています。各 Miniflare が修正版を要求したら外します。7 系の修正版は `7.30.1` 以上です。[advisory](https://github.com/advisories/GHSA-4w7w-5xrc-9h26) |
+| `miniflare@5.20260815.0-alpha` の `undici` | `^7.28.0` | `7.30.2` | 旧 Vitest pool の Miniflare が要求する `7.29.0` を置き換えています。Wrangler 4.173.1 の Miniflare は 8 系を要求するので、版を指定して旧い方だけに効かせています。旧 pool を外したら、この上書きも外します。7 系の修正版は `7.30.1` 以上です。[advisory](https://github.com/advisories/GHSA-4w7w-5xrc-9h26) |
 | `sharp` | `^0.35.5` | `0.35.5` | 旧 Vitest pool の Miniflare が要求する `0.35.2` を置き換えています。各 Miniflare の要求が修正版 `0.35.5` 以上になったら外します。[advisory](https://github.com/advisories/GHSA-wq5f-xc86-pv6w) |
 | `zod` | `^4.6.6` | `4.6.7` | 旧 Vitest pool が要求する `4.4.3` を置き換えています。pool の更新後に、`formatly`（`^4.2.0`）からの経路も含めて `4.6.6` 以上に解決されることを確認して外します。[advisory](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5) |
 
 `ws` と `undici` の設定範囲には、後から公表された advisory の対象版も含まれます。更新・解除時は親依存の要求と lockfile の全解決版を照合し、`npm run audit:root`、型検査、Worker 試験を実行します。
 
-旧 `@cloudflare/vitest-pool-workers` は `@cloudflare/vitest-plugin` への移行が案内されています。新しい Miniflare が `undici` 8 系を要求する構成には、7 系の上書きを持ち越さないようにします。`vitest.worker.config.ts` を変える移行では、公開 PR のマージ前に、本番取り込み側で変更後の品質設定一式（epoch）を承認します。[Cloudflare の移行手順](https://developers.cloudflare.com/workers/testing/vitest-integration/migration-guides/migrate-to-vitest-plugin/)
+旧 `@cloudflare/vitest-pool-workers` は `@cloudflare/vitest-plugin` への移行が案内されています。pool の更新で旧い Miniflare の版が変わると、`undici` の上書きは効かなくなります。更新のときに版の指定も見直します。`vitest.worker.config.ts` を変える移行では、公開 PR のマージ前に、本番取り込み側で変更後の品質設定一式（epoch）を承認します。[Cloudflare の移行手順](https://developers.cloudflare.com/workers/testing/vitest-integration/migration-guides/migrate-to-vitest-plugin/)
 
 `typescript-ast` はテストの AST 解析に使う TypeScript 6 のエイリアスです。利用箇所を移行し、型検査と AST を使うテストを確認した時点で削除します。[AST ヘルパー](../test/helpers/admin-failure-code-scan.ts)
 
