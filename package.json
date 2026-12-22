@@ -37,18 +37,18 @@
     "@types/jsdom": "^30.0.0",
     "@types/node": "^24.19.5",
     "@vitest/coverage-v8": "^4.1.12",
-    "jsdom": "^31.0.1",
-    "knip": "^6.53.0",
+    "jsdom": "^31.3.0",
+    "knip": "^6.56.0",
     "typescript": "^7.0.2",
     "typescript-ast": "npm:typescript@^6.0.3",
     "vitest": "^4.1.10",
-    "wrangler": "^4.171.1",
+    "wrangler": "^4.173.1",
     "yaml": "^2.9.0"
   },
   "overrides": {
     "esbuild": "0.28.1",
     "ws": "^8.20.1",
-    "miniflare": {
+    "miniflare@5.20260815.0-alpha": {
       "undici": "^7.28.0"
     },
     "sharp": "^0.35.5",
@@ -74,7 +74,7 @@
     "esbuild@0.28.1": true,
     "fsevents@2.3.3": false,
     "workerd@1.20260815.1": true,
-    "workerd@1.20261203.1": true
+    "workerd@1.20261208.1": true
   },
   "engines": {
     "node": ">=24.15.0 <25",
