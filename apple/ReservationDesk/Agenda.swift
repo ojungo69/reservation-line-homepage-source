@@ -133,7 +133,7 @@ struct Agenda: View {
                         proxy.scrollTo(selection)
                     }
                 }
-                .onChange(of: visible.map(\.id)) {
+                .onChange(of: visible.map(\.id), initial: true) {
                     if showSelection, let selection = board.selection {
                         proxy.scrollTo(selection)
                     } else if let first = visible.first {
