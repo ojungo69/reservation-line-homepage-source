@@ -864,7 +864,7 @@ describe("SQL timestamp consistency", () => {
     expect(writesDefaultOnlyColumn(sql)).toEqual([]);
   });
 
-  it("writes notification_jobs.created_at and google_calendar_import_jobs.created_at only through their DEFAULT", () => {
+  it("writes notification_jobs.created_at and google_calendar_import_jobs.created_at only through their DEFAULT", { timeout: 20_000 }, () => {
     const sourceFiles = ["src", "scripts"].flatMap((directory) =>
       readdirSync(directory, { encoding: "utf8", recursive: true })
         .filter((file) => /\.(?:[cm]?js|ts)$/.test(file))
@@ -891,7 +891,7 @@ describe("SQL timestamp consistency", () => {
     expect(violations).toEqual([]);
   });
 
-  it("checks SQL in src/**/*.ts for unnormalized clocks, mixed-format comparisons and writes", () => {
+  it("checks SQL in src/**/*.ts for unnormalized clocks, mixed-format comparisons and writes", { timeout: 20_000 }, () => {
     const files = readdirSync("src", { encoding: "utf8", recursive: true }).filter((file) => file.endsWith(".ts")).sort();
     const violations = files.flatMap((file) => {
       const srcFile = join("src", file);

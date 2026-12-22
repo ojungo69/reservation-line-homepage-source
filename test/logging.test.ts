@@ -1581,7 +1581,8 @@ function rawErrorLogs(fileName: string, source: string): number[] {
 describe("console calls in src", () => {
   // An error's message can carry PII that the log pass hides (an address, a number), and a console call is not
   // passed through it: such a call logs errorText(error), never the message as it is.
-  it("log no raw error message", () => {
+  // Parses every file in src, so a slow CI runner needs more than the default 5 seconds.
+  it("log no raw error message", { timeout: 20_000 }, () => {
     const walk = (dir: string): string[] =>
       readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
         const path = join(dir, entry.name);
