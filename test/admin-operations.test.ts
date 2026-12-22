@@ -1794,8 +1794,11 @@ describe("admin SPA serving at canonical /admin", () => {
     }
   });
 
-  it.each(["/api/admin/me", "/api/%61dmin/me", "/api/adm%69n/me?x=1", "/api/%61%64%6d%69%6e/reservations", "/api/%61dmin"])(
-    "404s the admin API path %s on a public host in production",
+  it.each([
+    "/api/admin/me", "/api/%61dmin/me", "/api/adm%69n/me?x=1", "/api/%61%64%6d%69%6e/reservations", "/api/%61dmin",
+    "/api/%61dmin/me%", "/%61dmin", "/%61dmin-app/index.html",
+  ])(
+    "404s the admin path %s on a public host in production",
     async (path) => {
       const host = "reservation-line-homepage-production.example.workers.dev";
       const db = createMigratedSqliteD1();

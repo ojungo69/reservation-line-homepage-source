@@ -351,6 +351,20 @@ describe("admin reservation API", () => {
     }
   });
 
+  it.each(["/api/public/availability", "/api/public/%61vailability", "/api/%61dmin/reservations/pending"])(
+    "sweeps expired pending reservations before %s",
+    async (path) => {
+      const db = createMigratedSqliteD1();
+      const prepare = vi.spyOn(db, "prepare");
+      try {
+        await adminWorkerRequest(db as unknown as D1Database, path, "invalid-token");
+        expect(prepare.mock.calls.filter(([sql]) => sql.includes("ORDER BY pending_expires_at ASC, created_at ASC"))).toHaveLength(1);
+      } finally {
+        db.sqlite.close();
+      }
+    }
+  );
+
   it("does not log secret values from unexpected admin API errors", async () => {
     const app = createApp();
     const access = createAccessJwtFixture();
