@@ -7,7 +7,7 @@ struct WeekPlanner: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
-    private var palette: Palette { scheme == .dark ? .dark : .light }
+    private var palette: Palette { scheme.colors }
     private var rule: Color {
         Color(hex: contrast == .increased ? palette.edge : (scheme == .dark ? 0x444746 : 0xDADCE0))
     }
@@ -108,10 +108,10 @@ struct WeekPlanner: View {
             .overlay {
                 Canvas { context, size in
                     for step in 0...18 {
-                        let y = CGFloat(step) * hour / 2
+                        let y = min(CGFloat(step) * hour / 2 + 0.5, size.height - 0.5)
                         var path = Path()
-                        path.move(to: CGPoint(x: 0, y: y + 0.5))
-                        path.addLine(to: CGPoint(x: size.width, y: y + 0.5))
+                        path.move(to: CGPoint(x: 0, y: y))
+                        path.addLine(to: CGPoint(x: size.width, y: y))
                         let style = StrokeStyle(lineWidth: 1, dash: step.isMultiple(of: 2) ? [] : [2, 4])
                         context.stroke(path, with: .color(rule), style: style)
                     }

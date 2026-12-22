@@ -21,14 +21,14 @@ Macでは ⌘← と ⌘→ で移動、⌘T で今日、編集できる表示�
 
 ## 開発用の起動
 
-このディレクトリで `./script/build_and_run.sh --verify` を実行すると、デバッグ版をビルドして起動まで確かめます。リポジトリの `.gitignore` は品質の設定としてルートの1つだけを照合しているので、ここには置きません。手元の出力（`.build/`、`.swiftpm/`、`xcuserdata/`、実行ファイルや画面見本を置く `Demo/`）は `.git/info/exclude` で除きます。台帳・状態・配色のテストは `swift test` です。外部パッケージは不要です。
+このディレクトリで `./script/build_and_run.sh --verify` を実行すると、デバッグ版をビルドして起動まで確かめます。手元の出力（`.build/`、`.swiftpm/`、`xcuserdata/`、`Demo/`）はコミットしません。`.git/info/exclude` に書いて除きます。台帳・状態・配色のテストは `swift test` です。外部パッケージは不要です。
 
-iOS 17、iPadOS 17、macOS 14以降を対象にしています。Xcodeで `ReservationDesk.xcodeproj` を開き、ReservationDesk スキームと対象のシミュレータを選択します。Macは本部、iPadは店舗受付、iPhoneは個人用で開始します。会社の端末や個人のiPhoneに導入するための署名・配布設定は含みません。手元のMac用ビルドはローカル署名のみです。
+iOS 17、iPadOS 17、macOS 14以降を対象にしています。Xcodeで `ReservationDesk.xcodeproj` を開き、ReservationDesk スキームと対象のシミュレータを選択します。Macは本部、iPadは店舗受付、iPhoneは個人用で開始します。組織の端末や個人のiPhoneに導入するための署名・配布設定は含みません。手元のMac用ビルドはローカル署名のみです。
 
 ## 実用化の前に
 
-1. 会社で [Apple Business](https://business.apple.com/ja-jp/support/) の既存登録と管理者を確認します。未登録なら会社を代表する担当者が[組織の登録と確認](https://support.apple.com/ja-jp/guide/business/axm402206497/web)を行います。Developer Programの登録とは別で、Apple Businessの登録は無料です。新規登録時は「設定」→「組織」→「今すぐ確認」から、画面に表示された方法で2段階の確認を行います。会社のドメインを管理する担当者や、営業許可証などの確認書類を扱える担当者と進めます。
-2. 個人のiPhoneには[ユーザー登録による仕事用データの分離](https://support.apple.com/ja-jp/guide/business/axma9a72e8a5/web)を検討し、登録範囲・紛失時の対応をスタッフに説明します。店舗の共有iPadと本部Macは会社管理の端末として扱います。
+1. 導入する組織で [Apple Business](https://business.apple.com/ja-jp/support/) の既存登録と管理者を確認します。未登録なら組織を代表する担当者が[組織の登録と確認](https://support.apple.com/ja-jp/guide/business/axm402206497/web)を行います。Developer Programの登録とは別で、Apple Businessの登録は無料です。新規登録時は「設定」→「組織」→「今すぐ確認」から、画面に表示された方法で2段階の確認を行います。組織のドメインを管理する担当者や、営業許可証などの確認書類を扱える担当者と進めます。
+2. 個人のiPhoneには[ユーザー登録による仕事用データの分離](https://support.apple.com/ja-jp/guide/business/axma9a72e8a5/web)を検討し、登録範囲・紛失時の対応をスタッフに説明します。店舗の共有iPadと本部Macは組織が管理する端末として扱います。
 3. デモの区分切替は試用専用で、誰でも本部表示に変更できます。本番では切替を除き、スタッフ本人を認証し、所属店と操作権限をサーバーで毎回確認します。個人端末に店舗の共通ログインを配らず、匿名表示に必要のない情報は端末へ送らない設計にします。退職・紛失時に本人の利用権限と既存セッションを止めるところまで検証します。
 4. 現在のWeb管理画面の認証、予約の重複防止と通知を含む連携は別途検証します。実在の顧客がいない審査用の環境も用意します。既存のLINE・Web予約は維持します。
-5. 社内配布の候補は[カスタムアプリ](https://support.apple.com/ja-jp/guide/business/axm58ba3112a/web)です。[App Store Connectの配信方法](https://developer.apple.com/jp/help/app-store-connect/manage-your-apps-availability/set-distribution-methods/)を最初の承認前に「非公開」にし、配布先を会社の組織IDに限定します。審査後、対象者・対象端末に割り当てます。配布限定だけでは在籍確認やログイン制限を代替できません。
+5. 社内配布の候補は[カスタムアプリ](https://support.apple.com/ja-jp/guide/business/axm58ba3112a/web)です。[App Store Connectの配信方法](https://developer.apple.com/jp/help/app-store-connect/manage-your-apps-availability/set-distribution-methods/)を最初の承認前に「非公開」にし、配布先を導入先の組織IDに限定します。審査後、対象者・対象端末に割り当てます。配布限定だけでは在籍確認やログイン制限を代替できません。

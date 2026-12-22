@@ -256,7 +256,6 @@ struct DeskView: View {
             }
                 .font(.body.weight(.semibold))
                 .foregroundStyle(Color(hex: colors.blue))
-                .frame(minWidth: 48, minHeight: 44)
                 .keyboardShortcut("t", modifiers: .command)
             ForEach([-1, 1], id: \.self) { direction in
                 Button {

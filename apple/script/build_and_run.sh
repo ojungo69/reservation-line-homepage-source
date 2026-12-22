@@ -3,11 +3,14 @@ set -euo pipefail
 
 mode="${1:-run}"
 case "$mode" in
-  run|--debug|--logs|--telemetry|--verify) ;;
-  *) echo "usage: $0 [run|--debug|--logs|--telemetry|--verify]" >&2; exit 2 ;;
+  run|--verify) ;;
+  *) echo "usage: $0 [run|--verify]" >&2; exit 2 ;;
 esac
 
-export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+# Keep the caller's Xcode; fall back only when the selected tools cannot run xcodebuild.
+if [[ -z "${DEVELOPER_DIR:-}" ]] && ! /usr/bin/xcodebuild -version >/dev/null 2>&1; then
+  export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 name=ReservationDesk
 derived="$root/.build/macOS"
@@ -23,35 +26,37 @@ local_pids() {
   done < <(/usr/bin/pgrep -U "$UID" -x "$name" || true)
 }
 
-while IFS= read -r pid; do
-  kill -TERM "$pid" 2>/dev/null || true
-done < <(local_pids)
-
 xcodebuild -quiet -project "$root/$name.xcodeproj" -scheme "$name" \
   -configuration Debug -destination "platform=macOS,arch=$(uname -m)" \
   -derivedDataPath "$derived" build
 
-if [[ "$mode" == --debug ]]; then
-  exec xcrun lldb -- "$binary"
+while IFS= read -r pid; do
+  kill -TERM "$pid" 2>/dev/null || true
+done < <(local_pids)
+for _ in {1..50}; do
+  [[ -n "$(local_pids)" ]] || break
+  sleep 0.2
+done
+if [[ -n "$(local_pids)" ]]; then
+  echo "前のアプリが終了しません。アプリを終了してから、もう一度実行してください。" >&2
+  exit 1
 fi
 
 /usr/bin/open -n "$bundle"
-case "$mode" in
-  --logs)
-    exec /usr/bin/log stream --info --style compact --predicate 'process == "ReservationDesk"'
-    ;;
-  --telemetry)
-    exec /usr/bin/log stream --info --style compact --predicate 'subsystem == "local.prototype.ReservationDesk"'
-    ;;
-  --verify)
-    for _ in {1..25}; do
-      sleep 0.2
-      if [[ -n "$(local_pids)" ]]; then
-        echo "起動を確認しました  $bundle"
-        exit 0
-      fi
-    done
-    echo "起動を確認できませんでした  $bundle" >&2
-    exit 1
-    ;;
-esac
+[[ "$mode" == --verify ]] || exit 0
+
+# The old copy is gone, so any process found here was started above.
+for _ in {1..50}; do
+  sleep 0.2
+  pid="$(local_pids)"
+  if [[ -n "$pid" ]]; then
+    sleep 1
+    if [[ "$(local_pids)" == "$pid" ]]; then
+      echo "起動を確認しました  $bundle"
+      exit 0
+    fi
+    break
+  fi
+done
+echo "起動を確認できませんでした  $bundle" >&2
+exit 1

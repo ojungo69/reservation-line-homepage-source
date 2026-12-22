@@ -8,7 +8,7 @@
 
 - `apple/` で `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test` を実行。終了コード0。Swift Testing の結果は `Test run with 10 tests in 1 suite passed after 0.007 seconds.`
 - 起動スクリプトの構文、既存のビルド成果物、Mac版の署名と App Sandbox を検査した。今回の検証ではアプリの起動や再ビルドを行わず、操作結果は [確認記録](evidence.md) と照合した。
-- **T009 は未完了・対象外**。個人の iPhone、店舗の iPad、本部の iMac での操作は未確認。iOS シミュレータもビルドのみ。
+- **T009 は未完了・対象外**。個人の iPhone、店舗の iPad、本部の Mac での操作は未確認。iOS シミュレータもビルドのみ。
 
 ## 集計
 

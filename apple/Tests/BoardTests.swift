@@ -9,7 +9,8 @@ import Testing
     #expect(board.detail?.branch == .park)
     #expect(board.selection != old.id)
     board.switchTo(.personal)
-    #expect(board.detail?.guest == nil)
+    let anonymous = try #require(board.detail)
+    #expect(anonymous.guest == nil)
     #expect(board.access.branch == .garden)
     board.switchTo(.reception)
     board.choose(.pending)
@@ -42,7 +43,24 @@ import Testing
     board.show(later)
     #expect(board.visible.isEmpty)
     board.show(day)
-    #expect(board.detail != nil)
+    let pending = try #require(board.detail)
+    #expect(pending.state == .pending)
+    try board.save(existing: pending, guest: .aoi, service: .full, day: later, minute: 600)
+    #expect(board.detail?.id == pending.id)
+    #expect(board.detail?.state == .pending)
+}
+
+@Test func filterKeepsOnlyVisibleSelection() throws {
+    let board = Board(role: .reception)
+    let later = try #require(board.visible.last { $0.state == .pending })
+    #expect(board.selection != later.id)
+    board.select(later.id)
+    board.choose(.pending)
+    #expect(board.selection == later.id)
+    board.choose(.confirmed)
+    #expect(board.selection == nil)
+    board.choose(.all)
+    #expect(board.selection == nil)
 }
 
 @Test func colorPairs() {

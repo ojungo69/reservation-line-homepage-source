@@ -56,8 +56,13 @@ struct Detail: View {
                                 Label("予約を承認", systemImage: "checkmark")
                                     .font(.headline)
                                     .frame(maxWidth: .infinity, minHeight: 38)
+                                    #if os(iOS)
+                                    // iOS keeps this label white even on the light blue used in dark mode.
+                                    .foregroundStyle(Color(hex: p.onBlue))
+                                    #endif
                             }
                             .buttonStyle(.borderedProminent)
+                            .tint(Color(hex: p.blue))
                         }
                         Button {
                             if let requestMove { requestMove(entry) }

@@ -51,18 +51,20 @@ final class Board {
 
     func choose(_ value: ScheduleFilter) {
         filter = value
-        selectDefault()
+        selection = detail?.id
     }
 
     func switchTo(_ role: Role, branch: Branch = .garden) {
         access = Access(role: role, selected: branch)
-        choose(.all)
+        filter = .all
+        selectDefault()
     }
 
     func reset(today: Date = .now) {
         diary = Diary(today: today)
         date = Japan.day(today)
-        choose(.all)
+        filter = .all
+        selectDefault()
     }
 
     func approve(_ id: UUID) throws {

@@ -14,7 +14,7 @@
 ## Phase 6 検証
 - [X] T007 apple/Tests で明暗配色の対比を検証し、apple/README.md に起動手順と権限・配布の条件を記録する。FR-005、006
 - [X] T008 specs/029-apple-prototype/evidence.md に各対象のビルド、操作結果、検証限界と既存システムの差分確認を記録する。FR-001〜006
-- [ ] T009 オーナーの実機で個人iPhone、店舗iPad、本部iMacの操作を確認し specs/029-apple-prototype/evidence.md へ記録する。2026-12-17 配布前のため別途実施。
+- [ ] T009 オーナーの実機で個人iPhone、店舗iPad、本部Macの操作を確認し specs/029-apple-prototype/evidence.md へ記録する。2026-12-17 配布前のため別途実施。
 
 ## Dependencies
 T001 と T002 は並行可能。T003 後に T004〜T006 を順に組み立て、T007、T008 で検証する。実機の T009 は試作の提出範囲外。

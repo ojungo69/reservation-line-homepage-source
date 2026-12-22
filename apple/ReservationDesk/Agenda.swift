@@ -8,18 +8,20 @@ struct WeekStrip: View {
 
     var body: some View {
         if !size.isAccessibilitySize {
-            ViewThatFits(in: .horizontal) {
-                strip
-                ScrollView(.horizontal) { strip }.scrollIndicators(.hidden)
+            TimelineView(.everyMinute) { tick in
+                ViewThatFits(in: .horizontal) {
+                    strip(now: tick.date)
+                    ScrollView(.horizontal) { strip(now: tick.date) }.scrollIndicators(.hidden)
+                }
             }
         }
     }
 
-    private var strip: some View {
+    private func strip(now: Date) -> some View {
         HStack(spacing: 0) {
             ForEach(Japan.week(board.date), id: \.self) { day in
                 let selected = board.date == day
-                let today = Japan.day(.now) == day
+                let today = Japan.day(now) == day
                 let active = selected || today
                 Button { board.show(day) } label: {
                     VStack(spacing: 5) {
@@ -132,7 +134,11 @@ struct Agenda: View {
                     }
                 }
                 .onChange(of: visible.map(\.id)) {
-                    if !showSelection, let first = visible.first { proxy.scrollTo(first.id, anchor: .top) }
+                    if showSelection, let selection = board.selection {
+                        proxy.scrollTo(selection)
+                    } else if let first = visible.first {
+                        proxy.scrollTo(first.id, anchor: .top)
+                    }
                 }
             }
         }
