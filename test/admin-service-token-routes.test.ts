@@ -4,8 +4,9 @@ import { createApp } from "../src/app";
 import { createAccessJwksFetchMock, createAccessJwtFixture, insertAdminUser } from "./helpers/admin-access";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
-// Service Token path through the real routes, one route per authenticateAdmin call site.
-// Production ignores the scope, so only the staging case with the legacy flag alone can
+// Service Token path through the real routes: one route per shared admin API chokepoint, plus
+// the CSV export. test/staging-diagnostic-body.test.ts covers the gate of the two staging-only
+// endpoints. Production ignores the scope, so only the staging case with the legacy flag alone can
 // catch a shared chokepoint that stops passing serviceTokenScope: "admin-api".
 
 const TEAM_DOMAIN = "https://team.example.invalid";
