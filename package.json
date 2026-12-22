@@ -29,7 +29,7 @@
   },
   "dependencies": {
     "@sentry/cloudflare": "^10.78.0",
-    "hono": "^4.13.28",
+    "hono": "^5.0.3",
     "web-push-neo": "0.1.2"
   },
   "devDependencies": {
