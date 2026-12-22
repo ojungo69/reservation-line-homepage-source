@@ -283,10 +283,19 @@ beforeEach(() => {
   })));
 });
 
+// jsdom runs animation frames and its focus fixup off the global setTimeout. A frame still waiting in the fake
+// clock is lost when real timers return, and this window then never runs another one.
+const runFrameThenUseRealTimers = () => {
+  act(() => vi.advanceTimersByTime(17));
+  vi.useRealTimers();
+};
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  vi.useRealTimers();
+  // Unmounted first, so nothing left on screen asks for the next frame.
+  cleanup();
+  runFrameThenUseRealTimers();
 });
 
 it("長さを保ってマウスで30分下へ動かし、確認後に一度だけ保存する", async () => {
@@ -2989,7 +2998,7 @@ it("T020: 直接操作だけがオフのとき、ドラッグ・リサイズ・�
   pointer("pointerDown", booking, 250, 150, "touch");
   act(() => vi.advanceTimersByTime(450));
   pointer("pointerUp", booking, 250, 150, "touch");
-  vi.useRealTimers();
+  runFrameThenUseRealTimers();
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(now);
   expect(screen.queryByRole("button", { name: "予約を移動" })).toBeNull();
@@ -3046,7 +3055,7 @@ it("T020: /me の再取得で直接操作がオフになると、選択ハンド
   pointer("pointerDown", booking, 250, 150, "touch");
   act(() => vi.advanceTimersByTime(450));
   pointer("pointerUp", booking, 250, 150, "touch");
-  vi.useRealTimers();
+  runFrameThenUseRealTimers();
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(now);
   const moveHandle = screen.getByRole("button", { name: "予約を移動" });
