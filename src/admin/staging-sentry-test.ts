@@ -11,7 +11,7 @@
  * Hard-guarded: returns 404 on non-staging environments so the endpoint
  * is never reachable in production even if the code deploys everywhere.
  * Uses the same staging machine-endpoint gate as the drift sweep
- * (requireStagingSystemAdmin, default "machine" Service Token scope).
+ * (requireStagingSystemAdmin, "machine" Service Token scope).
  */
 import type { Context } from "hono";
 

@@ -629,9 +629,10 @@ const isServiceTokenAuthEnabled = (env: Partial<WorkerBindings>, scope: ServiceT
  *      `guardConflictAction`, the `/search` caller of `prepareAdminPeriodHandler`,
  *      and `GET /me`), which MUST pass `serviceTokenScope: "admin-api"`, and at
  *      the three designated machine endpoints (the CSV export, the staging drift
- *      sweep, and the staging Sentry test), which use the default `"machine"`
- *      scope. Do not sprinkle it on
- *      individual routes outside those sites.
+ *      sweep, and the staging Sentry test), which use the `"machine"` scope: the
+ *      CSV export by default, the two staging ones explicitly through
+ *      `requireStagingSystemAdmin`. Do not sprinkle it on individual routes
+ *      outside those sites.
  *   2. Even when `allowServiceToken: true`, the Service Token path is gated again
  *      per environment and scope (see `isServiceTokenAuthEnabled`):
  *        - production, any scope: `env.PRODUCTION_SERVICE_TOKEN_AUTH === "true"`
@@ -687,7 +688,7 @@ export async function authenticateAdmin(
     // Five layers of defense-in-depth must all hold for the Service Token path:
     //   1. The caller explicitly opts in via allowServiceToken (shared admin API
     //      chokepoints with scope "admin-api", designated machine endpoints with
-    //      the default scope "machine").
+    //      scope "machine").
     //   2. ENVIRONMENT must be exactly "staging" or "production".
     //   3. That environment's flags for the scope must be exactly "true":
     //      production needs PRODUCTION_SERVICE_TOKEN_AUTH for either scope (owner
