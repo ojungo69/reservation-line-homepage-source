@@ -109,7 +109,7 @@ The following packages are reachable from production dependency declarations in 
 | worker | @sentry/conventions@0.16.0 | MIT | [text](third-party-licenses/MIT-6c459083310e.txt) |
 | worker | @sentry/core@10.73.0 | MIT | [text](third-party-licenses/MIT-f3df0b92efcd.txt) |
 | worker | @sentry/server-utils@10.73.0 | MIT | [text](third-party-licenses/MIT-497d5a703622.txt) |
-| worker | hono@4.13.7 | MIT | [text](third-party-licenses/MIT-a6ab98e5c77b.txt) |
+| worker | hono@5.0.5 | MIT | [text](third-party-licenses/MIT-a6ab98e5c77b.txt) |
 | worker | jose@6.2.12 | MIT | [text](third-party-licenses/MIT-8078b0829d6c.txt) |
 | worker | magic-string@0.30.21 | MIT | [text](third-party-licenses/MIT-1cbe51b90766.txt) |
 | worker | web-push-neo@0.1.2 | MPL-2.0 | [text](third-party-licenses/MPL-2.0-dbf0d461fee1.txt) |
