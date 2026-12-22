@@ -2,6 +2,7 @@ import { timeInvocation } from "./worker-timing";
 import * as Sentry from "@sentry/cloudflare";
 import type { ErrorEvent, TransactionEvent } from "@sentry/core";
 
+import { getPath } from "hono/utils/url";
 import { createApp, isAdminHost, isAdminPrivatePath, isMachineOnlyHost, isMachineOnlyPath } from "./app";
 import { ensureGoogleCalendarWatchChannels } from "./google/channel-watch";
 import { processDueCalendarSyncJobs } from "./google/calendar-sync";
@@ -253,11 +254,11 @@ const expireReservationsBeforeSideEffects = async (
   }
 };
 
-const shouldExpireBeforeFetch = (url: URL) => {
-  return url.pathname === "/api/public/availability" ||
-    url.pathname === "/api/public/reservations" ||
-    url.pathname === "/api/admin/reservations" ||
-    url.pathname.startsWith("/api/admin/reservations/");
+const shouldExpireBeforeFetch = (path: string) => {
+  return path === "/api/public/availability" ||
+    path === "/api/public/reservations" ||
+    path === "/api/admin/reservations" ||
+    path.startsWith("/api/admin/reservations/");
 };
 
 export type ReservationQueueKind = "google_sync" | "line_notifications" | "dead_letter";
@@ -487,6 +488,8 @@ async function routeRequest(
   ctx: ExecutionContext
 ): Promise<Response> {
   const url = new URL(request.url);
+  // The path Hono routes by: it decodes "/api/%61dmin", url.pathname does not.
+  const path = getPath(request);
 
   const host = request.headers.get("host");
 
@@ -511,7 +514,7 @@ async function routeRequest(
   if (
     env.ENVIRONMENT === "production" &&
     !isAdminHost(host) &&
-    isAdminPrivatePath(url.pathname)
+    isAdminPrivatePath(path)
   ) {
     return new Response("Not Found", { status: 404 });
   }
@@ -530,7 +533,7 @@ async function routeRequest(
   }
 
   if (shouldRouteToWorker(url.pathname)) {
-    if (shouldExpireBeforeFetch(url)) {
+    if (shouldExpireBeforeFetch(path)) {
       await expireReservationsBeforeSideEffects(env.DB);
     }
     return app.fetch(request, env, ctx);
