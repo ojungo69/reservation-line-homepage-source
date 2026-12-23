@@ -1375,7 +1375,8 @@ describe("ScheduleV2Page の空き枠と予約の描き方 (Codex の指摘)", (
     renderPage();
     await waitFor(() => expect(slotNames("2026-11-20:s1").length).toBeGreaterThan(0));
     expect(slotNames("2026-11-19:s1")).toEqual([]);
-    expect(within(column("2026-11-19:s1") as HTMLElement).getByText("休業（研修日）")).toBeTruthy();
+    // Written at the opening time: at 0:00 it would sit above the part of the day the calendar opens on.
+    expect(within(column("2026-11-19:s1") as HTMLElement).getByText("休業（研修日）").style.top).toBe(`${10 * HOUR_PX}px`);
   });
 
   it("重なる休業は 1 つの帯にまとめて理由を並べ、続くだけの休業は分ける", async () => {
@@ -1397,6 +1398,7 @@ describe("ScheduleV2Page の空き枠と予約の描き方 (Codex の指摘)", (
       [11 * 48, 4 * 48],
       [15 * 48, 48],
     ]);
+    expect(bands.map((band) => (band.firstElementChild as HTMLElement).style.top)).toEqual(["0px", "0px"]);
     const open = slotNames("2026-11-19:s1");
     expect(open).toContain(645);
     expect(open.filter((minute) => minute >= 660 && minute < 960)).toEqual([]);

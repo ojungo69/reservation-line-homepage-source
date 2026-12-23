@@ -244,13 +244,13 @@ describe("admin calendar V2 tokens", () => {
       // contrast the lines are cal-outline, so the label lifts over them on a
       // cal-surface patch, where cal-text-secondary stays readable.
       const lines = /data-grid-lines=""\s+className="[^"]*\bz-(\d+)\b/.exec(readFileSync("admin-app/src/components/calendar-v2/grid.tsx", "utf8"));
-      const label = /data-closure=""[\s\S]*?<span className="([^"]*)"/.exec(readFileSync("admin-app/src/components/calendar-v2/column.tsx", "utf8"));
+      const label = /data-closure=""[\s\S]*?<span\s+className="([^"]*)"/.exec(readFileSync("admin-app/src/components/calendar-v2/column.tsx", "utf8"));
       expect(lines, "grid-lines layer with a z-index in grid.tsx").not.toBeNull();
       expect(label, "closed-hours label span in column.tsx").not.toBeNull();
       const classes = label![1].split(/\s+/);
       const lifted = classes.map((c) => /^contrast-more:z-(\d+)$/.exec(c)?.[1]).find(Boolean);
       expect(Number(lifted), "contrast-more z-index of the label").toBeGreaterThan(Number(lines![1]));
-      expect(classes).toContain("contrast-more:relative");
+      expect(classes).toContain("relative");
       // Lifted over the slots too, so it must not take their presses.
       expect(classes).toContain("contrast-more:pointer-events-none");
       expect(classes).toContain("contrast-more:bg-cal-surface");
