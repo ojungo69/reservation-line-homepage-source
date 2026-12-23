@@ -1378,6 +1378,31 @@ describe("ScheduleV2Page の空き枠と予約の描き方 (Codex の指摘)", (
     expect(within(column("2026-11-19:s1") as HTMLElement).getByText("休業（研修日）")).toBeTruthy();
   });
 
+  it("重なる休業は 1 つの帯にまとめて理由を並べ、続くだけの休業は分ける", async () => {
+    const closure = (id: string, start: string, end: string, reason: string | null) =>
+      ({ id, storeId: "s1", startsAt: jst("2026-11-19", start), endsAt: jst("2026-11-19", end), reason, source: "admin" });
+    // Listed out of order, with a repeated reason and one without; the last one only touches.
+    closures = [
+      closure("cl-4", "15:00", "16:00", "撮影"),
+      closure("cl-2", "12:00", "15:00", "棚卸し"),
+      closure("cl-1", "11:00", "14:00", "研修"),
+      closure("cl-3", "13:00", "13:30", "研修"),
+      closure("cl-5", "12:30", "13:00", null),
+    ];
+    renderPage();
+    await waitFor(() => expect(slotNames("2026-11-20:s1").length).toBeGreaterThan(0));
+    const bands = [...(column("2026-11-19:s1") as HTMLElement).querySelectorAll<HTMLElement>("[data-closure]")];
+    expect(bands.map((band) => band.textContent?.trim())).toEqual(["休業（研修・棚卸し）", "休業（撮影）"]);
+    expect(bands.map((band) => [Number.parseFloat(band.style.top), Number.parseFloat(band.style.height)])).toEqual([
+      [11 * 48, 4 * 48],
+      [15 * 48, 48],
+    ]);
+    const open = slotNames("2026-11-19:s1");
+    expect(open).toContain(645);
+    expect(open.filter((minute) => minute >= 660 && minute < 960)).toEqual([]);
+    expect(open).toContain(960);
+  });
+
   it("休業の一覧が上限に届いた店舗は、どの日も空き枠を止めて理由を示す", async () => {
     // All before the shown week: a cut-off older closure could still be long
     // enough to reach it, so the newest starts do not tell which days are safe.
