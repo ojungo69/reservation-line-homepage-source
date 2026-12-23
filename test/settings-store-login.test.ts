@@ -50,6 +50,19 @@ const STAFF: AdminUser = {
 
 const asD1 = (db: SqliteD1Database) => db as unknown as D1Database;
 
+const editStaff = async (db: SqliteD1Database, staffId: string, edits: Array<{ displayName: string; active: boolean }>) => {
+  for (const [index, edit] of edits.entries()) {
+    const result = await updateAdminStaff({
+      db: asD1(db),
+      admin: OWNER,
+      staffId,
+      request: { storeId: "osaka", role: "staff", expectedVersion: index + 1, ...edit },
+      now: NOW
+    });
+    expect(result.ok).toBe(true);
+  }
+};
+
 const insertPushDevices = (db: SqliteD1Database, adminUserIds: string[]) => {
   for (const id of adminUserIds) {
     db.sqlite
@@ -570,7 +583,10 @@ describe("upsertStoreLogin", () => {
     expect(pushDeviceOwners(db)).toEqual(operation === "revive" ? [OWNER.id] : [OWNER.id, "au_store"]);
   });
 
-  it("editing the staff member does not switch a revoked legacy login back on", async () => {
+  it.each([
+    ["a rename", [{ displayName: "改名", active: true }]],
+    ["無効化 then 有効化", [{ displayName: "退職", active: false }, { displayName: "退職", active: true }]]
+  ])("%s of the staff member does not bring back a revoked login adopted from them", async (_name, edits) => {
     const db = createMigratedSqliteD1();
     insertAdminUserHelper(db, { id: OWNER.id, email: OWNER.email, accessSubject: OWNER.id, role: OWNER.role });
     insertStaffMember(db, { id: "staff_legacy_osaka", storeId: "osaka" });
@@ -584,15 +600,8 @@ describe("upsertStoreLogin", () => {
     });
     expect((await revokeStoreLogin({ db: asD1(db), admin: OWNER, storeId: "osaka", now: NOW })).ok).toBe(true);
 
-    const edited = await updateAdminStaff({
-      db: asD1(db),
-      admin: OWNER,
-      staffId: "staff_legacy_osaka",
-      request: { storeId: "osaka", displayName: "改名", role: "staff", active: true, expectedVersion: 1 },
-      now: NOW
-    });
-    expect(edited.ok).toBe(true);
-    expect(readAdminUser(db, "au_legacy")?.active).toBe(0);
+    await editStaff(db, "staff_legacy_osaka", edits);
+    expect(readAdminUser(db, "au_legacy")).toMatchObject({ active: 0, staff_member_id: "staff_login_osaka" });
   });
 
   it("a store whose only non-active row is a legacy/personal disabled row resolves to none / unset (Fix B)", async () => {
@@ -640,8 +649,8 @@ describe("upsertStoreLogin", () => {
     // because ensureStoreLoginStaffStatement upserted only the legacy staff_member id).
     expect(result).toEqual({ ok: true, storeId: "osaka", replayed: false });
 
-    // old legacy row retired
-    expect(readAdminUser(db, "au_legacy_active")?.active).toBe(0);
+    // old legacy row retired, out of reach of later edits of the staff member
+    expect(readAdminUser(db, "au_legacy_active")).toMatchObject({ active: 0, staff_member_id: "staff_login_osaka" });
 
     // new login lives under the sentinel and is pending+active
     const newRow = db.sqlite
@@ -692,7 +701,7 @@ describe("upsertStoreLogin", () => {
     expect(row?.active).toBe(1);
   });
 
-  it("Case B on a legacy canonical does not create an orphan staff_login_<store> row (devin PR #308)", async () => {
+  it("Case B moves a legacy canonical under staff_login_<store>, so a rename cannot undo its role", async () => {
     const db = createMigratedSqliteD1();
     insertAdminUserHelper(db, { id: OWNER.id, email: OWNER.email, accessSubject: OWNER.id, role: OWNER.role });
     insertStaffMember(db, { id: "staff_legacy_osaka", storeId: "osaka" });
@@ -716,12 +725,13 @@ describe("upsertStoreLogin", () => {
       storeId: "osaka",
       replayed: false
     });
-    expect(readAdminUser(db, "au_legacy")?.role).toBe("owner"); // updated in place
-    // No orphan sentinel staff_members row was created.
-    const sentinel = db.sqlite
-      .prepare(`SELECT id FROM staff_members WHERE id = ?`)
-      .get("staff_login_osaka");
-    expect(sentinel).toBeUndefined();
+    await editStaff(db, "staff_legacy_osaka", [{ displayName: "改名", active: true }]);
+    expect(readAdminUser(db, "au_legacy")).toMatchObject({
+      role: "owner",
+      active: 1,
+      access_subject: "real-bound", // still signed in
+      staff_member_id: "staff_login_osaka"
+    });
   });
 
   it("re-upserts the same email with a role change (Case B) without touching access_subject", async () => {
