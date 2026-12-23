@@ -9,6 +9,7 @@ import {
   revokeStoreLogin,
   upsertStoreLogin
 } from "../src/admin/settings-store-login";
+import { updateAdminStaff } from "../src/admin/settings-staff";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 import {
   insertAdminUser as insertAdminUserHelper,
@@ -48,6 +49,16 @@ const STAFF: AdminUser = {
 };
 
 const asD1 = (db: SqliteD1Database) => db as unknown as D1Database;
+
+const insertPushDevices = (db: SqliteD1Database, adminUserIds: string[]) => {
+  for (const id of adminUserIds) {
+    db.sqlite
+      .prepare("INSERT INTO admin_push_subscriptions (endpoint, admin_user_id, p256dh, auth) VALUES (?, ?, 'key', 'auth')")
+      .run(`https://push.example/${id}`, id);
+  }
+};
+const pushDeviceOwners = (db: SqliteD1Database) =>
+  db.sqlite.prepare("SELECT admin_user_id AS id FROM admin_push_subscriptions ORDER BY admin_user_id").all().map((row) => (row as { id: string }).id);
 
 const insertStaffMember = (
   db: SqliteD1Database,
@@ -545,12 +556,7 @@ describe("upsertStoreLogin", () => {
       active: operation === "revive" ? 0 : 1,
       staffMemberId: "staff_login_osaka"
     });
-    for (const [endpoint, user] of [["https://push.example/store", "au_store"], ["https://push.example/owner", OWNER.id]]) {
-      await asD1(db)
-        .prepare("INSERT INTO admin_push_subscriptions (endpoint, admin_user_id, p256dh, auth) VALUES (?, ?, 'key', 'auth')")
-        .bind(endpoint, user)
-        .run();
-    }
+    insertPushDevices(db, ["au_store", OWNER.id]);
 
     const request = parseStoreLoginUpsertRequest({
       storeId: "osaka",
@@ -561,8 +567,32 @@ describe("upsertStoreLogin", () => {
     expect(await upsertStoreLogin({ db: asD1(db), admin: OWNER, request, now: NOW }))
       .toEqual({ ok: true, storeId: "osaka", replayed: false });
 
-    const left = await asD1(db).prepare("SELECT admin_user_id AS id FROM admin_push_subscriptions ORDER BY endpoint").all<{ id: string }>();
-    expect(left.results.map((row) => row.id)).toEqual(operation === "revive" ? [OWNER.id] : [OWNER.id, "au_store"]);
+    expect(pushDeviceOwners(db)).toEqual(operation === "revive" ? [OWNER.id] : [OWNER.id, "au_store"]);
+  });
+
+  it("editing the staff member does not switch a revoked legacy login back on", async () => {
+    const db = createMigratedSqliteD1();
+    insertAdminUserHelper(db, { id: OWNER.id, email: OWNER.email, accessSubject: OWNER.id, role: OWNER.role });
+    insertStaffMember(db, { id: "staff_legacy_osaka", storeId: "osaka" });
+    insertAdminUser(db, {
+      id: "au_legacy",
+      email: "umeda@example.com",
+      accessSubject: "lost-ipad",
+      role: "staff",
+      active: 1,
+      staffMemberId: "staff_legacy_osaka"
+    });
+    expect((await revokeStoreLogin({ db: asD1(db), admin: OWNER, storeId: "osaka", now: NOW })).ok).toBe(true);
+
+    const edited = await updateAdminStaff({
+      db: asD1(db),
+      admin: OWNER,
+      staffId: "staff_legacy_osaka",
+      request: { storeId: "osaka", displayName: "改名", role: "staff", active: true, expectedVersion: 1 },
+      now: NOW
+    });
+    expect(edited.ok).toBe(true);
+    expect(readAdminUser(db, "au_legacy")?.active).toBe(0);
   });
 
   it("a store whose only non-active row is a legacy/personal disabled row resolves to none / unset (Fix B)", async () => {
@@ -1058,6 +1088,7 @@ describe("upsertStoreLogin", () => {
       staffMemberId: "staff_login_osaka",
       updatedAt: "2026-05-01T00:00:00.000Z"
     });
+    insertPushDevices(db, ["au_active", "au_disabled"]);
 
     const request = parseStoreLoginUpsertRequest({
       storeId: "osaka",
@@ -1070,6 +1101,8 @@ describe("upsertStoreLogin", () => {
 
     // old active row retired
     expect(readAdminUser(db, "au_active")?.active).toBe(0);
+    // the revived login's old devices are gone (the retired row's stay silent: it is inactive)
+    expect(pushDeviceOwners(db)).toEqual(["au_active"]);
     // formerly-disabled row revived as pending+active with new role
     const revived = readAdminUser(db, "au_disabled");
     expect(revived?.active).toBe(1);

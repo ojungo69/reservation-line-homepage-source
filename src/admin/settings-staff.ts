@@ -543,14 +543,16 @@ export const updateAdminStaff = async (input: {
       // not from the linked staff_members row. Promote/demote and deactivate
       // through this endpoint must propagate so the privilege change takes
       // effect on the next admin API call. Same D1 batch keeps the two rows
-      // atomic with the audit_logs entry.
+      // atomic with the audit_logs entry. `active` follows only a real change:
+      // the store-login screen can revoke a login while the person stays active,
+      // and a rename must not switch that login back on.
       input.db
         .prepare(
           `UPDATE admin_users
-           SET role = ?, active = ?, updated_at = ?
+           SET role = ?, active = CASE WHEN ? THEN ? ELSE active END, updated_at = ?
            WHERE staff_member_id = ?`
         )
-        .bind(input.request.role, activeInt, nowIso, input.staffId)
+        .bind(input.request.role, current.active === activeInt ? 0 : 1, activeInt, nowIso, input.staffId)
     ]);
   } catch (error) {
     return handleStaffUpdateBatchError(
