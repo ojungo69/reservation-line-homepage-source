@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { ACCESS_LOGOUT_PATH, logout } from "./auth-logout";
+import { ACCESS_LOGOUT_PATH, logout, relogin, reloginPath } from "./auth-logout";
 
 describe("auth-logout", () => {
   afterEach(() => {
@@ -16,5 +16,16 @@ describe("auth-logout", () => {
     vi.stubGlobal("window", { location });
     logout();
     expect(location.href).toBe("/cdn-cgi/access/logout");
+  });
+
+  it.each([
+    [401, "/admin/"],
+    [403, "/cdn-cgi/access/logout"],
+  ])("signs in again after HTTP %s through %s", (status, path) => {
+    expect(reloginPath(status)).toBe(path);
+    const location = { href: "" } as { href: string };
+    vi.stubGlobal("window", { location });
+    relogin(status);
+    expect(location.href).toBe(path);
   });
 });

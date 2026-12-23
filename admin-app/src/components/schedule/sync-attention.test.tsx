@@ -48,12 +48,15 @@ it("identifies a refresh failure after a previously successful empty response", 
   view.unmount(); client.clear();
 });
 
-it.each([401, 403])("offers the existing re-login action when sync status returns %s", async (status) => {
+it.each([
+  [401, "/admin/"],
+  [403, ACCESS_LOGOUT_PATH],
+])("offers the existing re-login action when sync status returns %s", async (status, path) => {
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: false, reason: "admin_auth_failed" }, { status })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = renderAttention(client);
   const login = await screen.findByRole("link", { name: "再ログイン" });
-  expect(login.getAttribute("href")).toBe(ACCESS_LOGOUT_PATH);
+  expect(login.getAttribute("href")).toBe(path);
   expect(screen.getByRole("alert").textContent).toContain("ログインの有効期限、または権限を確認してください");
   view.unmount(); client.clear();
 });

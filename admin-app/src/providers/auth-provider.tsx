@@ -1,7 +1,7 @@
 import { useMemo, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "@/lib/api-client";
-import { ACCESS_LOGOUT_PATH } from "@/lib/auth-logout";
+import { reloginPath } from "@/lib/auth-logout";
 import { trackAuthMeFetch } from "@/lib/calendar-switch-state";
 import { Button } from "@/components/ui/button";
 import { AuthContext, type AuthUser } from "@/providers/auth-context";
@@ -71,7 +71,7 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
           </p>
           <div className="flex justify-center gap-2">
             <Button onClick={() => { void refetch(); }} disabled={isFetching}>再取得</Button>
-            {authError && <Button asChild variant="outline"><a href={ACCESS_LOGOUT_PATH}>再ログイン</a></Button>}
+            {authError && <Button asChild variant="outline"><a href={reloginPath(error.status)}>再ログイン</a></Button>}
           </div>
         </div>
       </div>
