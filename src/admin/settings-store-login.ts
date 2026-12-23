@@ -491,14 +491,13 @@ const writeForEmailStatements = (input: {
 
 // Ensures the deterministic staff_login_<store> staff_members row exists and is
 // active with the requested role. ALWAYS targets the sentinel id (not the
-// canonical row's staff_member_id): every admin_users row this file writes lands
-// under staff_login_<store>, so the sentinel staff_members row must exist or the
-// FK fails (codex PR #308 review, Fix A).
-//
-// That includes a login adopted from an ordinary staff row. Left there, it would
-// follow later edits of that person, because settings-staff.ts copies role and
-// active to every linked login: a rename undid a role change made here, and
-// 無効化 then 有効化 brought a revoked login back with its old identity.
+// canonical row's staff_member_id): every NEW or REVIVED store-login admin_users
+// row lands under staff_login_<store> (see writeForEmailStatements), so the
+// sentinel staff_members row must exist or the FK fails. Case C rotation away
+// from a LEGACY adopted login is the path that exposed this — the legacy
+// staff_member existed but the sentinel did not (codex PR #308 review, Fix A).
+// Case B updates the canonical row in place and does not depend on this; ensuring
+// the sentinel additionally is harmless.
 const ensureStoreLoginStaffStatement = (input: {
   db: D1Database;
   storeId: string;
@@ -572,6 +571,10 @@ const checkSelfLockout = (
   return emailRotating || selfDowngrade ? "forbidden_self_deactivation" : null;
 };
 
+// Turns a login off and files it under staff_login_<store> (the sentinel
+// staff_members row must exist first). A login adopted from an ordinary staff row
+// would otherwise stay linked to that person, and switching the person off and on
+// again (settings-staff.ts) would bring it back with its old identity.
 const retireLoginStatement = (input: {
   db: D1Database;
   storeId: string;
@@ -608,8 +611,8 @@ const buildCaseWrites = (input: {
         // canonicalRow は activeRows[0] 由来で必ず active = 1。sentinel の系譜が無いときは
         // classifyCandidateSet が個人の行を canonical に採るので、実在の staff の行もここに来る。
         db
-          .prepare(`UPDATE admin_users SET staff_member_id = ?, role = ?, active = 1, updated_at = ? WHERE id = ?`)
-          .bind(storeLoginStaffId(request.storeId), request.role, nowIso, canonicalRow.id)
+          .prepare(`UPDATE admin_users SET role = ?, active = 1, updated_at = ? WHERE id = ?`)
+          .bind(request.role, nowIso, canonicalRow.id)
       ]
     };
   }
@@ -685,7 +688,24 @@ export const upsertStoreLogin = async (input: {
     nowIso
   });
 
-  const storeName = await fetchStoreName(input.db, input.request.storeId);
+  // The staff_login_<store> sentinel staff_members row is only needed when a
+  // NEW or REVIVED login row is written under it — Case A (create/revive) and
+  // Case C (rotation). Case B updates the existing canonical (possibly a legacy
+  // row) in place, so ensuring the sentinel there would leave an orphan
+  // staff_members row (devin PR #308 review). Only ensure for A/C.
+  const ensureStatements: D1PreparedStatement[] = [];
+  if (caseLabel !== "B") {
+    const storeName = await fetchStoreName(input.db, input.request.storeId);
+    ensureStatements.push(
+      ensureStoreLoginStaffStatement({
+        db: input.db,
+        storeId: input.request.storeId,
+        storeName,
+        role: input.request.role,
+        nowIso
+      })
+    );
+  }
 
   try {
     await input.db.batch([
@@ -706,13 +726,7 @@ export const upsertStoreLogin = async (input: {
         expiresAt,
         nowIso
       }),
-      ensureStoreLoginStaffStatement({
-        db: input.db,
-        storeId: input.request.storeId,
-        storeName,
-        role: input.request.role,
-        nowIso
-      }),
+      ...ensureStatements,
       ...writes,
       auditUpsertStatement({
         db: input.db,
@@ -779,9 +793,9 @@ export const revokeStoreLogin = async (input: {
   }
 
   const nowIso = new Date((input.now ?? Date.now)()).toISOString();
-  const storeName = await fetchStoreName(input.db, input.storeId);
 
   try {
+    const storeName = await fetchStoreName(input.db, input.storeId);
     await input.db.batch([
       adminWriteGuard(input.db, input.admin),
       storeLoginTargetGuard({ db: input.db, storeId: input.storeId, resolved }),
