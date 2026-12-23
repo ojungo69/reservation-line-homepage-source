@@ -533,6 +533,38 @@ describe("upsertStoreLogin", () => {
     expect(countActiveLoginsForStore(db, "osaka")).toBe(1);
   });
 
+  it.each(["revive", "refresh"] as const)("%s keeps push subscriptions only for a login that stayed active", async (operation) => {
+    const db = createMigratedSqliteD1();
+    insertAdminUserHelper(db, { id: OWNER.id, email: OWNER.email, accessSubject: OWNER.id, role: OWNER.role });
+    insertStaffMember(db, { id: "staff_login_osaka", storeId: "osaka" });
+    insertAdminUser(db, {
+      id: "au_store",
+      email: "umeda@example.com",
+      accessSubject: "lost-ipad",
+      role: "staff",
+      active: operation === "revive" ? 0 : 1,
+      staffMemberId: "staff_login_osaka"
+    });
+    for (const [endpoint, user] of [["https://push.example/store", "au_store"], ["https://push.example/owner", OWNER.id]]) {
+      await asD1(db)
+        .prepare("INSERT INTO admin_push_subscriptions (endpoint, admin_user_id, p256dh, auth) VALUES (?, ?, 'key', 'auth')")
+        .bind(endpoint, user)
+        .run();
+    }
+
+    const request = parseStoreLoginUpsertRequest({
+      storeId: "osaka",
+      email: "umeda@example.com",
+      role: "staff",
+      idempotencyKey: `key-push-${operation}`
+    })!;
+    expect(await upsertStoreLogin({ db: asD1(db), admin: OWNER, request, now: NOW }))
+      .toEqual({ ok: true, storeId: "osaka", replayed: false });
+
+    const left = await asD1(db).prepare("SELECT admin_user_id AS id FROM admin_push_subscriptions ORDER BY endpoint").all<{ id: string }>();
+    expect(left.results.map((row) => row.id)).toEqual(operation === "revive" ? [OWNER.id] : [OWNER.id, "au_store"]);
+  });
+
   it("a store whose only non-active row is a legacy/personal disabled row resolves to none / unset (Fix B)", async () => {
     const db = createMigratedSqliteD1();
     insertStaffMember(db, { id: "staff_legacy_osaka", storeId: "osaka" });
