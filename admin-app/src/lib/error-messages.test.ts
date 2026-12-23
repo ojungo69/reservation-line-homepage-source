@@ -131,7 +131,7 @@ describe("error message lookup", () => {
   });
 
   it.each([401, 403])("理由のない %s の通知からAccessの再ログインに進める", (status) => {
-    const logout = vi.spyOn(authLogout, "logout").mockImplementation(() => {});
+    const relogin = vi.spyOn(authLogout, "relogin").mockImplementation(() => {});
 
     showErrorToast(new ApiError(status, null), "予約作成に失敗しました");
 
@@ -141,7 +141,7 @@ describe("error message lookup", () => {
     );
     const options = toast.error.mock.calls[0]?.[1];
     options.action.onClick();
-    expect(logout).toHaveBeenCalledOnce();
+    expect(relogin).toHaveBeenCalledExactlyOnceWith(status);
   });
 
   it.each([

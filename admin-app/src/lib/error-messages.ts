@@ -1,6 +1,6 @@
 import { toast } from "sonner";
 import { ApiError, ApiOutcomeUnknownError } from "./api-client";
-import { logout } from "./auth-logout";
+import { relogin } from "./auth-logout";
 
 /**
  * Admin API が返し得る error code の union。
@@ -192,7 +192,7 @@ export function showErrorToast(
     const code = body?.reason ?? body?.error ?? "";
     if (isAccessSessionError(err, code)) {
       toast.error(SESSION_EXPIRED_MESSAGE, {
-        action: { label: "再ログイン", onClick: logout },
+        action: { label: "再ログイン", onClick: () => relogin(err.status) },
       });
     } else {
       toast.error(overrides?.[code] ?? ERROR_MESSAGE_LOOKUP[code] ?? fallback);
