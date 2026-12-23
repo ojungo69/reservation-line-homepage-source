@@ -410,6 +410,7 @@ const auditUpsertStatement = (input: {
   admin: AdminUser;
   request: StoreLoginUpsertRequest;
   caseLabel: "A" | "B" | "C";
+  canonicalRow: StoreLoginCandidate | null;
 }): D1PreparedStatement =>
   input.db
     .prepare(
@@ -425,7 +426,11 @@ const auditUpsertStatement = (input: {
         storeId: input.request.storeId,
         email: input.request.email,
         role: input.request.role,
-        case: input.caseLabel
+        case: input.caseLabel,
+        // Case C moves the old login off its staff member (retireLoginStatement).
+        ...(input.caseLabel === "C" && input.canonicalRow
+          ? { retiredAdminUserId: input.canonicalRow.id, retiredStaffMemberId: input.canonicalRow.staff_member_id }
+          : {})
       })
     );
 
@@ -612,7 +617,15 @@ const buildCaseWrites = (input: {
         // classifyCandidateSet が個人の行を canonical に採るので、実在の staff の行もここに来る。
         db
           .prepare(`UPDATE admin_users SET role = ?, active = 1, updated_at = ? WHERE id = ?`)
-          .bind(request.role, nowIso, canonicalRow.id)
+          .bind(request.role, nowIso, canonicalRow.id),
+        // settings-staff.ts writes the person's role to the login on every save, so the
+        // person takes the new role too. The version makes a staff form already open stale.
+        db
+          .prepare(
+            `UPDATE staff_members SET role = ?, version = version + 1, updated_at = ?
+             WHERE id = ? AND role NOT IN (?, 'system_admin')`
+          )
+          .bind(request.role, nowIso, canonicalRow.staff_member_id, request.role)
       ]
     };
   }
@@ -732,7 +745,8 @@ export const upsertStoreLogin = async (input: {
         db: input.db,
         admin: input.admin,
         request: input.request,
-        caseLabel
+        caseLabel,
+        canonicalRow
       }),
       succeededIdempotencyStatement({
         db: input.db,
@@ -820,6 +834,7 @@ export const revokeStoreLogin = async (input: {
           JSON.stringify({
             storeId: input.storeId,
             revokedAdminUserId: resolved.row.id,
+            revokedStaffMemberId: resolved.row.staff_member_id,
             email: resolved.row.email,
             adminRole: input.admin.role
           })

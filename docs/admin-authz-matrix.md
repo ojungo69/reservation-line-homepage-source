@@ -158,6 +158,8 @@ PR-C（2026-12-07）で、予約のメニュー変更の切り替えに `product
 
 オーナーが各店舗の共有ログイン用メールを事前登録し、スタッフ初回ログインで JWT subject を自動バインドするセルフサービス機構。route 側で `isAdminPrivileged` を即時チェック（GET）し、mutation はドメイン層 (`src/admin/settings-store-login.ts`) が `forbidden` / `forbidden_self_deactivation` を返す。
 
+端末をなくして失効させたときは、新しいアドレスで登録し直す。同じアドレスで登録し直すと、次にログインした端末に結び付くので、なくした端末に Cloudflare Access のセッションが残っていれば、その端末がまた使える。同じアドレスを使うなら、先にその利用者の Access のセッションを失効させる。
+
 | Endpoint | staff | owner | system_admin | 既存ガード位置 |
 |---|---|---|---|---|
 | `GET /api/admin/store-logins` | ❌ 403 | ✅ | ✅ | route で `isAdminPrivileged(role)` 即時 403 (admin-api.ts) |

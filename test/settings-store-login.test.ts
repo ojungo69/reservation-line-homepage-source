@@ -51,17 +51,27 @@ const STAFF: AdminUser = {
 const asD1 = (db: SqliteD1Database) => db as unknown as D1Database;
 
 // Saves the person as the staff screen does: every field, whatever was edited.
-const editStaff = async (db: SqliteD1Database, staffId: string, edit: { displayName: string; active: boolean }) => {
-  const { version } = db.sqlite.prepare("SELECT version FROM staff_members WHERE id = ?").get(staffId) as { version: number };
+const editStaff = async (
+  db: SqliteD1Database,
+  staffId: string,
+  edit: { displayName: string; active: boolean; role?: "owner" | "staff" }
+) => {
+  const { version, role } = db.sqlite.prepare("SELECT version, role FROM staff_members WHERE id = ?").get(staffId) as {
+    version: number;
+    role: "owner" | "staff";
+  };
   const result = await updateAdminStaff({
     db: asD1(db),
     admin: OWNER,
     staffId,
-    request: { storeId: "osaka", role: "staff", expectedVersion: version, ...edit },
+    request: { storeId: "osaka", role, expectedVersion: version, ...edit },
     now: NOW
   });
   expect(result.ok).toBe(true);
 };
+
+const auditMetadata = (db: SqliteD1Database, action: string) =>
+  JSON.parse((db.sqlite.prepare("SELECT metadata_json AS json FROM audit_logs WHERE action = ?").get(action) as { json: string }).json);
 
 const insertPushDevices = (db: SqliteD1Database, adminUserIds: string[]) => {
   for (const id of adminUserIds) {
@@ -596,6 +606,8 @@ describe("upsertStoreLogin", () => {
       staffMemberId: "staff_legacy_osaka"
     });
     expect((await revokeStoreLogin({ db: asD1(db), admin: OWNER, storeId: "osaka", now: NOW })).ok).toBe(true);
+    // the login leaves its staff member, so the audit entry keeps who that was
+    expect(auditMetadata(db, "settings.store_login.revoke")).toMatchObject({ revokedStaffMemberId: "staff_legacy_osaka" });
 
     // a rename, then 無効化 and 有効化
     for (const active of [true, false, true]) {
@@ -613,10 +625,10 @@ describe("upsertStoreLogin", () => {
       .toEqual({ ok: true, storeId: "osaka", replayed: false });
     const again = readAdminUser(db, "au_legacy");
     expect(again?.active).toBe(1);
-    expect(again?.access_subject.startsWith("pending:")).toBe(true); // a new sign-in, not the old device's
+    expect(again?.access_subject.startsWith("pending:")).toBe(true); // bound at the next sign-in
   });
 
-  it("a login adopted from a staff member keeps its own role through a rename and stops with the person", async () => {
+  it("a login adopted from a staff member shares its role with them, and stops with them", async () => {
     const db = createMigratedSqliteD1();
     insertAdminUserHelper(db, { id: OWNER.id, email: OWNER.email, accessSubject: OWNER.id, role: OWNER.role });
     insertStaffMember(db, { id: "staff_legacy_osaka", storeId: "osaka" });
@@ -635,6 +647,9 @@ describe("upsertStoreLogin", () => {
     await editStaff(db, "staff_legacy_osaka", { displayName: "改名", active: true });
     expect(readAdminUser(db, "au_legacy")).toMatchObject({ role: "owner", active: 1, access_subject: "real-bound" });
     expect(readAdminUser(db, "au_old")?.active).toBe(0);
+
+    await editStaff(db, "staff_legacy_osaka", { displayName: "改名", active: true, role: "staff" });
+    expect(readAdminUser(db, "au_legacy")?.role).toBe("staff");
 
     await editStaff(db, "staff_legacy_osaka", { displayName: "退職", active: false });
     expect(readAdminUser(db, "au_legacy")?.active).toBe(0);
@@ -687,6 +702,8 @@ describe("upsertStoreLogin", () => {
 
     // old legacy row retired, out of reach of 無効化 and 有効化 of the staff member
     expect(readAdminUser(db, "au_legacy_active")).toMatchObject({ active: 0, staff_member_id: "staff_login_osaka" });
+    expect(auditMetadata(db, "settings.store_login.upsert"))
+      .toMatchObject({ retiredAdminUserId: "au_legacy_active", retiredStaffMemberId: "staff_legacy_osaka" });
 
     // new login lives under the sentinel and is pending+active
     const newRow = db.sqlite
