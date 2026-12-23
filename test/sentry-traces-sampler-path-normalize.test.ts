@@ -13,6 +13,7 @@ import {
   normalizeThenScrubErrorEvent,
   normalizeTransactionEvent
 } from "../src/index";
+import { appApiRoutes } from "../src/app-api/routes";
 import { matchPathnameTemplate } from "../src/sentry-path-templates";
 import { redactPushEndpoints } from "../src/pii-normalize";
 import { adminApiRoutes } from "../src/routes/admin-api";
@@ -688,6 +689,7 @@ describe("getBaseSampleRate with template normalization", () => {
 describe("ADMIN_PATH_TEMPLATES table integrity", () => {
   // Prefixes mirror the app.route(...) mounts in src/app.ts.
   const ROUTERS: { routes: readonly { path: string }[]; prefix: string }[] = [
+    { routes: appApiRoutes.routes, prefix: "/api/admin/app/v1" },
     { routes: adminApiRoutes.routes, prefix: "/api/admin" },
     { routes: publicRoutes.routes, prefix: "/api/public" },
     { routes: lineRoutes.routes, prefix: "/api/line" },

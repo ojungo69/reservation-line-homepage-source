@@ -4,6 +4,7 @@ import { INSTANCE_CONFIG } from "./instance-config";
 import type { AppEnvironment } from "./routes/types";
 import { d1SessionMiddleware } from "./middleware/d1-session";
 import { publicRoutes } from "./routes/public";
+import { appApiRoutes } from "./app-api/routes";
 import { adminApiRoutes } from "./routes/admin-api";
 import { adminPageRoutes } from "./routes/admin-pages";
 import { customerPageRoutes } from "./routes/customer-pages";
@@ -235,6 +236,8 @@ export function createApp() {
   app.route("/api/public", publicRoutes);
   app.route("/api/line", lineRoutes);
   app.route("/api/google", googleRoutes);
+  // Before the admin API, whose browser checks and wider routes do not apply to the app.
+  app.route("/api/admin/app/v1", appApiRoutes);
   app.route("/api/admin", adminApiRoutes);
   app.route("", adminPageRoutes);
   app.route("", customerPageRoutes);

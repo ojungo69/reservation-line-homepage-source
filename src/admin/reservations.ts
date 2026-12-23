@@ -1,4 +1,4 @@
-import { adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
+import { actingDevice, adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
 import type { AdminUser } from "./access";
 import { RESERVATION_LINE_FRIEND_STATUS_SUBQUERY } from "./shared";
 import type { WorkerBindings } from "../bindings";
@@ -572,7 +572,7 @@ const insertAuditLog = (input: {
       input.admin.id,
       input.action,
       input.reservationId,
-      JSON.stringify(input.metadata)
+      JSON.stringify({ ...input.metadata, ...actingDevice(input.admin) })
     );
 };
 

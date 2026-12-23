@@ -11,6 +11,8 @@ export type AdminUser = {
   role: AdminRole;
   staff_member_id: string | null;
   store_id: string | null;
+  /** Set only for a request signed by a device of the operators' app; its writes also require that device. */
+  deviceId?: string;
 };
 
 export type AdminAuthResult =
@@ -364,7 +366,7 @@ const verifyAccessJwtSignature = async (input: {
     : false;
 };
 
-async function verifyCloudflareAccessJwt(input: {
+export async function verifyCloudflareAccessJwt(input: {
   token: string | undefined;
   env: Partial<WorkerBindings>;
   fetcher?: typeof fetch;
@@ -376,11 +378,14 @@ async function verifyCloudflareAccessJwt(input: {
     }
   | {
       ok: false;
+      /** The signing keys could not be fetched, so nothing was learned about the token itself. */
+      unavailable?: true;
     }
 > {
   const fail = {
     ok: false
   } as const;
+  const unavailable = { ok: false, unavailable: true } as const;
   const teamDomain = normalizeTeamDomain(input.env.ACCESS_TEAM_DOMAIN);
   const accessAud = input.env.ACCESS_AUD?.trim();
   if (!input.token || !teamDomain || !accessAud) {
@@ -413,7 +418,7 @@ async function verifyCloudflareAccessJwt(input: {
       nowMs: now()
     });
     if (!jwks) {
-      return fail;
+      return unavailable;
     }
 
     const resolved = await resolveJwkByKid({
@@ -424,7 +429,8 @@ async function verifyCloudflareAccessJwt(input: {
       now
     });
     if (!resolved.jwk) {
-      return fail;
+      // Still on cached keys: a refresh failed or was held back, and the key may simply be new.
+      return resolved.jwks.fromCache ? unavailable : fail;
     }
 
     const signatureValid = await verifyAccessJwtSignature({

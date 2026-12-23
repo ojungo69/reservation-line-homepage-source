@@ -77,3 +77,14 @@ export function isReservationMenuChangeEnabled(env: Partial<Pick<WorkerBindings,
 export function isNotificationRetentionSweepEnabled(env: Partial<Pick<WorkerBindings, "ENVIRONMENT">>): boolean {
   return env.ENVIRONMENT === "staging" || env.ENVIRONMENT === "local" || env.ENVIRONMENT === "production";
 }
+
+// The operators' app (specs/030-operator-app-api). Each group of routes is switched on per environment here, not by
+// an env var, so turning one on is a reviewed change and a leftover var cannot open it.
+export type AppApiGroup = "read" | "answer" | "change";
+const APP_API_GROUPS: Partial<Record<string, readonly AppApiGroup[]>> = {
+  local: ["read", "answer", "change"],
+  staging: ["read", "answer", "change"],
+  production: []
+};
+export const isAppApiEnabled = (env: Partial<Pick<WorkerBindings, "ENVIRONMENT">>, group: AppApiGroup): boolean =>
+  APP_API_GROUPS[env.ENVIRONMENT ?? ""]?.includes(group) ?? false;

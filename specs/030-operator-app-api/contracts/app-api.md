@@ -62,6 +62,8 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 
 本文に `key`（UUID。1 回の操作に 1 つ。送り直しも同じ番号）。予約を変えるものは `version` も必須。成功は `{ ok, booking, tell }` で、`booking` は答えた時点の状態。番号は操作ごとに別のもので、承認の番号でお断りを送っても、承認の結果は返さない。
 
+答えが届かなかった操作は、`GET /sent/:operation/:key`（組 `read`。`operation` は `approve`・`reject`・`move`・`cancel`・`create`）で、済んだかを聞ける。`{ ok, done: false }` か `{ ok, done: true, booking, tell }`。何も変えない。予約の姿だけでは、ほかの人が後から変えたのか、よく似た別の予約なのかが分からないので、番号で答える。要求がまだ動いている間は `false` になりうるので、最後に送ってから 30 秒より後に聞く。番号は 24 時間残る。
+
 | 経路 | 組 | ほかの本文 |
 |---|---|---|
 | `POST /bookings/:id/approve` | `answer` | `clashes?`（人に見せた重なりの `id`） |
