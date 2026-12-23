@@ -1381,12 +1381,12 @@ describe("ScheduleV2Page の空き枠と予約の描き方 (Codex の指摘)", (
   it("重なる休業は 1 つの帯にまとめて理由を並べ、続くだけの休業は分ける", async () => {
     const closure = (id: string, start: string, end: string, reason: string | null) =>
       ({ id, storeId: "s1", startsAt: jst("2026-11-19", start), endsAt: jst("2026-11-19", end), reason, source: "admin" });
-    // Listed out of order, with a repeated reason and one without; the last one only touches.
+    // Out of order, with a repeated reason and one without. cl-3 overlaps cl-2 but not cl-1; cl-4 only touches.
     closures = [
       closure("cl-4", "15:00", "16:00", "撮影"),
       closure("cl-2", "12:00", "15:00", "棚卸し"),
       closure("cl-1", "11:00", "14:00", "研修"),
-      closure("cl-3", "13:00", "13:30", "研修"),
+      closure("cl-3", "14:30", "14:45", "研修"),
       closure("cl-5", "12:30", "13:00", null),
     ];
     renderPage();
