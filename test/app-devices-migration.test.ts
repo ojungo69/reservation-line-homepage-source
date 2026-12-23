@@ -50,6 +50,7 @@ describe("app_devices", () => {
     ["label", "'  '"], ["label", `'x${" ".repeat(60)}'`], ["label", `'x${nul}y'`],
     ["pair_code_hash", `'${"0".repeat(63)}'`], ["pair_code_hash", `'${"G".repeat(64)}'`], ["pair_code_hash", `'${"0".repeat(64)}${nul}0'`],
     ["pair_expires_at", "'garbage'"], ["pair_expires_at", "'2027-01-07T09:00:00.000+09:00'"], ["pair_expires_at", "'2027-01-07T09:00:00Z'"],
+    ["rowid", "-1"], ["pair_expires_at", "'-2027-01-07T09:00:00.000Z'"],
     ["pair_expires_at", "'2027-02-29T09:00:00.000Z'"], ["pair_expires_at", "'2027-01-07T09:00:00.000 Z'"], ["pair_expires_at", `'2027-01-07T09:00:00.000Z${nul}x'`],
     ["model", `'${"m".repeat(61)}'`], ["model", `'m${nul}${"x".repeat(99)}'`], ["app_version", `'${"1".repeat(61)}'`], ["app_version", `'1${nul}0'`]
   ])("refuses %s = %s", (column, value) => {

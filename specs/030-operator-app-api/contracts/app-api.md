@@ -23,7 +23,7 @@
 ## 端末
 
 - `POST /pair` `{ code, publicKey, model?, appVersion? }` → `{ ok, state: "waiting" | "paired", label }`。署名は本文の公開鍵で確かめる。最初に届いた鍵だけを受け取る。`paired` になるまで、ほかの経路は使えない。
-- `PUT /device` `{ pushToken: string | null, pushEnvironment?, appVersion?, expiresAt? }`。
+- `PUT /device` `{ pushToken: string | null, pushEnvironment?, appVersion?, expiresAt? }`。`pushEnvironment` は `production` か `sandbox` で、`pushToken` を送るときは必須。
 
 ## 読む（組 `read`）
 

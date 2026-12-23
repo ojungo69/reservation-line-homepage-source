@@ -5,7 +5,7 @@
 --
 -- length() and GLOB stop at a NUL, so every checked text also refuses one. The two times that decide who may pair
 -- must be exactly what toISOString() writes: a day that does not exist, or a stray character, does not survive the
--- round trip.
+-- round trip. The "+0 seconds" makes every SQLite build turn hour 24 into the next day.
 CREATE TABLE app_devices (
   id TEXT NOT NULL PRIMARY KEY,
   admin_user_id TEXT NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
@@ -16,7 +16,9 @@ CREATE TABLE app_devices (
   pair_code_hash TEXT NOT NULL UNIQUE CHECK (
     length(pair_code_hash) = 64 AND pair_code_hash NOT GLOB '*[^0-9a-f]*' AND instr(pair_code_hash, char(0)) = 0
   ),
-  pair_expires_at TEXT NOT NULL CHECK (pair_expires_at IS strftime('%Y-%m-%dT%H:%M:%fZ', pair_expires_at)),
+  pair_expires_at TEXT NOT NULL CHECK (
+    pair_expires_at IS strftime('%Y-%m-%dT%H:%M:%fZ', pair_expires_at, '+0 seconds') AND length(pair_expires_at) = 24
+  ),
   -- X9.63 point, base64url without padding.
   public_key TEXT UNIQUE CHECK (
     length(public_key) = 87 AND public_key NOT GLOB '*[^A-Za-z0-9_-]*' AND instr(public_key, char(0)) = 0
@@ -30,11 +32,15 @@ CREATE TABLE app_devices (
   push_environment TEXT CHECK (push_environment IN ('production', 'sandbox')),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  paired_at TEXT CHECK (paired_at IS strftime('%Y-%m-%dT%H:%M:%fZ', paired_at)),
+  paired_at TEXT CHECK (
+    paired_at IS strftime('%Y-%m-%dT%H:%M:%fZ', paired_at, '+0 seconds') AND length(paired_at) = 24
+  ),
   last_seen_at TEXT,
   stopped_at TEXT,
   CHECK ((push_token IS NULL) = (push_environment IS NULL)),
-  CHECK (push_token IS NULL OR (paired_at IS NOT NULL AND stopped_at IS NULL))
+  CHECK (push_token IS NULL OR (paired_at IS NOT NULL AND stopped_at IS NULL)),
+  -- In the trigger below, a row without a rowid of its own shows up as -1. A stored -1 would block every later row.
+  CHECK (rowid > 0)
 );
 
 CREATE TRIGGER trg_app_devices_start

@@ -46,6 +46,11 @@ describe("app_devices on D1", () => {
       INSERT OR REPLACE INTO app_devices (rowid, id, admin_user_id, access_client_id, access_token_id, label, pair_code_hash, pair_expires_at, created_at, updated_at)
       SELECT rowid, 'tablet', 'operator', 'tablet.access', 'tablet-token', 'iPad', ?1, ?2, ?3, ?3 FROM app_devices
     `).bind("2".repeat(64), soon, at).run()).rejects.toThrow("app_device_forward_only");
+    // The SQLite of the unit tests already refuses this hour without the rule.
+    await expect(env.DB.prepare(`
+      INSERT INTO app_devices (id, admin_user_id, access_client_id, access_token_id, label, pair_code_hash, pair_expires_at, created_at, updated_at)
+      VALUES ('tablet', 'operator', 'tablet.access', 'tablet-token', 'iPad', ?1, '2099-01-07T24:00:00.000Z', ?2, ?2)
+    `).bind("3".repeat(64), at).run()).rejects.toThrow("CHECK constraint failed");
 
     await env.DB.prepare("UPDATE admin_users SET active = 0 WHERE id = 'operator'").run();
     await env.DB.prepare("UPDATE admin_users SET active = 1 WHERE id = 'operator'").run();
