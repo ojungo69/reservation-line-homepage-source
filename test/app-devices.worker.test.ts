@@ -42,6 +42,10 @@ describe("app_devices on D1", () => {
       INSERT OR REPLACE INTO app_devices (id, admin_user_id, access_client_id, access_token_id, label, pair_code_hash, pair_expires_at, created_at, updated_at)
       VALUES ('phone', 'operator', 'phone.access', 'phone-token', 'iPhone', ?1, ?2, ?3, ?3)
     `).bind("0".repeat(64), soon, at).run()).rejects.toThrow("app_device_forward_only");
+    await expect(env.DB.prepare(`
+      INSERT OR REPLACE INTO app_devices (rowid, id, admin_user_id, access_client_id, access_token_id, label, pair_code_hash, pair_expires_at, created_at, updated_at)
+      SELECT rowid, 'tablet', 'operator', 'tablet.access', 'tablet-token', 'iPad', ?1, ?2, ?3, ?3 FROM app_devices
+    `).bind("2".repeat(64), soon, at).run()).rejects.toThrow("app_device_forward_only");
 
     await env.DB.prepare("UPDATE admin_users SET active = 0 WHERE id = 'operator'").run();
     await env.DB.prepare("UPDATE admin_users SET active = 1 WHERE id = 'operator'").run();

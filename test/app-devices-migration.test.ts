@@ -45,17 +45,23 @@ describe("app_devices", () => {
   });
 
   it.each<[string, string]>([
-    ["access_client_id", "''"], ["access_client_id", `'a${nul}b'`], ["access_token_id", `'${"t".repeat(65)}'`],
+    ["access_client_id", "''"], ["access_client_id", `'${"c".repeat(129)}'`], ["access_client_id", `'a${nul}b'`],
+    ["access_token_id", "''"], ["access_token_id", `'${"t".repeat(65)}'`], ["access_token_id", `'t${nul}t'`],
     ["label", "'  '"], ["label", `'x${" ".repeat(60)}'`], ["label", `'x${nul}y'`],
     ["pair_code_hash", `'${"0".repeat(63)}'`], ["pair_code_hash", `'${"G".repeat(64)}'`], ["pair_code_hash", `'${"0".repeat(64)}${nul}0'`],
-    ["pair_expires_at", "'garbage'"], ["pair_expires_at", "'now'"], ["pair_expires_at", "'2027-01-07T09:00:00+0900'"], ["pair_expires_at", "'2027-13-07T09:00:00Z'"],
-    ["model", `'${"m".repeat(61)}'`], ["model", `'m${nul}${"x".repeat(99)}'`], ["app_version", `'1${nul}0'`]
+    ["pair_expires_at", "'garbage'"], ["pair_expires_at", "'2027-01-07T09:00:00.000+09:00'"], ["pair_expires_at", "'2027-01-07T09:00:00Z'"],
+    ["pair_expires_at", "'2027-02-29T09:00:00.000Z'"], ["pair_expires_at", "'2027-01-07T09:00:00.000 Z'"], ["pair_expires_at", `'2027-01-07T09:00:00.000Z${nul}x'`],
+    ["model", `'${"m".repeat(61)}'`], ["model", `'m${nul}${"x".repeat(99)}'`], ["app_version", `'${"1".repeat(61)}'`], ["app_version", `'1${nul}0'`]
   ])("refuses %s = %s", (column, value) => {
     expect(() => insert({ ...fresh("b2"), [column]: value })).toThrow("CHECK constraint failed");
   });
 
+  it("refuses a deadline that would always be now", () => {
+    expect(() => insert({ ...fresh("b2"), pair_expires_at: text("now") })).toThrow("non-deterministic");
+  });
+
   it.each(["public_key", "paired_at", "stopped_at"])("starts without %s", (column) => {
-    expect(() => insert({ ...fresh("b2"), public_key: text(key), [column]: text(column === "public_key" ? key : at) })).toThrow("app_device_forward_only");
+    expect(() => insert({ ...fresh("b2"), [column]: text(column === "public_key" ? key : at) })).toThrow("app_device_forward_only");
   });
 
   it.each([
@@ -76,7 +82,8 @@ describe("app_devices", () => {
   it.each([
     ["after the deadline", soon, minutes(11), "app_device_forward_only"],
     ["with an older time written in after the deadline", minutes(-1), minutes(-2), "app_device_forward_only"],
-    ["at a time that cannot be read", soon, "garbage", "app_device_forward_only"], ["at a word for the time", soon, "now", "CHECK constraint failed"]
+    ["at a time that cannot be read", soon, "garbage", "app_device_forward_only"], ["at a word for the time", soon, "now", "non-deterministic"],
+    ["at a time that is not a date", soon, "2026-02-29T00:00:00.000Z", "CHECK constraint failed"]
   ])("does not pair %s", (_name, expires, paired, error) => {
     insert({ ...fresh("b2"), pair_expires_at: text(expires) });
     update("b2", `public_key = '${key}'`);
@@ -92,7 +99,8 @@ describe("app_devices", () => {
     const address = "push_token = 'ab', push_environment = 'sandbox'";
     expect(() => update("a1", address)).toThrow("CHECK constraint failed");
     pair("a1");
-    for (const wrong of ["push_token = 'ab'", "push_token = 'AB', push_environment = 'sandbox'", `push_token = 'ab${nul}ZZ', push_environment = 'sandbox'`, "push_token = 'ab', push_environment = 'test'"]) {
+    for (const wrong of ["push_token = 'ab'", "push_token = 'AB', push_environment = 'sandbox'", `push_token = 'ab${nul}ZZ', push_environment = 'sandbox'`,
+      "push_token = '', push_environment = 'sandbox'", `push_token = '${"a".repeat(201)}', push_environment = 'sandbox'`, "push_token = 'ab', push_environment = 'test'"]) {
       expect(() => update("a1", wrong)).toThrow("CHECK constraint failed");
     }
     update("a1", address);
@@ -105,6 +113,19 @@ describe("app_devices", () => {
     update("a1", `public_key = '${key}'`);
     update("a1", `stopped_at = '${at}'`);
     for (const set of ["stopped_at = NULL", `stopped_at = '${soon}'`, `paired_at = '${at}'`]) expect(() => update("a1", set)).toThrow("app_device_forward_only");
+    // Stopped while it was still waiting for its key.
+    insert(fresh("b2"));
+    update("b2", `stopped_at = '${at}'`);
+    expect(() => update("b2", `public_key = '${"C".repeat(87)}'`)).toThrow("app_device_forward_only");
+  });
+
+  it("is not replaced through the hidden rowid", () => {
+    update("a1", `stopped_at = '${at}'`);
+    const { rowid } = db.sqlite.prepare("SELECT rowid FROM app_devices").get() as { rowid: number };
+    expect(() => insert({ rowid: String(rowid), ...fresh("b2") }, "INSERT OR REPLACE")).toThrow("app_device_forward_only");
+    insert(fresh("b2"));
+    expect(() => update("b2", `rowid = ${rowid}`, "UPDATE OR REPLACE")).toThrow("app_device_forward_only");
+    expect(device("a1")).toMatchObject({ stopped_at: at });
   });
 
   it.each(["id", "access_client_id", "access_token_id", "pair_code_hash"])("is not replaced through the same %s", (column) => {

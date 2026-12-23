@@ -3,7 +3,9 @@
 -- received, paired, stopped. Only a paired device that is not stopped may do anything. Single digits of rows, so
 -- no index beyond the unique ones.
 --
--- length() and GLOB stop at a NUL, so every checked text also refuses one.
+-- length() and GLOB stop at a NUL, so every checked text also refuses one. The two times that decide who may pair
+-- must be exactly what toISOString() writes: a day that does not exist, or a stray character, does not survive the
+-- round trip.
 CREATE TABLE app_devices (
   id TEXT NOT NULL PRIMARY KEY,
   admin_user_id TEXT NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
@@ -14,7 +16,7 @@ CREATE TABLE app_devices (
   pair_code_hash TEXT NOT NULL UNIQUE CHECK (
     length(pair_code_hash) = 64 AND pair_code_hash NOT GLOB '*[^0-9a-f]*' AND instr(pair_code_hash, char(0)) = 0
   ),
-  pair_expires_at TEXT NOT NULL CHECK (pair_expires_at GLOB '????-??-??T??:??:??*Z' AND julianday(pair_expires_at) IS NOT NULL),
+  pair_expires_at TEXT NOT NULL CHECK (pair_expires_at IS strftime('%Y-%m-%dT%H:%M:%fZ', pair_expires_at)),
   -- X9.63 point, base64url without padding.
   public_key TEXT UNIQUE CHECK (
     length(public_key) = 87 AND public_key NOT GLOB '*[^A-Za-z0-9_-]*' AND instr(public_key, char(0)) = 0
@@ -28,7 +30,7 @@ CREATE TABLE app_devices (
   push_environment TEXT CHECK (push_environment IN ('production', 'sandbox')),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  paired_at TEXT CHECK (paired_at IS NULL OR (paired_at GLOB '????-??-??T??:??:??*Z' AND julianday(paired_at) IS NOT NULL)),
+  paired_at TEXT CHECK (paired_at IS strftime('%Y-%m-%dT%H:%M:%fZ', paired_at)),
   last_seen_at TEXT,
   stopped_at TEXT,
   CHECK ((push_token IS NULL) = (push_environment IS NULL)),
@@ -43,17 +45,18 @@ BEGIN
     WHERE id = NEW.admin_user_id AND active = 1 AND is_service_token = 0 AND role = 'system_admin'
   );
   SELECT RAISE(ABORT, 'app_device_forward_only') WHERE NEW.public_key IS NOT NULL OR NEW.paired_at IS NOT NULL OR NEW.stopped_at IS NOT NULL;
-  -- REPLACE deletes the row in its way without an UPDATE, and a stopped device would be gone.
+  -- REPLACE deletes the row in its way without an UPDATE, and a stopped device would be gone. The hidden rowid is a
+  -- key as well.
   SELECT RAISE(ABORT, 'app_device_forward_only') WHERE EXISTS (
     SELECT 1 FROM app_devices
-    WHERE id = NEW.id OR access_client_id = NEW.access_client_id OR access_token_id = NEW.access_token_id OR pair_code_hash = NEW.pair_code_hash
+    WHERE rowid = NEW.rowid OR id = NEW.id OR access_client_id = NEW.access_client_id OR access_token_id = NEW.access_token_id OR pair_code_hash = NEW.pair_code_hash
   );
 END;
 
 -- Whoever can insert and update here still cannot swap a key, move a device to another person or restart it.
 CREATE TRIGGER trg_app_devices_forward_only
 BEFORE UPDATE ON app_devices
-WHEN NEW.id IS NOT OLD.id OR NEW.admin_user_id IS NOT OLD.admin_user_id
+WHEN NEW.rowid IS NOT OLD.rowid OR NEW.id IS NOT OLD.id OR NEW.admin_user_id IS NOT OLD.admin_user_id
   OR NEW.access_client_id IS NOT OLD.access_client_id OR NEW.access_token_id IS NOT OLD.access_token_id
   OR NEW.pair_code_hash IS NOT OLD.pair_code_hash OR NEW.pair_expires_at IS NOT OLD.pair_expires_at
   OR NEW.created_at IS NOT OLD.created_at
