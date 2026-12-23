@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { ACCESS_LOGOUT_PATH, logout, relogin, reloginPath } from "./auth-logout";
 
 const stubLocation = () => {
-  const location = { href: "" };
+  const location = { href: "", pathname: "/admin/reservations", search: "?date=2026-12-23" };
   vi.stubGlobal("window", { location });
   return location;
 };
@@ -24,11 +24,11 @@ describe("auth-logout", () => {
   });
 
   it.each([
-    [401, "/admin/"],
+    [401, "/admin/reservations?date=2026-12-23"],
     [403, "/cdn-cgi/access/logout"],
   ])("signs in again after HTTP %s through %s", (status, path) => {
-    expect(reloginPath(status)).toBe(path);
     const location = stubLocation();
+    expect(reloginPath(status)).toBe(path);
     relogin(status);
     expect(location.href).toBe(path);
   });

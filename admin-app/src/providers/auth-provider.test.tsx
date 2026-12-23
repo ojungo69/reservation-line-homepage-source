@@ -30,12 +30,12 @@ describe("AuthProvider recovery", () => {
       expect(await screen.findByText("保護された内容")).toBeTruthy();
       await act(async () => { await client.invalidateQueries({ queryKey: ["auth", "me"] }); });
     }
-    expect((await screen.findByRole("link", { name: "再ログイン" })).getAttribute("href")).toBe("/admin/");
+    expect((await screen.findByRole("link", { name: "再ログイン" })).getAttribute("href")).toBe(window.location.pathname);
     expect(screen.queryByText("保護された内容")).toBeNull();
   });
 
   it.each([
-    [401, "/admin/"],
+    [401, "/"],
     [403, "/cdn-cgi/access/logout"],
   ])("offers reauthentication for HTTP %s", async (status, path) => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ error: "forbidden" }, { status })));

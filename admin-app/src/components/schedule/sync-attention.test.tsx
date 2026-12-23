@@ -49,7 +49,7 @@ it("identifies a refresh failure after a previously successful empty response", 
 });
 
 it.each([
-  [401, "/admin/"],
+  [401, "/"],
   [403, ACCESS_LOGOUT_PATH],
 ])("offers the existing re-login action when sync status returns %s", async (status, path) => {
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: false, reason: "admin_auth_failed" }, { status })));

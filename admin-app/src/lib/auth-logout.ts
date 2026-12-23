@@ -10,10 +10,12 @@ export function logout(): void {
 }
 
 // A 401 means Access no longer takes this login, so its cookie is gone or expired. The logout endpoint then
-// stops at "No Access cookie found" with no way on; opening the admin is what brings up the login page.
-// On a 403 the login still works but the account is refused, so log out to let the person choose another one.
+// stops at "No Access cookie found" with no way on; asking for this page again is what brings up the login
+// page, and Access comes back here afterwards. On a 403 Access still takes the login and the Worker refuses
+// it (the account, or its token check), so log out to start a fresh login.
 export function reloginPath(status: number): string {
-  return status === 401 ? "/admin/" : ACCESS_LOGOUT_PATH;
+  const { pathname, search } = window.location;
+  return status === 401 ? pathname + search : ACCESS_LOGOUT_PATH;
 }
 
 export function relogin(status: number): void {
