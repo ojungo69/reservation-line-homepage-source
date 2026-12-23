@@ -41,15 +41,26 @@ function columnItems(column: CalendarColumn, day: DayData | undefined): Calendar
   return items;
 }
 
+/** Overlapping closures share one band that lists their reasons: drawn apart, the labels print over each other. */
 function closureBands(column: CalendarColumn, settings: CalendarSettings | null): ClosureBand[] {
   if (!settings) return [];
-  return settings.closures.flatMap((closure) => {
+  const bands = settings.closures.flatMap((closure) => {
     if (closure.storeId !== column.storeId) return [];
     const span = clipToDay(closure.startsAt, closure.endsAt, column.dateKey);
     return span ? [{ id: closure.id, span, reason: closure.reason }] : [];
   });
+  const groups: ClosureBand[][] = [];
+  for (const band of bands.sort((a, b) => a.span.start - b.span.start)) {
+    const group = groups.at(-1);
+    if (group?.some((other) => spansOverlap(other.span, band.span))) group.push(band);
+    else groups.push([band]);
+  }
+  return groups.map((group) => ({
+    id: group[0].id,
+    span: { start: group[0].span.start, end: Math.max(...group.map((band) => band.span.end)) },
+    reason: [...new Set(group.flatMap((band) => band.reason || []))].join("・") || null,
+  }));
 }
-
 
 /**
  * What 表示する予定 in the sidebar shows (DESIGN.md §5): pending bookings and the
