@@ -1,0 +1,85 @@
+# 030 契約（v1）
+
+経路は `/api/admin/app/v1/*`。JSON、UTF-8、`Cache-Control: no-store`。時刻は UTC の ISO 8601、日は日本時間の `YYYY-MM-DD`。問い合わせの文字列（`?` から後）は使わない。項目を足すのはいつでもよく、消す・意味を変えるときは v2 を作る。
+
+## 通すかどうか
+
+`X-Device-Auth` は JWS（ES256、`header.payload.signature`）。
+
+- header は、いつも `eyJhbGciOiJFUzI1NiIsInR5cCI6ImRldmljZS1wcm9vZitqd3QifQ`。
+- payload は `iat`（秒）、`m`（メソッド）、`u`（完全な URL の SHA-256）、`b`（本文の SHA-256。無ければ空の列のもの）。ハッシュは 16 進の小文字 64 文字。
+- 署名は 64 バイトの r‖s。
+
+| 番号と `error` | 意味 |
+|---|---|
+| 404 `off` | この環境で切ってある、経路の綴りが違う |
+| 401 `device` | 登録していない、つなぎ終わっていない、署名が違う、使えない人、90 日使っていない |
+| 401 `stopped` | 止めた端末（本人の署名があるときだけ） |
+| 401 `clock` | 時計が 60 秒を超えてずれている |
+| 503 `busy` | 入口の公開鍵を取れない。登録は切れていない |
+| 413・400 `invalid` | 本文が 64 KB を超える、形が違う |
+| 429 `wait` | 書き込みの回数の上限（管理画面の API と同じ） |
+
+## 端末
+
+- `POST /pair` `{ code, publicKey, model?, appVersion? }` → `{ ok, state: "waiting" | "paired", label }`。署名は本文の公開鍵で確かめる。最初に届いた鍵だけを受け取る。`paired` になるまで、ほかの経路は使えない。
+- `PUT /device` `{ pushToken: string | null, pushEnvironment?, appVersion?, expiresAt? }`。`pushEnvironment` は `production` か `sandbox` で、`pushToken` を送るときは必須。
+
+## 読む（組 `read`）
+
+`GET /desk`: 今日の 14 日前から 76 日後まで。1,000 行を超えて欠けるときは 500 `incomplete`。
+
+```ts
+{ now, from, to, stores: { id, name }[],
+  menus: { id, storeId, name, minutes, within?: string[] }[],   // within の相手と一緒なら、時間を足さない
+  rules: { cleaning, step },
+  hours: { storeId, date, open: Span[], free: Span[], closure: string | null }[],
+  bookings: Booking[], requests: Booking[],                      // requests は日付に関係なく全部、answerBy の早い順
+  blocks: { id, storeId, start, end, source: "minimo" | "google" | "desk", label }[],
+  alerts: { kind, text }[] }
+
+Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show" | "rejected" | "cancelled" | "expired",
+  storeId, start, end, release,                                  // end は施術の終わり、release は枠が空く時刻
+  customer: { id, name }, menus: { id, name }[], requestedAt, answerBy }  // answerBy は期限と来店の早い方
+```
+
+- `open` は、営業時間から休業を引いた残り。`free` は、そこから占有と外の予定を引いた、いまより後の残り。枠が 1 つに決まらない店の `free` は空。
+- 開始時刻の決まり: 日本時間の `rules.step` 分ごと。施術と `rules.cleaning` が `free` の 1 本に収まる。
+
+| 経路 | 答え |
+|---|---|
+| `GET /bookings/:id` | `{ booking, customer, phone, notes: { allergy, memo }, can, clashes: { id, start, end, label }[] }` |
+| `POST /customers/search` `{ text }` | `{ customers }`（20 件まで）。名前、カナ、電話番号の 3 桁以上の一部。空なら最近の人 |
+| `GET /customers/:id` | `{ customer, phone, notes, tell, next: Booking[], past: Booking[] }` |
+
+`Customer = { id, name, kana, phoneTail, visits, last: { start, storeId, menuIds, menuText } | null, next: { start, storeId } | null }`
+
+`can` は、いまできる操作と、そのときの知らせ: 承認待ちなら `approve`（友だちで、`answerBy` の前だけ）と `reject`、確定した先の予約なら `move` と `cancel`。知らせは `"line"`、`"none"`（届かない）、`"unlikely"`（月の送信数が目安を超えた）。
+
+`clashes` は、承認待ちの施術の時間に重なる外の予定（最後の `rules.cleaning` 分だけの重なりは含めない）。承認のサービスは、外の予定を見ない。
+
+## 書く
+
+本文に `key`（UUID。1 回の操作に 1 つ。送り直しも同じ番号）。予約を変えるものは `version` も必須。成功は `{ ok, booking, tell }` で、`booking` は答えた時点の状態。番号は操作ごとに別のもので、承認の番号でお断りを送っても、承認の結果は返さない。
+
+| 経路 | 組 | ほかの本文 |
+|---|---|---|
+| `POST /bookings/:id/approve` | `answer` | `clashes?`（人に見せた重なりの `id`） |
+| `POST /bookings/:id/reject` | `answer` | `reason?`（300 字まで） |
+| `POST /bookings` | `answer` | `customerId`、`storeId`、`menuIds`（1〜12）、`start` |
+| `POST /bookings/:id/move` | `change` | `start` |
+| `POST /bookings/:id/cancel` | `change` | — |
+
+| 番号と `error` | 意味 |
+|---|---|
+| 409 `changed` | 見ていた版と違う |
+| 409 `done` | もう済んでいる。または、この番号の予約が、別の中身で入っている |
+| 409 `taken`・`double`・`blocked` | 埋まった・同じお客様の別の予約がある・予約を受けないお客様 |
+| 409 `overlap` | 承認する時間に、見せていない重なりがある。`clashes` にいまの全部を付ける |
+| 409 `no_line` | LINE に届かないので承認できない |
+| 503 `line_unsure` | LINE に届くか確かめられず、この要求では何も変えていない。前に送った同じ番号の結果は、まだ分からない |
+| 400 `closed` | 営業時間の外、休業、過ぎた時刻、返事の期限の後の承認 |
+| 400 `invalid`、403 `forbidden`、404 `gone` | 形の誤り、できない操作、無い予約 |
+| 503 `running`、500 | 結果はまだ分からない。同じ番号で送り直す |
+
+日時の変更は、断ったら、先に送った同じ番号の要求がまだ動いていても、もう効かない（その要求が、まだ操作の記録を書いていない一瞬を除く。変われば、次の `GET /desk` に出る）。断るときも、分かれば `booking`（いまの状態）を付ける。500 は、済んだ後で答えだけを作れなかった場合もある。
