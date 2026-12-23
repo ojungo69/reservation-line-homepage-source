@@ -263,8 +263,12 @@ export const CalendarColumnView = memo(function CalendarColumnView({
           className="absolute inset-x-0 overflow-hidden bg-cal-text/5 px-1 pt-1 text-xs text-cal-text-secondary dark:bg-cal-outer"
           style={{ top: closure.span.start * pxPerMinute, height: (closure.span.end - closure.span.start) * pxPerMinute }}
         >
-          {/* With increased contrast the grid lines (z-1) are dark: lift the label over them on a surface patch. */}
-          <span className="contrast-more:pointer-events-none contrast-more:relative contrast-more:z-2 contrast-more:rounded-sm contrast-more:bg-cal-surface">
+          {/* The calendar opens at the opening time, so a closure that started before it is labelled there, not up at 0:00.
+              With increased contrast the grid lines (z-1) are dark: lift the label over them on a surface patch. */}
+          <span
+            className="relative contrast-more:pointer-events-none contrast-more:z-2 contrast-more:rounded-sm contrast-more:bg-cal-surface"
+            style={{ top: Math.max(0, Math.min(entryMinute, closure.span.end - minEventMinutes) - closure.span.start) * pxPerMinute }}
+          >
             休業{closure.reason ? `（${closure.reason}）` : ""}
           </span>
         </div>
