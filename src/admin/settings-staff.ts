@@ -543,14 +543,22 @@ export const updateAdminStaff = async (input: {
       // not from the linked staff_members row. Promote/demote and deactivate
       // through this endpoint must propagate so the privilege change takes
       // effect on the next admin API call. Same D1 batch keeps the two rows
-      // atomic with the audit_logs entry.
+      // atomic with the audit_logs entry. Only what this edit changes is copied
+      // (null keeps the login's own value): a rename must not raise a login's role
+      // or bring back one that was turned off on its own. An inactive person's
+      // logins are always off.
       input.db
         .prepare(
           `UPDATE admin_users
-           SET role = ?, active = ?, updated_at = ?
+           SET role = COALESCE(?, role), active = COALESCE(?, active), updated_at = ?
            WHERE staff_member_id = ?`
         )
-        .bind(input.request.role, activeInt, nowIso, input.staffId)
+        .bind(
+          input.request.role === current.role ? null : input.request.role,
+          input.request.active && current.active === 1 ? null : activeInt,
+          nowIso,
+          input.staffId
+        )
     ]);
   } catch (error) {
     return handleStaffUpdateBatchError(

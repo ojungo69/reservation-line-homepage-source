@@ -410,6 +410,7 @@ const auditUpsertStatement = (input: {
   admin: AdminUser;
   request: StoreLoginUpsertRequest;
   caseLabel: "A" | "B" | "C";
+  canonicalRow: StoreLoginCandidate | null;
 }): D1PreparedStatement =>
   input.db
     .prepare(
@@ -425,21 +426,27 @@ const auditUpsertStatement = (input: {
         storeId: input.request.storeId,
         email: input.request.email,
         role: input.request.role,
-        case: input.caseLabel
+        case: input.caseLabel,
+        // Case C moves the old login off its staff member (retireLoginStatement).
+        ...(input.caseLabel === "C" && input.canonicalRow
+          ? { retiredAdminUserId: input.canonicalRow.id, retiredStaffMemberId: input.canonicalRow.staff_member_id }
+          : {})
       })
     );
 
-// Statement that points the store-login admin_users row at `email`, either by
+// Statements that point the store-login admin_users row at `email`, either by
 // reviving a same-store disabled row that already carries that email, or by
 // inserting a fresh pending row. New/revived rows always get a brand-new
-// pending sentinel so the next verified login re-binds.
+// pending sentinel so the next verified login re-binds. A revived row also drops
+// its push subscriptions: they belong to the devices the login was revoked for,
+// and a lost iPad would receive the store's notifications again.
 const writeForEmailStatements = (input: {
   db: D1Database;
   storeId: string;
   request: StoreLoginUpsertRequest;
   disabledRows: StoreLoginCandidate[];
   nowIso: string;
-}): D1PreparedStatement => {
+}): D1PreparedStatement[] => {
   const reusable = input.disabledRows.find(
     (row) => row.email.toLowerCase() === input.request.email.toLowerCase()
   );
@@ -450,36 +457,41 @@ const writeForEmailStatements = (input: {
     // follow-up): a legacy disabled row reactivated in place would otherwise keep
     // its legacy staff_member_id and escape the index, letting concurrent revives
     // create multiple active logins for one store.
-    return input.db
+    return [
+      input.db.prepare("DELETE FROM admin_push_subscriptions WHERE admin_user_id = ?").bind(reusable.id),
+      input.db
+        .prepare(
+          `UPDATE admin_users
+           SET staff_member_id = ?, role = ?, active = 1, access_subject = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .bind(
+          storeLoginStaffId(input.storeId),
+          input.request.role,
+          pendingSentinel,
+          input.nowIso,
+          reusable.id
+        )
+    ];
+  }
+  return [
+    input.db
       .prepare(
-        `UPDATE admin_users
-         SET staff_member_id = ?, role = ?, active = 1, access_subject = ?, updated_at = ?
-         WHERE id = ?`
+        `INSERT INTO admin_users (
+           id, staff_member_id, email, access_subject, role, active, is_service_token,
+           last_seen_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, 1, 0, NULL, ?, ?)`
       )
       .bind(
+        crypto.randomUUID(),
         storeLoginStaffId(input.storeId),
-        input.request.role,
+        input.request.email,
         pendingSentinel,
+        input.request.role,
         input.nowIso,
-        reusable.id
-      );
-  }
-  return input.db
-    .prepare(
-      `INSERT INTO admin_users (
-         id, staff_member_id, email, access_subject, role, active, is_service_token,
-         last_seen_at, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, 1, 0, NULL, ?, ?)`
-    )
-    .bind(
-      crypto.randomUUID(),
-      storeLoginStaffId(input.storeId),
-      input.request.email,
-      pendingSentinel,
-      input.request.role,
-      input.nowIso,
-      input.nowIso
-    );
+        input.nowIso
+      )
+  ];
 };
 
 // Ensures the deterministic staff_login_<store> staff_members row exists and is
@@ -564,6 +576,20 @@ const checkSelfLockout = (
   return emailRotating || selfDowngrade ? "forbidden_self_deactivation" : null;
 };
 
+// Turns a login off and files it under staff_login_<store> (the sentinel
+// staff_members row must exist first). A login adopted from an ordinary staff row
+// would otherwise stay linked to that person, and switching the person off and on
+// again (settings-staff.ts) would bring it back with its old identity.
+const retireLoginStatement = (input: {
+  db: D1Database;
+  storeId: string;
+  adminUserId: string;
+  nowIso: string;
+}): D1PreparedStatement =>
+  input.db
+    .prepare(`UPDATE admin_users SET staff_member_id = ?, active = 0, updated_at = ? WHERE id = ?`)
+    .bind(storeLoginStaffId(input.storeId), input.nowIso, input.adminUserId);
+
 // Builds the case-specific admin_users mutation(s) for the upsert batch and the
 // audit case label, WITHOUT performing any I/O. Case A (no active canonical):
 // create or revive. Case B (same email): role/active refresh, keeping
@@ -578,10 +604,10 @@ const buildCaseWrites = (input: {
   nowIso: string;
 }): { caseLabel: "A" | "B" | "C"; writes: D1PreparedStatement[] } => {
   const { db, request, canonicalRow, disabledRows, nowIso } = input;
-  const emailWrite = () =>
+  const emailWrites = () =>
     writeForEmailStatements({ db, storeId: request.storeId, request, disabledRows, nowIso });
   if (!canonicalRow) {
-    return { caseLabel: "A", writes: [emailWrite()] };
+    return { caseLabel: "A", writes: emailWrites() };
   }
   if (canonicalRow.email.toLowerCase() === request.email.toLowerCase()) {
     return {
@@ -591,17 +617,23 @@ const buildCaseWrites = (input: {
         // classifyCandidateSet が個人の行を canonical に採るので、実在の staff の行もここに来る。
         db
           .prepare(`UPDATE admin_users SET role = ?, active = 1, updated_at = ? WHERE id = ?`)
-          .bind(request.role, nowIso, canonicalRow.id)
+          .bind(request.role, nowIso, canonicalRow.id),
+        // The staff screen shows and edits the person's role, so it follows the login's.
+        // The version makes a staff form already open stale.
+        db
+          .prepare(
+            `UPDATE staff_members SET role = ?, version = version + 1, updated_at = ?
+             WHERE id = ? AND role NOT IN (?, 'system_admin')`
+          )
+          .bind(request.role, nowIso, canonicalRow.staff_member_id, request.role)
       ]
     };
   }
   return {
     caseLabel: "C",
     writes: [
-      db
-        .prepare(`UPDATE admin_users SET active = 0, updated_at = ? WHERE id = ?`)
-        .bind(nowIso, canonicalRow.id),
-      emailWrite()
+      retireLoginStatement({ db, storeId: request.storeId, adminUserId: canonicalRow.id, nowIso }),
+      ...emailWrites()
     ]
   };
 };
@@ -713,7 +745,8 @@ export const upsertStoreLogin = async (input: {
         db: input.db,
         admin: input.admin,
         request: input.request,
-        caseLabel
+        caseLabel,
+        canonicalRow
       }),
       succeededIdempotencyStatement({
         db: input.db,
@@ -776,12 +809,18 @@ export const revokeStoreLogin = async (input: {
   const nowIso = new Date((input.now ?? Date.now)()).toISOString();
 
   try {
+    const storeName = await fetchStoreName(input.db, input.storeId);
     await input.db.batch([
       adminWriteGuard(input.db, input.admin),
       storeLoginTargetGuard({ db: input.db, storeId: input.storeId, resolved }),
-      input.db
-        .prepare(`UPDATE admin_users SET active = 0, updated_at = ? WHERE id = ?`)
-        .bind(nowIso, resolved.row.id),
+      ensureStoreLoginStaffStatement({
+        db: input.db,
+        storeId: input.storeId,
+        storeName,
+        role: toViewRole(resolved.row.role),
+        nowIso
+      }),
+      retireLoginStatement({ db: input.db, storeId: input.storeId, adminUserId: resolved.row.id, nowIso }),
       input.db
         .prepare(
           `INSERT INTO audit_logs (
@@ -795,6 +834,7 @@ export const revokeStoreLogin = async (input: {
           JSON.stringify({
             storeId: input.storeId,
             revokedAdminUserId: resolved.row.id,
+            revokedStaffMemberId: resolved.row.staff_member_id,
             email: resolved.row.email,
             adminRole: input.admin.role
           })
