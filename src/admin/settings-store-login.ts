@@ -618,8 +618,8 @@ const buildCaseWrites = (input: {
         db
           .prepare(`UPDATE admin_users SET role = ?, active = 1, updated_at = ? WHERE id = ?`)
           .bind(request.role, nowIso, canonicalRow.id),
-        // settings-staff.ts writes the person's role to the login on every save, so the
-        // person takes the new role too. The version makes a staff form already open stale.
+        // The staff screen shows and edits the person's role, so it follows the login's.
+        // The version makes a staff form already open stale.
         db
           .prepare(
             `UPDATE staff_members SET role = ?, version = version + 1, updated_at = ?

@@ -628,6 +628,23 @@ describe("upsertStoreLogin", () => {
     expect(again?.access_subject.startsWith("pending:")).toBe(true); // bound at the next sign-in
   });
 
+  it("a rename leaves a login's role alone when the two already differ", async () => {
+    const db = createMigratedSqliteD1();
+    insertStaffMember(db, { id: "staff_legacy_osaka", storeId: "osaka", role: "owner" });
+    // lowered on the store-login screen before that also changed the person's role
+    insertAdminUser(db, {
+      id: "au_legacy",
+      email: "umeda@example.com",
+      accessSubject: "real-bound",
+      role: "staff",
+      active: 1,
+      staffMemberId: "staff_legacy_osaka"
+    });
+    insertAdminUserHelper(db, { id: OWNER.id, email: OWNER.email, accessSubject: OWNER.id, role: OWNER.role });
+    await editStaff(db, "staff_legacy_osaka", { displayName: "改名", active: true });
+    expect(readAdminUser(db, "au_legacy")?.role).toBe("staff");
+  });
+
   it("a login adopted from a staff member shares its role with them, and stops with them", async () => {
     const db = createMigratedSqliteD1();
     insertAdminUserHelper(db, { id: OWNER.id, email: OWNER.email, accessSubject: OWNER.id, role: OWNER.role });
