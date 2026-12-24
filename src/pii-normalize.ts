@@ -52,6 +52,8 @@ export const SERVICE_IDENTIFIER_KEY_PATTERN = /^calendar_?id$/i;
  * so `set-cookie`, `set_cookie`, and `setCookie` all hit the same entry.
  */
 const SENSITIVE_KEYS_NORMALIZED: ReadonlySet<string> = new Set<string>([
+  "xdeviceauth",
+  "pushtoken",
   "accesstoken",
   "idtoken",
   "lineaccesstoken",

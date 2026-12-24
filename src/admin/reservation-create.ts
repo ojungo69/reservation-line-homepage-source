@@ -1,7 +1,7 @@
 import type { AdminUser } from "./access";
 import { isNonEmptyString, toIso, addMinutes, parseStartAt } from "./reservation-time-utils";
 import { IDEMPOTENCY_TTL_MS, isActorTypeBatchError, sha256Hex } from "./settings-common";
-import { adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
+import { actingDevice, adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
 import { isAcceptedPhoneForWrite, normalizePhone } from "./shared";
 import { OWN_STORE_MEMBERSHIP_ARMS, staffCanAccessCustomer } from "./customers";
 import { ensureBusinessTime } from "../reservations/business-hours";
@@ -803,6 +803,7 @@ const buildAdminCreateReservationStatements = (input: {
           serviceIds: input.context.serviceIds,
           resourceId: input.context.resourceId,
           reservationOrigin: input.reservationOrigin,
+          ...actingDevice(input.admin),
         })
       ),
     input.db

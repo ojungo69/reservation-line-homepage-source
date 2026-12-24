@@ -2056,7 +2056,7 @@ export type AvailableSlot = {
 };
 
 // Slot grid stepping (minutes) and the lock granularity each booking occupies.
-const SLOT_STEP_MINUTES = 15;
+export const SLOT_STEP_MINUTES = 15;
 const LOCK_GRANULARITY_MINUTES = 5;
 const DEFAULT_SLOT_DURATION_MINUTES = 15;
 const LOCK_GRANULARITY_MS = LOCK_GRANULARITY_MINUTES * 60_000;
@@ -2071,7 +2071,7 @@ type BusinessHourRange = {
   closesAt: number;
 };
 
-const normalizeBusinessHours = (
+export const normalizeBusinessHours = (
   hours: Array<{ opens_at: string; closes_at: string }>
 ): BusinessHourRange[] =>
   hours

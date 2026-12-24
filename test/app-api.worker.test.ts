@@ -1,0 +1,119 @@
+import { env } from "cloudflare:workers";
+import { Hono } from "hono";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { AppContext, AppRequest } from "../src/app-api/auth";
+import { readBookingDetail, readCustomer, searchCustomers } from "../src/app-api/bookings";
+import { readDesk } from "../src/app-api/desk";
+import { DEVICE_PROOF_HEADER, readDeviceProof } from "../src/app-api/proof";
+import { approveBooking, cancelBooking, createBooking, moveBooking, readSent, rejectBooking } from "../src/app-api/writes";
+import type { AppEnvironment } from "../src/routes/types";
+import { hotPathMigrations, migrationStatements } from "./helpers/hot-path-indexes";
+
+// specs/030-operator-app-api. The other app-api tests run on node:sqlite. These run the same statements on D1, whose
+// limits differ (bound parameters, pattern length, batches), and check a signature with the runtime's own crypto.
+const MINUTE = 60_000, DAY = 24 * 60 * MINUTE;
+// Ten in the morning, Japan time, a week from now.
+const tenOn = (days: number) => new Date(Math.floor((Date.now() + 9 * 60 * MINUTE) / DAY) * DAY + days * DAY + 60 * MINUTE).toISOString();
+const first = tenOn(7), later = tenOn(8);
+const admin: AppRequest["admin"] = { id: "operator", email: "operator@example.invalid", role: "system_admin", staff_member_id: null, store_id: null, deviceId: "phone" };
+
+const call = async (handle: (request: AppRequest) => Promise<Response>, id = "", body: Record<string, unknown> = {}) => {
+  const app = new Hono<AppEnvironment>();
+  for (const path of ["/:id?", "/:operation/:key"]) {
+    app.post(path, (c) => handle({ c: c as unknown as AppContext, db: env.DB, admin, deviceId: "phone", body, nowMs: Date.now() }));
+  }
+  const response = await app.request(`/${id}`, { method: "POST" }, { ...env, LINE_CHANNEL_ID: "channel", LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "token" }, { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext);
+  return { status: response.status, json: await response.json() as Record<string, unknown> };
+};
+
+const ask = (id: string, start: string) => {
+  const end = new Date(Date.parse(start) + 65 * MINUTE).toISOString();
+  const slots = Array.from({ length: 13 }, (_, index) => new Date(Date.parse(start) + index * 5 * MINUTE).toISOString());
+  return env.DB.batch([
+    env.DB.prepare(`
+      INSERT INTO reservations (id, idempotency_key, store_id, service_id, customer_id, resource_id, source, status, start_at, end_at, duration_minutes, pending_expires_at, line_identity_id)
+      VALUES (?1, ?1, 'kyoto', 'menu-60', 'hana', 'resource_kyoto_calendar', 'phone_admin', 'pending_approval', ?2, ?3, 65, ?4, 'hana-line')
+    `).bind(id, start, end, new Date(Date.now() + DAY).toISOString()),
+    env.DB.prepare("INSERT INTO reservation_services (reservation_id, service_id, display_order, name_snapshot, duration_minutes) VALUES (?, 'menu-60', 0, 'Body', 60)").bind(id),
+    ...slots.flatMap((slot) => [
+      env.DB.prepare("INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status) VALUES (?1 || ?2, 'kyoto', 'resource_kyoto_calendar', ?2, 'reservation', ?1, 'pending')").bind(id, slot),
+      env.DB.prepare("INSERT INTO customer_time_locks (id, customer_id, slot_at, owner_type, owner_id, lock_status) VALUES (?1 || ?2, 'hana', ?2, 'reservation', ?1, 'pending')").bind(id, slot)
+    ])
+  ]);
+};
+
+beforeAll(async () => {
+  for (const name of Object.keys(hotPathMigrations).sort()) {
+    await env.DB.batch(migrationStatements(hotPathMigrations[name]).map((sql) => env.DB.prepare(sql)));
+  }
+  await env.DB.batch([
+    env.DB.prepare("INSERT OR IGNORE INTO stores (id, name, timezone) VALUES ('kyoto', 'Kyoto', 'Asia/Tokyo')"),
+    env.DB.prepare("INSERT OR IGNORE INTO store_resources (id, store_id, name) VALUES ('resource_kyoto_calendar', 'kyoto', 'Kyoto')"),
+    env.DB.prepare("DELETE FROM store_business_hours"),
+    env.DB.prepare("INSERT INTO services (id, store_id, name, duration_minutes) VALUES ('menu-60', 'kyoto', 'Body', 60)"),
+    env.DB.prepare("INSERT INTO customers (id, display_name, display_name_kana, phone_normalized) VALUES ('hana', 'Hana', 'ハナ', '09000001234')"),
+    env.DB.prepare("INSERT INTO line_identities (id, customer_id, provider, channel_id, line_user_id, official_friend_status) VALUES ('hana-line', 'hana', 'line', 'channel', 'U-hana', 'friend')"),
+    env.DB.prepare("INSERT INTO admin_users (id, email, access_subject, role, active, is_service_token) VALUES ('operator', 'operator@example.invalid', 'operator-sub', 'system_admin', 1, 0)"),
+    env.DB.prepare(`
+      INSERT INTO app_devices (id, admin_user_id, access_client_id, access_token_id, label, pair_code_hash, pair_expires_at, created_at, updated_at)
+      VALUES ('phone', 'operator', 'phone.access', 'phone-token', 'iPhone', ?1, ?2, ?3, ?3)
+    `).bind("0".repeat(64), new Date(Date.now() + 10 * MINUTE).toISOString(), new Date().toISOString()),
+    env.DB.prepare(`UPDATE app_devices SET public_key = '${"B".repeat(87)}'`),
+    env.DB.prepare("UPDATE app_devices SET paired_at = ?").bind(new Date().toISOString()),
+    ...Array.from({ length: 7 }, (_, weekday) => env.DB.prepare("INSERT INTO store_business_hours (id, store_id, weekday, opens_at, closes_at, active) VALUES (?, 'kyoto', ?, '10:00', '19:00', 1)").bind(`h${weekday}`, weekday))
+  ]);
+});
+afterEach(() => { vi.unstubAllGlobals(); });
+
+describe("the app API on D1", () => {
+  it("reads, books, moves and cancels", async () => {
+    const press = { key: crypto.randomUUID(), customerId: "hana", storeId: "kyoto", menuIds: ["menu-60"], start: first };
+    const made = await call(createBooking, "", press), { id } = made.json.booking as { id: string };
+    expect(made).toMatchObject({ status: 200, json: { tell: "line", booking: { status: "confirmed", start: first } } });
+    expect((await call(createBooking, "", press)).json).toEqual(made.json);
+    expect((await call(readSent, `create/${press.key}`)).json).toEqual({ ...made.json, done: true });
+    expect((await call(readSent, `cancel/${press.key}`)).json).toEqual({ ok: true, done: false });
+
+    expect(await call(searchCustomers, "", { text: "はな" })).toMatchObject({ status: 200, json: { customers: [{ id: "hana", next: { start: first } }] } });
+    expect(await call(searchCustomers, "", { text: "0001234" })).toMatchObject({ json: { customers: [{ id: "hana" }] } });
+    expect(await call(readCustomer, "hana")).toMatchObject({ status: 200, json: { tell: "line", next: [{ id }] } });
+    expect(await call(readBookingDetail, id)).toMatchObject({ status: 200, json: { can: { move: "line", cancel: "line" }, clashes: [] } });
+
+    const move = { key: crypto.randomUUID(), version: 1, start: later };
+    expect(await call(moveBooking, id, move)).toMatchObject({ status: 200, json: { booking: { start: later, version: 2 } } });
+    expect(await call(moveBooking, id, move)).toMatchObject({ status: 200, json: { booking: { start: later, version: 2 } } });
+    const desk = (await call(readDesk)).json as { bookings: { id: string }[]; hours: { storeId: string; date: string; free: { start: string }[] }[] };
+    expect(desk.bookings.map((booking) => booking.id)).toEqual([id]);
+    expect(desk.hours.flatMap((day) => day.free).map((span) => span.start)).toContain(first);
+    expect(desk.hours.flatMap((day) => day.free).map((span) => span.start)).not.toContain(later);
+
+    expect(await call(cancelBooking, id, { key: crypto.randomUUID(), version: 2 })).toMatchObject({ status: 200, json: { booking: { status: "cancelled" } } });
+    expect((await env.DB.prepare("SELECT DISTINCT json_extract(metadata_json, '$.deviceId') AS device FROM audit_logs WHERE target_id = ?").bind(id).all()).results).toEqual([{ device: "phone" }]);
+  });
+
+  it("answers requests, and nothing once the device is stopped", async () => {
+    vi.stubGlobal("fetch", async () => new Response("{}"));
+    await ask("yes", first);
+    await ask("no", later);
+    expect(await call(approveBooking, "yes", { key: crypto.randomUUID(), version: 1 })).toMatchObject({ status: 200, json: { booking: { status: "confirmed" } } });
+    await env.DB.prepare("UPDATE admin_users SET role = 'owner' WHERE id = 'operator'").run();
+    await env.DB.prepare("UPDATE admin_users SET role = 'system_admin' WHERE id = 'operator'").run();
+    expect(await call(rejectBooking, "no", { key: crypto.randomUUID(), version: 1 })).toMatchObject({ status: 401, json: { error: "stopped" } });
+    expect(await env.DB.prepare("SELECT status FROM reservations WHERE id = 'no'").first()).toEqual({ status: "pending_approval" });
+  });
+});
+
+describe("a device's proof in the Workers runtime", () => {
+  it("accepts the signature of the key it names, and of no other", async () => {
+    const encode = (bytes: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(bytes as ArrayBuffer))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+    const hex = async (text: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    const make = () => crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]) as Promise<CryptoKeyPair>;
+    const [own, other] = [await make(), await make()], url = "https://admin.example.invalid/api/admin/app/v1/desk";
+    const claims = encode(new TextEncoder().encode(JSON.stringify({ iat: Math.floor(Date.now() / 1000), m: "GET", u: await hex(url), b: await hex("") })));
+    const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, own.privateKey, new TextEncoder().encode(`${DEVICE_PROOF_HEADER}.${claims}`));
+    const proof = await readDeviceProof({ proof: `${DEVICE_PROOF_HEADER}.${claims}.${encode(signature)}`, method: "GET", url, body: new ArrayBuffer(0), nowMs: Date.now() });
+    if (!proof.ok) throw new Error(proof.error);
+    const point = async (key: CryptoKey) => encode(await crypto.subtle.exportKey("raw", key) as ArrayBuffer);
+    expect([await proof.signedBy(await point(own.publicKey)), await proof.signedBy(await point(other.publicKey)), await proof.signedBy("B".repeat(87))]).toEqual([true, false, false]);
+  });
+});

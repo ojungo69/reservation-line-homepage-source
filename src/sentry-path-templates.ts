@@ -41,6 +41,16 @@ export type PathTemplate = {
 const ID = "[^/]+";
 
 export const ADMIN_PATH_TEMPLATES: readonly PathTemplate[] = [
+  // ── the operators' app (src/app-api/routes.ts) ──
+  { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/approve$/, template: "/api/admin/app/v1/bookings/:id/approve" },
+  { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/reject$/,  template: "/api/admin/app/v1/bookings/:id/reject" },
+  { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/move$/,    template: "/api/admin/app/v1/bookings/:id/move" },
+  { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/cancel$/,  template: "/api/admin/app/v1/bookings/:id/cancel" },
+  { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+$/,          template: "/api/admin/app/v1/bookings/:id" },
+  { pattern: /^\/api\/admin\/app\/v1\/sent\/[^/]+\/[^/]+$/,       template: "/api/admin/app/v1/sent/:id/:id" },
+  { pattern: /^\/api\/admin\/app\/v1\/customers\/search$/,        template: "/api/admin/app/v1/customers/search" },
+  { pattern: /^\/api\/admin\/app\/v1\/customers\/[^/]+$/,         template: "/api/admin/app/v1/customers/:id" },
+
   // ── admin/reservations ──
   // Static siblings (src/routes/admin-api.ts registers these BEFORE /:id); pass through unchanged.
   { pattern: /^\/api\/admin\/reservations\/pending$/,                     template: "/api/admin/reservations/pending" },

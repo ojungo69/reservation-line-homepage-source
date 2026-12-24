@@ -3,15 +3,24 @@ import { isActorTypeBatchError } from "./settings-common";
 
 // Preserve the role/store decision already made by the service, but only while
 // the authenticated actor's authorization snapshot still matches the database.
+// A write from the operators' app also needs its device to be paired and not stopped, so stopping a device
+// reaches a request that is already past authentication.
 export const adminWriteSnapshot = (admin: AdminUser) => ({
   sql: `EXISTS (
     SELECT 1 FROM admin_users au
     LEFT JOIN staff_members sm ON sm.id = au.staff_member_id
     WHERE au.id = ? AND au.active = 1 AND au.role = ?
-      AND au.staff_member_id IS ? AND sm.store_id IS ?
+      AND au.staff_member_id IS ? AND sm.store_id IS ?${admin.deviceId === undefined ? "" : `
+      AND EXISTS (
+        SELECT 1 FROM app_devices d
+        WHERE d.id = ? AND d.admin_user_id = au.id AND d.paired_at IS NOT NULL AND d.stopped_at IS NULL
+      )`}
   )`,
-  bindings: [admin.id, admin.role, admin.staff_member_id, admin.store_id]
+  bindings: [admin.id, admin.role, admin.staff_member_id, admin.store_id, ...(admin.deviceId === undefined ? [] : [admin.deviceId])]
 });
+
+/** Which device a change came from, for the record. Nothing for a change made on the web. */
+export const actingDevice = (admin: AdminUser) => (admin.deviceId === undefined ? {} : { deviceId: admin.deviceId });
 
 // First statement in a mutation batch. A current actor inserts nothing; a stale
 // actor hits the existing audit actor_type CHECK and aborts the whole transaction.

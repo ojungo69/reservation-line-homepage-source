@@ -16,7 +16,7 @@ import {
 } from "../reservations/transitions";
 import { classifyReservationWriteError } from "../reservations/write-error";
 import { captureBatchWriteFailure } from "../sentry-helpers";
-import { adminWriteGuard, adminWriteSnapshot, adminWriteWasRevoked } from "./write-authorization";
+import { actingDevice, adminWriteGuard, adminWriteSnapshot, adminWriteWasRevoked } from "./write-authorization";
 
 export type AdminRescheduleReservationRequest = {
   idempotencyKey: string;
@@ -1191,6 +1191,7 @@ const buildCommitRescheduleStatements = (
     nextDurationMinutes: after.occupancyMinutes,
     kind: request.intent.kind,
     ...(request.intent.kind === "undo" && { inverseOfOperationId: request.intent.inverseOfOperationId }),
+    ...actingDevice(admin),
   }), ...updatedBindings);
 
   const notificationJobId = notificationPlan.kind === "time_changed" ? crypto.randomUUID() : null;

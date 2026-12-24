@@ -232,6 +232,25 @@ PR-C（2026-12-07）で、予約のメニュー変更の切り替えに `product
 | `POST /api/admin/staging/drift-sweep` | ❌ | ❌ | ✅ (staging のみ) | `requireStagingSystemAdmin` (staging-drift-sweep.ts)。非 staging は 404。サービス帳票トークン可 |
 | `POST /api/admin/staging/sentry-test` | ❌ | ❌ | ✅ (staging のみ) | `requireStagingSystemAdmin` (staging-sentry-test.ts)。合成例外を Sentry へ送る検証用 |
 
+### 運用者のアプリ (app) — specs/030-operator-app-api
+
+Web の管理 API とは別の、短い一覧。端末ごとの Access Service Token と、その端末の鍵による署名の両方が要る。人の Access ログイン（ブラウザ）では、役割にかかわらず使えない。使えるのは `system_admin` に結び付いた端末だけで、環境ごとに組（`src/runtime-config.ts` の `isAppApiEnabled`）で入れる。ガードは `src/app-api/auth.ts` の `authenticateDevice`、書き込みの途中の停止は `src/admin/write-authorization.ts` の `adminWriteSnapshot`。
+
+| Endpoint | staff | owner | system_admin の端末 | ガード |
+|---|---|---|---|---|
+| `POST /api/admin/app/v1/pair` | ❌ | ❌ | つなぎ待ちの端末が、QR の番号と自分の公開鍵を 1 回だけ渡す。これだけでは何も使えない | `pairDevice` |
+| `PUT /api/admin/app/v1/device` | ❌ | ❌ | ✅ 自分の端末の通知の宛先と、アプリの期限だけ | `authenticateDevice`（組 `read`） |
+| `GET /api/admin/app/v1/desk` | ❌ | ❌ | ✅ 全店舗の 14 日前から 76 日後までの予定・空き・承認待ち。電話番号・メモ・施術の記録は含めない | `authenticateDevice`（組 `read`） |
+| `GET /api/admin/app/v1/bookings/:id` | ❌ | ❌ | ✅ 1 件の中身と、お客様の電話番号・メモ、いまできる操作 | `authenticateDevice`（組 `read`） |
+| `POST /api/admin/app/v1/customers/search` | ❌ | ❌ | ✅ 名前・カナ・電話番号の一部で 20 件まで。電話番号は下 4 桁だけ返す。検索の言葉を記録に残さないため POST | `authenticateDevice`（組 `read`） |
+| `GET /api/admin/app/v1/customers/:id` | ❌ | ❌ | ✅ 1 人の電話番号・メモと、先と過去の予約 | `authenticateDevice`（組 `read`） |
+| `GET /api/admin/app/v1/sent/:operation/:key` | ❌ | ❌ | ✅ 答えが届かなかった操作が済んだかを、操作の番号で聞く。何も変えない | `authenticateDevice`（組 `read`） |
+| `POST /api/admin/app/v1/bookings` | ❌ | ❌ | ✅ 登録済みのお客様の予約だけ。新しいお客様は作れない | `authenticateDevice`（組 `answer`）、`createAdminReservation` |
+| `POST /api/admin/app/v1/bookings/:id/approve` | ❌ | ❌ | ✅ 承認待ちだけ。`version` 必須 | `authenticateDevice`（組 `answer`）、`runAdminReservationAction` |
+| `POST /api/admin/app/v1/bookings/:id/reject` | ❌ | ❌ | ✅ 承認待ちだけ。`version` 必須 | `authenticateDevice`（組 `answer`）、`runAdminReservationAction` |
+| `POST /api/admin/app/v1/bookings/:id/move` | ❌ | ❌ | ✅ 確定した、これからの予約だけ。`version` 必須 | `authenticateDevice`（組 `change`）、`commitAdminRescheduleReservation` |
+| `POST /api/admin/app/v1/bookings/:id/cancel` | ❌ | ❌ | ✅ 確定した、これからの予約だけ。`version` 必須 | `authenticateDevice`（組 `change`）、`runAdminReservationAction` |
+
 ### HTML routes
 
 | Route | staff | owner | system_admin | 動作 |
