@@ -27,3 +27,16 @@ export const compactDedupeKey = (rawKey: string, compactPrefix: string): string 
   }
   return `${compactPrefix}:${stableHash(rawKey)}`;
 };
+
+// src/operations-health-query.ts tells these two kinds of job from the others by their keys.
+
+/** The nightly comparison of one calendar in full. */
+export const nightlyReconcileKey = (calendarId: string, day: string): string =>
+  compactDedupeKey(`${calendarId}:full_reconcile:${day}`, "google-import:full");
+
+/** A rewrite of our own entry, once for every version of it that Google shows. */
+export const reservationRevertKey = (reservationId: string, googleEventId: string, etag: string | null): string =>
+  compactDedupeKey(
+    `reservation:${reservationId}:google:upsert:revert:${googleEventId}:etag:${etag ?? "noEtag"}`,
+    "calendar-sync:reservation-revert"
+  );

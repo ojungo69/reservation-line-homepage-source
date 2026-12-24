@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { nightlyReconcileKey, reservationRevertKey } from "../src/google/dedupe-key";
 import { readOperationsHealth } from "../src/operations-health-query";
 import { OperationsHealth } from "../src/operations-health";
 import type { WorkerBindings } from "../src/bindings";
@@ -24,7 +25,7 @@ function fixture() {
     "CREATE TABLE external_blocks (id TEXT PRIMARY KEY, store_id TEXT, status TEXT)",
     "CREATE TABLE calendar_sync_jobs (id TEXT PRIMARY KEY, owner_type TEXT, owner_id TEXT, google_action TEXT, status TEXT, attempts INTEGER, available_at TEXT, locked_until TEXT, updated_at TEXT, dedupe_key TEXT AS (id))",
     "CREATE INDEX idx_calendar_sync_jobs_status_available ON calendar_sync_jobs(status, available_at)",
-    "CREATE TABLE google_calendar_import_jobs (id TEXT PRIMARY KEY, status TEXT, attempt_count INTEGER, next_run_at TEXT, locked_until TEXT, updated_at TEXT, reason TEXT AS (id))",
+    "CREATE TABLE google_calendar_import_jobs (id TEXT PRIMARY KEY, status TEXT, attempt_count INTEGER, next_run_at TEXT, locked_until TEXT, updated_at TEXT, dedupe_key TEXT AS (id))",
     "CREATE INDEX idx_google_import_jobs_status_next_run ON google_calendar_import_jobs(status, next_run_at)",
     "CREATE TABLE notification_jobs (id TEXT PRIMARY KEY, reservation_id TEXT, recipient_type TEXT, template_key TEXT, status TEXT, attempts INTEGER, available_at TEXT, locked_until TEXT, updated_at TEXT)",
     "CREATE INDEX idx_notification_jobs_status_available ON notification_jobs(status, available_at)",
@@ -94,17 +95,20 @@ describe("private operations health", () => {
   it("gives the nightly comparison and its rewrites an hour to get their turn", async () => {
     const { sqlite, check } = fixture();
     const minutesAgo = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
-    // In these tables the ID is also the deduplication key and the reason.
-    const wait = (minutes: number, status: string, lock: string | null) => {
-      sqlite.prepare("INSERT OR REPLACE INTO calendar_sync_jobs VALUES ('reservation:r:google:upsert:revert:e:etag:1', 'reservation', 'reservation', 'upsert', ?, 0, ?, ?, ?)")
-        .run(status, minutesAgo(minutes), lock, minutesAgo(minutes));
-      sqlite.prepare("INSERT OR REPLACE INTO google_calendar_import_jobs VALUES ('full_reconcile', ?, 0, ?, ?, ?)")
-        .run(status, minutesAgo(minutes), lock, minutesAgo(minutes));
+    // In these tables the ID is also the deduplication key.
+    const wait = (minutes: number, status: string, lock: string | null, version = "1", comparison = nightlyReconcileKey("calendar", "2026-09-30")) => {
+      sqlite.exec("DELETE FROM calendar_sync_jobs; DELETE FROM google_calendar_import_jobs");
+      sqlite.prepare("INSERT INTO calendar_sync_jobs VALUES (?, 'reservation', 'reservation', 'upsert', ?, 0, ?, ?, ?)")
+        .run(reservationRevertKey("r", "e", version), status, minutesAgo(minutes), lock, minutesAgo(minutes));
+      sqlite.prepare("INSERT INTO google_calendar_import_jobs VALUES (?, ?, 0, ?, ?, ?)")
+        .run(comparison, status, minutesAgo(minutes), lock, minutesAgo(minutes));
       return check();
     };
     expect(await wait(59, "queued", null)).toEqual({ calendar: false, import: false, notification: false });
     expect(await wait(61, "queued", null)).toEqual({ calendar: true, import: true, notification: false });
     expect(await wait(61, "retryable", null)).toEqual({ calendar: true, import: true, notification: false });
+    // A long key is shortened. The comparison after a lost sync token belongs to no night.
+    expect(await wait(59, "queued", null, "1".repeat(300), "calendar:full_reconcile:sync_token_expired")).toEqual({ calendar: false, import: true, notification: false });
     // A claim that was lost is not waiting for its turn.
     expect(await wait(21, "processing", minutesAgo(1))).toEqual({ calendar: true, import: true, notification: false });
   });

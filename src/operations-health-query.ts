@@ -9,7 +9,8 @@ type HealthRow = {
 
 const STALE_SECONDS = 20 * 60;
 // Once a night every store's calendar is compared in full, one store per run, and our own older entries are written once
-// more, a few per run. Such a job waits its turn for longer than STALE_SECONDS with nothing wrong.
+// more, a few per run. Such a job waits its turn for longer than STALE_SECONDS with nothing wrong. The keys are made in
+// src/google/dedupe-key.ts: the nightly comparison ends in its date, the one after a lost sync token does not.
 const NIGHT_EXTRA_SECONDS = 40 * 60;
 
 // Filter by the existing status indexes before checking timestamps. D1 stores
@@ -55,7 +56,7 @@ SELECT
       AND (
         (j.status IN ('queued', 'retryable')
           AND CAST(strftime('%s', j.next_run_at) AS INTEGER) <= (SELECT stale_seconds FROM clock)
-            - (j.reason = 'full_reconcile') * ${NIGHT_EXTRA_SECONDS})
+            - (instr(j.dedupe_key, ':full_reconcile:2') > 0) * ${NIGHT_EXTRA_SECONDS})
         OR (j.status = 'processing'
           AND CAST(strftime('%s', j.locked_until) AS INTEGER) < (SELECT now_seconds FROM clock))
       )

@@ -20,7 +20,9 @@ import {
 import {
   MAX_DEDUPE_KEY_LENGTH as _MAX_DEDUPE_KEY_LENGTH,
   stableHash as _stableHash,
-  compactDedupeKey as _compactDedupeKey
+  compactDedupeKey as _compactDedupeKey,
+  nightlyReconcileKey,
+  reservationRevertKey
 } from "./dedupe-key";
 import {
   evaluateDriftThreshold,
@@ -2409,7 +2411,6 @@ const queueReservationCanonicalRevert = (input: {
     event_type: "import_outbound_revert",
     outcome: "success"
   });
-  const etagSegment = input.incomingGoogleEtag ?? "noEtag";
   return input.db
     .prepare(
       `
@@ -2426,10 +2427,7 @@ const queueReservationCanonicalRevert = (input: {
     )
     .bind(
       crypto.randomUUID(),
-      compactDedupeKey(
-        `reservation:${input.reservationId}:google:upsert:revert:${input.googleEventId}:etag:${etagSegment}`,
-        "calendar-sync:reservation-revert"
-      ),
+      reservationRevertKey(input.reservationId, input.googleEventId, input.incomingGoogleEtag),
       input.reservationId,
       input.nowIso
     );
@@ -4928,10 +4926,7 @@ export async function enqueueGoogleCalendarMaintenanceJobs(input: {
       `${store.calendar_id}:cron_incremental:${cronBucket}`,
       "google-import:cron"
     );
-    const fullDedupeKey = compactDedupeKey(
-      `${store.calendar_id}:full_reconcile:${dailyBucket}`,
-      "google-import:full"
-    );
+    const fullDedupeKey = nightlyReconcileKey(store.calendar_id, dailyBucket);
     const [cron, full] = await input.db.batch([
       insertImportJob({
         db: input.db,
