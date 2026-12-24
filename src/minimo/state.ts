@@ -59,6 +59,13 @@ export const MINIMO_RESTRICTION_CODES = new Set([
   "forbidden", "challenge", "auth_failed", "redirect", "invalid_session", "invalid_response", "body_too_large", "account_mismatch", "account_unavailable"
 ]);
 
+// A held day leaves one of these on every sweep. They say nothing against the sweep itself.
+export const MINIMO_HOLD_CODES = new Set(["minimo_remote_changed", "minimo_write_review_required"]);
+const PASSING_CODES = new Set(["minimo_local_changed", "minimo_write_unverified", "minimo_lease_lost"]);
+/** An error that comes back in every sweep until a person acts. A provider's own codes carry no prefix and pass. */
+export const needsPerson = (code: string): boolean =>
+  code.startsWith("minimo_") && !MINIMO_HOLD_CODES.has(code) && !PASSING_CODES.has(code);
+
 const LEASE_MS = 90_000;
 
 export type StoreLease = {

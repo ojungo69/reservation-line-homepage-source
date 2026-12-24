@@ -1,0 +1,346 @@
+import { describe, expect, it, onTestFinished } from "vitest";
+import { runMinimoSync } from "../src/minimo/sync";
+import { createMinimoFixture } from "./helpers/minimo";
+
+const day = "2026-09-29";
+const remoteKey = `salon-kyoto:${day}`;
+const jst = (...times: string[]) => times.map(time => `${day} ${time}:00`);
+const owned = (...times: string[]) => JSON.stringify({ "artist-kyoto": times.map(time => `${day}T${time}:00.000Z`) });
+const settled = (status: string) => ({ actor_type: "system", actor_id: "minimo_sync", target_type: "store", target_id: "kyoto",
+  metadata_json: JSON.stringify({ date: day, status }) });
+
+/** Kyoto after a sweep that closed and owns 13:00 JST and left 16:00 and 18:00 open; the next sweep is due. */
+async function sweptDay() {
+  const f = createMinimoFixture("apply");
+  const { sqlite } = f.db;
+  onTestFinished(() => sqlite.close());
+  f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+  f.remote.set(remoteKey, jst("13:00", "16:00", "18:00"));
+
+  const sweep = async (changes: Partial<Parameters<typeof runMinimoSync>[0]> = {}) => {
+    const result = await runMinimoSync({ ...f, db: f.db as unknown as D1Database, ...changes });
+    f.advance(31 * 60_000);
+    return result.stores[0];
+  };
+  /** An hour of local occupancy from this UTC time. */
+  const occupy = (time: string) => sqlite.prepare(`INSERT INTO external_blocks
+    (id, store_id, resource_id, source, start_at, end_at, status) VALUES (?, 'kyoto', ?, 'admin_block', ?, ?, 'active')`)
+    .run(`busy-${time}`, f.accounts[0].staff[0].resourceId, `${day}T${time}:00.000Z`,
+      new Date(Date.parse(`${day}T${time}:00.000Z`) + 3_600_000).toISOString());
+  const free = (id: string) => sqlite.prepare("UPDATE external_blocks SET status = 'cancelled' WHERE id = ?").run(id);
+  const row = () => sqlite.prepare("SELECT * FROM minimo_schedule_state WHERE date = ?").get(day) as Record<string, string | null>;
+  const baseline = () => { const { status, snapshot_json, owned_json } = row(); return { status, snapshot_json, owned_json }; };
+  const settles = () => sqlite.prepare(`SELECT actor_type, actor_id, target_type, target_id, metadata_json FROM audit_logs
+    WHERE action = 'minimo_sync_settle' ORDER BY rowid`).all();
+  const posts = () => f.requests.filter(request => request.method === "POST" && request.path.endsWith("/schedule")).length;
+
+  /** Runs `during` while the read-back of the next schedule POST is under way; what it returns is added to the open starts. */
+  const onReadBack = (during: () => string[]): typeof fetch => {
+    let posted = false;
+    return async (input, init) => {
+      const response = await f.fetchImpl(input, init);
+      if (!new URL(String(input)).pathname.endsWith("/schedule")) return response;
+      const readBack = posted && init?.method === "GET";
+      posted = init?.method === "POST";
+      if (!readBack) return response;
+      const body = await response.json() as { entries: { schedule: string[] }[] };
+      body.entries[0].schedule.push(...during());
+      return Response.json(body);
+    };
+  };
+  /** Occupies `time`, whose closing POST ends uncertain: the read-back shows a start that nobody planned. */
+  const uncertainWrite = async (landed: boolean, time = "07:00", unplanned = "11:00") => {
+    occupy(time);
+    if (!landed) f.answerPosts("200-not-applied");
+    expect(await sweep({ fetchImpl: onReadBack(() => jst(unplanned)) })).toMatchObject({ error: "minimo_write_unverified" });
+    f.answerPosts("204");
+    expect(row().status).toBe("pending");
+  };
+  /** The database, with one change made right after a run has read the day's row. */
+  const changedAfterRead = (change: string) => ({ batch: f.db.batch.bind(f.db), prepare: (sql: string) => {
+    const statement = f.db.prepare(sql);
+    return sql.includes("FROM minimo_schedule_state WHERE store_id = ? AND date = ?")
+      ? { bind: (...values: unknown[]) => ({ first: async () => {
+        const found = await statement.bind(...values).first();
+        sqlite.exec(change);
+        return found;
+      } }) }
+      : statement;
+  } }) as unknown as D1Database;
+
+  await sweep();
+  expect(baseline()).toMatchObject({ status: "verified", owned_json: owned("04:00") });
+  return { ...f, sqlite, sweep, occupy, free, row, baseline, settles, posts, onReadBack, uncertainWrite, changedAfterRead };
+}
+
+const outcomes: [string, boolean][] = [["landed", true], ["never landed", false]];
+
+describe("Minimo uncertain write", () => {
+  it.each(outcomes)("verifies a day whose write %s and closes a later booking in the same sweep", async (_, landed) => {
+    const f = await sweptDay();
+    await f.uncertainWrite(landed);
+    const posts = f.posts();
+    f.occupy("09:00");
+    expect(await f.sweep()).toMatchObject({ outcome: "complete", closed: landed ? 1 : 2, reopened: 0, error: undefined });
+    expect(f.remote.get(remoteKey)).toEqual([]);
+    // One new POST from the schedule just read; the uncertain one is not sent again.
+    expect(f.posts()).toBe(posts + 1);
+    expect(f.settles()).toEqual([settled("verified")]);
+    // Minimo cannot show who closed 16:00 in a write that landed, so that start is not ours to reopen.
+    expect(f.baseline()).toMatchObject({ status: "verified",
+      owned_json: landed ? owned("04:00", "09:00") : owned("04:00", "07:00", "09:00") });
+    f.sqlite.exec("UPDATE external_blocks SET status = 'cancelled' WHERE source = 'admin_block'");
+    await f.sweep();
+    expect(f.remote.get(remoteKey)).toEqual(landed ? jst("13:00", "18:00") : jst("13:00", "16:00", "18:00"));
+  });
+
+  it("blocks a day that someone changed after the write, keeps its baseline and only closes", async () => {
+    const f = await sweptDay();
+    const before = f.baseline();
+    await f.uncertainWrite(true);
+    // A stylist opens 11:30, the block behind the owned 13:00 goes and a booking takes 18:00.
+    f.remote.set(remoteKey, jst("11:30", "18:00"));
+    f.free("local-kyoto");
+    f.occupy("09:00");
+    expect(await f.sweep()).toMatchObject({ closed: 1, reopened: 0, error: "minimo_write_review_required",
+      availabilityReview: { days: 1, matchingDays: 0 } });
+    expect(f.remote.get(remoteKey)).toEqual(jst("11:30"));
+    expect(f.baseline()).toEqual({ ...before, status: "blocked" });
+    expect(f.settles()).toEqual([settled("blocked")]);
+  });
+
+  it.each(outcomes)("never releases a held day through a close-only write that %s", async (_, landed) => {
+    const f = await sweptDay();
+    f.sqlite.exec("UPDATE minimo_schedule_state SET status = 'blocked'");
+    const held = f.baseline();
+    await f.uncertainWrite(landed);
+    // A write that never landed leaves exactly the reviewed baseline on Minimo.
+    expect(f.remote.get(remoteKey)).toEqual(landed ? jst("18:00") : jst("16:00", "18:00"));
+    f.free("local-kyoto");
+    f.occupy("09:00");
+    expect(await f.sweep()).toMatchObject({ closed: landed ? 1 : 2, reopened: 0, error: "minimo_write_review_required" });
+    expect(f.remote.get(remoteKey)).toEqual([]);
+    expect(f.baseline()).toEqual(held);
+    expect(f.settles()).toEqual([settled("blocked")]);
+  });
+
+  it("recognizes a write that never landed by the schedule before it, not by an older sweep's", async () => {
+    const f = await sweptDay();
+    f.free("local-kyoto");
+    await f.sweep();
+    expect(f.baseline()).toMatchObject({ status: "verified", owned_json: "{}" });
+    // The day owns nothing, so a stylist's 11:30 is no divergence and the next write is an ordinary one.
+    f.remote.set(remoteKey, jst("11:30", "13:00", "16:00", "18:00"));
+    await f.uncertainWrite(false);
+    expect(await f.sweep()).toMatchObject({ outcome: "complete", closed: 1, error: undefined });
+    expect(f.remote.get(remoteKey)).toEqual(jst("11:30", "13:00", "18:00"));
+    expect(f.baseline()).toMatchObject({ status: "verified", owned_json: owned("07:00") });
+  });
+
+  it.each([
+    ["landed with an unclear read-back", "minimo_write_unverified"],
+    ["landed without an answer", "server_error"],
+    ["never landed", "minimo_write_unverified"]
+  ])("never repeats a reopening that %s, because someone may have closed that start again", async (write, error) => {
+    const f = await sweptDay();
+    f.free("local-kyoto");
+    if (write === "never landed") f.answerPosts("200-not-applied");
+    if (write === "landed without an answer") f.uncertain();
+    expect(await f.sweep({ fetchImpl: f.onReadBack(() => jst("11:00")) })).toMatchObject({ error });
+    expect(f.remote.get(remoteKey)).toEqual(write === "never landed" ? jst("16:00", "18:00") : jst("13:00", "16:00", "18:00"));
+    f.answerPosts("204");
+    // A stylist closes 13:00: Minimo shows the same starts as after a write that never landed.
+    f.remote.set(remoteKey, jst("16:00", "18:00"));
+    expect(await f.sweep()).toMatchObject({ outcome: "complete", reopened: 0, error: undefined });
+    expect(f.remote.get(remoteKey)).toEqual(jst("16:00", "18:00"));
+    expect(f.baseline()).toMatchObject({ status: "verified", owned_json: "{}" });
+    // The day owns nothing now, so 13:00 can open in Minimo again without a hold.
+    f.remote.set(remoteKey, jst("13:00", "16:00", "18:00"));
+    expect(await f.sweep()).toMatchObject({ outcome: "complete", error: undefined });
+  });
+
+  it.each([
+    ["is three minutes old", 180_000, true],
+    ["is a millisecond short of three minutes", 179_999, false],
+    ["lies in the future", -3_600_000, false],
+    ["cannot be read", Number.NaN, false]
+  ])("settles only an old marker: its time %s", async (_, age, settles) => {
+    const f = await sweptDay();
+    await f.uncertainWrite(true);
+    f.occupy("09:00");
+    f.sqlite.prepare("UPDATE minimo_schedule_state SET updated_at = ?")
+      .run(Number.isNaN(age) ? "unknown" : new Date(f.now() - age).toISOString());
+    const marker = f.row();
+    const posts = f.posts();
+    const result = await f.sweep();
+    if (settles) {
+      expect(result).toMatchObject({ outcome: "complete", closed: 1 });
+      expect(f.settles()).toHaveLength(1);
+      return;
+    }
+    expect(result).toMatchObject({ outcome: "attention", closed: 0, error: "minimo_write_review_required" });
+    expect(f.row()).toEqual(marker);
+    expect(f.posts()).toBe(posts);
+    expect(f.settles()).toEqual([]);
+  });
+
+  it("does not settle in preview", async () => {
+    const f = await sweptDay();
+    await f.uncertainWrite(true);
+    const marker = f.row();
+    expect(await f.sweep({ env: { ...f.env, MINIMO_SYNC_MODE: "preview" } })).toMatchObject({ error: "minimo_write_review_required" });
+    expect(f.row()).toEqual(marker);
+    expect(f.settles()).toEqual([]);
+  });
+
+  it.each([
+    ["was settled", "status = 'blocked'"],
+    ["was written again", "updated_at = '2026-09-29T00:59:59.000Z'"]
+  ])("writes nothing over a day that %s after this run read it", async (_, change) => {
+    const f = await sweptDay();
+    await f.uncertainWrite(true);
+    f.occupy("09:00");
+    const posts = f.posts();
+    const db = f.changedAfterRead(`UPDATE minimo_schedule_state SET ${change}`);
+    const marker = f.row();
+    expect(await f.sweep({ db })).toMatchObject({ closed: 0, error: "minimo_write_review_required" });
+    const [column, value] = change.split(" = ");
+    expect(f.row()).toEqual({ ...marker, [column]: value.replaceAll("'", "") });
+    expect(f.posts()).toBe(posts);
+    expect(f.settles()).toEqual([]);
+  });
+
+  it.each([
+    ["the store's lease is lost", "UPDATE job_leases SET locked_by = 'another-worker' WHERE lease_key = 'minimo:kyoto'"],
+    ["its record cannot be written", `CREATE TRIGGER IF NOT EXISTS audit_down BEFORE INSERT ON audit_logs
+      WHEN NEW.action = 'minimo_sync_settle' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`]
+  ])("keeps the marker when %s before the settlement", async (_, change) => {
+    const f = await sweptDay();
+    await f.uncertainWrite(true);
+    f.occupy("09:00");
+    const marker = f.row();
+    const posts = f.posts();
+    expect(await f.sweep({ db: f.changedAfterRead(change) })).toMatchObject({ outcome: "failed", closed: 0 });
+    expect(f.row()).toEqual(marker);
+    expect(f.posts()).toBe(posts);
+    expect(f.settles()).toEqual([]);
+  });
+
+  it("records a later settlement of the same date too", async () => {
+    const f = await sweptDay();
+    await f.uncertainWrite(true);
+    await f.sweep();
+    await f.uncertainWrite(true, "09:00");
+    await f.sweep();
+    expect(f.settles()).toEqual([settled("verified"), settled("verified")]);
+  });
+
+  it("does not take a start with an unreadable time for one that has begun", async () => {
+    const f = await sweptDay();
+    await f.uncertainWrite(true);
+    // The plan would match without its damaged start.
+    f.sqlite.exec("UPDATE minimo_schedule_state SET pending_snapshot_json = replace(pending_snapshot_json, '\"openSlots\":[', '\"openSlots\":[\"soon\",')");
+    expect(f.row().pending_snapshot_json).toContain("soon");
+    await f.sweep();
+    expect(f.row().status).toBe("blocked");
+  });
+
+  it.each(["pending_snapshot_json = 'damaged'", "owned_json = '[]'", "pending_owned_json = '[]'"])("holds only the damaged day (%s), so the sweep still reaches the next one", async damage => {
+    const f = await sweptDay();
+    await f.uncertainWrite(true);
+    f.sqlite.exec(`UPDATE minimo_schedule_state SET ${damage}`);
+    const marker = f.row();
+    expect(await f.sweep()).toMatchObject({ outcome: "attention", dates: 2, error: "minimo_invalid_state" });
+    expect(f.row()).toEqual(marker);
+  });
+});
+
+/** Moves the clock to this Japan time on the day. */
+const at = (f: Awaited<ReturnType<typeof sweptDay>>, time: string) => f.advance(Date.parse(`${day}T${time}:00+09:00`) - f.now());
+
+// Minimo takes a start off its list once it has begun. Nobody edited the day then.
+describe("Minimo day under way", () => {
+  it("still reopens a start after an earlier one has begun and left the list", async () => {
+    const f = await sweptDay();
+    f.occupy("09:00");
+    await f.sweep();
+    expect(f.remote.get(remoteKey)).toEqual(jst("16:00"));
+    at(f, "16:05");
+    f.remote.set(remoteKey, []);
+    f.free("busy-09:00");
+    expect(await f.sweep()).toMatchObject({ outcome: "complete", reopened: 1, error: undefined });
+    expect(f.remote.get(remoteKey)).toEqual(jst("18:00"));
+    expect(f.row().status).toBe("verified");
+  });
+
+  it("still holds the day when a start that has not begun is gone too", async () => {
+    const f = await sweptDay();
+    at(f, "16:05");
+    f.remote.set(remoteKey, []);
+    expect(await f.sweep()).toMatchObject({ error: "minimo_remote_changed" });
+    expect(f.row().status).toBe("blocked");
+  });
+
+  it.each(outcomes)("verifies a day whose write %s although a start has begun since", async (_, landed) => {
+    const f = await sweptDay();
+    at(f, "15:50");
+    await f.uncertainWrite(landed, "09:00", "17:00");
+    f.remote.set(remoteKey, landed ? [] : jst("18:00"));
+    expect(await f.sweep()).toMatchObject({ outcome: "complete", closed: landed ? 0 : 1, error: undefined });
+    expect(f.settles()).toEqual([settled("verified")]);
+    expect(f.remote.get(remoteKey)).toEqual([]);
+  });
+});
+
+describe("Minimo read-back", () => {
+  it("confirms a write although a start began and left the list while it was read back", async () => {
+    const f = await sweptDay();
+    at(f, "15:59");
+    f.occupy("09:00");
+    const fetchImpl = f.onReadBack(() => []);
+    const crossing: typeof fetch = async (input, init) => {
+      if (init?.method === "GET" && f.posts() === 2) { at(f, "16:00"); f.remote.set(remoteKey, []); }
+      return fetchImpl(input, init);
+    };
+    expect(await f.sweep({ fetchImpl: crossing })).toMatchObject({ closed: 1, error: undefined });
+    expect(f.row().status).toBe("verified");
+  });
+
+  it.each(["verified", "blocked"])("saves a confirmed write on a %s day although a booking arrived meanwhile", async status => {
+    const f = await sweptDay();
+    f.sqlite.prepare("UPDATE minimo_schedule_state SET status = ?").run(status);
+    f.occupy("07:00");
+    const fetchImpl = f.onReadBack(() => { f.occupy("09:00"); return []; });
+    const result = await f.sweep({ fetchImpl });
+    expect(result).toMatchObject({ closed: 1, error: "minimo_local_changed" });
+    expect(result.availabilityReview?.days).toBe(status === "blocked" ? 1 : undefined);
+    expect(f.row()).toMatchObject({ status, owned_json: status === "verified" ? owned("04:00", "07:00") : owned("04:00"),
+      pending_snapshot_json: null, pending_owned_json: null });
+    // The booking that arrived meanwhile is the next sweep's.
+    expect(f.remote.get(remoteKey)).toEqual(jst("18:00"));
+    expect(await f.sweep()).toMatchObject({ closed: 1 });
+    expect(f.remote.get(remoteKey)).toEqual([]);
+  });
+
+  it("saves a write whose open starts match although a Minimo reservation changed meanwhile", async () => {
+    const f = await sweptDay();
+    f.occupy("07:00");
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const response = await f.fetchImpl(input, init);
+      // The day's booking moves to negotiation between the POST, which sends no reservations, and its read-back.
+      if (init?.method === "POST" && String(input).endsWith("/schedule")) f.booking("10:00", 3);
+      return response;
+    };
+    expect(await f.sweep({ fetchImpl })).toMatchObject({ outcome: "complete", closed: 1, error: undefined });
+    expect(f.row()).toMatchObject({ status: "verified", owned_json: owned("04:00", "07:00"),
+      pending_snapshot_json: null, pending_owned_json: null });
+  });
+
+  it("leaves the day uncertain when Minimo differs from the plan, whatever changed here", async () => {
+    const f = await sweptDay();
+    f.occupy("07:00");
+    const fetchImpl = f.onReadBack(() => { f.occupy("09:00"); return jst("11:00"); });
+    expect(await f.sweep({ fetchImpl })).toMatchObject({ closed: 0, error: "minimo_write_unverified" });
+    expect(f.row().status).toBe("pending");
+  });
+});

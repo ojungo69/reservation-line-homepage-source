@@ -118,6 +118,14 @@ describe("Minimo availability ownership", () => {
     });
   });
 
+  it("counts a day as a match when the only starts that left the list have begun", () => {
+    const at1 = Date.parse(at("01:00"));
+    const observed = { date, entries: schedule.entries.map(entry => ({ ...entry, openSlots: entry.openSlots.filter(slot => Date.parse(slot) > at1) })) };
+    expect(observed).not.toEqual(schedule);
+    expect(reviewAvailability(account.staff, { snapshot: schedule, owned: {} }, observed, at1)).toMatchObject({ days: 1, matchingDays: 1, removedSlots: 0 });
+    expect(reviewAvailability(account.staff, { snapshot: schedule, owned: {} }, observed, at1 - 1)).toMatchObject({ days: 1, matchingDays: 0 });
+  });
+
   it("counts an unmapped edit as a mismatch without counting it as a mapped slot change", () => {
     const observed = { date, entries: [schedule.entries[0], { ...schedule.entries[1], openSlots: [] }] };
     expect(reviewAvailability(account.staff, { snapshot: schedule, owned: {} }, observed, now)).toEqual({
@@ -139,7 +147,7 @@ describe("Minimo availability ownership", () => {
   it("orders canonically equivalent but distinct provider ids consistently", () => {
     const entries = schedule.entries.map((entry, index) => ({ ...entry, staffId: index ? "e\u0301" : "é" }));
     const reversed = { date, entries: [...entries].reverse() };
-    expect(availabilityKey({ date, entries })).toBe(availabilityKey(reversed));
+    expect(availabilityKey({ date, entries }, now)).toBe(availabilityKey(reversed, now));
     expect(scheduleKey({ date, entries })).toBe(scheduleKey(reversed));
   });
 

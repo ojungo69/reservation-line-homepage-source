@@ -119,6 +119,26 @@ describe("Minimo operator recovery", () => {
     f.db.sqlite.close();
   });
 
+  it("reconciles a write that never landed against the schedule before it, also on a day that owns nothing", async () => {
+    const { f, input } = await fixture();
+    f.db.sqlite.exec("UPDATE external_blocks SET status = 'cancelled' WHERE source = 'admin_block'");
+    f.advance(31 * 60_000);
+    await runMinimoSync(input);
+    // A stylist opens 18:00, which no sweep has saved yet when the next close does not reach Minimo.
+    f.remote.set("salon-kyoto:2026-09-29", ["2026-09-29 13:00:00", "2026-09-29 16:00:00", "2026-09-29 18:00:00"]);
+    f.db.sqlite.exec("UPDATE external_blocks SET status = 'active' WHERE source = 'admin_block'");
+    f.answerPosts("200-not-applied");
+    f.advance(31 * 60_000);
+    expect((await runMinimoSync(input)).stores[0].error).toBe("minimo_write_unverified");
+    f.advance(31 * 60_000);
+    const day = (await status(input)).stores[0].days[0];
+    expect(await recoverAdminMinimoSync({ ...input, request: { action: "reconcile", storeId: "kyoto", date: day.date,
+      expectedToken: day.token, confirm: true } })).toMatchObject({ ok: true });
+    expect(f.db.sqlite.prepare("SELECT status, owned_json FROM minimo_schedule_state").get())
+      .toEqual({ status: "verified", owned_json: "{}" });
+    f.db.sqlite.close();
+  });
+
   it.each(["verified", "blocked"])("adopts a %s day's write that landed although its read-back differed", async (kind) => {
     const { f, input } = await fixture();
     const before = f.db.sqlite.prepare("SELECT snapshot_json, owned_json FROM minimo_schedule_state").get() as Record<string, string>;
@@ -173,6 +193,21 @@ describe("Minimo operator recovery", () => {
     f.db.sqlite.close();
   });
 
+  it("releases a held day with its rights although a start has begun and left the list since", async () => {
+    const { f, input } = await fixture();
+    f.db.sqlite.exec("UPDATE minimo_schedule_state SET status = 'blocked'");
+    const owned = f.db.sqlite.prepare("SELECT owned_json FROM minimo_schedule_state").get();
+    expect(owned).not.toEqual({ owned_json: "{}" });
+    // 16:05 in Japan: the open 16:00 start has begun.
+    f.advance(Date.parse("2026-09-29T07:05:00Z") - f.now());
+    f.remote.set("salon-kyoto:2026-09-29", []);
+    const day = (await status(input)).stores[0].days[0];
+    expect(await recoverAdminMinimoSync({ ...input, request: { action: "reconcile", storeId: "kyoto", date: day.date,
+      expectedToken: day.token, confirm: true } })).toMatchObject({ ok: true });
+    expect(f.db.sqlite.prepare("SELECT status, owned_json FROM minimo_schedule_state").get()).toEqual({ status: "verified", ...owned });
+    f.db.sqlite.close();
+  });
+
   it("lists unresolved days from today on, so stale past rows cannot push a current day past the cap", async () => {
     const { f, input } = await fixture();
     f.db.sqlite.exec("UPDATE minimo_schedule_state SET status = 'pending'");
@@ -211,9 +246,7 @@ describe("Minimo operator recovery", () => {
     f.advance(31 * 60_000);
     const request = { action: "reconcile", storeId: "kyoto", date: day.date, expectedToken: day.token, confirm: true };
     expect(await recoverAdminMinimoSync({ ...input, request })).toMatchObject({ ok: false, reason: "minimo_remote_changed" });
-    expect(await recoverAdminMinimoSync({ ...input, request: { ...request, discardOwnership: true } }))
-      .toMatchObject({ ok: false, reason: "minimo_cooldown" });
-    f.advance(31 * 60_000);
+    expect(await recoverAdminMinimoSync({ ...input, request })).toMatchObject({ ok: false, reason: "minimo_cooldown" });
     expect(await recoverAdminMinimoSync({ ...input, request: { ...request, discardOwnership: true } })).toMatchObject({ ok: true });
     expect(f.db.sqlite.prepare("SELECT owned_json FROM minimo_schedule_state WHERE date = ?").get(day.date)).toEqual({ owned_json: "{}" });
     f.db.sqlite.exec("UPDATE external_blocks SET status = 'cancelled' WHERE source = 'admin_block'");
@@ -223,6 +256,33 @@ describe("Minimo operator recovery", () => {
     expect(f.requests.slice(count).every((request) => request.method === "GET")).toBe(true);
     expect(f.remote.get(`salon-kyoto:${day.date}`)).toEqual([]);
     expect(f.requests.filter((request) => request.path === "/salontool/login" && request.method === "POST")).toHaveLength(2);
+    f.db.sqlite.close();
+  });
+
+  it("accepts Minimo's schedule for one held day after another and leaves the sweep where it is", async () => {
+    const { f, input } = await fixture();
+    f.db.sqlite.exec(`UPDATE minimo_schedule_state SET status = 'blocked';
+      INSERT INTO minimo_schedule_state (store_id, date, snapshot_json, owned_json, status, updated_at)
+      VALUES ('kyoto', '2026-09-30', '{"date":"2026-09-30","entries":[]}', '{}', 'blocked', '2026-09-29T00:00:00.000Z')`);
+    // A sweep that stopped half way, with an earlier day's error.
+    f.db.sqlite.exec("UPDATE minimo_sync_state SET next_date = '2026-09-30', sweep_error = 'minimo_staff_missing'");
+    const sweep = () => f.db.sqlite.prepare("SELECT next_outbound_at, last_attempt_at, next_date, sweep_error FROM minimo_sync_state").get() as { next_outbound_at: string };
+    const before = sweep();
+    expect(Date.parse(before.next_outbound_at)).toBeGreaterThan(f.now());
+    f.advance(60_000);
+    const accept = async () => {
+      const day = (await status(input)).stores[0].days[0];
+      return recoverAdminMinimoSync({ ...input, request: { action: "reconcile", storeId: "kyoto", date: day.date,
+        expectedToken: day.token, discardOwnership: true, confirm: true } });
+    };
+    expect(await accept()).toMatchObject({ ok: true });
+    // Minimo's own waiting time still counts.
+    f.db.sqlite.prepare("UPDATE minimo_sync_state SET next_attempt_at = ?").run(new Date(f.now() + 1).toISOString());
+    expect(await accept()).toMatchObject({ ok: false, reason: "minimo_cooldown" });
+    f.advance(1);
+    expect(await accept()).toMatchObject({ ok: true });
+    expect((await status(input)).stores[0].days).toEqual([]);
+    expect(sweep()).toEqual(before);
     f.db.sqlite.close();
   });
 

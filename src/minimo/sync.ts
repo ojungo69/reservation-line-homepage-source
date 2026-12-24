@@ -6,13 +6,14 @@ import { MINIMO_DEFAULT_INBOUND_MINUTES, minimoStaffPairs, parseMinimoConfig, ty
   type MinimoStaffPair } from "./config";
 import type { InboundResult } from "./inbound";
 import { pollMinimoInbound } from "./inbound-poll";
-import { loadAvailabilityInputs, planOutboundDay, reviewAvailability, scheduleKey,
+import { availabilityKey, loadAvailabilityInputs, planOutboundDay, reviewAvailability, scheduleKey,
   type AvailabilityInputs, type AvailabilityReview, type ScheduleOwnership } from "./outbound";
 import type { MinimoSchedule } from "./schedule";
 import { closureHasStarted, groupPriorityDays, priorityDeadline, type PriorityDay } from "./priority";
 import { openSession, sealSession } from "./session";
+import { settledDayState, type SettledDay, type StoredDay } from "./settle";
 import { claimStoreLease, minimoConnectionHash, fencedBatch, meterMinimoD1, recordSyncConflict, releaseStoreLease, renewStoreLease, recordMinimoFailure,
-  recordMinimoLocalFailure, MINIMO_RESTRICTION_CODES, type SyncState, type ScheduleState, type StoreLease } from "./state";
+  recordMinimoLocalFailure, MINIMO_RESTRICTION_CODES, needsPerson, type SyncState, type ScheduleState, type StoreLease } from "./state";
 
 type SyncEnvironment = Parameters<typeof parseMinimoConfig>[0];
 export type MinimoStoreResult = InboundResult & {
@@ -36,6 +37,8 @@ const INBOUND_D1_PAUSE_AT = 350;
 const TOTAL_D1_PAUSE_AT = 550;
 // A POST and its read-back each take up to one 10-second request timeout, pacing included, plus the local writes.
 const WRITE_MS = 25_000;
+// Twice the 90-second lease a write can use, so its POST is over; the queue's last priority retry comes after 225 seconds.
+const SETTLE_MS = 180_000;
 const ISO = (ms: number) => new Date(ms).toISOString();
 const dateKey = (ms: number) => ISO(ms + 9 * 60 * 60_000).slice(0, 10);
 // Local errors that persist until an operator changes the configuration, the mapping or the data; a retry cannot clear them.
@@ -189,8 +192,10 @@ async function saveVerified(context: StoreContext, schedule: MinimoSchedule, own
 }
 
 /**
- * The plan goes beside the last verified snapshot and ownership, which a write that never reached Minimo keeps for
- * reconcile. A day without a row starts from the schedule just read twice and owns nothing.
+ * The plan goes beside the last verified ownership and the schedule just read twice, by which the settlement or reconcile
+ * recognizes a write that never reached Minimo. An ordinary write on a day that owns closures starts from the verified
+ * snapshot's open slots, so replacing that snapshot loses nothing. A close-only write keeps the reviewed snapshot. A day
+ * without a row owns nothing.
  */
 async function markPending(context: StoreContext, before: MinimoSchedule, plan: ReturnType<typeof planOutboundDay>,
   closeOnly: boolean): Promise<void> {
@@ -198,6 +203,7 @@ async function markPending(context: StoreContext, before: MinimoSchedule, plan: 
     (store_id, date, snapshot_json, owned_json, status, updated_at, pending_snapshot_json, pending_owned_json)
     VALUES (?, ?, ?, '{}', 'pending', ?, ?, ?)
     ON CONFLICT(store_id, date) DO UPDATE SET status = 'pending', updated_at = excluded.updated_at,
+      snapshot_json = CASE WHEN excluded.pending_owned_json IS NULL THEN snapshot_json ELSE excluded.snapshot_json END,
       pending_snapshot_json = excluded.pending_snapshot_json, pending_owned_json = excluded.pending_owned_json`)
     .bind(context.account.storeId, before.date, JSON.stringify(before), ISO(context.now()), JSON.stringify(plan.schedule),
       closeOnly ? null : JSON.stringify(plan.owned))], context.now());
@@ -209,21 +215,57 @@ async function blockDay(context: StoreContext, date: string): Promise<void> {
     .bind(ISO(context.now()), context.account.storeId, date)], context.now());
 }
 
+/** A run reports one error, and a later day must not hide one that only a person can end. */
+function reportDay(result: MinimoStoreResult, code: string) {
+  if (!result.error || !needsPerson(result.error)) result.error = code;
+}
+
 async function retainDayHold(context: StoreContext, date: string, diverged: boolean) {
   // Cron reports retained holds. A priority close that honours the hold is already complete.
-  if (!context.priority) context.result.error = diverged ? "minimo_remote_changed" : "minimo_write_review_required";
+  if (!context.priority) reportDay(context.result, diverged ? "minimo_remote_changed" : "minimo_write_review_required");
   if (diverged && context.mode === "apply") {
     await recordSyncConflict(context.db, context.lease, "minimo_remote_changed", date, context.now());
     await blockDay(context, date);
   }
 }
 
+type UncertainDay = ScheduleState & StoredDay & { updated_at: string };
+
+// An unreadable or future time is not old enough either.
+const canSettle = (marked: { updated_at: string }, nowMs: number) => nowMs - Date.parse(marked.updated_at) >= SETTLE_MS;
+
+/** Settles an old uncertain write from the schedule just read. The day and its audit row change together or not at all. */
+async function settleDay(context: StoreContext, row: UncertainDay, schedule: MinimoSchedule): Promise<ScheduleState> {
+  const { db, account, lease } = context;
+  const nowMs = context.now();
+  if (context.mode !== "apply" || !canSettle(row, nowMs)) throw new Error("minimo_write_review_required");
+  let settled: SettledDay;
+  // A damaged row holds its own day instead of failing the store's sweep, and its rights are not replaced.
+  try {
+    for (const rights of [row.owned_json, row.pending_owned_json ?? "{}"]) readOwnership({ ...row, owned_json: rights });
+    settled = settledDayState(row, schedule, nowMs);
+  } catch { throw new Error("minimo_invalid_state"); }
+  const [status, snapshot, owned] = settled;
+  const [update] = await fencedBatch(db, lease, [
+    db.prepare(`UPDATE minimo_schedule_state SET status = ?, snapshot_json = ?, owned_json = ?, updated_at = ?,
+      pending_snapshot_json = NULL, pending_owned_json = NULL
+      WHERE store_id = ? AND date = ? AND status = 'pending' AND updated_at = ?`)
+      .bind(status, snapshot, owned, ISO(nowMs), account.storeId, schedule.date, row.updated_at),
+    // A random ID, because the same date can need another settlement later.
+    db.prepare(`INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id, metadata_json)
+      SELECT ?, 'system', 'minimo_sync', 'minimo_sync_settle', 'store', ?, ? WHERE changes() = 1`)
+      .bind(crypto.randomUUID(), account.storeId, JSON.stringify({ date: schedule.date, status }))
+  ], nowMs);
+  if (update.meta.changes !== 1) throw new Error("minimo_write_review_required");
+  return { status, snapshot_json: snapshot, owned_json: owned };
+}
+
 async function updateAvailability(context: StoreContext, schedule: MinimoSchedule): Promise<void> {
   const { db, account, result } = context;
-  const row = await db.prepare("SELECT snapshot_json, owned_json, status FROM minimo_schedule_state WHERE store_id = ? AND date = ?")
-    .bind(account.storeId, schedule.date).first<ScheduleState>();
-  // An uncertain POST is never resent: the day waits for operator reconcile.
-  if (row?.status === "pending") throw new Error("minimo_write_review_required");
+  const stored = await db.prepare("SELECT * FROM minimo_schedule_state WHERE store_id = ? AND date = ?")
+    .bind(account.storeId, schedule.date).first<UncertainDay>();
+  // An uncertain POST is never resent: this read settles an old one, and the day is planned again from what it shows.
+  const row = stored?.status === "pending" ? await settleDay(context, stored, schedule) : stored;
   const inputs = await loadAvailabilityInputs(db, account, schedule.date, context.now());
   const previous = row ? readOwnership(row) : null;
   const nowMs = context.now();
@@ -237,11 +279,12 @@ async function updateAvailability(context: StoreContext, schedule: MinimoSchedul
   // A blocked day keeps its reviewed snapshot and ownership for reconcile, and only closes.
   const closeOnly = row?.status === "blocked" || plan.diverged;
   if (closeOnly) await retainDayHold(context, schedule.date, plan.diverged);
+  let changedMeanwhile = false;
   if (context.mode === "preview") {
     result.closed += plan.closed;
     result.reopened += plan.reopened;
   } else if (plan.changed) {
-    await writeAvailabilityPlan(context, schedule, inputs, plan, closeOnly, Boolean(row));
+    changedMeanwhile = await writeAvailabilityPlan(context, schedule, inputs, plan, closeOnly, Boolean(row));
   } else if (row && !closeOnly) {
     // Only recorded closures establish ownership.
     await saveVerified(context, schedule, plan.owned);
@@ -250,6 +293,8 @@ async function updateAvailability(context: StoreContext, schedule: MinimoSchedul
   if (closeOnly && previous) {
     result.availabilityReview = reviewAvailability(account.staff, previous, schedule, nowMs, result.availabilityReview);
   }
+  // The write is confirmed and saved whatever changed here meanwhile; a retry or the next sweep plans that change.
+  if (changedMeanwhile) throw new Error("minimo_local_changed");
 }
 
 async function undoUnsent(context: StoreContext, date: string, closeOnly: boolean, hadState: boolean) {
@@ -310,10 +355,11 @@ async function verifyMarkedPlan(
   return true;
 }
 
+/** Returns whether our own bookings changed while a write was confirmed. */
 async function writeAvailabilityPlan(
   context: StoreContext, schedule: MinimoSchedule, inputs: AvailabilityInputs,
   plan: ReturnType<typeof planOutboundDay>, closeOnly: boolean, hadState: boolean
-): Promise<void> {
+): Promise<boolean> {
   const { db, account, client, result } = context;
   const remote = await client.getSchedule(schedule.date, Math.min(context.deadline, context.lease.expiresAt));
   if (scheduleKey(remote) !== scheduleKey(schedule)) throw new Error("minimo_remote_changed");
@@ -323,11 +369,11 @@ async function writeAvailabilityPlan(
   // Without room for the POST and its read-back, write nothing: the sweep ends here and the next run resumes this day.
   if (Math.min(context.deadline, context.lease.expiresAt) - context.now() < WRITE_MS) {
     result.outcome = "partial";
-    return;
+    return false;
   }
   try {
     await markPending(context, schedule, plan, closeOnly);
-    if (!await verifyMarkedPlan(context, schedule, freshInputs, plan, closeOnly, hadState)) return;
+    if (!await verifyMarkedPlan(context, schedule, freshInputs, plan, closeOnly, hadState)) return false;
   } catch (error) {
     // This invocation has not called the provider yet. A lost lease still fences this cleanup.
     if (context.priority && isTransientD1Error(error)) {
@@ -338,14 +384,14 @@ async function writeAvailabilityPlan(
   context.writeStarted = true;
   await client.postSchedule(plan.schedule, Math.min(context.deadline, context.lease.expiresAt));
   const observed = await client.getSchedule(schedule.date, Math.min(context.deadline, context.lease.expiresAt));
-  const afterInputs = await loadAvailabilityInputs(db, account, schedule.date, context.now());
-  if (scheduleKey(observed) !== scheduleKey(plan.schedule) || JSON.stringify(freshInputs) !== JSON.stringify(afterInputs)) {
-    throw new Error("minimo_write_unverified");
-  }
+  // The POST sends only open slots; a reservation that changed on its own says nothing about it, as in the settlement.
+  const observedAt = context.now();
+  if (availabilityKey(observed, observedAt) !== availabilityKey(plan.schedule, observedAt)) throw new Error("minimo_write_unverified");
   if (closeOnly) await blockDay(context, schedule.date);
   else await saveVerified(context, observed, plan.owned);
   result.closed += plan.closed;
   result.reopened += plan.reopened;
+  return JSON.stringify(freshInputs) !== JSON.stringify(await loadAvailabilityInputs(db, account, schedule.date, context.now()));
 }
 
 async function processDay(context: StoreContext, date: string): Promise<void> {
@@ -359,7 +405,7 @@ async function processDay(context: StoreContext, date: string): Promise<void> {
   } catch (error) {
     const code = safeError(error);
     if (error instanceof MinimoClientError || !safeCodes.has(code) || code === "minimo_lease_lost") throw error;
-    context.result.error = code;
+    reportDay(context.result, code);
     // A change seen only by the re-read before a write is not yet a divergence: the next sweep plans from the verified
     // baseline again, and blocks the day then if its open slots really changed while it owns closures.
     if (context.mode === "apply") await recordSyncConflict(context.db, context.lease, code, date, context.now());
@@ -665,8 +711,10 @@ type PriorityResult = { closed: number; days: number; retry: string[]; deferred:
 function addPriorityResult(total: PriorityResult, day: PriorityDay, result: MinimoStoreResult) {
   total.closed += result.closed;
   total.days += result.dates;
+  // An uncertain write settles on the retry that finds its marker old enough.
   if (result.outcome === "partial" || result.error === "leased" || result.error === "minimo_local_changed"
-    || result.error === "minimo_remote_changed" || result.error === "minimo_lease_lost") {
+    || result.error === "minimo_remote_changed" || result.error === "minimo_lease_lost"
+    || result.error === "minimo_write_unverified" || result.error === "minimo_write_review_required") {
     total.retry.push(...day.reservationIds);
   } else if (result.error && !result.closed) {
     total.deferred += day.reservationIds.size;
@@ -687,6 +735,13 @@ async function processPriorityDays(run: PriorityRun, groups: PriorityDay[], tota
       continue;
     }
     if (run.shouldYield() || now() + WRITE_MS >= run.deadline || !outboundReady(state, "apply", now())) {
+      total.retry.push(...day.reservationIds);
+      continue;
+    }
+    // A marker too new to settle cannot be written yet, so Minimo is not asked either.
+    const marked = await db.prepare(`SELECT updated_at FROM minimo_schedule_state
+      WHERE store_id = ? AND date = ? AND status = 'pending'`).bind(day.account.storeId, day.date).first<{ updated_at: string }>();
+    if (marked && !canSettle(marked, now())) {
       total.retry.push(...day.reservationIds);
       continue;
     }

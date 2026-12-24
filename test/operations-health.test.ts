@@ -278,6 +278,28 @@ describe("private Minimo health", () => {
     expect(await kyoto()).toBe("late");
   });
 
+  it.each([["fails in every sweep", "late"], ["is fine", "ok"]])("reads a store whose first day %s before a held day as %s", async (first, state) => {
+    const f = minimoFixture();
+    const sqlite = (f.db as unknown as { sqlite: DatabaseSync }).sqlite;
+    sqlite.exec("UPDATE store_settings SET booking_window_days = 2");
+    f.booking("10:00", 1, false);
+    // A stylist is missing from the first day only, so other days go on being saved.
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const response = await f.fetchImpl(input, init);
+      const url = new URL(String(input));
+      return first === "is fine" || !url.pathname.endsWith("/schedule") || url.searchParams.get("date") !== "2026-09-29"
+        ? response : Response.json({ ...await response.json() as object, entries: [] });
+    };
+    f.day("kyoto", "2026-09-30", "blocked");
+    sqlite.exec(`UPDATE minimo_schedule_state SET snapshot_json = '{"date":"2026-09-30","entries":[]}'`);
+    for (let run = 0; run < 6; run += 1) {
+      await runMinimoSync({ ...f, fetchImpl });
+      f.advance(31 * 60_000);
+    }
+    const { stores } = await readMinimoHealth(f.env, f.now());
+    expect(stores[0]).toEqual({ storeId: "kyoto", state, held: ["2026-09-30"] });
+  });
+
   it("waits two sweep intervals for a slow store, but not for its import", async () => {
     const { ago, store, read, env, accounts } = minimoFixture();
     env.MINIMO_ACCOUNTS_JSON = JSON.stringify(accounts.map((account) => ({ ...account, intervalMinutes: 180 })));

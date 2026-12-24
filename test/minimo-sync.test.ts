@@ -472,7 +472,7 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
-  it("keeps a day pending for review, without holding the other stores, when a 200 POST did not apply", async () => {
+  it("keeps a day pending, without holding the other stores, when a 200 POST did not apply, and plans it again on the next run", async () => {
     const f = fixture("apply");
     f.answerPosts("200-not-applied");
     const first = await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
@@ -482,9 +482,12 @@ describe("Minimo four-store synchronization", () => {
     expect((f.db.sqlite.prepare("SELECT COUNT(*) AS n FROM minimo_schedule_state WHERE status = 'pending'").get() as { n: number }).n).toBeGreaterThan(0);
     const posts = f.requests.filter((request) => request.path.includes("/api/") && request.method === "POST").length;
     expect(posts).toBe(4);
+    // The next run reads that nothing landed and closes the start with a write of its own.
+    f.answerPosts("204");
     f.advance(61 * 60_000);
-    await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
-    expect(f.requests.filter((request) => request.path.includes("/api/") && request.method === "POST")).toHaveLength(posts);
+    const next = await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
+    for (const store of allStores(next)) expect(store).toMatchObject({ outcome: "complete", closed: 1 });
+    expect(f.requests.filter((request) => request.path.includes("/api/") && request.method === "POST")).toHaveLength(posts + 4);
     f.db.sqlite.close();
   });
 
@@ -757,7 +760,7 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
-  it("keeps a POST cut off by the store's own time pending for reconcile, and never sends it again", async () => {
+  it("keeps a POST cut off by the store's own time pending, and settles it from the next read without sending it again", async () => {
     const f = fixture("apply");
     f.booking("10:00", 1, false);
     const db = f.db as unknown as D1Database;
@@ -776,13 +779,13 @@ describe("Minimo four-store synchronization", () => {
     expect((await runMinimoSync({ ...f, fetchImpl, db })).stores[0]).toMatchObject({ storeId: "kyoto", outcome: "partial", error: "aborted" });
     expect(kyotoPosts(f)).toBe(1);
     expect(day()).toEqual({ status: "pending" });
-    // The day comes back five minutes later instead of behind a provider cooldown, and its uncertain write still waits.
+    // The day comes back five minutes later instead of behind a provider cooldown, and shows that its write landed.
     f.advance(5 * 60_000);
-    const pending = (await runMinimoSync({ ...f, db })).stores[0];
-    expect(pending).toMatchObject({ storeId: "kyoto", error: "minimo_write_review_required" });
-    expect(pending).not.toHaveProperty("availabilityReview");
+    const next = (await runMinimoSync({ ...f, db })).stores[0];
+    expect(next).toMatchObject({ storeId: "kyoto", outcome: "complete", closed: 0 });
+    expect(next).not.toHaveProperty("availabilityReview");
     expect(kyotoPosts(f)).toBe(1);
-    expect(day()).toEqual({ status: "pending" });
+    expect(day()).toEqual({ status: "verified" });
     f.db.sqlite.close();
   });
 

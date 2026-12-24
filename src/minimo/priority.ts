@@ -33,8 +33,6 @@ export async function groupPriorityDays(
       AND (r.status='confirmed' OR (r.status='pending_approval'
         AND (r.pending_expires_at IS NULL OR julianday(r.pending_expires_at)>julianday(?))))
       AND julianday(r.end_at)>julianday(?)
-      AND NOT EXISTS (SELECT 1 FROM minimo_schedule_state d WHERE d.store_id=r.store_id
-        AND d.date=date(r.start_at, '+9 hours') AND d.status='pending')
     ORDER BY r.start_at, r.id`).bind(JSON.stringify(ids), iso, iso)
     .all<{ id: string; store_id: string; resource_id: string; day: string }>();
   const groups = new Map<string, PriorityDay>();

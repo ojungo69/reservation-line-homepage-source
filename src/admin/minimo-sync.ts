@@ -5,9 +5,8 @@ import { parseDateJstToUtcIso } from "../date-parse";
 import { MINIMO_STORE_IDS, parseMinimoConfig, type MinimoAccount } from "../minimo/config";
 import { isDurationMismatchError, MinimoClientError, type MinimoRequestPacer } from "../minimo/client";
 import { providerFor } from "../minimo/connector";
-import { availabilityKey } from "../minimo/outbound";
-import type { MinimoSchedule } from "../minimo/schedule";
 import { openSession, sealSession } from "../minimo/session";
+import { recoveredDayState } from "../minimo/settle";
 import { safeCaptureException } from "../sentry-helpers";
 import { claimStoreLease, minimoConnectionHash, fencedBatch, leaseFence, recordMinimoFailure, releaseStoreLease,
   type StoreLease, type SyncState } from "../minimo/state";
@@ -127,33 +126,6 @@ async function readRecoverySchedule(context: RecoveryContext, row: DayState, acc
   return observed;
 }
 
-// Matching slots cannot prove that our POST closed a slot. Keep only previously verified rights.
-function retainedOwnership(verified: string, planned: string): string {
-  const previous = JSON.parse(verified) as Record<string, string[]>;
-  const next = JSON.parse(planned) as Record<string, string[]>;
-  return JSON.stringify(Object.fromEntries(Object.entries(previous).flatMap(([staff, slots]) => {
-    if (!Object.hasOwn(next, staff)) return [];
-    const kept = slots.filter(slot => next[staff].includes(slot));
-    return kept.length ? [[staff, kept]] : [];
-  })));
-}
-
-function recoveredDayState(
-  row: DayState, observed: MinimoSchedule, discardOwnership: boolean
-): [status: "verified" | "blocked", snapshot: string, owned: string] | null {
-  if (discardOwnership) return ["verified", JSON.stringify(observed), "{}"];
-  // Open slots per staff decide whether a pending write landed; reservations can change on their own.
-  const observedKey = availabilityKey(observed);
-  const matches = (json: string | null) => json !== null && observedKey === availabilityKey(JSON.parse(json));
-  if (matches(row.pending_snapshot_json)) {
-    // A close-only write owns nothing; keep the day blocked on its reviewed baseline.
-    return row.pending_owned_json === null
-      ? ["blocked", row.snapshot_json, row.owned_json] : ["verified", JSON.stringify(observed), retainedOwnership(row.owned_json, row.pending_owned_json)];
-  }
-  // If the pending write never landed, keep the verified ownership.
-  return matches(row.snapshot_json) ? ["verified", JSON.stringify(observed), row.owned_json] : null;
-}
-
 async function recoveryAccount(context: RecoveryContext, accounts: MinimoAccount[]) {
   const account = accounts.find(item => item.storeId === context.state.store_id);
   if (!account || (account.connectorKey && !context.env.MINIMO_CONNECTOR)) return undefined;
@@ -168,7 +140,10 @@ async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryR
   if (await dayToken(row, state.config_hash) !== request.expectedToken) return { ok: false as const, reason: "stale_snapshot" };
   const states = (await db.prepare("SELECT * FROM minimo_sync_state").all<SyncState>()).results;
   if (states.some((item) => item.paused_reason)) return { ok: false as const, reason: "minimo_provider_paused" };
-  if (Date.parse(state.next_attempt_at) > now() || Date.parse(state.next_outbound_at) > now()
+  // Accepting the current schedule ends the hold with one read and leaves the sweep where it is. Any other request can miss
+  // again and again, so it takes the sweep's turn.
+  const accepts = request.discardOwnership;
+  if (Date.parse(state.next_attempt_at) > now() || (!accepts && Date.parse(state.next_outbound_at) > now())
     || states.some((item) => Date.parse(item.rate_limited_until ?? "") > now())) {
     return { ok: false as const, reason: "minimo_cooldown" };
   }
@@ -177,8 +152,8 @@ async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryR
   const account = await recoveryAccount(context, config.accounts);
   if (!account) return { ok: false as const, reason: "minimo_config_changed" };
   lease.resourceIds = account.staff.map((staff) => staff.resourceId);
-  const attemptedAt = new Date(now()).toISOString();
-  const nextOutboundAt = new Date(now() + account.intervalMinutes * 60_000).toISOString();
+  const attemptedAt = accepts ? state.last_attempt_at : new Date(now()).toISOString();
+  const nextOutboundAt = accepts ? state.next_outbound_at : new Date(now() + account.intervalMinutes * 60_000).toISOString();
   // Reserve the store's next outbound attempt before any login/read so mismatches cannot be polled
   // repeatedly through the operator endpoint. This also validates the mapping. The shared provider
   // cooldown is left alone, so inbound keeps its cadence.
@@ -191,7 +166,7 @@ async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryR
   state.next_outbound_at = nextOutboundAt;
   try {
     const observed = await readRecoverySchedule(context, row, account, config.sessionKey);
-    const next = recoveredDayState(row, observed, request.discardOwnership);
+    const next = recoveredDayState(row, observed, now(), request.discardOwnership);
     if (!next) return { ok: false as const, reason: "minimo_remote_changed" };
     if (account.staff.some((staff) => !observed.entries.some((entry) => entry.staffId === staff.rimaUserId))) {
       return { ok: false as const, reason: "minimo_config_changed" };
@@ -200,7 +175,7 @@ async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryR
       db.prepare(`UPDATE minimo_schedule_state SET status = ?, snapshot_json = ?, owned_json = ?, updated_at = ?,
         pending_snapshot_json = NULL, pending_owned_json = NULL WHERE store_id = ? AND date = ?`)
         .bind(...next, new Date(now()).toISOString(), request.storeId, request.date),
-      db.prepare("UPDATE minimo_sync_state SET next_date = NULL, sweep_error = NULL WHERE store_id = ?").bind(request.storeId)
+      ...accepts ? [] : [db.prepare("UPDATE minimo_sync_state SET next_date = NULL, sweep_error = NULL WHERE store_id = ?").bind(request.storeId)]
     ], row);
     return { ok: true as const, action: request.action, storeId: request.storeId };
   } catch (error) {
