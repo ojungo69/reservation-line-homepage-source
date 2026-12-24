@@ -7,10 +7,10 @@ import { answer, openRequest, refuse, type AppContext, type AppRequest } from ".
 // 65 bytes leave two bits of the last character unused. Only zeros there, so that one key has one spelling.
 const PUBLIC_KEY = /^[\w-]{86}[AEIMQUYcgkosw048]$/;
 const PUSH_TOKEN = /^[0-9a-f]{1,200}$/;
-/** Only for people to read; one the table would refuse is left out, like one that is too long. */
+/** Only for people to read: a blank one and one the table would refuse are left out, like one that is too long. */
 const note = (body: Record<string, unknown>, name: string) => {
   const text = getString(body, name, 60);
-  return text === undefined || text.includes("\0") ? null : text;
+  return !text?.trim() || text.includes("\0") ? null : text;
 };
 
 /**
