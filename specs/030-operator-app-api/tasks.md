@@ -6,4 +6,4 @@
 - [x] T004 `src/app-api/desk.ts` と `test/app-api-desk.test.ts`
 - [x] T005 `src/app-api/bookings.ts`・`tell.ts` と `test/app-api-bookings.test.ts`
 - [x] T006 `src/app-api/writes.ts` と `test/app-api-writes.test.ts`、`test/app-api.worker.test.ts`。期限切れの掃除を `src/reservations/expiration-sweep.ts` に移す
-- [ ] T007 全部の試験と、認証と書き込みの独立した審査
+- [x] T007 全部の試験と、認証と書き込みの独立した審査。経路の一覧と組を固定する試験（`test/app-api-routes.test.ts`）
