@@ -81,11 +81,10 @@ const absorbedBy = (menu: { id: string; duration_minutes: number }, others: read
 const BLOCK_LABELS: Record<string, string> = { minimo: "ミニモの予約", google_calendar: "Google の予定" };
 const BLOCK_SOURCES: Record<string, string> = { minimo: "minimo", google_calendar: "google" };
 
-/** People type phone numbers into the titles of their own events. The plan, which a device reads all at once, carries none. */
+/** People type phone numbers into the titles of their own events. The plan, which a device reads all at once, leaves the Japanese ones out. */
 const masked = (text: string) => {
-  // The helper knows Japanese numbers; customers may have others.
-  const hidden = redactEmailsAndPhones(text, "[メール]", "[電話番号]", "[ID]").replace(/\+(?:[\s()./-]*\d){8,15}/g, "[電話番号]");
-  // It also rewrites the rest ("カラー" to "カラ-"), so a text with nothing to hide stays as it was typed.
+  const hidden = redactEmailsAndPhones(text, "[メール]", "[電話番号]", "[ID]");
+  // The helper also rewrites the rest ("カラー" to "カラ-"), so a text with nothing to hide stays as it was typed.
   return hidden === normalizeForPii(text) ? text : hidden;
 };
 
