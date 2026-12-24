@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { WorkerBindings } from "../src/bindings";
 import { findMiniAppPage, miniAppHref } from "../src/customer/mini-app-pages";
 import worker from "../src/index";
+import { INSTANCE_CONFIG } from "../src/instance-config";
 
 // Which addresses an entrance takes. The pages themselves need HTMLRewriter: test/mini-app-pages.worker.test.ts.
 
@@ -108,11 +109,13 @@ describe("mini app addresses at the entrypoint", () => {
   });
 
   it("opens no entrance on the admin host or on a machine-only host", async () => {
-    const admin = await fetchPage("admin.example.invalid", "/mini/");
+    const admin = await fetchPage(INSTANCE_CONFIG.adminHostname, "/mini/");
     expect(admin.response.status).toBe(301);
     expect(admin.response.headers.get("location")).toBe("/admin");
-    const machine = await fetchPage("machine.example.invalid", "/mini/");
-    expect(machine.response.status).toBe(404);
-    expect(machine.assets.fetch).not.toHaveBeenCalled();
+    for (const host of INSTANCE_CONFIG.machineOnlyHostnames) {
+      const machine = await fetchPage(host, "/mini/");
+      expect(machine.response.status).toBe(404);
+      expect(machine.assets.fetch).not.toHaveBeenCalled();
+    }
   });
 });
