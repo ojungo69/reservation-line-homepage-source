@@ -296,7 +296,8 @@ publicRoutes.post("/reservation-gate", async (c) => {
   // The form-stage result may carry the recognized customer's masked contact (PII).
   // no-store is also applied globally for private paths; set it explicitly here too,
   // consistent with the sibling public reservation routes.
-  return c.json(result, result.allowed ? 200 : 403, PUBLIC_RESERVATION_HEADERS);
+  // `entrance` is for the audit row: this answer stays as it was before the mini app.
+  return c.json({ ...result, entrance: undefined }, result.allowed ? 200 : 403, PUBLIC_RESERVATION_HEADERS);
 });
 
 publicRoutes.post("/reservations", async (c) => {
@@ -341,7 +342,8 @@ publicRoutes.post("/reservations", async (c) => {
     line: {
       lineUserId: gate.lineUserId,
       channelId: c.env.LINE_CHANNEL_ID ?? ""
-    }
+    },
+    entrance: gate.entrance
   });
 
   if (result.ok) {

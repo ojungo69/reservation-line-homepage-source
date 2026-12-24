@@ -18,6 +18,8 @@ const SHARED_COPY: Record<string, string> = {
   line_user_mismatch: "LINEログイン情報が一致しません。LINEでこのページを開き直してください",
   line_friendship_failed: "公式アカウントの友だち情報を確認できませんでした。時間をおいてもう一度お試しください",
   line_not_friend: "公式アカウントの友だち追加が必要です",
+  line_permission_declined:
+    "LINEの許可がまだありません。もう一度ボタンを押して、LINEの画面で許可を選んでください。解決しない場合は、公式LINEのトークからお問い合わせください",
   rate_limited: "アクセスが集中しています。少し待ってから、もう一度お試しください",
   customer_lookup_failed: "顧客情報を取得できません。時間をおいてもう一度お試しください",
   invalid_request:
@@ -39,7 +41,7 @@ const extractMapCopy = (source: string, mapMarker: string, key: string): string 
   return (match as RegExpExecArray)[1];
 };
 
-// app.js throws missing_liff_id via createLineError(reason, copy) instead of a map.
+// app.js throws these via createLineError(reason, copy) instead of a map.
 const extractCreateLineErrorCopy = (source: string, reason: string): string => {
   const match = new RegExp(`createLineError\\(\\s*"${reason}",\\s*"([^"]+)"`).exec(source);
   expect(match, `createLineError("${reason}", …) not found`).toBeTruthy();
@@ -47,7 +49,7 @@ const extractCreateLineErrorCopy = (source: string, reason: string): string => {
 };
 
 const appCopyFor = (reason: string): string => {
-  if (reason === "missing_liff_id") {
+  if (reason === "missing_liff_id" || reason === "line_permission_declined") {
     return extractCreateLineErrorCopy(appJs, reason);
   }
   // 予約送信フローの reasonMessage 側に属する reason。それ以外は本人確認ゲートの
@@ -65,6 +67,12 @@ describe("public error copy contract (app.js ⇔ customer/reservations.js)", () 
       expect(extractMapCopy(reservationsJs, "const FAILURE_LABEL", reason)).toBe(copy);
     });
   }
+
+  it("both screens say the same while LINE's permission screen is open", () => {
+    const copy = "LINEの画面で許可を選んでください。画面を閉じたときは、ボタンを押すともう一度開きます";
+    expect(/setLineState\("(LINEの画面で[^"]+)"\)/.exec(appJs)?.[1]).toBe(copy);
+    expect(/setStatus\("(LINEの画面で[^"]+)"\)/.exec(reservationsJs)?.[1]).toBe(copy);
+  });
 
   it("developer jargon never reaches customers (both files)", () => {
     // Phrases that previously leaked internal terms into customer-visible copy.

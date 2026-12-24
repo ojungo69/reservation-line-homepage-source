@@ -649,6 +649,7 @@ const buildPublicReservationStatements = (input: {
   db: D1Database;
   request: ResolvedPublicReservationRequest;
   line: VerifiedLineContext;
+  entrance?: string;
   context: BookingContext;
   checkedGoogleCalendarId?: string;
   existingLineIdentity: ExistingLineIdentity | null;
@@ -1115,7 +1116,8 @@ const buildPublicReservationStatements = (input: {
           storeId: input.context.storeId,
           serviceId: input.context.serviceId,
           serviceIds: input.context.serviceIds,
-          resourceId: input.context.resourceId
+          resourceId: input.context.resourceId,
+          entrance: input.entrance
         })
       ),
     input.db
@@ -1170,6 +1172,8 @@ export async function createPublicReservation(input: {
   env?: Partial<WorkerBindings>;
   request: PublicReservationRequest;
   line: VerifiedLineContext;
+  /** Name of the entrance the customer came through, for the audit row. Not in `line`, which the request hash covers. */
+  entrance?: string;
   now?: () => number;
   /** Injected fetcher for testing Google API calls. */
   fetcher?: typeof fetch;
@@ -1447,6 +1451,7 @@ export async function createPublicReservation(input: {
     db: input.db,
     request,
     line: input.line,
+    entrance: input.entrance,
     context,
     checkedGoogleCalendarId,
     existingLineIdentity,

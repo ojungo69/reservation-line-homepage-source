@@ -1,4 +1,5 @@
-import { verifyLineAccessTokenUser, verifyLineFriendship, verifyLineIdToken } from "./line";
+import { verifyLineAccessTokenUser, verifyLineFriendship } from "./line";
+import { verifyEntranceIdToken } from "./line-entrances";
 import { verifyTurnstileToken } from "./turnstile";
 import { getUpcomingReservations, type UpcomingReservation } from "../reservations/public-submit";
 import { sha256Hex } from "../crypto-utils";
@@ -35,6 +36,8 @@ export type ReservationGateResult =
       // booking page warn a recognized customer that a NEW booking does not replace an
       // existing one. The customer_id itself is NOT exposed — only the display fields.
       upcomingReservations?: UpcomingReservation[];
+      // For the booking's audit row (submit stage only): the entrance whose channel LINE verified. The route's answer leaves it out.
+      entrance?: string;
     }
   | {
       allowed: false;
@@ -318,17 +321,18 @@ const verifyLineReservationAccess = async (
   | {
       ok: true;
       lineUserId: string;
+      entrance: string;
     }
   | {
       ok: false;
       result: ReservationGateResult;
     }
 > => {
-  const lineResult = await verifyLineIdToken(
+  const lineResult = await verifyEntranceIdToken(
+    env,
     {
       idToken: request.idToken,
-      nonce: request.nonce,
-      channelId: env.LINE_CHANNEL_ID ?? ""
+      nonce: request.nonce
     },
     fetcher,
     now
@@ -378,7 +382,8 @@ const verifyLineReservationAccess = async (
 
   return {
     ok: true,
-    lineUserId: lineResult.payload.sub
+    lineUserId: lineResult.payload.sub,
+    entrance: lineResult.entrance
   };
 };
 
@@ -498,6 +503,7 @@ export async function evaluateReservationGate(input: {
     lineUserId: lineAccess.lineUserId,
     stage: input.request.stage,
     ...(extras.customer ? { customer: extras.customer } : {}),
-    ...(extras.upcomingReservations ? { upcomingReservations: extras.upcomingReservations } : {})
+    ...(extras.upcomingReservations ? { upcomingReservations: extras.upcomingReservations } : {}),
+    ...(input.request.stage === "submit" ? { entrance: lineAccess.entrance } : {})
   };
 }

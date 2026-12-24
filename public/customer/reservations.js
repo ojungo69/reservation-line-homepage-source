@@ -21,6 +21,8 @@ const FAILURE_LABEL = {
   line_user_mismatch: "LINEログイン情報が一致しません。LINEでこのページを開き直してください",
   line_friendship_failed: "公式アカウントの友だち情報を確認できませんでした。時間をおいてもう一度お試しください",
   line_not_friend: "公式アカウントの友だち追加が必要です",
+  line_permission_declined:
+    "LINEの許可がまだありません。もう一度ボタンを押して、LINEの画面で許可を選んでください。解決しない場合は、公式LINEのトークからお問い合わせください",
   customer_blocked: "ご利用を停止されています",
   customer_lookup_failed: "顧客情報を取得できません。時間をおいてもう一度お試しください",
   line_identity_not_found: "予約済みの本人確認が必要です",
@@ -83,7 +85,49 @@ const waitForLiff = () =>
     }, 100);
   });
 
-const initLiff = async () => {
+const readProfilePermission = async (liff) => {
+  try {
+    // LINE answers this over the network, and the SDK sets no limit.
+    const limit = new Promise((resolve) => { globalThis.setTimeout(resolve, MY_RESERVATIONS_TIMEOUT_MS, { state: "unknown" }); });
+    return (await Promise.race([liff.permission.query("profile"), limit])).state;
+  } catch {
+    return "unknown";
+  }
+};
+
+// While LINE's screen is open, the customer can start another run. Only the newest one writes to the page, but any of them may show the list, and then the others stop.
+let newestRun = 0;
+let listsShown = 0;
+
+// Same flow as ensureProfilePermission in public/app.js; keep both in step.
+const ensureProfilePermission = async (liff, { isNewest, isOvertaken }) => {
+  const permission = await readProfilePermission(liff);
+  if (isOvertaken()) return false;
+  if (permission !== "prompt" || typeof liff.permission.requestAll !== "function") return true;
+  // Shown, with a working button, before LINE's screen opens: LINE does not say that requestAll() settles when the customer closes it.
+  list?.removeAttribute("aria-busy");
+  setStatus("LINEの画面で許可を選んでください。画面を閉じたときは、ボタンを押すともう一度開きます");
+  retryButton.hidden = false;
+  retryButton.disabled = false;
+  let nothingToAsk = false;
+  try {
+    await liff.permission.requestAll();
+  } catch (error) {
+    // The first message means that LINE has no such screen here (before the review).
+    nothingToAsk = /SkipChannelVerificationScreen is unavailable|already been approved/.test(error?.message);
+  }
+  if (isOvertaken()) return false;
+  if (isNewest()) {
+    // LINE's screen has ended: loading again, as bootstrap() began it.
+    retryButton.disabled = true;
+    list?.setAttribute("aria-busy", "true");
+    setStatus("読み込み中…");
+  }
+  if (!nothingToAsk && (await readProfilePermission(liff)) === "prompt") throw new Error("line_permission_declined");
+  return true;
+};
+
+const initLiff = async (run) => {
   const meta = document.querySelector('meta[name="line-liff-id"]');
   const liffId = meta?.getAttribute("content");
   if (!liffId) {
@@ -95,6 +139,8 @@ const initLiff = async () => {
     liff.login({ redirectUri: globalThis.location.href });
     return null;
   }
+  // Only the page of a mini app entrance is marked (src/customer/mini-app-pages.ts).
+  if (meta.hasAttribute("data-mini-app") && liff.isInClient() && !(await ensureProfilePermission(liff, run))) return null;
   const idToken = liff.getIDToken();
   const accessToken = liff.getAccessToken();
   const decoded = liff.getDecodedIDToken?.();
@@ -216,26 +262,34 @@ const renderReservation = (reservation) => {
 
 const bootstrap = async (tokensInput) => {
   if (retryButton.disabled) return;
+  newestRun += 1;
+  const number = newestRun;
+  const before = listsShown;
+  const run = { isNewest: () => number === newestRun, isOvertaken: () => listsShown !== before };
   retryButton.disabled = true;
   list?.setAttribute("aria-busy", "true");
   list?.replaceChildren();
   setStatus("読み込み中…");
   try {
-    const tokens = tokensInput ?? (await initLiff());
+    const tokens = tokensInput ?? (await initLiff(run));
     if (!tokens) return;
     const { status: code, body } = await fetchMyReservations(tokens);
+    if (run.isOvertaken()) return;
     if (code !== 200 || !body?.ok) {
-      showError(body?.reason ?? (code >= 400 && code < 500 ? "invalid_request" : "network_error"));
+      if (run.isNewest()) showError(body?.reason ?? (code >= 400 && code < 500 ? "invalid_request" : "network_error"));
       return;
     }
     setStatus("", null);
     renderReservations(body.reservations);
     retryButton.hidden = true;
+    listsShown += 1;
   } catch (error) {
+    if (run.isOvertaken() || !run.isNewest()) return;
     const reason = error instanceof Error ? error.message : "network_error";
     showError(reason);
   } finally {
-    retryButton.disabled = false;
+    // An older run has left the button to the newest one.
+    if (run.isNewest()) retryButton.disabled = false;
   }
 };
 

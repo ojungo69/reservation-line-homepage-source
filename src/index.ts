@@ -4,6 +4,7 @@ import type { ErrorEvent, TransactionEvent } from "@sentry/core";
 
 import { getPath } from "hono/utils/url";
 import { createApp, isAdminHost, isAdminPrivatePath, isMachineOnlyHost, isMachineOnlyPath } from "./app";
+import { findMiniAppPage, toMiniAppPage } from "./customer/mini-app-pages";
 import { ensureGoogleCalendarWatchChannels } from "./google/channel-watch";
 import { processDueCalendarSyncJobs } from "./google/calendar-sync";
 import { detectConflictBursts } from "./google/conflict-burst-detector";
@@ -296,10 +297,11 @@ const redirectToAdmin = (search: string): Response => {
 
 // LIFF redirects deep links such as liff.line.me/<liffId>/customer/reservations to
 // `${endpoint}/?liff.state=%2Fcustomer%2Freservations` and relies on the LIFF SDK to
-// finish the navigation client-side. Our root SPA only calls liff.init() lazily on
-// form submit, so the second hop never fires and the booking UI ends up rendered in
-// place of the requested Phase 3 surface. Resolve liff.state server-side instead and
-// return a 302 to the encoded target so deep links work without a live SDK.
+// finish the navigation client-side. On "/" our SPA calls liff.init() only after its
+// options have loaded, so the second hop fires late or never and the booking UI ends
+// up rendered in place of the requested Phase 3 surface. Resolve liff.state
+// server-side instead and return a 302 to the encoded target so deep links work
+// without a live SDK.
 const isSafeLiffStatePath = (path: string): boolean => {
   if (!path.startsWith("/")) return false;
   if (path.startsWith("//")) return false;
@@ -441,6 +443,24 @@ function isRetiredAdminAlias(pathname: string): boolean {
   return boundary === "" || boundary === "/" || boundary === "?" || boundary === "#";
 }
 
+async function serveMiniApp(
+  request: Request,
+  url: URL,
+  env: WorkerBindings,
+  ctx: ExecutionContext
+): Promise<Response | undefined> {
+  if (request.method !== "GET" && request.method !== "HEAD") return undefined;
+  const miniApp = findMiniAppPage(url.pathname, env);
+  if (!miniApp) return undefined;
+  if (!miniApp.page) return new Response("Not Found", { status: 404 });
+  // Without the browser's headers: the asset server would answer a conditional request with 304 for its own file, not for this page.
+  const pageRequest = new Request(new URL(miniApp.page, url.origin), { method: request.method });
+  const page = shouldRouteToWorker(miniApp.page)
+    ? await app.fetch(pageRequest, env, ctx)
+    : addPublicAssetHeaders(await env.ASSETS.fetch(pageRequest), miniApp.page);
+  return toMiniAppPage(page, miniApp.entrance);
+}
+
 async function routeRequest(
   request: Request,
   env: WorkerBindings,
@@ -482,6 +502,12 @@ async function routeRequest(
   // or they could be used around the public host's bot protection and shared caches.
   if (env.ENVIRONMENT === "production" && isMachineOnlyHost(host) && !isMachineOnlyPath(url.pathname)) {
     return new Response("Not Found", { status: 404 });
+  }
+
+  // No redirect of liff.state here, which LINE forbids: liff.init() on this page moves on to the linked one itself.
+  const miniAppPage = await serveMiniApp(request, url, env, ctx);
+  if (miniAppPage) {
+    return miniAppPage;
   }
 
   if (request.method === "GET" && url.pathname === "/") {
