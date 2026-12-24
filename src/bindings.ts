@@ -49,6 +49,8 @@ export interface WorkerBindings {
    * 別の鍵ペアを使う。値をログ・レスポンス・Sentry へ出してはならない。
    */
   VAPID_PRIVATE_KEY?: string;
+  /** 運用者のアプリへの通知の鍵 (teamId / keyId / privateKey / topic の JSON)。secret。空 = 送らない。値をログ・レスポンス・Sentry へ出してはならない。 */
+  APNS_KEY_JSON?: string;
   /** Soft cap (default 180) below the free-plan 200/month at which optional pushes pause. */
   LINE_MONTHLY_PUSH_SOFT_CAP?: string;
   GOOGLE_DRIFT_ALERT_LIVE: string;

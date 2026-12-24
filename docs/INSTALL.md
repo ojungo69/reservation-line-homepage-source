@@ -106,6 +106,13 @@ Turnstile widget を予約ホスト名に登録し、site key と Worker secret 
 
 owner の承認待ち通知を受け取れるよう、`OPERATIONS_NOTIFICATION_EMAIL` または `PENDING_APPROVAL_OWNER_EMAIL` と `EMAIL` binding を設定します。送信元は `instance-config.json` の `operationsEmailSender` で、[Email Service の送信元ドメイン](https://developers.cloudflare.com/email-service/get-started/send-emails/)として使えることを確認します。受信先は自分のアカウントで許可・確認し、実際の到達を確認してください。Web Push は VAPID 鍵と連絡先を設定した場合の補助です。通知を受け取れないまま承認待ち予約を受け付けないでください。
 
+[運用者のアプリへの通知](../specs/033-app-notices/spec.md)は、既定ではどの環境でも送りません。送るには次の2つが要ります。片方でも無ければ、外への通信も予約の行の変更も起きません。
+
+- `src/runtime-config.ts` の `APP_API_GROUPS` で、その環境に組 `push` を足した版を配備する。その前に、本物の鍵で[計画の「順番」3](../specs/033-app-notices/plan.md#順番)の 2 つを確かめる。
+- Worker secret の `APNS_KEY_JSON` に、`teamId`、`keyId`、`privateKey`（Apple が出す `.p8` の中身。改行は `\n`）、`topic`（アプリの bundle ID）を持つ JSON を 1 行で入れる。形が誤っていると送らず、中身を出さずに `app_push_key_invalid` を記録に残します。
+
+届いているかは、公開の経路に出ない名前つきの入口 `OperationsHealth` の `GET /app-push-health` で確かめます。自分の監視の Worker から Service binding で読み、知らせるかどうかはそちらで決めてください。`off` は組 `push` を入れていない環境、503 の `unknown` はデータベースを読めないか、組があるのに鍵が無い・形が誤っているとき、`devices` は届く端末の数、`latest` は 15 分から 7 日前までのいちばん新しい申込みとそれが送れたか（通知を入れる前の申込みと、送り直す前に返事が済んだ申込みも `false` です）、`expiresAt` はアプリの版が開けなくなるいちばん早い時刻です。
+
 ## 3. 実予約前の確認
 
 自分の設定・Secret・初期データ・公開文書を揃えてから、確認用の公開先へ配備します。Google の2フラグは初回配備時に明示的に false とし、実 Calendar の ID・共有・接続確認後に true にして再配備します。

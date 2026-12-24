@@ -43,7 +43,7 @@ const isValidServiceAccountInput = (input: {
   );
 };
 
-const base64UrlEncodeBytes = (bytes: Uint8Array) => {
+export const base64UrlEncodeBytes = (bytes: Uint8Array) => {
   let binary = "";
   for (const byte of bytes) {
     binary += String.fromCodePoint(byte);
@@ -53,7 +53,7 @@ const base64UrlEncodeBytes = (bytes: Uint8Array) => {
   return padIndex === -1 ? encoded : encoded.slice(0, padIndex);
 };
 
-const base64UrlEncodeJson = (value: unknown) => {
+export const base64UrlEncodeJson = (value: unknown) => {
   return base64UrlEncodeBytes(textEncoder.encode(JSON.stringify(value)));
 };
 
@@ -76,7 +76,7 @@ const cacheKeyForServiceAccount = async (input: {
   return `${input.serviceAccountEmail}\u0000${input.scopes.join(" ")}\u0000${privateKeyFingerprint}`;
 };
 
-const pemToArrayBuffer = (pem: string) => {
+export const pemToArrayBuffer = (pem: string) => {
   const normalizedPem = pem.replaceAll(String.raw`\n`, "\n");
   const base64 = normalizedPem
     .replace("-----BEGIN PRIVATE KEY-----", "")

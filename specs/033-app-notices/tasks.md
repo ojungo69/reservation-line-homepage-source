@@ -12,7 +12,7 @@
 - [x] T003 `src/notifications/apns.ts`、申込みの所、定期の処理、組 `push`、設定
 - [x] T004 `GET /app-push-health`
 - [x] T005 伏せ字の一覧、`docs/INSTALL.md` と `docs/SPEC.md`（`docs/SPEC.md` はこの repo に無いので、動きも `docs/INSTALL.md` に書いた）
-- [ ] T006 守りの行を外すと試験が落ちることを見る。関係する試験、型、Workers の実行環境の試験、レビュー（残りはレビューだけ）
+- [x] T006 守りの行を外すと試験が落ちることを見る。関係する試験、型、Workers の実行環境の試験、レビュー
 
 ## 組 `push` を入れる前
 

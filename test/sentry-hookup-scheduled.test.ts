@@ -61,6 +61,9 @@ vi.mock("../src/notifications/daily-ops-summary", () => ({
 vi.mock("../src/notifications/reminder-dispatcher", () => ({
   dispatchReservationReminders: vi.fn(async () => ({ scanned: 0, enqueued: 0 }))
 }));
+vi.mock("../src/notifications/apns", () => ({
+  sendDueAppNotices: vi.fn(async () => {})
+}));
 vi.mock("../src/reservations/expiration", () => ({
   expirePendingReservations: vi.fn(async () => ({ ok: true, expired: 0, reason: undefined }))
 }));
@@ -83,6 +86,7 @@ import * as Sentry from "@sentry/cloudflare";
 import { runMinimoSync } from "../src/minimo/sync";
 import { dispatchDailyOpsSummary } from "../src/notifications/daily-ops-summary";
 import { dispatchReservationReminders } from "../src/notifications/reminder-dispatcher";
+import { sendDueAppNotices } from "../src/notifications/apns";
 import { processDueLineNotificationJobs } from "../src/line/notifications";
 import {
   enqueueGoogleCalendarMaintenanceJobs,
@@ -246,7 +250,40 @@ describe("scheduled handler Sentry integration", () => {
       expect.any(Object)
     );
     expect(expirePendingReservations).not.toHaveBeenCalled();
+    expect(sendDueAppNotices).not.toHaveBeenCalled();
     expect(ctx.waitUntil).toHaveBeenCalledWith(result);
+  });
+
+  it.each([["*/10 * * * *", 1], ["3 19 * * *", 1], ["0 11 * * *", 0], ["5 16 * * *", 0], ["7,17,27,37,47,57 * * * *", 0]])("looks for due notices of the operators' app on the maintenance cron only (%s)", async (cron, calls) => {
+    const { ctx } = createMockCtx();
+    await workerHandlers.scheduled({ cron, scheduledTime: Date.now(), noRetry: vi.fn() }, mockEnv, ctx);
+    expect(sendDueAppNotices).toHaveBeenCalledTimes(calls);
+    if (calls) expect(sendDueAppNotices).toHaveBeenCalledWith(mockEnv, mockEnv.DB, expect.any(Number));
+  });
+
+  it("neither fails the tick nor holds up its siblings when the notices of the operators' app fail", async () => {
+    const failure = new Error("D1_ERROR: no such table");
+    vi.mocked(sendDueAppNotices).mockRejectedValueOnce(failure);
+    const { ctx } = createMockCtx();
+    await expect(workerHandlers.scheduled({ cron: "*/10 * * * *", scheduledTime: Date.now(), noRetry: vi.fn() }, mockEnv, ctx)).resolves.toBeUndefined();
+    expect(processDueLineNotificationJobs).toHaveBeenCalledTimes(1);
+    expect(Sentry.captureException).toHaveBeenCalledWith(failure, expect.objectContaining({ tags: { cron: "*/10 * * * *", dispatcher: "app_push" } }));
+  });
+
+  it("stops waiting for the notices of the operators' app after 90 seconds, by name, without failing the tick", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(sendDueAppNotices).mockImplementationOnce(() => new Promise(() => {}));
+      const { ctx } = createMockCtx();
+      const assertion = expect(workerHandlers.scheduled({ cron: "*/10 * * * *", scheduledTime: Date.now(), noRetry: vi.fn() }, mockEnv, ctx)).resolves.toBeUndefined();
+      await vi.advanceTimersByTimeAsync(90 * 1000);
+      await assertion;
+      expect(Sentry.captureException).toHaveBeenCalledWith(
+        expect.objectContaining({ message: "cron_task_timeout:app_push" }), expect.objectContaining({ tags: { cron: "*/10 * * * *", dispatcher: "app_push" } })
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // B2: daily_ops_summary dispatcher failure captures to Sentry

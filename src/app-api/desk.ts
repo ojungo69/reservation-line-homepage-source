@@ -48,7 +48,7 @@ export const BOOKING_FROM = "FROM reservations r JOIN customers c ON c.id = r.cu
 export type MenuRow = { reservation_id: string; service_id: string; name_snapshot: string };
 
 /** The stored deadline is always 24 hours after the request, which for a same-day visit is after the visit. */
-export const answerBy = ({ pending_expires_at: deadline, start_at: start }: BookingRow) =>
+export const answerBy = ({ pending_expires_at: deadline, start_at: start }: Pick<BookingRow, "pending_expires_at" | "start_at">) =>
   (deadline !== null && Date.parse(deadline) < Date.parse(start) ? deadline : start);
 
 /** `end` is when the treatment ends; the stored end also covers the cleaning gap that keeps the slot taken. */

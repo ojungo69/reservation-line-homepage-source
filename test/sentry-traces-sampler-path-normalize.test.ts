@@ -792,6 +792,12 @@ describe("push endpoint redaction", () => {
     expect(description).toBe("POST https://web.push.apple.com/[REDACTED_PUSH_ENDPOINT]");
   });
 
+  it.each(["https://api.push.apple.com", "https://api.sandbox.push.apple.com"])("strips the address of a device of the operators' app from a request to %s", (origin) => {
+    const url = `${origin}/3/device/ab12cd34`;
+    const [span] = normalizeTransactionEvent(makeEvent({ spans: [{ description: `POST ${url}`, data: { "url.full": url } }] })).spans ?? [];
+    expect(span).toEqual({ description: `POST ${origin}/[REDACTED_PUSH_ENDPOINT]`, data: { "url.full": `${origin}/[REDACTED_PUSH_ENDPOINT]` } });
+  });
+
   // normalizePushEndpoint accepts a port, so the redaction has to know about one
   // too — otherwise that spelling reaches Sentry intact.
   it("covers every push service, query strings and non-default ports", () => {

@@ -80,7 +80,8 @@ export function isNotificationRetentionSweepEnabled(env: Partial<Pick<WorkerBind
 
 // The operators' app (specs/030-operator-app-api). Each group of routes is switched on per environment here, not by
 // an env var, so turning one on is a reviewed change and a leftover var cannot open it.
-export type AppApiGroup = "read" | "answer" | "change";
+// "push" opens no route: it lets the Worker send notices to the app, which also takes a key (src/notifications/apns.ts).
+export type AppApiGroup = "read" | "answer" | "change" | "push";
 const APP_API_GROUPS: Partial<Record<string, readonly AppApiGroup[]>> = {
   local: ["read", "answer", "change"],
   staging: ["read", "answer", "change"],

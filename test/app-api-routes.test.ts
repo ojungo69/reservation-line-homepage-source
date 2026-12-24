@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createAppFixture } from "./helpers/app-device";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 import { appApiRoutes } from "../src/app-api/routes";
+import { isAppApiEnabled } from "../src/runtime-config";
 
 const asked = vi.hoisted((): string[] => []);
 vi.mock("../src/runtime-config", async (original) => {
@@ -39,4 +40,9 @@ it("has these routes and no other, each in its group, and none of them is open i
     "POST /bookings/:id/move": "change",
     "POST /bookings/:id/cancel": "change"
   });
+});
+
+// Also written out: the app must be able to ask for permission and the key must be in place before the first notice.
+it.each(["local", "staging", "production", undefined])("sends no notices to the app yet (%s)", (ENVIRONMENT) => {
+  expect(isAppApiEnabled({ ENVIRONMENT }, "push")).toBe(false);
 });

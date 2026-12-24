@@ -188,6 +188,12 @@ describe("admin web push", () => {
       expect(normalizePushEndpoint("https://evil@web.push.apple.com/x")).toBeNull();
     });
 
+    // Redacted like an endpoint, but no browser has one: the Worker sends there only what it signs for the app.
+    it("rejects the hosts of the operators' app", () => {
+      expect(normalizePushEndpoint("https://api.push.apple.com/3/device/ab12")).toBeNull();
+      expect(normalizePushEndpoint("https://api.sandbox.push.apple.com/3/device/ab12")).toBeNull();
+    });
+
     // Two spellings of one endpoint would otherwise take two PRIMARY KEY rows
     // and the "re-registering this device rebinds it" upsert would never fire.
     it("normalizes so the same device cannot occupy two rows", () => {

@@ -37,10 +37,13 @@ export type DeviceRow = {
   person_allowed: number;
 };
 
+/** Whom a device may belong to; `au` is the person's row. */
+export const PERSON_ALLOWED = "(au.active = 1 AND au.is_service_token = 0 AND au.role = 'system_admin')";
+
 const SELECT_DEVICE = `
   SELECT d.id, d.label, d.pair_code_hash, d.pair_expires_at, d.public_key, d.paired_at, d.last_seen_at, d.stopped_at,
     au.id AS admin_id, au.email, au.role, au.staff_member_id, sm.store_id,
-    (au.active = 1 AND au.is_service_token = 0 AND au.role = 'system_admin') AS person_allowed
+    ${PERSON_ALLOWED} AS person_allowed
   FROM app_devices d
   JOIN admin_users au ON au.id = d.admin_user_id
   LEFT JOIN staff_members sm ON sm.id = au.staff_member_id
@@ -103,6 +106,15 @@ const rememberSeen = async (db: D1Database, { id, last_seen_at }: DeviceRow, now
   }
 };
 
+export type DeviceState = Pick<DeviceRow, "public_key" | "paired_at" | "last_seen_at" | "stopped_at" | "person_allowed">;
+
+const lastSeenMs = (row: DeviceState) => Date.parse(row.last_seen_at ?? row.paired_at ?? "");
+
+/** All a device needs besides the signature. The notices ask the same, so a device that is refused here hears nothing either. */
+export const isUsable = (row: DeviceState, nowMs: number): boolean =>
+  // An unreadable time compares false, which counts as unused for too long.
+  Boolean(row.public_key && row.paired_at && !row.stopped_at && row.person_allowed) && nowMs - lastSeenMs(row) < UNUSED_LIMIT_MS;
+
 /** The gate of every route except pairing. "Stopped" is told only to the device that holds the key. */
 export const authenticateDevice = async (c: AppContext, group: AppApiGroup): Promise<
   { ok: true; request: AppRequest } | { ok: false; response: Response }
@@ -112,11 +124,9 @@ export const authenticateDevice = async (c: AppContext, group: AppApiGroup): Pro
   const { db, row, body, proof, nowMs } = opened;
   if (!row.public_key || !row.paired_at || !await proof.signedBy(row.public_key)) return { ok: false, response: refuse(c, 401, "device") };
   if (row.stopped_at) return { ok: false, response: refuse(c, 401, "stopped") };
-
-  const seenMs = Date.parse(row.last_seen_at ?? row.paired_at);
-  if (!row.person_allowed || Number.isNaN(seenMs) || nowMs - seenMs >= UNUSED_LIMIT_MS) return { ok: false, response: refuse(c, 401, "device") };
+  if (!isUsable(row, nowMs)) return { ok: false, response: refuse(c, 401, "device") };
   if (!body) return { ok: false, response: refuse(c, 400, "invalid") };
-  if (!row.last_seen_at || nowMs - seenMs > SEEN_EVERY_MS) await rememberSeen(db, row, new Date(nowMs).toISOString());
+  if (!row.last_seen_at || nowMs - lastSeenMs(row) > SEEN_EVERY_MS) await rememberSeen(db, row, new Date(nowMs).toISOString());
 
   const admin: AdminUser = { id: row.admin_id, email: row.email, role: row.role, staff_member_id: row.staff_member_id, store_id: row.store_id, deviceId: row.id };
   return { ok: true, request: { c, db, admin, deviceId: row.id, body, nowMs } };

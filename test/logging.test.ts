@@ -147,6 +147,12 @@ describe("sanitize", () => {
       const result = sanitize(input);
       expect(result.calendar_id).toBe("test-cal");
     });
+
+    it("redacts what the notices of the operators' app are sent with", () => {
+      const secret = "not-a-secret";
+      expect(sanitizeValue("env", { APNS_KEY_JSON: secret, push_token: secret, ENVIRONMENT: "local" }))
+        .toEqual({ APNS_KEY_JSON: "[REDACTED]", push_token: "[REDACTED]", ENVIRONMENT: "local" });
+    });
   });
 
   describe("inline Bearer token redaction", () => {
@@ -453,6 +459,7 @@ describe("sanitize", () => {
       ["a full-width bracket inside a sensitive JSON array", '{"address":["a",［"b"],"SECRET"],"x":1}', '{"[REDACTED]":"[REDACTED]","x":1}'],
       ["a full-width quote outside a string in a sensitive JSON array", '{"address":["a",＂b],"SECRET"],"x":1}', '{"[REDACTED]":"[REDACTED]"'],
       ["a push endpoint with an ampersand in a sensitive query value", "a?access_token=abc https://fcm.googleapis.com/fcm/send/TOK&EN end", "a?access_token=[REDACTED]"],
+      ["the address of a device with an ampersand in a sensitive query value", "a?access_token=abc https://api.push.apple.com/3/device/TOK&EN end", "a?access_token=[REDACTED]"],
       ["a sensitive key in JSON stringified twice", '{"payload":"{\\"access_token\\":\\"abc\\",\\"x\\":1}","status":500}', '{"payload":"{\\"[REDACTED]\\":\\"[REDACTED]\\",\\"x\\":1}","status":500}'],
       ["an escaped backslash at the end of a value in JSON stringified twice", '{"payload":"{\\"access_token\\":\\"a\\\\\\\\\\",\\"x\\":1}","status":500}', '{"payload":"{\\"[REDACTED]\\":\\"[REDACTED]\\",\\"x\\":1}","status":500}'],
       ["a key in compatibility characters", '{"ⓐccess_token":"abc","status":500}', '{"[REDACTED]":"[REDACTED]","status":500}'],
@@ -882,6 +889,7 @@ describe("sanitize", () => {
     it.each([
       ["a Web Push endpoint's token", "push failed https://fcm.googleapis.com/fcm/send/TOKSECRET status 410", "push failed https://fcm.googleapis.com/[REDACTED_PUSH_ENDPOINT] status 410"],
       ["a Web Push endpoint's token after a port", "sent to https://web.push.apple.com:443/TOKSECRET", "sent to https://web.push.apple.com:443/[REDACTED_PUSH_ENDPOINT]"],
+      ["the address of a device of the operators' app", "push failed https://api.push.apple.com/3/device/ab12cd34 status 410", "push failed https://api.push.apple.com/[REDACTED_PUSH_ENDPOINT] status 410"],
       ["an international number with the 00 prefix", "tel 0081-90-1234-5678 end", "tel [REDACTED] end"],
       ["an international landline number with the 00 prefix", "tel 0081 3 1234 5678 end", "tel [REDACTED] end"]
     ])("redacts %s", (_name, input, expected) => {

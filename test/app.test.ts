@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createApp } from "../src/app";
 import * as adminPush from "../src/notifications/admin-push";
+import * as apns from "../src/notifications/apns";
 import { seedLockOwnerReservation } from "./helpers/lock-owner";
 import { createMigratedSqliteD1 } from "./helpers/sqlite-d1";
 
@@ -963,7 +964,7 @@ describe("reservation worker API", () => {
     }
   });
 
-  it("kicks Google and LINE again on replay without duplicating admin push or the Minimo closure", async () => {
+  it("kicks Google and LINE again on replay without duplicating the push notices or the Minimo closure", async () => {
     // Freeze only Date (keep real timers for async queue flow) so the hard-coded
     // 2026-06-01 slot stays in the future regardless of wall-clock run date.
     vi.useFakeTimers({ now: new Date("2026-05-09T00:00:00.000Z"), toFake: ["Date"] });
@@ -973,6 +974,7 @@ describe("reservation worker API", () => {
     const lineQueue = createQueueMock();
     const { executionCtx, waitUntilPromises } = createExecutionContextMock();
     const notify = vi.spyOn(adminPush, "notifyAdminPush");
+    const notifyApp = vi.spyOn(apns, "notifyAppDevices");
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("siteverify")) return Response.json({ success: true, hostname: "reservation.test", action: "reservation-submit" });
@@ -1039,6 +1041,7 @@ describe("reservation worker API", () => {
       expect(googleQueue.send).toHaveBeenCalledTimes(2);
       expect(lineQueue.send).toHaveBeenCalledWith({ type: "line_notification_job_available" });
       expect(notify).toHaveBeenCalledOnce();
+      expect(notifyApp.mock.calls.map(([, id]) => id)).toEqual([reservationId]);
       googleQueue.send.mockClear();
       lineQueue.send.mockClear();
 
@@ -1047,10 +1050,12 @@ describe("reservation worker API", () => {
       await expect(replay.json()).resolves.toMatchObject({ ok: true, replayed: true });
       await Promise.all(waitUntilPromises);
       expect(notify).toHaveBeenCalledOnce();
+      expect(notifyApp).toHaveBeenCalledOnce();
       expect(googleQueue.send.mock.calls).toEqual([[{ type: "google_sync_job_available" }]]);
       expect(lineQueue.send.mock.calls).toEqual([[{ type: "line_notification_job_available" }]]);
     } finally {
       notify.mockRestore();
+      notifyApp.mockRestore();
       d1.sqlite.close();
     }
   });
