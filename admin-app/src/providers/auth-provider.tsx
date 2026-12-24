@@ -1,7 +1,7 @@
-import { useCallback, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "@/lib/api-client";
-import { reloginPath } from "@/lib/auth-logout";
+import { relogin, reloginPath } from "@/lib/auth-logout";
 import { isSessionExpired } from "@/lib/error-messages";
 import { trackAuthMeFetch } from "@/lib/calendar-switch-state";
 import { Button } from "@/components/ui/button";
@@ -20,13 +20,16 @@ type MeResponse = {
   menuChange?: boolean;
 };
 
-/** The failed read of an open screen that shows that the login is gone. */
-function useExpiredSession(): ApiError | undefined {
+/** The status with which the login was last refused, whatever screen asked, until any read works again. */
+function useRefusedLogin(): number | null {
   const cache = useQueryClient().getQueryCache();
-  return useSyncExternalStore(
-    useCallback((onChange) => cache.subscribe(onChange), [cache]),
-    () => cache.getAll().filter((query) => query.getObserversCount() > 0).map((query) => query.state.error).find(isSessionExpired),
-  );
+  const [status, setStatus] = useState<number | null>(null);
+  useEffect(() => cache.subscribe((event) => {
+    if (event.type !== "updated") return;
+    if (event.action.type === "success" && !event.action.manual) setStatus(null);
+    if (event.action.type === "error" && isSessionExpired(event.action.error)) setStatus(event.action.error.status);
+  }), [cache]);
+  return status;
 }
 
 export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
@@ -38,7 +41,7 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
     retry: false,
   });
 
-  const expired = useExpiredSession();
+  const refused = useRefusedLogin();
 
   const user = data?.ok ? data.admin : undefined;
   const isPrivileged = user?.role === "owner" || user?.role === "system_admin";
@@ -92,9 +95,9 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
 
   return (
     <AuthContext value={contextValue}>
-      {expired && <div className="flex flex-wrap items-center justify-center gap-2 border-b p-2 text-sm" role="alert">
+      {refused && <div className="flex flex-wrap items-center justify-center gap-2 border-b p-2 text-sm" role="alert">
         <p>ログインの有効期限が切れた可能性があります。再ログインすると、入力中の内容は消えます。</p>
-        <Button asChild size="sm" variant="outline"><a href={reloginPath(expired.status)}>再ログイン</a></Button>
+        <Button size="sm" variant="outline" onClick={() => relogin(refused)}>再ログイン</Button>
       </div>}
       {isError && <div className="flex items-center justify-center gap-2 border-b p-2 text-sm" role="alert">
         <p>ログイン状態の更新に失敗しました。入力内容は保持されています。</p>

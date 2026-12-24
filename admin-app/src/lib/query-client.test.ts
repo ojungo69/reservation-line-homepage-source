@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const showErrorToast = vi.hoisted(() => vi.fn());
-vi.mock("./error-messages", () => ({ showErrorToast }));
+vi.mock("./error-messages", async (load) => ({ ...await load<typeof import("./error-messages")>(), showErrorToast }));
 
 import { queryClient } from "./query-client";
 import { ApiError } from "./api-client";
@@ -17,8 +17,13 @@ describe("queryClient", () => {
     expect(queryClient.getDefaultOptions().queries).toMatchObject({
       staleTime: 30_000,
       retry: retryUnlessNotFound,
-      refetchOnWindowFocus: false,
     });
+  });
+
+  it("reads again on focus only what failed because the login was gone", () => {
+    const onFocus = queryClient.getDefaultOptions().queries?.refetchOnWindowFocus as (query: { state: { error: Error | null } }) => unknown;
+    const errors = [null, new ApiError(503, null), new ApiError(403, { reason: "forbidden" }), new ApiError(401, null)];
+    expect(errors.map((error) => onFocus({ state: { error } }))).toEqual([false, false, false, "always"]);
   });
 
   it("retries a failed read once, but never deterministic 400/401/403/404 responses", () => {
