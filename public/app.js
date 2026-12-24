@@ -2225,7 +2225,7 @@ const ensureProfilePermission = async (liff, ask, isOvertaken) => {
   if (ask) permissionPress += 1;
   const press = permissionPress;
   const permission = await readLiffPermissionState(liff, "profile");
-  if (press !== permissionPress) return false;
+  if (press !== permissionPress || isOvertaken()) return false;
   if (permission !== "prompt") return true;
   // Without the permission the server refuses every time, and each refusal uses up the rate limit.
   if (!ask) return false;
@@ -3056,7 +3056,8 @@ document.addEventListener("keydown", (event) => {
 elements.lineLogin.addEventListener("click", async () => {
   try {
     setLineState("確認中です…");
-    await verifyLineGate();
+    // The silent check can verify the customer first, and then they may already be changing their details.
+    await verifyLineGate({ preserveContactOverride: true });
   } catch (error) {
     // The button is off once a check has verified the customer, so this error belongs to an older press.
     if (state.lineContext) return;

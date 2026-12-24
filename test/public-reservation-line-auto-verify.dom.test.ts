@@ -408,6 +408,23 @@ describe("auto LINE verification on load (JSDOM)", () => {
     expect(input("display-name").value).toBe("山田 はなこ");
   });
 
+  it("keeps the details that the customer is changing when a press ends after the silent check", async () => {
+    gateQueue = [];
+    const customer = { displayName: "山田 花子", displayNameKana: null, phoneMasked: "****5678" };
+    const success = { allowed: true, lineUserId: "U1", stage: "form", customer };
+    await setup({ loggedIn: true, customer });
+    await vi.waitFor(() => expect(gateQueue).toHaveLength(1));
+    (q("line-login") as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(gateQueue).toHaveLength(2));
+    settleGate(0, success);
+    await vi.waitFor(() => expect(lineLoginLabel()).toBe("本人確認済み"));
+    (q("contact-edit") as HTMLButtonElement).click();
+    input("phone").value = "09000000000";
+    settleGate(1, success);
+    await vi.waitFor(() => expect(q("status").textContent).toBe("お客様情報と同意事項を入力してください"));
+    expect(input("phone").value).toBe("09000000000");
+  });
+
   it.each<[string, () => unknown]>([
     ["a refusal", () => ({ allowed: false, reason: "line_friendship_failed" })],
     ["no answer", () => Promise.reject(new Error("offline"))]
@@ -702,6 +719,25 @@ describe("mini app entrance (JSDOM)", () => {
     await settle();
     expect(gateCalls()).toBe(1);
     expect(lineState()).toBe(shown);
+  });
+
+  it("does not open LINE's screen for a second tap once the first has verified", async () => {
+    // LINE has no such screen before the review, so the first tap goes on without it.
+    const { permission, liff } = withPermission(async () => { throw new Error("SkipChannelVerificationScreen is unavailable."); });
+    await setup({ miniApp: true, liff });
+    gateQueue = [];
+    tapLogin();
+    await vi.waitFor(() => expect(gateQueue).toHaveLength(1));
+    let answerLate = () => {};
+    liff.permission.query = () => new Promise((resolve) => { answerLate = () => resolve({ state: "prompt" }); });
+    tapLogin();
+    await settle();
+    settleGate(0, { allowed: true, lineUserId: "U1", stage: "form", customer: null });
+    await verified();
+    const shown = lineState();
+    answerLate();
+    await settle();
+    expect([permission.asked, lineState()]).toEqual([1, shown]);
   });
 
   it("keeps the text of the newer screen when the older one ends without the permission", async () => {
