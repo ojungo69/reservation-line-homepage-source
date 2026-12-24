@@ -1,14 +1,11 @@
 import { jstDayKey } from "../admin/shared";
 import type { WorkerBindings } from "../bindings";
 import { parseMinimoConfig } from "./config";
+import { MINIMO_HOLD_CODES, needsPerson } from "./state";
 
 const STALE_MS = 2 * 60 * 60 * 1000;
 // A day is written under a 90-second lease, so a younger pending mark is a write still in flight.
 const PENDING_MS = 3 * 60 * 1000;
-// A held day leaves one of these on every sweep. They say nothing against the sweep itself.
-const HOLD_ERRORS = new Set(["minimo_remote_changed", "minimo_write_review_required"]);
-// These pass by themselves. Any other minimo_ error comes back in every sweep until a person acts.
-const PASSING_ERRORS = new Set(["minimo_local_changed", "minimo_write_unverified", "minimo_lease_lost"]);
 
 type StoreRow = {
   store_id: string; paused_reason: string | null; last_inbound_success_at: string | null;
@@ -35,8 +32,8 @@ export async function readMinimoHealth(env: WorkerBindings, now = Date.now()) {
     if (store.outbound_stalls > 1) return false;
     const error = store.last_error;
     // A held day keeps a sweep from finishing, but each run that ends books the next one.
-    if (!error || HOLD_ERRORS.has(error)) return fresh(store.next_outbound_at, limit - intervalMs);
-    if (error.startsWith("minimo_") && !PASSING_ERRORS.has(error)) return false;
+    if (!error || MINIMO_HOLD_CODES.has(error)) return fresh(store.next_outbound_at, limit - intervalMs);
+    if (needsPerson(error)) return false;
     // One failure must not raise an alarm beside a held day, so the last saved day counts for a while.
     return current.some((row) => fresh(row.updated_at, limit));
   };

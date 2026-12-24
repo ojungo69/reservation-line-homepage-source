@@ -235,10 +235,10 @@ describe("Minimo uncertain write", () => {
     expect(f.settles()).toEqual([settled("verified"), settled("verified")]);
   });
 
-  it("holds only the damaged day, so the sweep still reaches the next one", async () => {
+  it.each(["pending_snapshot_json = 'damaged'", "owned_json = '[]'", "pending_owned_json = '[]'"])("holds only the damaged day (%s), so the sweep still reaches the next one", async damage => {
     const f = await sweptDay();
     await f.uncertainWrite(true);
-    f.sqlite.exec("UPDATE minimo_schedule_state SET pending_snapshot_json = 'damaged'");
+    f.sqlite.exec(`UPDATE minimo_schedule_state SET ${damage}`);
     const marker = f.row();
     expect(await f.sweep()).toMatchObject({ outcome: "attention", dates: 2, error: "minimo_invalid_state" });
     expect(f.row()).toEqual(marker);
@@ -301,7 +301,9 @@ describe("Minimo read-back", () => {
     f.sqlite.prepare("UPDATE minimo_schedule_state SET status = ?").run(status);
     f.occupy("07:00");
     const fetchImpl = f.onReadBack(() => { f.occupy("09:00"); return []; });
-    expect(await f.sweep({ fetchImpl })).toMatchObject({ closed: 1, error: "minimo_local_changed" });
+    const result = await f.sweep({ fetchImpl });
+    expect(result).toMatchObject({ closed: 1, error: "minimo_local_changed" });
+    expect(result.availabilityReview?.days).toBe(status === "blocked" ? 1 : undefined);
     expect(f.row()).toMatchObject({ status, owned_json: status === "verified" ? owned("04:00", "07:00") : owned("04:00"),
       pending_snapshot_json: null, pending_owned_json: null });
     // The booking that arrived meanwhile is the next sweep's.
