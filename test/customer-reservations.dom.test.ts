@@ -310,6 +310,25 @@ describe("customer reservations page of the mini app (JSDOM)", () => {
     expect(retry()).toMatchObject({ hidden: true, disabled: false });
   });
 
+  it("does not ask again over the list when LINE's answer about the permission comes late", async () => {
+    let allow = () => {};
+    let answerLate = () => {};
+    const { permission, liff } = withPermission(() => new Promise<void>((resolve) => { allow = resolve; }));
+    await setup([], listFetch(), { miniApp: true, liff });
+    // The second press waits for LINE while the customer allows it on the first screen.
+    const { query } = liff.permission;
+    liff.permission.query = () => new Promise((resolve) => { answerLate = () => resolve({ state: "prompt" }); });
+    retry().click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    liff.permission.query = query;
+    permission.state = "granted";
+    allow();
+    await shown();
+    answerLate();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect([banner(), retry().hidden, permission.asked]).toEqual(["", true, 1]);
+  });
+
   it("keeps the text of the newer screen when the older one ends without the permission", async () => {
     const { permission, answers, settle } = await pressTwice();
     answers[0]();
@@ -321,22 +340,36 @@ describe("customer reservations page of the mini app (JSDOM)", () => {
   });
 
   type Reply = { resolve: (response: unknown) => void; reject: (error: Error) => void };
-  it.each<[string, (reply: Reply) => void]>([
-    ["an error", ({ resolve }) => resolve({ status: 503, json: async () => ({}) })],
-    ["no answer", ({ reject }) => reject(new Error("network"))]
-  ])("keeps the list when an overtaken run gets %s", async (_name, end) => {
+  // Two runs that have the permission and wait for the server.
+  const askTwice = async () => {
     const { permission, answers, settle } = await pressTwice();
     const replies: Reply[] = [];
     dom.window.fetch = (() => new Promise<unknown>((resolve, reject) => { replies.push({ resolve, reject }); })) as typeof fetch;
     permission.state = "granted";
     for (const answer of answers) answer();
     await vi.waitFor(() => expect(replies).toHaveLength(2));
-    replies[1].resolve(await listFetch()());
+    return { older: replies[0], newer: replies[1], settle };
+  };
+  const refuse = ({ resolve }: Reply) => resolve({ status: 503, json: async () => ({}) });
+  const fail = ({ reject }: Reply) => reject(new Error("network"));
+
+  it.each([["older", "newer", refuse], ["older", "newer", fail], ["newer", "older", refuse], ["newer", "older", fail]] as const)("keeps the list when the %s run ends in an error after the %s one has shown it", async (late, first, end) => {
+    const runs = await askTwice();
+    runs[first].resolve(await listFetch()());
     await shown();
-    end(replies[0]);
-    await settle();
+    end(runs[late]);
+    await runs.settle();
     expect(banner()).toBe("");
     expect(retry().hidden).toBe(true);
+  });
+
+  it.each([["a refusal", refuse], ["no answer", fail]] as const)("leaves the page to the newer run when the older one gets %s", async (_name, end) => {
+    const { older, newer, settle } = await askTwice();
+    end(older);
+    await settle();
+    expect([banner(), retry().disabled]).toEqual(["読み込み中…", true]);
+    newer.resolve(await listFetch()());
+    await shown();
   });
 
   it.each([

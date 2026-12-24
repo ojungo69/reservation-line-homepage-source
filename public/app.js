@@ -2431,10 +2431,11 @@ const applyVerifiedGate = (tokens, body, { interactive, preserveContactOverride 
   }
 };
 
-// The checks that have verified the customer. LINE may answer one long after another is done: it then stops, instead of
-// putting the stored name and phone back over what the customer has typed since. A press looks only at other presses,
-// because it also takes the customer on to the next step, which the silent check does not.
-const lineChecksDone = { all: 0, pressed: 0 };
+// Checks can overlap, because LINE may answer one long after another is done. One that has been overtaken stops, instead of
+// putting the stored name and phone back over what the customer has typed since. The silent check only refreshes what the
+// page knows, so the one that was started last counts. A press also takes the customer on to the next step, so only another
+// press can overtake it, whichever was first.
+const lineChecks = { started: 0, newestDone: 0, pressesDone: 0 };
 
 // `interactive` (default true) means the customer pressed "LINEでログイン". The load-time
 // auto-verify passes false: getLineTokens then never redirects (it bails silently when
@@ -2443,9 +2444,10 @@ const lineChecksDone = { all: 0, pressed: 0 };
 // to verify. No in-flight guard is needed: a successful auto-verify disables the button,
 // and a benign concurrent manual click just re-runs the same idempotent flow.
 const verifyLineGate = async ({ interactive = true, preserveContactOverride = false } = {}) => {
-  const kind = interactive ? "pressed" : "all";
-  const before = lineChecksDone[kind];
-  const isOvertaken = () => lineChecksDone[kind] !== before;
+  lineChecks.started += 1;
+  const number = lineChecks.started;
+  const pressesBefore = lineChecks.pressesDone;
+  const isOvertaken = () => (interactive ? lineChecks.pressesDone !== pressesBefore : number < lineChecks.newestDone);
   const tokens = await getLineTokens({ allowRedirect: interactive, isOvertaken });
   if (!tokens || isOvertaken()) {
     return;
@@ -2464,10 +2466,11 @@ const verifyLineGate = async ({ interactive = true, preserveContactOverride = fa
     })
   });
 
+  if (isOvertaken()) return;
+
   if (response.ok && body.allowed) {
-    if (isOvertaken()) return;
-    lineChecksDone.all += 1;
-    if (interactive) lineChecksDone.pressed += 1;
+    lineChecks.newestDone = Math.max(lineChecks.newestDone, number);
+    if (interactive) lineChecks.pressesDone += 1;
     applyVerifiedGate(tokens, body, { interactive, preserveContactOverride });
     return;
   }
@@ -3055,6 +3058,8 @@ elements.lineLogin.addEventListener("click", async () => {
     setLineState("確認中です…");
     await verifyLineGate();
   } catch (error) {
+    // The button is off once a check has verified the customer, so this error belongs to an older press.
+    if (state.lineContext) return;
     setLineState(lineErrorMessage(error), "danger");
   }
 });

@@ -95,13 +95,15 @@ const readProfilePermission = async (liff) => {
   }
 };
 
-// While LINE's screen is open, the customer can start another run. The newest one writes to the page, and once any of them has shown the list, the others stop.
+// While LINE's screen is open, the customer can start another run. Only the newest one writes to the page, but any of them may show the list, and then the others stop.
 let newestRun = 0;
 let listsShown = 0;
 
 // Same flow as ensureProfilePermission in public/app.js; keep both in step.
 const ensureProfilePermission = async (liff, { isNewest, isOvertaken }) => {
-  if ((await readProfilePermission(liff)) !== "prompt" || typeof liff.permission.requestAll !== "function") return true;
+  const permission = await readProfilePermission(liff);
+  if (isOvertaken()) return false;
+  if (permission !== "prompt" || typeof liff.permission.requestAll !== "function") return true;
   // Shown, with a working button, before LINE's screen opens: LINE does not say that requestAll() settles when the customer closes it.
   list?.removeAttribute("aria-busy");
   setStatus("LINEの画面で許可を選んでください。画面を閉じたときは、ボタンを押すともう一度開きます");
@@ -121,10 +123,7 @@ const ensureProfilePermission = async (liff, { isNewest, isOvertaken }) => {
     list?.setAttribute("aria-busy", "true");
     setStatus("読み込み中…");
   }
-  if (!nothingToAsk && (await readProfilePermission(liff)) === "prompt") {
-    if (!isNewest()) return false;
-    throw new Error("line_permission_declined");
-  }
+  if (!nothingToAsk && (await readProfilePermission(liff)) === "prompt") throw new Error("line_permission_declined");
   return true;
 };
 
@@ -277,7 +276,7 @@ const bootstrap = async (tokensInput) => {
     const { status: code, body } = await fetchMyReservations(tokens);
     if (run.isOvertaken()) return;
     if (code !== 200 || !body?.ok) {
-      showError(body?.reason ?? (code >= 400 && code < 500 ? "invalid_request" : "network_error"));
+      if (run.isNewest()) showError(body?.reason ?? (code >= 400 && code < 500 ? "invalid_request" : "network_error"));
       return;
     }
     setStatus("", null);
@@ -285,11 +284,12 @@ const bootstrap = async (tokensInput) => {
     retryButton.hidden = true;
     listsShown += 1;
   } catch (error) {
-    if (run.isOvertaken()) return;
+    if (run.isOvertaken() || !run.isNewest()) return;
     const reason = error instanceof Error ? error.message : "network_error";
     showError(reason);
   } finally {
-    retryButton.disabled = false;
+    // An older run has left the button to the newest one.
+    if (run.isNewest()) retryButton.disabled = false;
   }
 };
 

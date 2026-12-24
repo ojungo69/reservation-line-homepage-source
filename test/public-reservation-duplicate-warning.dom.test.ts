@@ -73,6 +73,8 @@ let storeCap: number | null = null;
 // When true the form-stage gate answers with a transient failure, so the page cannot
 // refresh state.upcomingReservations. Used to prove a raised cap still lifts the block.
 let gateUnavailable = false;
+// When set, the gate's answers wait here, each with the reservations of the moment it was asked.
+let heldGates: (() => void)[] | null = null;
 let gateLineUserId = "U1";
 
 const stubFetch = (url: string, init?: { body?: string }) => {
@@ -90,15 +92,15 @@ const stubFetch = (url: string, init?: { body?: string }) => {
   if (url.includes("/api/public/availability")) return Promise.resolve(jsonResponse(AVAILABILITY_BODY));
   if (url.includes("/api/public/reservation-gate")) {
     if (gateUnavailable) return Promise.resolve(jsonResponse({ ok: false, reason: "rate_limited" }, 429));
-    return Promise.resolve(
-      jsonResponse({
-        allowed: true,
-        lineUserId: gateLineUserId,
-        stage: "form",
-        customer: { displayName: "山田 花子", displayNameKana: "ヤマダ ハナコ", phoneMasked: "****5678" },
-        ...(upcoming.length > 0 ? { upcomingReservations: upcoming } : {})
-      })
-    );
+    const answer = jsonResponse({
+      allowed: true,
+      lineUserId: gateLineUserId,
+      stage: "form",
+      customer: { displayName: "山田 花子", displayNameKana: "ヤマダ ハナコ", phoneMasked: "****5678" },
+      ...(upcoming.length > 0 ? { upcomingReservations: upcoming } : {})
+    });
+    const held = heldGates;
+    return held ? new Promise((resolve) => { held.push(() => resolve(answer)); }) : Promise.resolve(answer);
   }
   if (url.includes("/api/public/reservations")) {
     capturedReservationBody = init?.body ? (JSON.parse(init.body) as Record<string, unknown>) : null;
@@ -129,6 +131,7 @@ const setup = async (cap: number | null = null) => {
   nextOptionsVersion = null;
   storeCap = cap;
   gateUnavailable = false;
+  heldGates = null;
   gateLineUserId = "U1";
   const html = readFileSync(join(process.cwd(), "public/index.html"), "utf8");
   const appJs = readFileSync(join(process.cwd(), "public/app.js"), "utf8");
@@ -388,6 +391,30 @@ describe("duplicate-reservation warning (JSDOM)", () => {
     // The "review my reservations" link the at-cap branch put up is dropped too.
     expect(q("pending-recovery").hidden).toBe(true);
     // The at-cap #status message must not outlive the cap itself.
+    expect(q("status").textContent).not.toContain("上限");
+  });
+
+  it.each([["older", 0, 1], ["newer", 1, 0]])("keeps the newest list when two rechecks overlap and the %s one is answered first", async (_name, first, second) => {
+    await setup(1);
+    upcoming = [SOFT];
+    await selectSlot();
+    (q("step1-next") as HTMLButtonElement).click();
+    await login();
+    const held: (() => void)[] = [];
+    heldGates = held;
+    const returnToTab = async (asked: number) => {
+      dom.window.document.dispatchEvent(new dom.window.Event("visibilitychange"));
+      await vi.waitFor(() => expect(held).toHaveLength(asked));
+    };
+    await returnToTab(1);
+    // Cancelled on another page between the two.
+    upcoming = [];
+    await returnToTab(2);
+    for (const index of [first, second]) {
+      held[index]();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(q("duplicate-warning").hidden).toBe(true);
     expect(q("status").textContent).not.toContain("上限");
   });
 

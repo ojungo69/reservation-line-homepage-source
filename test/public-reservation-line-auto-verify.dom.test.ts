@@ -408,6 +408,26 @@ describe("auto LINE verification on load (JSDOM)", () => {
     expect(input("display-name").value).toBe("山田 はなこ");
   });
 
+  it.each<[string, () => unknown]>([
+    ["a refusal", () => ({ allowed: false, reason: "line_friendship_failed" })],
+    ["no answer", () => Promise.reject(new Error("offline"))]
+  ])("keeps the verified customer when an older press gets %s after a newer one has verified", async (_name, answer) => {
+    gateQueue = [];
+    const customer = { displayName: "山田 花子", displayNameKana: null, phoneMasked: null };
+    await setup({ loggedIn: true, customer });
+    for (const count of [1, 2, 3]) {
+      await vi.waitFor(() => expect(gateQueue).toHaveLength(count));
+      if (count < 3) (q("line-login") as HTMLButtonElement).click();
+    }
+    settleGate(2, { allowed: true, lineUserId: "U1", stage: "form", customer });
+    await vi.waitFor(() => expect(lineLoginLabel()).toBe("本人確認済み"));
+    input("phone").value = "09000000000";
+    const shown = q("line-state").textContent;
+    settleGate(1, answer());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect([lineLoginLabel(), input("phone").value, q("line-state").textContent]).toEqual(["本人確認済み", "09000000000", shown]);
+  });
+
   // liff.requestFriendship() は LINE アプリ内ブラウザ限定。外部ブラウザで呼ぶと SDK が
   // 投げるので呼ばない。ただしこのボタンは「友だち追加後に再確認」も兼ねているので、
   // LINE アプリ側で友だち追加を済ませて外部ブラウザのフォームに戻ってきた人が、
