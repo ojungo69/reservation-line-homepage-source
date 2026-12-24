@@ -1,10 +1,14 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useContext } from "react";
+import { useContext, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthContext } from "./auth-context";
 import { AuthProvider } from "./auth-provider";
+import { api } from "@/lib/api-client";
+import { relogin } from "@/lib/auth-logout";
+
+vi.mock("@/lib/auth-logout", async (load) => ({ ...await load<typeof import("@/lib/auth-logout")>(), relogin: vi.fn() }));
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -42,6 +46,80 @@ describe("AuthProvider recovery", () => {
     renderAuth();
     expect((await screen.findByRole("link", { name: "再ログイン" })).getAttribute("href")).toBe(path);
     expect(screen.queryByText("管理画面")).toBeNull();
+  });
+
+  describe("when another request finds the login gone", () => {
+    const gone = (status: number, reason?: string) => Response.json(reason ? { reason } : {}, { status });
+    const offer = () => screen.queryByRole("button", { name: "再ログイン" });
+
+    function Screen() {
+      const [isOpen, setIsOpen] = useState(true);
+      return <><input aria-label="メモ" />{isOpen && <List />}<button onClick={() => setIsOpen(false)}>閉じる</button></>;
+    }
+    function List() {
+      const { isError } = useQuery({ queryKey: ["list"], queryFn: () => api.get("/api/admin/reservations") });
+      return <p>{isError ? "取得に失敗しました" : "一覧"}</p>;
+    }
+    const renderScreen = async (first: Response) => {
+      let answer = first;
+      vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/admin/me" ? Response.json({ ok: true, admin: { role: "staff" } }) : answer.clone()));
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(<QueryClientProvider client={client}><AuthProvider><Screen /></AuthProvider></QueryClientProvider>);
+      await screen.findByLabelText("メモ");
+      return {
+        client,
+        readAgain: async (next: Response) => {
+          answer = next;
+          await act(async () => { await client.invalidateQueries({ queryKey: ["list"] }); });
+        },
+      };
+    };
+
+    it.each<[number, string | undefined]>([[401, undefined], [403, "admin_auth_failed"]])(
+      "offers the login on every screen and keeps what was typed (%s)",
+      async (status, reason) => {
+        await renderScreen(gone(status, reason));
+        await userEvent.type(screen.getByLabelText("メモ"), "書きかけ");
+        await waitFor(() => { expect(offer()).toBeTruthy(); });
+        expect(screen.getByRole("alert").textContent).toContain("ログインの有効期限が切れた可能性があります");
+        expect(screen.getByLabelText<HTMLInputElement>("メモ").value).toBe("書きかけ");
+        await userEvent.click(offer()!);
+        expect(relogin).toHaveBeenLastCalledWith(status);
+      },
+    );
+
+    it("says nothing about the login for a missing permission or a failed server", async () => {
+      const { readAgain } = await renderScreen(gone(403, "forbidden"));
+      expect(await screen.findByText("取得に失敗しました")).toBeTruthy();
+      expect(offer()).toBeNull();
+      await readAgain(gone(503));
+      expect(offer()).toBeNull();
+    });
+
+    it("goes by the latest answer, and takes the offer back only when a read works", async () => {
+      const { client, readAgain } = await renderScreen(gone(403));
+      await waitFor(() => { expect(offer()).toBeTruthy(); });
+      await readAgain(gone(401));
+      await userEvent.click(offer()!);
+      expect(relogin).toHaveBeenLastCalledWith(401);
+      await readAgain(gone(503));
+      // A value that a page puts in by itself proves nothing.
+      act(() => { client.setQueryData(["other"], {}); });
+      expect(offer()).toBeTruthy();
+      await readAgain(gone(200));
+      expect(offer()).toBeNull();
+      await readAgain(gone(401));
+      await userEvent.click(screen.getByRole("button", { name: "閉じる" }));
+      expect(offer()).toBeTruthy();
+    });
+
+    it("stays while the same read is tried again", async () => {
+      const { readAgain } = await renderScreen(gone(401));
+      await waitFor(() => { expect(offer()).toBeTruthy(); });
+      const shown = offer();
+      await readAgain(gone(401));
+      expect(offer()).toBe(shown);
+    });
   });
 
   it.each(["network", "server"])("retries a %s failure without calling it an authentication error", async (kind) => {

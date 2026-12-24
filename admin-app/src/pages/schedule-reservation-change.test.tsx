@@ -3242,7 +3242,7 @@ it.each([
       expect(fetchMock.mock.calls.filter(([url]) => new URL(String(url), "http://admin.test").pathname === "/api/admin/settings").length).toBeGreaterThan(settingsCallsBefore);
     });
     expect(screen.queryByRole("dialog", { name: "予約作成" })).toBeNull();
-    expect(screen.queryByRole("link", { name: "再ログイン" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "ログイン・権限を確認してください" })).toBeNull();
     expect(booking).toBeTruthy();
   } finally {
     fetchMock.mockImplementation(baseFetch);

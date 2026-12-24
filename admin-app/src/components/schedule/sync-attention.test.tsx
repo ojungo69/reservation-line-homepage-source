@@ -3,7 +3,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
 import { AuthContext, type AdminRole } from "@/providers/auth-context";
-import { ACCESS_LOGOUT_PATH } from "@/lib/auth-logout";
 import { ScheduleSyncAttention } from "./sync-attention";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -45,19 +44,6 @@ it("identifies a refresh failure after a previously successful empty response", 
   await act(async () => { await client.refetchQueries(); });
   expect((await screen.findByRole("alert")).textContent).toContain("更新に失敗しました");
   expect(screen.queryByText(/確認が必要です（/)).toBeNull();
-  view.unmount(); client.clear();
-});
-
-it.each([
-  [401, "/"],
-  [403, ACCESS_LOGOUT_PATH],
-])("offers the existing re-login action when sync status returns %s", async (status, path) => {
-  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: false, reason: "admin_auth_failed" }, { status })));
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = renderAttention(client);
-  const login = await screen.findByRole("link", { name: "再ログイン" });
-  expect(login.getAttribute("href")).toBe(path);
-  expect(screen.getByRole("alert").textContent).toContain("ログインの有効期限、または権限を確認してください");
   view.unmount(); client.clear();
 });
 
