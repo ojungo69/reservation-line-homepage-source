@@ -155,7 +155,7 @@ const ERROR_MESSAGE_LOOKUP: Record<string, string | undefined> = ERROR_MESSAGES;
 const UNKNOWN_OUTCOME_MESSAGE = "処理結果を確認できません。重複操作を避けるため、最新の状態を確認してから操作してください";
 const SESSION_EXPIRED_MESSAGE = "ログインの有効期限が切れた可能性があります。再ログインしてください";
 
-export function isSessionExpired(err: unknown): err is ApiError {
+export function isSessionExpired(err: unknown): err is ApiError & { status: 401 | 403 } {
   if (!(err instanceof ApiError)) return false;
   const body = err.body as { reason?: string; error?: string } | null;
   const code = body?.reason ?? body?.error;
