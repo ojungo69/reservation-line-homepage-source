@@ -19,11 +19,12 @@ type DayRow = { store_id: string; date: string; status: string; updated_at: stri
 export async function readMinimoHealth(env: WorkerBindings, now = Date.now()) {
   const { mode, accounts } = parseMinimoConfig(env);
   if (mode !== "apply") return { status: "off", stores: [] };
+  const today = jstDayKey(now);
   const [stores, days] = await env.DB.batch([
     env.DB.prepare(`SELECT store_id, paused_reason, last_inbound_success_at, last_success_at, next_outbound_at, last_error, outbound_stalls
       FROM minimo_sync_state`),
     env.DB.prepare(`SELECT store_id, date, status, updated_at, pending_owned_json IS NULL AS close_only
-      FROM minimo_schedule_state WHERE date >= ? ORDER BY date`).bind(jstDayKey(now))
+      FROM minimo_schedule_state WHERE date >= ? ORDER BY date`).bind(today)
   ]);
   // A missing or unreadable time compares false, so it reports late.
   const fresh = (at: string | null | undefined, limit = STALE_MS) => now - Date.parse(at ?? "") <= limit;
@@ -51,9 +52,9 @@ export async function readMinimoHealth(env: WorkerBindings, now = Date.now()) {
       return {
         storeId,
         state: paused ? "paused" : state,
-        // A close-only write happens on a blocked day alone, which stays held while it is written.
-        held: current.filter((row) => row.status === "blocked"
-          || (row.status === "pending" && (row.close_only || now - Date.parse(row.updated_at) >= PENDING_MS))).map((row) => row.date)
+        // Today is over before a person could act on it. A close-only write happens on a blocked day alone, which stays held.
+        held: current.filter((row) => row.date > today && (row.status === "blocked"
+          || (row.status === "pending" && (row.close_only || now - Date.parse(row.updated_at) >= PENDING_MS)))).map((row) => row.date)
       };
     })
   };

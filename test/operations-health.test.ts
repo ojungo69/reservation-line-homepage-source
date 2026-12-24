@@ -181,13 +181,14 @@ function minimoFixture(at = now) {
 const HOUR = 60 * 60 * 1000;
 
 describe("private Minimo health", () => {
-  it("returns only held dates from today and each store's state, in configuration order", async () => {
+  it("returns only held dates from tomorrow and each store's state, in configuration order", async () => {
     const { db, env, ago, store, day } = minimoFixture();
     for (const id of ["wakayama", "nagoya", "osaka", "kyoto"]) store(id, ago(0), id === "osaka" ? "private-reason" : null);
-    day("kyoto", "2026-10-02", "blocked");
-    day("kyoto", "2026-09-30", "pending");
+    day("kyoto", "2026-10-03", "blocked");
+    day("kyoto", "2026-10-01", "pending");
+    day("kyoto", "2026-09-30", "blocked");
     day("kyoto", "2026-09-29", "pending");
-    day("kyoto", "2026-10-01", "verified");
+    day("kyoto", "2026-10-02", "verified");
     day("osaka", "2026-10-03", "pending");
     const metered = meterMinimoD1(db);
     vi.spyOn(Date, "now").mockReturnValue(now);
@@ -196,7 +197,7 @@ describe("private Minimo health", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     expect(await response.json()).toEqual({ status: "ok", stores: [
-      { storeId: "kyoto", state: "paused", held: ["2026-09-30", "2026-10-02"] },
+      { storeId: "kyoto", state: "paused", held: ["2026-10-01", "2026-10-03"] },
       { storeId: "osaka", state: "paused", held: ["2026-10-03"] },
       { storeId: "nagoya", state: "paused", held: [] },
       { storeId: "wakayama", state: "paused", held: [] }
@@ -207,9 +208,9 @@ describe("private Minimo health", () => {
   it("counts today by the date in Japan", async () => {
     const { store, day, ago, read } = minimoFixture(Date.parse("2026-09-30T15:00:00Z"));
     store("kyoto", ago(0));
-    day("kyoto", "2026-09-30", "pending");
     day("kyoto", "2026-10-01", "pending");
-    expect((await read()).stores[0]).toEqual({ storeId: "kyoto", state: "ok", held: ["2026-10-01"] });
+    day("kyoto", "2026-10-02", "pending");
+    expect((await read()).stores[0]).toEqual({ storeId: "kyoto", state: "ok", held: ["2026-10-02"] });
   });
 
   it("is late when the import is over two hours old or has never finished", async () => {
@@ -262,7 +263,7 @@ describe("private Minimo health", () => {
   it("follows real sweeps over a held day for three hours, then notices that they stopped", async () => {
     const f = minimoFixture();
     const sqlite = (f.db as unknown as { sqlite: DatabaseSync }).sqlite;
-    const kyoto = async () => (await readMinimoHealth(f.env, f.now())).stores[0];
+    const kyoto = async () => (await readMinimoHealth(f.env, f.now())).stores[0].state;
     f.booking("10:00", 1, false);
     await runMinimoSync(f);
     sqlite.exec("UPDATE minimo_schedule_state SET status = 'blocked' WHERE store_id = 'kyoto'");
@@ -272,10 +273,9 @@ describe("private Minimo health", () => {
     }
     expect(sqlite.prepare("SELECT last_error FROM minimo_sync_state WHERE store_id = 'kyoto'").get())
       .toEqual({ last_error: "minimo_write_review_required" });
-    const { state, held } = await kyoto();
-    expect([state, held.length > 0]).toEqual(["ok", true]);
+    expect(await kyoto()).toBe("ok");
     f.advance(2 * HOUR + 1);
-    expect((await kyoto()).state).toBe("late");
+    expect(await kyoto()).toBe("late");
   });
 
   it("waits two sweep intervals for a slow store, but not for its import", async () => {
@@ -290,12 +290,12 @@ describe("private Minimo health", () => {
   it("does not list a write still in flight as held", async () => {
     const { ago, store, day, read } = minimoFixture();
     store("kyoto", ago(0));
-    day("kyoto", "2026-09-30", "pending", ago(3 * 60_000), "{}");
-    day("kyoto", "2026-10-01", "pending", ago(3 * 60_000 - 1), "{}");
-    day("kyoto", "2026-10-02", "blocked", ago(0));
+    day("kyoto", "2026-10-01", "pending", ago(3 * 60_000), "{}");
+    day("kyoto", "2026-10-02", "pending", ago(3 * 60_000 - 1), "{}");
+    day("kyoto", "2026-10-03", "blocked", ago(0));
     // A held day stays held while a new booking is closed on it.
-    day("kyoto", "2026-10-03", "pending", ago(0));
-    expect((await read()).stores[0].held).toEqual(["2026-09-30", "2026-10-02", "2026-10-03"]);
+    day("kyoto", "2026-10-04", "pending", ago(0));
+    expect((await read()).stores[0].held).toEqual(["2026-10-01", "2026-10-03", "2026-10-04"]);
   });
 
   it.each(["off", "preview"])("is off without reading D1 in %s mode", async (mode) => {
