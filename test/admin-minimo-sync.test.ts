@@ -119,6 +119,26 @@ describe("Minimo operator recovery", () => {
     f.db.sqlite.close();
   });
 
+  it("reconciles a write that never landed against the schedule before it, also on a day that owns nothing", async () => {
+    const { f, input } = await fixture();
+    f.db.sqlite.exec("UPDATE external_blocks SET status = 'cancelled' WHERE source = 'admin_block'");
+    f.advance(31 * 60_000);
+    await runMinimoSync(input);
+    // A stylist opens 18:00, which no sweep has saved yet when the next close does not reach Minimo.
+    f.remote.set("salon-kyoto:2026-09-29", ["2026-09-29 13:00:00", "2026-09-29 16:00:00", "2026-09-29 18:00:00"]);
+    f.db.sqlite.exec("UPDATE external_blocks SET status = 'active' WHERE source = 'admin_block'");
+    f.answerPosts("200-not-applied");
+    f.advance(31 * 60_000);
+    expect((await runMinimoSync(input)).stores[0].error).toBe("minimo_write_unverified");
+    f.advance(31 * 60_000);
+    const day = (await status(input)).stores[0].days[0];
+    expect(await recoverAdminMinimoSync({ ...input, request: { action: "reconcile", storeId: "kyoto", date: day.date,
+      expectedToken: day.token, confirm: true } })).toMatchObject({ ok: true });
+    expect(f.db.sqlite.prepare("SELECT status, owned_json FROM minimo_schedule_state").get())
+      .toEqual({ status: "verified", owned_json: "{}" });
+    f.db.sqlite.close();
+  });
+
   it.each(["verified", "blocked"])("adopts a %s day's write that landed although its read-back differed", async (kind) => {
     const { f, input } = await fixture();
     const before = f.db.sqlite.prepare("SELECT snapshot_json, owned_json FROM minimo_schedule_state").get() as Record<string, string>;

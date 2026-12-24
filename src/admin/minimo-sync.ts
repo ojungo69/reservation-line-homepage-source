@@ -5,9 +5,8 @@ import { parseDateJstToUtcIso } from "../date-parse";
 import { MINIMO_STORE_IDS, parseMinimoConfig, type MinimoAccount } from "../minimo/config";
 import { isDurationMismatchError, MinimoClientError, type MinimoRequestPacer } from "../minimo/client";
 import { providerFor } from "../minimo/connector";
-import { availabilityKey } from "../minimo/outbound";
-import type { MinimoSchedule } from "../minimo/schedule";
 import { openSession, sealSession } from "../minimo/session";
+import { recoveredDayState } from "../minimo/settle";
 import { safeCaptureException } from "../sentry-helpers";
 import { claimStoreLease, minimoConnectionHash, fencedBatch, leaseFence, recordMinimoFailure, releaseStoreLease,
   type StoreLease, type SyncState } from "../minimo/state";
@@ -125,33 +124,6 @@ async function readRecoverySchedule(context: RecoveryContext, row: DayState, acc
     ], now());
   }
   return observed;
-}
-
-// Matching slots cannot prove that our POST closed a slot. Keep only previously verified rights.
-function retainedOwnership(verified: string, planned: string): string {
-  const previous = JSON.parse(verified) as Record<string, string[]>;
-  const next = JSON.parse(planned) as Record<string, string[]>;
-  return JSON.stringify(Object.fromEntries(Object.entries(previous).flatMap(([staff, slots]) => {
-    if (!Object.hasOwn(next, staff)) return [];
-    const kept = slots.filter(slot => next[staff].includes(slot));
-    return kept.length ? [[staff, kept]] : [];
-  })));
-}
-
-function recoveredDayState(
-  row: DayState, observed: MinimoSchedule, discardOwnership: boolean
-): [status: "verified" | "blocked", snapshot: string, owned: string] | null {
-  if (discardOwnership) return ["verified", JSON.stringify(observed), "{}"];
-  // Open slots per staff decide whether a pending write landed; reservations can change on their own.
-  const observedKey = availabilityKey(observed);
-  const matches = (json: string | null) => json !== null && observedKey === availabilityKey(JSON.parse(json));
-  if (matches(row.pending_snapshot_json)) {
-    // A close-only write owns nothing; keep the day blocked on its reviewed baseline.
-    return row.pending_owned_json === null
-      ? ["blocked", row.snapshot_json, row.owned_json] : ["verified", JSON.stringify(observed), retainedOwnership(row.owned_json, row.pending_owned_json)];
-  }
-  // If the pending write never landed, keep the verified ownership.
-  return matches(row.snapshot_json) ? ["verified", JSON.stringify(observed), row.owned_json] : null;
 }
 
 async function recoveryAccount(context: RecoveryContext, accounts: MinimoAccount[]) {

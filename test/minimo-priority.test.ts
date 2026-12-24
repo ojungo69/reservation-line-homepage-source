@@ -151,13 +151,94 @@ describe("Minimo priority closure", () => {
     if (reason === "unapplied") f.answerPosts("200-not-applied");
     else f.uncertain();
     const result = await f.run([id]);
-    expect(result.retry).toEqual([]);
+    // A server error starts the store's cooldown, which outlasts the queue's retries.
+    expect(result.retry).toEqual(reason === "unapplied" ? [id] : []);
     expect(f.state().status).toBe("pending");
     expect(f.posts()).toHaveLength(1);
     f.sqlite.prepare("UPDATE minimo_sync_state SET next_attempt_at=? WHERE store_id='kyoto'").run(new Date(f.now()).toISOString());
-    expect((await f.run([id])).retry).toEqual([]);
+    expect((await f.run([id])).retry).toEqual([id]);
     expect(f.posts()).toHaveLength(1);
     expect(f.state().status).toBe("pending");
+  });
+
+  it("leaves a close whose answer was lost to the sweep after the store's cooldown", async () => {
+    const f = await afterSweep();
+    f.uncertain();
+    expect(await f.run([f.book()])).toMatchObject({ closed: 0, retry: [], deferred: 1 });
+    const statuses = [];
+    for (const minutes of [29, 2]) {
+      f.advance(minutes * 60_000);
+      await runMinimoSync(f.sync);
+      statuses.push(f.state().status);
+    }
+    expect(statuses).toEqual(["pending", "verified"]);
+  });
+
+  it.each(["landed", "never landed"])("settles a write that %s on another booking's delivery, once the marker is three minutes old", async write => {
+    const f = await afterSweep(true);
+    const first = f.book();
+    let read = false;
+    // The read-back of the first close shows a start that nobody planned.
+    const fetchImpl: typeof fetch = async (url, init) => {
+      const response = await f.fetchImpl(url, init);
+      if (read || !f.posts().length || !String(url).includes("/schedule?")) return response;
+      read = true;
+      const body = await response.json() as { entries: { schedule: string[] }[] };
+      body.entries[0].schedule.push(`${day} 11:00:00`);
+      return Response.json(body);
+    };
+    if (write === "never landed") f.answerPosts("200-not-applied");
+    expect(await f.run([first], fetchImpl)).toMatchObject({ closed: 0, retry: [first] });
+    f.answerPosts("204");
+    const second = f.book(0, "09:00", "09:30");
+    f.advance(179_999);
+    expect(await f.run([second])).toMatchObject({ closed: 0, retry: [second] });
+    expect(f.posts()).toHaveLength(1);
+    expect(f.state().status).toBe("pending");
+    f.advance(1);
+    expect(await f.run([second])).toMatchObject({ closed: 1, retry: [], deferred: 0 });
+    expect(f.state()).toMatchObject({ status: "verified",
+      owned_json: JSON.stringify({ "artist-kyoto": [`${day}T04:00:00.000Z`, `${day}T09:00:00.000Z`] }) });
+    // A delivery closes only its own booking's starts, so an unlanded close waits for its own retry.
+    expect(f.remote.get(remoteKey)).toEqual(write === "landed" ? [] : [open]);
+    expect(await f.run([first])).toMatchObject({ closed: write === "landed" ? 0 : 1, retry: [] });
+    expect(f.remote.get(remoteKey)).toEqual([]);
+  });
+
+  it("blocks a day that someone changed after an uncertain close, still closes the booked start and records no booking", async () => {
+    const f = await afterSweep(true);
+    const before = f.state();
+    const id = f.book();
+    f.answerPosts("200-not-applied");
+    expect(await f.run([id])).toMatchObject({ closed: 0, retry: [id] });
+    f.answerPosts("204");
+    // A stylist opens 11:30, and the block behind the owned 13:00 goes.
+    f.remote.set(remoteKey, [`${day} 11:30:00`, open, later]);
+    f.sqlite.exec("UPDATE external_blocks SET status='cancelled' WHERE id='local-kyoto'");
+    f.advance(180_000);
+    expect(await f.run([id])).toMatchObject({ closed: 1, retry: [], deferred: 0 });
+    expect(f.remote.get(remoteKey)).toEqual([`${day} 11:30:00`, later]);
+    expect(f.state()).toEqual({ ...before, status: "blocked" });
+    expect(f.sqlite.prepare(`SELECT actor_type, actor_id, target_type, target_id, metadata_json FROM audit_logs
+      WHERE action='minimo_sync_settle'`).all()).toEqual([{ actor_type: "system", actor_id: "minimo_sync", target_type: "store",
+      target_id: "kyoto", metadata_json: JSON.stringify({ date: day, status: "blocked" }) }]);
+  });
+
+  it("saves a confirmed close and retries the booking when it moves during the read-back", async () => {
+    const f = await afterSweep(true);
+    const id = f.book();
+    const fetchImpl: typeof fetch = (url, init) => {
+      if (String(url).includes("/schedule?") && f.posts().length) {
+        f.sqlite.prepare("UPDATE reservations SET start_at=?,end_at=? WHERE id=?")
+          .run(`${day}T09:00:00.000Z`, `${day}T09:30:00.000Z`, id);
+      }
+      return f.fetchImpl(url, init);
+    };
+    expect(await f.run([id], fetchImpl)).toMatchObject({ closed: 1, retry: [id] });
+    expect(f.state().status).toBe("verified");
+    expect(f.remote.get(remoteKey)).toEqual([later]);
+    expect(await f.run([id])).toMatchObject({ closed: 1, retry: [] });
+    expect(f.remote.get(remoteKey)).toEqual([]);
   });
 
   it.each(["runner", "kyoto"])("yields to the %s lease and can close once released", async owner => {
@@ -392,11 +473,11 @@ describe("Minimo priority closure", () => {
       expect((await f.run(result.retry)).closed).toBe(1);
     } else {
       expect(f.state().status).toBe("pending");
-      expect(result).toMatchObject({ deferred: 1, retry: [] });
+      expect(result).toMatchObject({ deferred: 0, retry: [id] });
     }
   });
 
-  it("retains the pending marker without retry when an export lock interrupts the post-write check", async () => {
+  it("retains the pending marker when an export lock interrupts the post-write check, and never resends the POST", async () => {
     const f = await afterSweep();
     const id = f.book();
     const original = f.db.batch.bind(f.db);
@@ -413,7 +494,7 @@ describe("Minimo priority closure", () => {
     expect(result.retry).toEqual([]);
     expect(f.state().status).toBe("pending");
     expect(f.remote.get(remoteKey)).toEqual([]);
-    expect((await f.run([id])).retry).toEqual([]);
+    expect((await f.run([id])).retry).toEqual([id]);
     expect(f.posts()).toHaveLength(1);
     expect(f.state().status).toBe("pending");
   });
