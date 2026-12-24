@@ -11,6 +11,7 @@ const STALE_SECONDS = 20 * 60;
 // Once a night every store's calendar is compared in full, one store per run, and our own older entries are written once
 // more, a few per run. Such a job waits its turn for longer than STALE_SECONDS with nothing wrong. The keys are made in
 // src/google/dedupe-key.ts: the nightly comparison ends in its date, the one after a lost sync token does not.
+// A rewrite after a staff member's edit in Google has the same key as a nightly one, so it has the hour as well.
 const NIGHT_EXTRA_SECONDS = 40 * 60;
 
 // Filter by the existing status indexes before checking timestamps. D1 stores
