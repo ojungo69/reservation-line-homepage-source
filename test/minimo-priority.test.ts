@@ -192,8 +192,9 @@ describe("Minimo priority closure", () => {
     f.answerPosts("204");
     const second = f.book(0, "09:00", "09:30");
     f.advance(179_999);
+    const asked = f.requests.length;
     expect(await f.run([second])).toMatchObject({ closed: 0, retry: [second] });
-    expect(f.posts()).toHaveLength(1);
+    expect(f.requests).toHaveLength(asked);
     expect(f.state().status).toBe("pending");
     f.advance(1);
     expect(await f.run([second])).toMatchObject({ closed: 1, retry: [], deferred: 0 });
@@ -477,7 +478,7 @@ describe("Minimo priority closure", () => {
     }
   });
 
-  it("retains the pending marker when an export lock interrupts the post-write check, and never resends the POST", async () => {
+  it("keeps a confirmed close when an export lock interrupts the check after it, and never resends the POST", async () => {
     const f = await afterSweep();
     const id = f.book();
     const original = f.db.batch.bind(f.db);
@@ -491,12 +492,11 @@ describe("Minimo priority closure", () => {
     };
     const result = await f.run([id]);
     expect(failed).toBe(true);
-    expect(result.retry).toEqual([]);
-    expect(f.state().status).toBe("pending");
+    expect(result).toMatchObject({ closed: 1, retry: [] });
+    expect(f.state().status).toBe("verified");
     expect(f.remote.get(remoteKey)).toEqual([]);
-    expect((await f.run([id])).retry).toEqual([id]);
+    expect(await f.run([id])).toMatchObject({ closed: 0, retry: [] });
     expect(f.posts()).toHaveLength(1);
-    expect(f.state().status).toBe("pending");
   });
 
   it("reuses a renewed login for the same store on another day of the batch", async () => {

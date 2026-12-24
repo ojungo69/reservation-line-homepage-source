@@ -163,7 +163,7 @@ async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryR
   state.next_outbound_at = nextOutboundAt;
   try {
     const observed = await readRecoverySchedule(context, row, account, config.sessionKey);
-    const next = recoveredDayState(row, observed, request.discardOwnership);
+    const next = recoveredDayState(row, observed, now(), request.discardOwnership);
     if (!next) return { ok: false as const, reason: "minimo_remote_changed" };
     if (account.staff.some((staff) => !observed.entries.some((entry) => entry.staffId === staff.rimaUserId))) {
       return { ok: false as const, reason: "minimo_config_changed" };

@@ -193,6 +193,21 @@ describe("Minimo operator recovery", () => {
     f.db.sqlite.close();
   });
 
+  it("releases a held day with its rights although a start has begun and left the list since", async () => {
+    const { f, input } = await fixture();
+    f.db.sqlite.exec("UPDATE minimo_schedule_state SET status = 'blocked'");
+    const owned = f.db.sqlite.prepare("SELECT owned_json FROM minimo_schedule_state").get();
+    expect(owned).not.toEqual({ owned_json: "{}" });
+    // 16:05 in Japan: the open 16:00 start has begun.
+    f.advance(Date.parse("2026-09-29T07:05:00Z") - f.now());
+    f.remote.set("salon-kyoto:2026-09-29", []);
+    const day = (await status(input)).stores[0].days[0];
+    expect(await recoverAdminMinimoSync({ ...input, request: { action: "reconcile", storeId: "kyoto", date: day.date,
+      expectedToken: day.token, confirm: true } })).toMatchObject({ ok: true });
+    expect(f.db.sqlite.prepare("SELECT status, owned_json FROM minimo_schedule_state").get()).toEqual({ status: "verified", ...owned });
+    f.db.sqlite.close();
+  });
+
   it("lists unresolved days from today on, so stale past rows cannot push a current day past the cap", async () => {
     const { f, input } = await fixture();
     f.db.sqlite.exec("UPDATE minimo_schedule_state SET status = 'pending'");

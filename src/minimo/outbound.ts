@@ -13,9 +13,11 @@ export type AvailabilityInputs = {
 };
 export type ScheduleOwnership = { snapshot: MinimoSchedule; owned: Record<string, string[]> };
 
-export function availabilityKey(schedule: MinimoSchedule): string {
+/** The starts still ahead. Minimo takes a start off its list once it has begun, which is nobody's edit. */
+export function availabilityKey(schedule: MinimoSchedule, nowMs: number): string {
   return JSON.stringify(schedule.entries.map((entry) => ({
-    staffId: entry.staffId, openSlots: [...entry.openSlots].sort((a, b) => a.localeCompare(b))
+    staffId: entry.staffId,
+    openSlots: entry.openSlots.filter((slot) => Date.parse(slot) > nowMs).sort((a, b) => a.localeCompare(b))
   })).sort((a, b) => compareMinimoIds(a.staffId, b.staffId)));
 }
 
@@ -35,7 +37,7 @@ export function reviewAvailability(
     addedSlots: 0, removedSlots: 0, pastRemovedSlots: 0, ownedOpenSlots: 0
   };
   review.days += 1;
-  if (availabilityKey(previous.snapshot) === availabilityKey(observed)) {
+  if (availabilityKey(previous.snapshot, nowMs) === availabilityKey(observed, nowMs)) {
     review.matchingDays += 1;
     return review;
   }
@@ -90,7 +92,7 @@ export function planOutboundDay(
 ): { schedule: MinimoSchedule; owned: Record<string, string[]>; closed: number; reopened: number; changed: boolean;
   diverged: boolean } {
   const diverged = !blocked && previous !== null && Object.values(previous.owned).some((slots) => slots.length > 0)
-    && availabilityKey(previous.snapshot) !== availabilityKey(schedule);
+    && availabilityKey(previous.snapshot, nowMs) !== availabilityKey(schedule, nowMs);
   const closeOnly = blocked || diverged;
   for (const mapping of account.staff) {
     const entry = schedule.entries.find((row) => row.staffId === mapping.rimaUserId);

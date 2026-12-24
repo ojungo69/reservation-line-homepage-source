@@ -15,11 +15,13 @@ function retainedOwnership(verified: string, planned: string): string {
   })));
 }
 
-export function recoveredDayState(row: StoredDay, observed: MinimoSchedule, discardOwnership: boolean): SettledDay | null {
+export function recoveredDayState(
+  row: StoredDay, observed: MinimoSchedule, nowMs: number, discardOwnership = false
+): SettledDay | null {
   if (discardOwnership) return ["verified", JSON.stringify(observed), "{}"];
   // Open slots per staff decide whether a pending write landed; reservations can change on their own.
-  const observedKey = availabilityKey(observed);
-  const matches = (json: string | null) => json !== null && observedKey === availabilityKey(JSON.parse(json));
+  const observedKey = availabilityKey(observed, nowMs);
+  const matches = (json: string | null) => json !== null && observedKey === availabilityKey(JSON.parse(json), nowMs);
   if (matches(row.pending_snapshot_json)) {
     // A close-only write owns nothing; keep the day blocked on its reviewed baseline.
     return row.pending_owned_json === null
@@ -34,9 +36,9 @@ export function recoveredDayState(row: StoredDay, observed: MinimoSchedule, disc
  * plan too. A close-only write never releases its day, not even when Minimo shows the reviewed baseline, and a day that
  * matches neither the plan nor the schedule before it is held for review.
  */
-export function settledDayState(row: StoredDay, observed: MinimoSchedule): SettledDay {
+export function settledDayState(row: StoredDay, observed: MinimoSchedule, nowMs: number): SettledDay {
   const planned = row.pending_owned_json;
-  if (planned === null || !recoveredDayState(row, observed, false)) return ["blocked", row.snapshot_json, row.owned_json];
+  if (planned === null || !recoveredDayState(row, observed, nowMs)) return ["blocked", row.snapshot_json, row.owned_json];
   // A start that our write reopened and someone closed again looks like a write that never landed, so its right goes too.
   return ["verified", JSON.stringify(observed), retainedOwnership(row.owned_json, planned)];
 }
