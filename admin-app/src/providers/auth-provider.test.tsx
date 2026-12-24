@@ -1,4 +1,4 @@
-import { focusManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useContext, useState } from "react";
@@ -7,7 +7,6 @@ import { AuthContext } from "./auth-context";
 import { AuthProvider } from "./auth-provider";
 import { api } from "@/lib/api-client";
 import { relogin } from "@/lib/auth-logout";
-import { queryClient } from "@/lib/query-client";
 
 vi.mock("@/lib/auth-logout", async (load) => ({ ...await load<typeof import("@/lib/auth-logout")>(), relogin: vi.fn() }));
 
@@ -64,12 +63,11 @@ describe("AuthProvider recovery", () => {
     const renderScreen = async (first: Response) => {
       let answer = first;
       vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/admin/me" ? Response.json({ ok: true, admin: { role: "staff" } }) : answer.clone()));
-      const client = new QueryClient({ defaultOptions: { queries: { ...queryClient.getDefaultOptions().queries, retry: false } } });
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       render(<QueryClientProvider client={client}><AuthProvider><Screen /></AuthProvider></QueryClientProvider>);
       await screen.findByLabelText("メモ");
       return {
         client,
-        answerWith: (next: Response) => { answer = next; },
         readAgain: async (next: Response) => {
           answer = next;
           await act(async () => { await client.invalidateQueries({ queryKey: ["list"] }); });
@@ -121,16 +119,6 @@ describe("AuthProvider recovery", () => {
       const shown = offer();
       await readAgain(gone(401));
       expect(offer()).toBe(shown);
-    });
-
-    it("reads again when the person comes back to the tab after logging in elsewhere", async () => {
-      const { answerWith } = await renderScreen(gone(401));
-      await waitFor(() => { expect(offer()).toBeTruthy(); });
-      answerWith(gone(200));
-      act(() => { focusManager.setFocused(false); focusManager.setFocused(true); });
-      await waitFor(() => { expect(offer()).toBeNull(); });
-      expect(screen.getByText("一覧")).toBeTruthy();
-      focusManager.setFocused(undefined);
     });
   });
 

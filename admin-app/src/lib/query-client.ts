@@ -1,5 +1,5 @@
 import { QueryClient, MutationCache } from "@tanstack/react-query";
-import { isSessionExpired, showErrorToast } from "./error-messages";
+import { showErrorToast } from "./error-messages";
 import { retryUnlessNotFound } from "./query-retry";
 
 export const queryClient = new QueryClient({
@@ -7,8 +7,7 @@ export const queryClient = new QueryClient({
     queries: {
       staleTime: 30_000,
       retry: retryUnlessNotFound,
-      // 別のタブでログインし直して戻ってきたら、切れていた読み込みだけをやり直す。
-      refetchOnWindowFocus: (query) => isSessionExpired(query.state.error) && "always",
+      refetchOnWindowFocus: false,
     },
   },
   mutationCache: new MutationCache({
