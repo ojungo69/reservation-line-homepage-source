@@ -8,6 +8,9 @@ type HealthRow = {
 };
 
 const STALE_SECONDS = 20 * 60;
+// Once a night every store's calendar is compared in full, one store per run, and our own older entries are written once
+// more, a few per run. Such a job waits its turn for longer than STALE_SECONDS with nothing wrong.
+const NIGHT_EXTRA_SECONDS = 40 * 60;
 
 // Filter by the existing status indexes before checking timestamps. D1 stores
 // both ISO and SQLite timestamps, so epoch comparison is required.
@@ -27,7 +30,8 @@ SELECT
       AND CAST(strftime('%s', j.updated_at) AS INTEGER) <= (SELECT stale_seconds FROM clock)
       AND (
         (j.status IN ('queued', 'retryable')
-          AND CAST(strftime('%s', j.available_at) AS INTEGER) <= (SELECT stale_seconds FROM clock))
+          AND CAST(strftime('%s', j.available_at) AS INTEGER) <= (SELECT stale_seconds FROM clock)
+            - (instr(j.dedupe_key, 'revert:') > 0) * ${NIGHT_EXTRA_SECONDS})
         OR (j.status = 'processing'
           AND CAST(strftime('%s', j.locked_until) AS INTEGER) < (SELECT now_seconds FROM clock))
       )
@@ -50,7 +54,8 @@ SELECT
       AND CAST(strftime('%s', j.updated_at) AS INTEGER) <= (SELECT stale_seconds FROM clock)
       AND (
         (j.status IN ('queued', 'retryable')
-          AND CAST(strftime('%s', j.next_run_at) AS INTEGER) <= (SELECT stale_seconds FROM clock))
+          AND CAST(strftime('%s', j.next_run_at) AS INTEGER) <= (SELECT stale_seconds FROM clock)
+            - (j.reason = 'full_reconcile') * ${NIGHT_EXTRA_SECONDS})
         OR (j.status = 'processing'
           AND CAST(strftime('%s', j.locked_until) AS INTEGER) < (SELECT now_seconds FROM clock))
       )

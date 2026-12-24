@@ -22,9 +22,9 @@ function fixture() {
     "CREATE TABLE stores (id TEXT PRIMARY KEY, google_calendar_id TEXT)",
     "CREATE TABLE reservations (id TEXT PRIMARY KEY, store_id TEXT, status TEXT, pending_expires_at TEXT, start_at TEXT)",
     "CREATE TABLE external_blocks (id TEXT PRIMARY KEY, store_id TEXT, status TEXT)",
-    "CREATE TABLE calendar_sync_jobs (id TEXT PRIMARY KEY, owner_type TEXT, owner_id TEXT, google_action TEXT, status TEXT, attempts INTEGER, available_at TEXT, locked_until TEXT, updated_at TEXT)",
+    "CREATE TABLE calendar_sync_jobs (id TEXT PRIMARY KEY, owner_type TEXT, owner_id TEXT, google_action TEXT, status TEXT, attempts INTEGER, available_at TEXT, locked_until TEXT, updated_at TEXT, dedupe_key TEXT AS (id))",
     "CREATE INDEX idx_calendar_sync_jobs_status_available ON calendar_sync_jobs(status, available_at)",
-    "CREATE TABLE google_calendar_import_jobs (id TEXT PRIMARY KEY, status TEXT, attempt_count INTEGER, next_run_at TEXT, locked_until TEXT, updated_at TEXT)",
+    "CREATE TABLE google_calendar_import_jobs (id TEXT PRIMARY KEY, status TEXT, attempt_count INTEGER, next_run_at TEXT, locked_until TEXT, updated_at TEXT, reason TEXT AS (id))",
     "CREATE INDEX idx_google_import_jobs_status_next_run ON google_calendar_import_jobs(status, next_run_at)",
     "CREATE TABLE notification_jobs (id TEXT PRIMARY KEY, reservation_id TEXT, recipient_type TEXT, template_key TEXT, status TEXT, attempts INTEGER, available_at TEXT, locked_until TEXT, updated_at TEXT)",
     "CREATE INDEX idx_notification_jobs_status_available ON notification_jobs(status, available_at)",
@@ -89,6 +89,24 @@ describe("private operations health", () => {
     expect(response.status).toBe(404);
     expect(await response.text()).toBe("");
     expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it("gives the nightly comparison and its rewrites an hour to get their turn", async () => {
+    const { sqlite, check } = fixture();
+    const minutesAgo = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
+    // In these tables the ID is also the deduplication key and the reason.
+    const wait = (minutes: number, status: string, lock: string | null) => {
+      sqlite.prepare("INSERT OR REPLACE INTO calendar_sync_jobs VALUES ('reservation:r:google:upsert:revert:e:etag:1', 'reservation', 'reservation', 'upsert', ?, 0, ?, ?, ?)")
+        .run(status, minutesAgo(minutes), lock, minutesAgo(minutes));
+      sqlite.prepare("INSERT OR REPLACE INTO google_calendar_import_jobs VALUES ('full_reconcile', ?, 0, ?, ?, ?)")
+        .run(status, minutesAgo(minutes), lock, minutesAgo(minutes));
+      return check();
+    };
+    expect(await wait(59, "queued", null)).toEqual({ calendar: false, import: false, notification: false });
+    expect(await wait(61, "queued", null)).toEqual({ calendar: true, import: true, notification: false });
+    expect(await wait(61, "retryable", null)).toEqual({ calendar: true, import: true, notification: false });
+    // A claim that was lost is not waiting for its turn.
+    expect(await wait(21, "processing", minutesAgo(1))).toEqual({ calendar: true, import: true, notification: false });
   });
 
   it("detects only stale due and expired-lease work across the three dispatchers", async () => {
