@@ -100,7 +100,7 @@ describe("customers", () => {
     db.sqlite.exec(`
       UPDATE customers SET display_name = '佐藤　花', display_name_kana = 'サトウ ハナ' WHERE id = 'hana';
       UPDATE customers SET display_name = 'Mao Ito', display_name_kana = 'イトウ　マオ', phone_normalized = '0751112222' WHERE id = 'mao';
-      INSERT INTO customers (id, display_name, display_name_kana) VALUES ('rin', '鈴木 凛', 'すずき りん'), ('emi', 'エミリ', NULL);
+      INSERT INTO customers (id, display_name, display_name_kana) VALUES ('rin', '鈴木 凛', 'すずき リン'), ('emi', 'エミリ', NULL);
       INSERT INTO customers (id, display_name, archived_at) VALUES ('hidden', '佐藤 隠', '2027-01-01T00:00:00.000Z');
       INSERT INTO customers (id, display_name, merged_into_id) VALUES ('merged', '佐藤 旧', 'hana');
     `);
@@ -109,7 +109,7 @@ describe("customers", () => {
   it.each([
     ["佐藤", ["hana"]], ["佐藤花", ["hana"]], ["藤 花", ["hana"]], ["さとう", ["hana"]], ["ｻﾄｳ", ["hana"]], ["ハナ", ["hana"]], ["mao", ["mao"]], ["ＭＡＯ ito", ["mao"]],
     ["1234", ["hana"]], ["090-0000", ["hana"]], ["+81 90 0000 1234", ["hana"]], ["0751112222", ["mao"]], ["12", []], ["100%", []], ["_", []],
-    ["すずき", ["rin"]], ["スズキ", ["rin"]], ["えみり", ["emi"]], ["エミリ", ["emi"]], ["090.0000.1234", ["hana"]]
+    ["すずき", ["rin"]], ["スズキ", ["rin"]], ["すずきリン", ["rin"]], ["えみり", ["emi"]], ["エミリ", ["emi"]], ["090.0000.1234", ["hana"]]
   ])("finds %s", async (text, ids) => {
     expect((await search(text)).customers.map(({ id }) => id)).toEqual(ids);
   });

@@ -1,6 +1,6 @@
 import { normalizeBusinessHours, SLOT_STEP_MINUTES } from "../admin/operations";
 import { jstDayKey, jstDayRange } from "../admin/shared";
-import { redactEmailsAndPhones } from "../pii-normalize";
+import { normalizeForPii, redactEmailsAndPhones } from "../pii-normalize";
 import { applyPhotoComboDuration, RESERVATION_INTERVAL_MINUTES, SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
 import { answer, refuse, type AppRequest } from "./auth";
 import { readDelivery } from "./tell";
@@ -82,7 +82,12 @@ const BLOCK_LABELS: Record<string, string> = { minimo: "ミニモの予約", goo
 const BLOCK_SOURCES: Record<string, string> = { minimo: "minimo", google_calendar: "google" };
 
 /** People type phone numbers into the titles of their own events. The plan, which a device reads all at once, carries none. */
-const masked = (text: string) => redactEmailsAndPhones(text, "[メール]", "[電話番号]", "[ID]");
+const masked = (text: string) => {
+  // The helper knows Japanese numbers; customers may have others.
+  const hidden = redactEmailsAndPhones(text, "[メール]", "[電話番号]", "[ID]").replace(/\+(?:[\s()./-]*\d){8,15}/g, "[電話番号]");
+  // It also rewrites the rest ("カラー" to "カラ-"), so a text with nothing to hide stays as it was typed.
+  return hidden === normalizeForPii(text) ? text : hidden;
+};
 
 export const blockLabel = (block: { source: string; title_snapshot: string | null }) =>
   (block.source === "minimo" ? BLOCK_LABELS.minimo : masked(block.title_snapshot?.trim() ?? "") || BLOCK_LABELS[block.source] || "予約を受けない時間");

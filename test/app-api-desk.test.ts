@@ -71,12 +71,12 @@ describe("GET /desk", () => {
   });
 
   it("tells closed days from days with a reason, and takes closures out of the open hours", async () => {
-    shop.close(jst("2027-01-08", "00:00"), jst("2027-01-09", "00:00"), "研修");
+    shop.close(jst("2027-01-08", "00:00"), jst("2027-01-09", "00:00"), "研修 090-0000-1234");
     shop.close(jst("2027-01-09", "14:00"), jst("2027-01-09", "16:00"), null);
     const { hours } = await desk();
     const day = (date: string) => hours.find((row) => row.date === date);
     expect(day("2027-01-13")).toBeUndefined();
-    expect(day("2027-01-08")).toMatchObject({ open: [], free: [], closure: "研修" });
+    expect(day("2027-01-08")).toMatchObject({ open: [], free: [], closure: "研修 [電話番号]" });
     expect(day("2027-01-09")).toMatchObject({
       open: [{ start: jst("2027-01-09", "10:00"), end: jst("2027-01-09", "13:00") }, { start: jst("2027-01-09", "16:00"), end: jst("2027-01-09", "19:00") }], closure: "休業"
     });
@@ -89,6 +89,13 @@ describe("GET /desk", () => {
     shop.block("google_calendar", jst("2027-01-08", "15:00"), jst("2027-01-08", "16:00"), "Dentist 090-0000-1234");
     shop.block("admin_block", jst("2027-01-08", "17:00"), jst("2027-01-08", "18:00"), " ");
     expect((await desk()).blocks.map(({ source, label }) => [source, label])).toEqual([["minimo", "ミニモの予約"], ["google", "Dentist [電話番号]"], ["desk", "予約を受けない時間"]]);
+  });
+
+  it.each([
+    ["カラー講習（ミーティング）", "カラー講習（ミーティング）"], ["2027/01/08 10:00-11:00 会議", "2027/01/08 10:00-11:00 会議"], ["Kim +82 10-8123-4567", "Kim [電話番号]"], ["+1 (415) 555-0132 call", "[電話番号] call"]
+  ])("shows the title %j as %j", async (title, label) => {
+    shop.block("google_calendar", jst("2027-01-08", "15:00"), jst("2027-01-08", "16:00"), title);
+    expect((await desk()).blocks.map((block) => block.label)).toEqual([label]);
   });
 
   it("offers nothing where it is not clear which chair would be taken", async () => {

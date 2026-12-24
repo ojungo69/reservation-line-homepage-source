@@ -139,7 +139,10 @@ export const rejectBooking = async (request: AppRequest): Promise<Response> => {
   return reason === undefined || (typeof reason === "string" && reason.length <= REASON_LIMIT) ? await reject(request) : refuse(request.c, 400, "invalid");
 };
 
-/** After this no send of the number that is still running can move the booking: its write needs the row to be "started". */
+/**
+ * After this no send of the number that has written its row can move the booking: its write needs the row to be "started".
+ * One that has not come that far still can (contracts/app-api.md).
+ */
 const closeMoves = ({ db, admin }: AppRequest, number: string) => {
   const current = adminWriteSnapshot(admin);
   return db.prepare(`

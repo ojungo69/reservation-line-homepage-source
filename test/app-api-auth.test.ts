@@ -202,9 +202,12 @@ describe("pairing", () => {
     expect(await pair()).toMatchObject({ status: 200, json: { state: "paired" } });
   });
 
-  it("turns away a key that another device already has", async () => {
+  it("turns away a key that another device already has, however it is spelled", async () => {
     phone.addDevice("device-2", { code: PAIR_CODE, expiresAt: later() });
-    expect(await pair({ publicKey: phone.key.publicKey }, phone.key)).toMatchObject({ status: 401, json: { error: "device" } });
+    const { publicKey } = phone.key, letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const alias = publicKey.slice(0, -1) + letters[letters.indexOf(publicKey.slice(-1)) + 1];
+    expect(Buffer.from(alias, "base64url")).toEqual(Buffer.from(publicKey, "base64url"));
+    for (const spelling of [publicKey, alias]) expect(await pair({ publicKey: spelling }, phone.key)).toMatchObject({ status: 401, json: { error: "device" } });
     expect(device("device-2")).toMatchObject({ public_key: null });
   });
 
