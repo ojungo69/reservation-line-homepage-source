@@ -246,9 +246,7 @@ describe("Minimo operator recovery", () => {
     f.advance(31 * 60_000);
     const request = { action: "reconcile", storeId: "kyoto", date: day.date, expectedToken: day.token, confirm: true };
     expect(await recoverAdminMinimoSync({ ...input, request })).toMatchObject({ ok: false, reason: "minimo_remote_changed" });
-    expect(await recoverAdminMinimoSync({ ...input, request: { ...request, discardOwnership: true } }))
-      .toMatchObject({ ok: false, reason: "minimo_cooldown" });
-    f.advance(31 * 60_000);
+    expect(await recoverAdminMinimoSync({ ...input, request })).toMatchObject({ ok: false, reason: "minimo_cooldown" });
     expect(await recoverAdminMinimoSync({ ...input, request: { ...request, discardOwnership: true } })).toMatchObject({ ok: true });
     expect(f.db.sqlite.prepare("SELECT owned_json FROM minimo_schedule_state WHERE date = ?").get(day.date)).toEqual({ owned_json: "{}" });
     f.db.sqlite.exec("UPDATE external_blocks SET status = 'cancelled' WHERE source = 'admin_block'");
@@ -258,6 +256,29 @@ describe("Minimo operator recovery", () => {
     expect(f.requests.slice(count).every((request) => request.method === "GET")).toBe(true);
     expect(f.remote.get(`salon-kyoto:${day.date}`)).toEqual([]);
     expect(f.requests.filter((request) => request.path === "/salontool/login" && request.method === "POST")).toHaveLength(2);
+    f.db.sqlite.close();
+  });
+
+  it("accepts Minimo's schedule for one held day after another without taking or moving the sweep's turn", async () => {
+    const { f, input } = await fixture();
+    f.db.sqlite.exec(`UPDATE minimo_schedule_state SET status = 'blocked';
+      INSERT INTO minimo_schedule_state (store_id, date, snapshot_json, owned_json, status, updated_at)
+      VALUES ('kyoto', '2026-09-30', '{"date":"2026-09-30","entries":[]}', '{}', 'blocked', '2026-09-29T00:00:00.000Z')`);
+    const turn = f.db.sqlite.prepare("SELECT next_outbound_at, next_attempt_at FROM minimo_sync_state").get() as { next_outbound_at: string };
+    expect(Date.parse(turn.next_outbound_at)).toBeGreaterThan(f.now());
+    const accept = async () => {
+      const day = (await status(input)).stores[0].days[0];
+      return recoverAdminMinimoSync({ ...input, request: { action: "reconcile", storeId: "kyoto", date: day.date,
+        expectedToken: day.token, discardOwnership: true, confirm: true } });
+    };
+    expect(await accept()).toMatchObject({ ok: true });
+    // Minimo's own waiting time still counts.
+    f.db.sqlite.prepare("UPDATE minimo_sync_state SET next_attempt_at = ?").run(new Date(f.now() + 1).toISOString());
+    expect(await accept()).toMatchObject({ ok: false, reason: "minimo_cooldown" });
+    f.advance(1);
+    expect(await accept()).toMatchObject({ ok: true });
+    expect((await status(input)).stores[0].days).toEqual([]);
+    expect(f.db.sqlite.prepare("SELECT next_outbound_at FROM minimo_sync_state").get()).toEqual({ next_outbound_at: turn.next_outbound_at });
     f.db.sqlite.close();
   });
 

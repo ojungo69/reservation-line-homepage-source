@@ -140,7 +140,9 @@ async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryR
   if (await dayToken(row, state.config_hash) !== request.expectedToken) return { ok: false as const, reason: "stale_snapshot" };
   const states = (await db.prepare("SELECT * FROM minimo_sync_state").all<SyncState>()).results;
   if (states.some((item) => item.paused_reason)) return { ok: false as const, reason: "minimo_provider_paused" };
-  if (Date.parse(state.next_attempt_at) > now() || Date.parse(state.next_outbound_at) > now()
+  // Accepting the current schedule ends the hold with one read. Any other request can miss again and again, so it takes the sweep's turn.
+  const accepts = request.discardOwnership;
+  if (Date.parse(state.next_attempt_at) > now() || (!accepts && Date.parse(state.next_outbound_at) > now())
     || states.some((item) => Date.parse(item.rate_limited_until ?? "") > now())) {
     return { ok: false as const, reason: "minimo_cooldown" };
   }
@@ -150,7 +152,7 @@ async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryR
   if (!account) return { ok: false as const, reason: "minimo_config_changed" };
   lease.resourceIds = account.staff.map((staff) => staff.resourceId);
   const attemptedAt = new Date(now()).toISOString();
-  const nextOutboundAt = new Date(now() + account.intervalMinutes * 60_000).toISOString();
+  const nextOutboundAt = accepts ? state.next_outbound_at : new Date(now() + account.intervalMinutes * 60_000).toISOString();
   // Reserve the store's next outbound attempt before any login/read so mismatches cannot be polled
   // repeatedly through the operator endpoint. This also validates the mapping. The shared provider
   // cooldown is left alone, so inbound keeps its cadence.
