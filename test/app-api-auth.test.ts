@@ -127,7 +127,7 @@ describe("app API authentication", () => {
     expect(response.status).toBe(403);
   });
 
-  it.each([[{ ...address, pushToken: "xyz" }], [{ ...address, pushEnvironment: "other" }], [{ ...address, expiresAt: "soon" }], [{ ...address, expiresAt: "2027" }], [{ ...address, expiresAt: "2027-02-30T00:00:00Z" }], [{}], [[]]])("refuses a malformed address %#", async (body) => {
+  it.each([[{ ...address, pushToken: "xyz" }], [{ ...address, pushEnvironment: "other" }], [{ ...address, expiresAt: "soon" }], [{ ...address, expiresAt: "2027" }], [{ ...address, expiresAt: "2027-02-30T00:00:00Z" }], [{}], [[]], [{ appVersion: null }], [{ appVersion: "1.1", pushEnvironment: "sandbox" }]])("refuses a malformed address %#", async (body) => {
     expect(await put({}, body)).toMatchObject({ status: 400, json: { error: "invalid" } });
   });
 
@@ -140,6 +140,15 @@ describe("app API authentication", () => {
   it("leaves out a version that the table would refuse, and keeps the rest", async () => {
     expect((await put({}, { ...address, appVersion: "1\0" })).status).toBe(200);
     expect(device()).toMatchObject({ push_token: "ab12", app_version: null });
+  });
+
+  it.each([
+    [{ appVersion: "1.1" }, { app_version: "1.1", app_expires_at: "2027-12-01T00:00:00.000Z" }],
+    [{ expiresAt: "2028-01-01T00:00:00Z" }, { app_version: "1.0", app_expires_at: "2028-01-01T00:00:00.000Z" }]
+  ])("keeps the address when the app reports only %j", async (body, stored) => {
+    await put();
+    expect((await put({}, body)).status).toBe(200);
+    expect(device()).toMatchObject({ push_token: "ab12", push_environment: "production", ...stored });
   });
 
   it("forgets the address when the app has none", async () => {

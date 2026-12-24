@@ -47,17 +47,19 @@ export const pairDevice = async (c: AppContext): Promise<Response> => {
 
 /** Where to send this device's notifications, and when its build stops opening. Safe to repeat. */
 export const updateDevice = async ({ c, db, admin, deviceId, body, nowMs }: AppRequest): Promise<Response> => {
-  const { pushToken, pushEnvironment, expiresAt } = body, expiresMs = typeof expiresAt === "string" ? parseStrictIsoOffsetInstantMs(expiresAt) : null;
+  const { pushToken, pushEnvironment, expiresAt } = body, version = note(body, "appVersion"), expiresMs = typeof expiresAt === "string" ? parseStrictIsoOffsetInstantMs(expiresAt) : null;
   const hasAddress = typeof pushToken === "string" && PUSH_TOKEN.test(pushToken) && (pushEnvironment === "production" || pushEnvironment === "sandbox");
-  if (!hasAddress && pushToken !== null) return refuse(c, 400, "invalid");
+  // Left out while the app waits for its address: the one that is stored may still work, and null would forget it.
+  const keepsAddress = pushToken === undefined && pushEnvironment === undefined && (version !== null || expiresMs !== null);
+  if (!hasAddress && !keepsAddress && pushToken !== null) return refuse(c, 400, "invalid");
   if (expiresAt !== undefined && expiresMs === null) return refuse(c, 400, "invalid");
   if (await isAdminMutationRateLimited(c, db, admin.id)) return refuse(c, 429, "wait");
   // What was left out keeps its value: the warning before a build expires depends on that date.
   const stored = await db.prepare(`
-    UPDATE app_devices SET push_token = ?, push_environment = ?, app_version = COALESCE(?, app_version), app_expires_at = COALESCE(?, app_expires_at), updated_at = ?
+    UPDATE app_devices SET ${keepsAddress ? "" : "push_token = ?, push_environment = ?, "}app_version = COALESCE(?, app_version), app_expires_at = COALESCE(?, app_expires_at), updated_at = ?
     WHERE id = ? AND stopped_at IS NULL
   `).bind(
-    hasAddress ? pushToken : null, hasAddress ? pushEnvironment : null, note(body, "appVersion"),
+    ...(keepsAddress ? [] : [hasAddress ? pushToken : null, hasAddress ? pushEnvironment : null]), version,
     expiresMs === null ? null : new Date(expiresMs).toISOString(), new Date(nowMs).toISOString(), deviceId
   ).run();
   return stored.meta.changes === 1 ? answer(c, {}) : refuse(c, 401, "stopped");
