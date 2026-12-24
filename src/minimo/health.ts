@@ -1,30 +1,44 @@
+import { jstDayKey } from "../admin/shared";
 import type { WorkerBindings } from "../bindings";
-import { JST_OFFSET_MS } from "../time-utils";
 import { parseMinimoConfig } from "./config";
 
 const STALE_MS = 2 * 60 * 60 * 1000;
 // A day is written under a 90-second lease, so a younger pending mark is a write still in flight.
 const PENDING_MS = 3 * 60 * 1000;
-// These mean the sweep is not moving, although attempts and priority closes keep other times fresh.
-const STUCK_ERRORS = new Set(["minimo_duration_exceeds_mapping", "minimo_outbound_stalled"]);
+// A held day leaves one of these on every sweep. They say nothing against the sweep itself.
+const HOLD_ERRORS = new Set(["minimo_remote_changed", "minimo_write_review_required"]);
+// These pass by themselves. Any other minimo_ error comes back in every sweep until a person acts.
+const PASSING_ERRORS = new Set(["minimo_local_changed", "minimo_write_unverified", "minimo_lease_lost"]);
 
 type StoreRow = {
   store_id: string; paused_reason: string | null; last_inbound_success_at: string | null;
-  last_success_at: string | null; last_attempt_at: string | null; last_error: string | null;
+  last_success_at: string | null; next_outbound_at: string; last_error: string | null; outbound_stalls: number;
 };
-type DayRow = { store_id: string; date: string; status: string; updated_at: string };
+type DayRow = { store_id: string; date: string; status: string; updated_at: string; close_only: number };
 
 export async function readMinimoHealth(env: WorkerBindings, now = Date.now()) {
   const { mode, accounts } = parseMinimoConfig(env);
   if (mode !== "apply") return { status: "off", stores: [] };
   const [stores, days] = await env.DB.batch([
-    env.DB.prepare(`SELECT store_id, paused_reason, last_inbound_success_at, last_success_at, last_attempt_at, last_error
+    env.DB.prepare(`SELECT store_id, paused_reason, last_inbound_success_at, last_success_at, next_outbound_at, last_error, outbound_stalls
       FROM minimo_sync_state`),
-    env.DB.prepare("SELECT store_id, date, status, updated_at FROM minimo_schedule_state WHERE date >= ? ORDER BY date")
-      .bind(new Date(now + JST_OFFSET_MS).toISOString().slice(0, 10))
+    env.DB.prepare(`SELECT store_id, date, status, updated_at, pending_owned_json IS NULL AS close_only
+      FROM minimo_schedule_state WHERE date >= ? ORDER BY date`).bind(jstDayKey(now))
   ]);
   // A missing or unreadable time compares false, so it reports late.
   const fresh = (at: string | null | undefined, limit = STALE_MS) => now - Date.parse(at ?? "") <= limit;
+  const sweeps = (store: StoreRow, current: DayRow[], intervalMs: number) => {
+    const limit = Math.max(STALE_MS, 2 * intervalMs);
+    if (fresh(store.last_success_at, limit)) return true;
+    // Two runs in a row passed no day. The error can hide that, as a held day's error is carried along.
+    if (store.outbound_stalls > 1) return false;
+    const error = store.last_error;
+    // A held day keeps a sweep from finishing, but each run that ends books the next one.
+    if (!error || HOLD_ERRORS.has(error)) return fresh(store.next_outbound_at, limit - intervalMs);
+    if (error.startsWith("minimo_") && !PASSING_ERRORS.has(error)) return false;
+    // One failure must not raise an alarm beside a held day, so the last saved day counts for a while.
+    return current.some((row) => fresh(row.updated_at, limit));
+  };
   // The engine stops every store while any row is paused, also one that left the configuration.
   const paused = (stores.results as StoreRow[]).some((row) => row.paused_reason);
   return {
@@ -32,17 +46,14 @@ export async function readMinimoHealth(env: WorkerBindings, now = Date.now()) {
     stores: accounts.map(({ storeId, intervalMinutes }) => {
       const store = (stores.results as StoreRow[]).find((row) => row.store_id === storeId);
       const current = (days.results as DayRow[]).filter((row) => row.store_id === storeId);
-      const held = current.filter((row) => row.status === "blocked"
-        || (row.status === "pending" && now - Date.parse(row.updated_at) >= PENDING_MS));
-      const limit = Math.max(STALE_MS, 2 * intervalMinutes * 60_000);
-      // A held day keeps a sweep from finishing, so a saved day, or an attempt while one is held, also shows it running.
-      const swept = fresh(store?.last_success_at, limit) || (!STUCK_ERRORS.has(store?.last_error ?? "")
-        && (current.some((row) => row.status === "verified" && fresh(row.updated_at, limit))
-          || (held.length > 0 && fresh(store?.last_attempt_at, limit))));
+      const runs = store && fresh(store.last_inbound_success_at) && sweeps(store, current, intervalMinutes * 60_000);
+      const state = runs ? "ok" : "late";
       return {
         storeId,
-        state: paused ? "paused" : fresh(store?.last_inbound_success_at) && swept ? "ok" : "late",
-        held: held.map((row) => row.date)
+        state: paused ? "paused" : state,
+        // A close-only write happens on a blocked day alone, which stays held while it is written.
+        held: current.filter((row) => row.status === "blocked"
+          || (row.status === "pending" && (row.close_only || now - Date.parse(row.updated_at) >= PENDING_MS))).map((row) => row.date)
       };
     })
   };
