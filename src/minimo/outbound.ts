@@ -13,11 +13,11 @@ export type AvailabilityInputs = {
 };
 export type ScheduleOwnership = { snapshot: MinimoSchedule; owned: Record<string, string[]> };
 
-/** The starts still ahead. Minimo takes a start off its list once it has begun, which is nobody's edit. */
+/** The starts still ahead. Minimo takes a start off its list once it has begun, which is nobody's edit. An unreadable time stays in. */
 export function availabilityKey(schedule: MinimoSchedule, nowMs: number): string {
   return JSON.stringify(schedule.entries.map((entry) => ({
     staffId: entry.staffId,
-    openSlots: entry.openSlots.filter((slot) => Date.parse(slot) > nowMs).sort((a, b) => a.localeCompare(b))
+    openSlots: entry.openSlots.filter((slot) => !(Date.parse(slot) <= nowMs)).sort((a, b) => a.localeCompare(b))
   })).sort((a, b) => compareMinimoIds(a.staffId, b.staffId)));
 }
 

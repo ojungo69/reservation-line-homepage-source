@@ -235,6 +235,16 @@ describe("Minimo uncertain write", () => {
     expect(f.settles()).toEqual([settled("verified"), settled("verified")]);
   });
 
+  it("does not take a start with an unreadable time for one that has begun", async () => {
+    const f = await sweptDay();
+    await f.uncertainWrite(true);
+    // The plan would match without its damaged start.
+    f.sqlite.exec("UPDATE minimo_schedule_state SET pending_snapshot_json = replace(pending_snapshot_json, '\"openSlots\":[', '\"openSlots\":[\"soon\",')");
+    expect(f.row().pending_snapshot_json).toContain("soon");
+    await f.sweep();
+    expect(f.row().status).toBe("blocked");
+  });
+
   it.each(["pending_snapshot_json = 'damaged'", "owned_json = '[]'", "pending_owned_json = '[]'"])("holds only the damaged day (%s), so the sweep still reaches the next one", async damage => {
     const f = await sweptDay();
     await f.uncertainWrite(true);

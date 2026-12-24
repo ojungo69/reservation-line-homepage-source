@@ -140,7 +140,8 @@ async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryR
   if (await dayToken(row, state.config_hash) !== request.expectedToken) return { ok: false as const, reason: "stale_snapshot" };
   const states = (await db.prepare("SELECT * FROM minimo_sync_state").all<SyncState>()).results;
   if (states.some((item) => item.paused_reason)) return { ok: false as const, reason: "minimo_provider_paused" };
-  // Accepting the current schedule ends the hold with one read. Any other request can miss again and again, so it takes the sweep's turn.
+  // Accepting the current schedule ends the hold with one read and leaves the sweep where it is. Any other request can miss
+  // again and again, so it takes the sweep's turn.
   const accepts = request.discardOwnership;
   if (Date.parse(state.next_attempt_at) > now() || (!accepts && Date.parse(state.next_outbound_at) > now())
     || states.some((item) => Date.parse(item.rate_limited_until ?? "") > now())) {
@@ -151,7 +152,7 @@ async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryR
   const account = await recoveryAccount(context, config.accounts);
   if (!account) return { ok: false as const, reason: "minimo_config_changed" };
   lease.resourceIds = account.staff.map((staff) => staff.resourceId);
-  const attemptedAt = new Date(now()).toISOString();
+  const attemptedAt = accepts ? state.last_attempt_at : new Date(now()).toISOString();
   const nextOutboundAt = accepts ? state.next_outbound_at : new Date(now() + account.intervalMinutes * 60_000).toISOString();
   // Reserve the store's next outbound attempt before any login/read so mismatches cannot be polled
   // repeatedly through the operator endpoint. This also validates the mapping. The shared provider
@@ -174,7 +175,7 @@ async function reconcileDay(context: RecoveryContext, request: Extract<RecoveryR
       db.prepare(`UPDATE minimo_schedule_state SET status = ?, snapshot_json = ?, owned_json = ?, updated_at = ?,
         pending_snapshot_json = NULL, pending_owned_json = NULL WHERE store_id = ? AND date = ?`)
         .bind(...next, new Date(now()).toISOString(), request.storeId, request.date),
-      db.prepare("UPDATE minimo_sync_state SET next_date = NULL, sweep_error = NULL WHERE store_id = ?").bind(request.storeId)
+      ...accepts ? [] : [db.prepare("UPDATE minimo_sync_state SET next_date = NULL, sweep_error = NULL WHERE store_id = ?").bind(request.storeId)]
     ], row);
     return { ok: true as const, action: request.action, storeId: request.storeId };
   } catch (error) {
