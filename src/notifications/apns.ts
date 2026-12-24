@@ -138,6 +138,7 @@ const deliver = async (db: D1Database, device: Address, message: { headers: Reco
 
 /** What waits for an answer, and a way to tell of it, or null without a key or a device. The key comes first: without one the database is left alone. */
 const openRound = async (env: Partial<WorkerBindings>, db: D1Database, nowMs: number) => {
+  const startedMs = Date.now();
   const key = await readKey(env, nowMs);
   if (!key) return null;
   const [{ results: waiting }, devices] = await Promise.all([db.prepare(WAITING_REQUESTS).all<RequestRow>(), readAddresses(db, nowMs)]);
@@ -165,8 +166,10 @@ const openRound = async (env: Partial<WorkerBindings>, db: D1Database, nowMs: nu
     };
     const taken = await mapConcurrent(devices, (device) => deliver(db, device, message, nowMs));
     if (!taken.includes(true)) return;
+    // When it arrived, not when sending began: a monitor compares it with the time of its own mail (GET /app-push-health).
+    const takenAt = new Date(nowMs + Date.now() - startedMs).toISOString();
     // Nothing else of the row may change: the app and the admin pages send back the version they saw.
-    await db.batch(marks.map((mark) => db.prepare(`UPDATE reservations SET ${mark} = ? WHERE id = ? AND ${mark} IS NULL`).bind(new Date(nowMs).toISOString(), row.id)));
+    await db.batch(marks.map((mark) => db.prepare(`UPDATE reservations SET ${mark} = ? WHERE id = ? AND ${mark} IS NULL`).bind(takenAt, row.id)));
   };
   return { waiting, send };
 };

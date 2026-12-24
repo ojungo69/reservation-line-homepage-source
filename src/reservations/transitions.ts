@@ -354,6 +354,7 @@ const buildAdminRescheduleStatements = (
   slotTimesIso: ReadonlyArray<string>
 ): D1PreparedStatement[] => {
   const statusPlaceholders = buildExpectedStatusPlaceholders(input.expectedStatusList);
+  // app_expiring_pushed_at: a request that still waits may have a new deadline now, and with it a new notice an hour before.
   const updateStmt = input.db
     .prepare(
       `
@@ -364,6 +365,7 @@ const buildAdminRescheduleStatements = (
             updated_by = ?,
             updated_at = ?,
             google_sync_state = 'pending',
+            app_expiring_pushed_at = NULL,
             version = version + 1
         WHERE id = ?
           AND store_id = ?
