@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkerBindings } from "../src/bindings";
 import { notifyAppDevices, sendDueAppNotices } from "../src/notifications/apns";
 import { OperationsHealth } from "../src/operations-health";
-import { buildRescheduleStatements } from "../src/reservations/transitions";
 import type { AppEnvironment } from "../src/routes/types";
 import { createAppFixture } from "./helpers/app-device";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
@@ -50,14 +49,15 @@ const address = (id = "device-1") => {
 };
 
 /** A request as the public form stores it. Its deadline is a day after it was made, and the visit is in two days. */
-const ask = (id: string, values: { at?: number; start?: number; expires?: number | null; status?: string; told?: string; warned?: string } = {}) => {
+const ask = (id: string, values: { at?: number; start?: number; expires?: number | null; status?: string; told?: string; warned?: string; changed?: number } = {}) => {
   const at = values.at ?? now - 5 * MINUTE, start = values.start ?? now + 2 * DAY;
   db.sqlite.prepare("INSERT INTO customers (id, display_name, phone_normalized) VALUES (?, '山田花子', ?)").run(id, `0901234${String(db.sqlite.prepare("SELECT COUNT(*) AS n FROM customers").get()?.n).padStart(4, "0")}`);
   db.sqlite.prepare(`
-    INSERT INTO reservations (id, idempotency_key, store_id, service_id, customer_id, resource_id, source, status, start_at, end_at, duration_minutes, pending_expires_at, created_at, app_request_pushed_at, app_expiring_pushed_at)
-    VALUES (?1, ?1, 'kyoto', 'service_kyoto_default_60', ?1, 'resource_kyoto_calendar', 'web_line', ?2, ?3, ?4, 60, ?5, ?6, ?7, ?8)
-  `).run(id, values.status ?? "pending_approval", iso(start), iso(start + HOUR), values.expires === null ? null : iso(values.expires ?? at + DAY), stored(at), values.told ?? null, values.warned ?? null);
+    INSERT INTO reservations (id, idempotency_key, store_id, service_id, customer_id, resource_id, source, status, start_at, end_at, duration_minutes, pending_expires_at, created_at, app_request_pushed_at, app_expiring_pushed_at, updated_at)
+    VALUES (?1, ?1, 'kyoto', 'service_kyoto_default_60', ?1, 'resource_kyoto_calendar', 'web_line', ?2, ?3, ?4, 60, ?5, ?6, ?7, ?8, ?9)
+  `).run(id, values.status ?? "pending_approval", iso(start), iso(start + HOUR), values.expires === null ? null : iso(values.expires ?? at + DAY), stored(at), values.told ?? null, values.warned ?? null, stored(values.changed ?? at));
 };
+const move = (start: number, id = "r1") => db.sqlite.prepare("UPDATE reservations SET start_at = ?, end_at = ? WHERE id = ?").run(iso(start), iso(start + HOUR), id);
 const booking = (id = "r1") => db.sqlite.prepare("SELECT * FROM reservations WHERE id = ?").get(id);
 const marks = (id = "r1") => [booking(id)?.app_request_pushed_at, booking(id)?.app_expiring_pushed_at];
 
@@ -302,17 +302,31 @@ describe("the mark on the request", () => {
     expect(marks()).toEqual([iso(now + 3 * SECOND), null]);
   });
 
-  it("of the coming deadline is forgotten with a new time, so that the new deadline has its notice", async () => {
+  it("is of the deadline it was sent for: a later one has its own notice, whatever moved the visit", async () => {
     ask("r1", { at: now - 4 * HOUR, start: now + HOUR, told: iso(now - 4 * HOUR) });
     await tick();
-    expect(marks()[1]).toBe(iso(now));
-    await db.batch(buildRescheduleStatements({
-      db: db as unknown as D1Database, reservationId: "r1", customerId: "r1", storeId: "kyoto", resourceId: "resource_kyoto_calendar", actor: { kind: "admin", adminId: "admin" }, nowIso: iso(now),
-      newStartAt: iso(now + 4 * HOUR), newEndAt: iso(now + 5 * HOUR), newDurationMinutes: 60, expectedStatusList: ["pending_approval"], newLockExpiresAt: null, newLockStatus: "pending"
-    }));
-    expect(marks()).toEqual([iso(now - 4 * HOUR), null]);
+    move(now + 4 * HOUR);
     await tick(now + 2 * HOUR);
     expect(sent).toHaveLength(1);
+    await tick(now + 3 * HOUR);
+    await tick(now + 3 * HOUR + 10 * MINUTE);
+    expect(sent).toHaveLength(2);
+    expect(marks()).toEqual([iso(now - 4 * HOUR), iso(now + 3 * HOUR)]);
+  });
+
+  it("holds for a deadline that a change of the visit left alone", async () => {
+    ask("r1", { at: now - 23 * HOUR, start: now + 10 * HOUR, told: iso(now - 23 * HOUR) });
+    await tick();
+    move(now + 14 * HOUR);
+    await tick(now + 10 * MINUTE);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("written by a notice that was on its way during the move does not count for the new deadline", async () => {
+    ask("r1", { at: now - 4 * HOUR, start: now + HOUR, told: iso(now - 4 * HOUR) });
+    apple = (request) => { move(now + 4 * HOUR); return accept(request); };
+    await tick();
+    expect(marks()[1]).toBe(iso(now));
     await tick(now + 3 * HOUR);
     expect(sent).toHaveLength(2);
   });
@@ -665,6 +679,9 @@ describe("GET /app-push-health", () => {
     ["whose warning has been due for 15 minutes", 1, { at: now - 5 * HOUR, told: iso(now), expires: now + 45 * MINUTE }],
     ["whose warning has been due for 14 minutes", 0, { at: now - 5 * HOUR, told: iso(now), expires: now + 46 * MINUTE }],
     ["that has had its warning", 0, { at: now - 5 * HOUR, told: iso(now), warned: iso(now), expires: now + 30 * MINUTE }],
+    ["moved to within the hour 15 minutes ago", 1, { at: now - 5 * HOUR, told: iso(now), start: now + 30 * MINUTE, changed: now - 15 * MINUTE }],
+    ["moved to within the hour 14 minutes ago", 0, { at: now - 5 * HOUR, told: iso(now), start: now + 30 * MINUTE, changed: now - 14 * MINUTE }],
+    ["never told, and changed a minute ago", 1, { at: now - 16 * MINUTE, changed: now - MINUTE }],
     ["whose time has run out", 0, { at: now - 5 * HOUR, expires: now - MINUTE }]
   ])("a request %s: %i overdue", async (_name, overdue, values) => {
     ask("r1", values);
