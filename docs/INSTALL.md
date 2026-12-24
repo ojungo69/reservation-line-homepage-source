@@ -122,7 +122,7 @@ owner の承認待ち通知を受け取れるよう、`OPERATIONS_NOTIFICATION_E
 - `src/runtime-config.ts` の `APP_API_GROUPS` で、その環境に組 `push` を足した版を配備する。その前に、本物の鍵で[計画の「順番」3](../specs/033-app-notices/plan.md#順番)の 2 つを確かめる。
 - Worker secret の `APNS_KEY_JSON` に、`teamId`、`keyId`、`privateKey`（Apple が出す `.p8` の中身。改行は `\n`）、`topic`（アプリの bundle ID）を持つ JSON を 1 行で入れる。形が誤っていると送らず、中身を出さずに `app_push_key_invalid` を記録に残します。
 
-届いているかは、公開の経路に出ない名前つきの入口 `OperationsHealth` の `GET /app-push-health` で確かめます。自分の監視の Worker から Service binding で読み、知らせるかどうかはそちらで決めてください。`off` は組 `push` を入れていない環境、503 の `unknown` はデータベースを読めないか、組があるのに鍵が無い・形が誤っているとき、`devices` は届く端末の数、`latest` は 15 分から 7 日前までのいちばん新しい申込みとそれが送れたか（通知を入れる前の申込みと、送り直す前に返事が済んだ申込みも `false` です）、`expiresAt` はアプリの版が開けなくなるいちばん早い時刻です。
+届いているかは、公開の経路に出ない名前つきの入口 `OperationsHealth` の `GET /app-push-health` で確かめます。自分の監視の Worker から Service binding で読み、知らせるかどうかはそちらで決めてください。`off` は組 `push` を入れていない環境、503 の `unknown` はデータベースを読めないか、組があるのに鍵が無い・形が誤っているとき、`devices` は届く端末の数、`overdue` は送る時刻を 15 分過ぎても送れていない、承認待ちの申込みの数（0 でなければ、定期の処理が動いていないか、どの端末にも届いていません。返事が済んだときと期限が過ぎたときも 0 に戻ります）、`deliveredAt` はどれかの端末が最後に通知を受け取った時刻、`expiresAt` はアプリの版がこれから開けなくなるいちばん早い時刻です。
 
 ## 3. 実予約前の確認
 

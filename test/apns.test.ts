@@ -612,10 +612,9 @@ describe("GET /app-push-health", () => {
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     return [response.status, await response.json()];
   };
-  const latest = async () => ((await read())[1] as { latest: unknown }).latest;
 
   it("counts the devices that would hear of a request, and says when the first of their builds stops opening", async () => {
-    expect(await read()).toEqual([200, { status: "ok", devices: 1, latest: null, expiresAt: null }]);
+    expect(await read()).toEqual([200, { status: "ok", devices: 1, overdue: 0, deliveredAt: null, expiresAt: null }]);
     addDevice("device-2", "cd34", "sandbox");
     addDevice("unused", "ef56");
     phone.addDevice("silent", { paired: true, publicKey: "S".repeat(87) });
@@ -623,8 +622,30 @@ describe("GET /app-push-health", () => {
     setDevice("unused", `last_seen_at = '${iso(now - 91 * DAY)}'`);
     ask("r1", { at: now - HOUR, told: iso(now - HOUR) });
     expect(await read()).toEqual([200, {
-      status: "ok", devices: 2, latest: { at: iso(now - HOUR), sent: true }, expiresAt: iso(now + 20 * DAY)
+      status: "ok", devices: 2, overdue: 0, deliveredAt: iso(now - HOUR), expiresAt: iso(now + 20 * DAY)
     }]);
+  });
+
+  it("names the next build that stops opening, not one that already has", async () => {
+    addDevice("device-2", "cd34");
+    setDevice("device-1", `app_expires_at = '${iso(now - DAY)}'`);
+    expect((await read())[1]).toMatchObject({ devices: 2, expiresAt: null });
+    setDevice("device-2", `app_expires_at = '${iso(now + 5 * DAY)}'`);
+    expect((await read())[1]).toMatchObject({ devices: 2, expiresAt: iso(now + 5 * DAY) });
+  });
+
+  // The first notice goes out with the request, so a cron that has stopped would show only in the repeats and the warnings.
+  it.each<[string, number, Parameters<typeof ask>[1]]>([
+    ["made 16 minutes ago and never told", 1, { at: now - 16 * MINUTE }],
+    ["made 15 minutes ago and never told", 0, { at: now - 15 * MINUTE }],
+    ["answered before it was told", 0, { at: now - HOUR, status: "confirmed" }],
+    ["whose warning has been due for 15 minutes", 1, { at: now - 5 * HOUR, told: iso(now), expires: now + 45 * MINUTE }],
+    ["whose warning has been due for 14 minutes", 0, { at: now - 5 * HOUR, told: iso(now), expires: now + 46 * MINUTE }],
+    ["that has had its warning", 0, { at: now - 5 * HOUR, told: iso(now), warned: iso(now), expires: now + 30 * MINUTE }],
+    ["whose time has run out", 0, { at: now - 5 * HOUR, expires: now - MINUTE }]
+  ])("a request %s: %i overdue", async (_name, overdue, values) => {
+    ask("r1", values);
+    expect((await read())[1]).toMatchObject({ overdue });
   });
 
   it("is not kept from the first expiry by a device whose date is in the year 10000", async () => {
@@ -636,33 +657,14 @@ describe("GET /app-push-health", () => {
     expect((await read())[1]).toMatchObject({ devices: 2, expiresAt: iso(now + 5 * DAY) });
   });
 
-  it.each<[string, boolean, Parameters<typeof ask>[1] & { at: number }]>([
-    ["made a second less than 15 minutes ago", false, { at: now - 15 * MINUTE + SECOND }],
-    ["made 15 minutes ago", true, { at: now - 15 * MINUTE }],
-    ["made seven days ago", true, { at: now - 7 * DAY }],
-    ["made a second more than seven days ago", false, { at: now - 7 * DAY - SECOND }],
-    ["approved before it was told", true, { at: now - HOUR, status: "confirmed" }],
-    ["declined before it was told", true, { at: now - HOUR, status: "rejected", expires: null }],
-    ["that expired without being told", true, { at: now - 2 * DAY, status: "expired", expires: null }]
-  ])("looks at a request %s: %s", async (_name, counted, values) => {
-    ask("r1", values);
-    expect(await latest()).toEqual(counted ? { at: iso(values.at), sent: false } : null);
-  });
-
-  it("goes by the newest request that a customer made, in whatever order the rows were stored", async () => {
-    ask("older", { at: now - 3 * HOUR, told: iso(now) });
-    ask("newest", { at: now - 2 * HOUR });
-    ask("oldest", { at: now - 4 * HOUR, told: iso(now) });
-    ask("phoned in", { at: now - HOUR, status: "confirmed", told: iso(now) });
-    ask("imported", { at: now - HOUR, status: "confirmed", told: iso(now) });
-    db.sqlite.exec("UPDATE reservations SET source = 'phone_admin' WHERE id = 'phoned in'; UPDATE reservations SET source = 'system_import' WHERE id = 'imported'");
-    expect(await latest()).toEqual({ at: iso(now - 2 * HOUR), sent: false });
-  });
-
-  it("goes by the one stored last, of two made in the same second", async () => {
-    ask("told", { at: now - HOUR, told: iso(now) });
-    ask("not told", { at: now - HOUR });
-    expect(await latest()).toEqual({ at: iso(now - HOUR), sent: false });
+  it("says when a device last took a notice, of either kind and for any request", async () => {
+    ask("waiting");
+    expect((await read())[1]).toMatchObject({ deliveredAt: null });
+    ask("answered", { at: now - DAY, status: "confirmed", told: iso(now - 20 * HOUR) });
+    ask("told", { at: now - 5 * HOUR, told: iso(now - 4 * HOUR) });
+    expect((await read())[1]).toMatchObject({ deliveredAt: iso(now - 4 * HOUR) });
+    ask("warned", { at: now - 3 * DAY, status: "expired", told: iso(now - 2 * DAY), warned: iso(now - 3 * HOUR) });
+    expect((await read())[1]).toMatchObject({ deliveredAt: iso(now - 3 * HOUR) });
   });
 
   it.each<[string, () => void]>([
