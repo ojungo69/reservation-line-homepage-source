@@ -56,7 +56,6 @@ export const createAppFixture = (db: SqliteD1Database, env: Partial<WorkerBindin
 
   const app = createApp();
   const bindings = { ENVIRONMENT: "staging", ACCESS_TEAM_DOMAIN: ISSUER, ACCESS_AUD: AUDIENCE, DB: db as unknown as D1Database, ...env } as WorkerBindings;
-  const background: Promise<unknown>[] = [];
   const send = async (method: string, path: string, body?: unknown, options: SendOptions = {}) => {
     const url = `https://admin.example.invalid/api/admin/app/v1${options.rawPath ?? path}`;
     const text = body === undefined ? "" : JSON.stringify(body);
@@ -65,11 +64,11 @@ export const createAppFixture = (db: SqliteD1Database, env: Partial<WorkerBindin
     if (options.proof !== null) headers["X-Device-Auth"] = signProof(key.privateKey, { method, url, body: text }, options.proof);
     const response = await app.fetch(
       new Request(url, { method, headers, body: method === "GET" ? undefined : options.sentBody ?? text }), bindings,
-      { waitUntil: (work: Promise<unknown>) => background.push(work), passThroughOnException: () => {} } as unknown as ExecutionContext
+      { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext
     );
     return { status: response.status, headers: response.headers, json: await response.json() as Record<string, unknown> };
   };
-  return { send, addDevice, key, app, bindings, settle: () => Promise.allSettled(background) };
+  return { send, addDevice, key, app, bindings };
 };
 
 type Moment = "before" | "after";

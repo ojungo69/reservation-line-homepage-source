@@ -255,7 +255,7 @@ const fetchAccessJwks = async (input: {
   } catch {
     return undefined;
   }
-  const keys = Array.isArray(jwks.keys)
+  const keys = Array.isArray(jwks?.keys)
     ? jwks.keys.filter((key): key is JsonWebKey => typeof key === "object" && key !== null)
     : [];
   if (keys.length === 0) {

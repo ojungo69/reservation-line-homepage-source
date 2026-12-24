@@ -1,4 +1,5 @@
 import type { Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { verifyCloudflareAccessJwt, type AdminUser } from "../admin/access";
 import { errorText } from "../logging";
@@ -16,7 +17,6 @@ export type AppRequest = { c: AppContext; db: D1Database; admin: AdminUser; devi
 
 type Refusal = "device" | "stopped" | "clock" | "busy" | "off" | "invalid";
 
-const MAX_BODY_BYTES = 64 * 1024;
 const UNUSED_LIMIT_MS = 90 * 24 * 60 * 60 * 1000;
 const SEEN_EVERY_MS = 5 * 60 * 1000;
 
@@ -52,10 +52,12 @@ export const refuse = (c: AppContext, status: ContentfulStatusCode, error: Refus
 
 export const answer = (c: AppContext, body: Record<string, unknown>) => c.json({ ok: true, ...body }, 200, ADMIN_PRIVATE_HEADERS);
 
+const limitBody = bodyLimit({ maxSize: 64 * 1024, onError: (c) => refuse(c as AppContext, 413, "invalid") });
+
 const parseBody = (bytes: ArrayBuffer): Record<string, unknown> | null => {
   if (bytes.byteLength === 0) return {};
   try {
-    const body: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    const body: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     return isObject(body) ? body : null;
   } catch {
     return null;
@@ -80,9 +82,9 @@ export const openRequest = async (c: AppContext, group: AppApiGroup): Promise<
   // A browser adds these by itself; the app never does.
   if (c.req.header("Origin") || c.req.header("Sec-Fetch-Site")) return no(401, "device");
 
-  if (Number(c.req.header("Content-Length") ?? 0) > MAX_BODY_BYTES) return no(413, "invalid");
+  const tooLong = await limitBody(c, async () => {});
+  if (tooLong) return { ok: false, response: tooLong };
   const bytes = await c.req.arrayBuffer();
-  if (bytes.byteLength > MAX_BODY_BYTES) return no(413, "invalid");
 
   const nowMs = Date.now();
   const proof = await readDeviceProof({ proof: c.req.header("X-Device-Auth"), method: c.req.method, url: c.req.raw.url, body: bytes, nowMs });
@@ -112,7 +114,7 @@ export const authenticateDevice = async (c: AppContext, group: AppApiGroup): Pro
   if (row.stopped_at) return { ok: false, response: refuse(c, 401, "stopped") };
 
   const seenMs = Date.parse(row.last_seen_at ?? row.paired_at);
-  if (!row.person_allowed || !(nowMs - seenMs < UNUSED_LIMIT_MS)) return { ok: false, response: refuse(c, 401, "device") };
+  if (!row.person_allowed || Number.isNaN(seenMs) || nowMs - seenMs >= UNUSED_LIMIT_MS) return { ok: false, response: refuse(c, 401, "device") };
   if (!body) return { ok: false, response: refuse(c, 400, "invalid") };
   if (!row.last_seen_at || nowMs - seenMs > SEEN_EVERY_MS) await rememberSeen(db, row, new Date(nowMs).toISOString());
 

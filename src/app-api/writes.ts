@@ -3,13 +3,16 @@ import { createAdminReservation } from "../admin/reservation-create";
 import {
   commitAdminRescheduleReservation, previewAdminRescheduleReservation, RESCHEDULE_PREVIEW_CONTRACT, type AdminReschedulePreviewRequest
 } from "../admin/reservation-reschedule";
+import { parseStrictIsoOffsetInstantMs } from "../admin/parse-iso-instant";
 import { runAdminReservationAction } from "../admin/reservations";
 import { isAdminMutationRateLimited } from "../admin/settings-route-helpers";
+import { adminWriteSnapshot } from "../admin/write-authorization";
 import { sha256Hex } from "../crypto-utils";
 import { getString, getStringArray, scheduleQueueKicks, triggerReservationWorkflow } from "../routes/shared";
 import { isWorkflowEnabled } from "../runtime-config";
 import { answer, refuse, type AppRequest } from "./auth";
 import { isAnswerable, readBooking, type Operation } from "./bookings";
+import type { BookingRow } from "./desk";
 
 // Every write carries one number per press of a button. When no answer comes back the app sends the same thing again,
 // so a number that already did its work must say so, whatever has happened to the booking since.
@@ -24,7 +27,7 @@ const REFUSALS: Record<string, readonly [ContentfulStatusCode, string]> = {
   stale_snapshot: [409, "changed"], version_conflict: [409, "changed"], preview_stale: [409, "changed"],
   invalid_transition: [409, "done"], idempotency_conflict: [409, "done"],
   slot_unavailable: [409, "taken"], customer_time_conflict: [409, "double"], customer_blocked: [409, "blocked"],
-  line_not_reachable: [409, "no_line"], line_check_unavailable: [503, "line_unsure"], idempotency_in_progress: [503, "running"],
+  line_not_reachable: [409, "no_line"], line_check_unavailable: [503, "line_unsure"], idempotency_in_progress: [503, "running"], operation_not_applied: [409, "changed"],
   outside_business_hours: [400, "closed"], store_closed: [400, "closed"], invalid_time: [400, "closed"],
   not_found: [404, "gone"], forbidden: [403, "forbidden"], write_failed: [500, "failed"], missing_database: [500, "failed"]
 };
@@ -78,6 +81,15 @@ const kick = ({ c }: AppRequest, id: string, freesOrTakesTime: boolean) =>
 
 type Change = { id: string; number: string; version: number };
 
+/** Why the booking does not take this operation now. */
+const notOffered = (operation: Operation, row: BookingRow, nowMs: number) => {
+  if (operation !== "approve") return "invalid_transition";
+  // A request nobody answered in time is not one that somebody else has settled. Otherwise it is LINE that is in the way.
+  if (row.status === "expired") return "invalid_time";
+  if (row.status !== "pending_approval") return "invalid_transition";
+  return isAnswerable(row, nowMs) ? "line_not_reachable" : "invalid_time";
+};
+
 /** What every change to an existing booking has in common; `apply` runs only for an operation the app may offer now. */
 const change = (operation: Operation, apply: (request: AppRequest, change: Change) => Promise<string | null>) => async (request: AppRequest): Promise<Response> => {
   const { c, db, admin, body, nowMs } = request;
@@ -93,17 +105,14 @@ const change = (operation: Operation, apply: (request: AppRequest, change: Chang
   }
   const found = await readBooking(request, id);
   if (!found) return refuse(c, 404, "gone");
-  if (!(operation in found.can)) {
-    // A request nobody answered in time is not one that somebody else has settled. Otherwise it is LINE that is in the way.
-    const { status } = found.row, late = status === "expired" || (status === "pending_approval" && !isAnswerable(found.row, nowMs));
-    return fail(request, operation !== "approve" ? "invalid_transition" : late ? "invalid_time" : status === "pending_approval" ? "line_not_reachable" : "invalid_transition", id);
-  }
+  const isOffered = operation in found.can, seen: unknown[] = Array.isArray(body.clashes) ? body.clashes : [];
   // Something else sits on that time, and the person was not shown it before deciding.
-  const seen: unknown[] = Array.isArray(body.clashes) ? body.clashes : [];
-  if (operation === "approve" && found.clashes.some((clash) => !seen.includes(clash.id))) return refuse(c, 409, "overlap", { booking: found.booking, clashes: found.clashes });
-  const reason = await apply(request, { id, number, version });
+  if (isOffered && operation === "approve" && found.clashes.some((clash) => !seen.includes(clash.id))) return refuse(c, 409, "overlap", { booking: found.booking, clashes: found.clashes });
+  const reason = isOffered ? await apply(request, { id, number, version }) : notOffered(operation, found.row, nowMs);
+  if (reason === null) return succeed(request, id);
+  if (operation === "move") await closeMoves(request, number);
   // The same number may have succeeded in an overlapping request, or before the answer could be built.
-  return reason === null || await settledBy(request, number) === id ? succeed(request, id) : fail(request, reason, id);
+  return await settledBy(request, number) === id ? succeed(request, id) : fail(request, reason, id);
 };
 
 const act = (action: "approve" | "reject" | "cancel") => change(action, async (request, { id, number, version }) => {
@@ -127,27 +136,24 @@ export const cancelBooking = act("cancel");
 const reject = act("reject");
 export const rejectBooking = async (request: AppRequest): Promise<Response> => {
   const { reason } = request.body;
-  return reason === undefined || (typeof reason === "string" && reason.length <= REASON_LIMIT) ? reject(request) : refuse(request.c, 400, "invalid");
+  return reason === undefined || (typeof reason === "string" && reason.length <= REASON_LIMIT) ? await reject(request) : refuse(request.c, 400, "invalid");
 };
 
 /** After this no send of the number that is still running can move the booking: its write needs the row to be "started". */
-const closeMoves = ({ db, admin }: AppRequest, number: string) => db.prepare(`
-  UPDATE reservation_change_operations SET status = 'not_applied', updated_at = ?3
-  WHERE actor_id = ?2 AND idempotency_key >= ?1 || ':' AND idempotency_key < ?1 || ';' AND status = 'started'
-`).bind(number, admin.id, new Date().toISOString()).run();
+const closeMoves = ({ db, admin }: AppRequest, number: string) => {
+  const current = adminWriteSnapshot(admin);
+  return db.prepare(`
+    UPDATE reservation_change_operations SET status = 'not_applied', updated_at = ?
+    WHERE actor_id = ? AND idempotency_key >= ? || ':' AND idempotency_key < ? || ';' AND status = 'started' AND ${current.sql}
+  `).bind(new Date().toISOString(), admin.id, number, number, ...current.bindings).run();
+};
 
 /**
  * The service previews, then commits under a number that ends with the preview's hash, and leaves that number "started"
  * for good if it is cut off in between. So each send commits under a number of its own below the app's. The version
  * check lets only one of them through, and `settledBy` finds the one that did. A refusal is final: it closes the others first.
  */
-export const moveBooking = change("move", async (request, change) => {
-  const reason = await tryMove(request, change);
-  if (reason !== null) await closeMoves(request, change.number);
-  return reason;
-});
-
-const tryMove = async (request: AppRequest, { id, number, version }: Change): Promise<string | null> => {
+export const moveBooking = change("move", async (request, { id, number, version }) => {
   const { c, db, admin, body } = request, startAt = getString(body, "start", 40);
   if (!startAt) return "invalid_request";
   const proposal: AdminReschedulePreviewRequest = { contractVersion: RESCHEDULE_PREVIEW_CONTRACT, expectedVersion: version, intent: { kind: "move", startAt } };
@@ -162,24 +168,25 @@ const tryMove = async (request: AppRequest, { id, number, version }: Change): Pr
   if (!result.ok) return result.reason;
   scheduleQueueKicks(c, { google: true, line: true, minimoReservationId: id });
   return null;
-};
+});
 
 /** Only for a customer who is already registered, and only where one chair makes clear which one is meant. */
 export const createBooking = async (request: AppRequest): Promise<Response> => {
   const { c, db, admin, body } = request;
   const key = getString(body, "key", 36), customerId = getString(body, "customerId", 64), storeId = getString(body, "storeId", 64);
   const serviceIds = getStringArray(body, "menuIds", 12, 128), start = getString(body, "start", 40);
-  if (!key || !KEY.test(key) || !customerId || !storeId || !serviceIds || !start || Number.isNaN(Date.parse(start))) return refuse(c, 400, "invalid");
+  if (!key || !KEY.test(key) || !customerId || !storeId || !start || parseStrictIsoOffsetInstantMs(start) === null) return refuse(c, 400, "invalid");
+  // The helper leaves out what it cannot read, and the booking would come out shorter than what was asked for.
+  if (!serviceIds || serviceIds.length !== (body.menuIds as unknown[]).length) return refuse(c, 400, "invalid");
   if (await isAdminMutationRateLimited(c, db, admin.id)) return refuse(c, 429, "wait");
 
+  // The number has its booking, whatever has happened to it since, and whatever was corrected before sending it again.
+  // The app compares it with what it asked for.
   const answerAgain = async (id: string) => {
     const found = await readBooking(request, id);
-    // The draft was corrected and sent again under its number, but the first one had gone in.
-    const same = found?.booking.customer.id === customerId && found.booking.storeId === storeId && Date.parse(found.booking.start) === Date.parse(start)
-      && found.booking.menus.map((menu) => menu.id).sort().join() === [...serviceIds].sort().join();
-    if (!same) return fail(request, "idempotency_conflict", id);
+    if (found?.booking.customer.id !== customerId) return fail(request, "idempotency_conflict", id);
     kick(request, id, true);
-    return succeed(request, id);
+    return answer(c, { booking: found.booking, tell: found.tell });
   };
   const number = numberFor("create", key), again = await settledBy(request, number);
   if (again) return answerAgain(again);

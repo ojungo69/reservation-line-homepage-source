@@ -44,12 +44,13 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 ```
 
 - `open` は、営業時間から休業を引いた残り。`free` は、そこから占有と外の予定を引いた、いまより後の残り。枠が 1 つに決まらない店の `free` は空。
-- 開始時刻の決まり: 日本時間の `rules.step` 分ごと。施術と `rules.cleaning` が `free` の 1 本に収まる。
+- 開始時刻の決まり: 日本時間の `rules.step` 分ごと（0 分、15 分…）。施術と `rules.cleaning` が `free` の 1 本に収まる。開店がこの区切りの時刻でない日は、Web の管理画面と候補の並びがずれる（管理画面は開店の時刻から数える）。どちらの時刻でも入る。
+- `label` と `closure` は人が打った文なので、電話番号とメールアドレスを伏せる。
 
 | 経路 | 答え |
 |---|---|
 | `GET /bookings/:id` | `{ booking, customer, phone, notes: { allergy, memo }, can, clashes: { id, start, end, label }[] }` |
-| `POST /customers/search` `{ text }` | `{ customers }`（20 件まで）。名前、カナ、電話番号の 3 桁以上の一部。空なら最近の人 |
+| `POST /customers/search` `{ text }` | `{ customers }`（20 件まで）。名前、カナ、電話番号の 3 桁以上の一部。ひらがなとカタカナは同じに扱う（半角カナで登録された分は見つからない）。空なら最近の人 |
 | `GET /customers/:id` | `{ customer, phone, notes, tell, next: Booking[], past: Booking[] }` |
 
 `Customer = { id, name, kana, phoneTail, visits, last: { start, storeId, menuIds, menuText } | null, next: { start, storeId } | null }`
@@ -60,7 +61,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 
 ## 書く
 
-本文に `key`（UUID。1 回の操作に 1 つ。送り直しも同じ番号）。予約を変えるものは `version` も必須。成功は `{ ok, booking, tell }` で、`booking` は答えた時点の状態。番号は操作ごとに別のもので、承認の番号でお断りを送っても、承認の結果は返さない。
+本文に `key`（UUID。1 回の操作に 1 つ。送り直しも同じ番号）。予約を変えるものは `version` も必須。成功は `{ ok, booking, tell }` で、`booking` は答えた時点の状態。番号は操作ごとに別のもので、承認の番号でお断りを送っても、承認の結果は返さない。済んだ番号には、中身を直して送っても、その番号で済んだ予約をいまの姿で返す（二重には入らない）。頼んだとおりかは、アプリが比べる。
 
 答えが届かなかった操作は、`GET /sent/:operation/:key`（組 `read`。`operation` は `approve`・`reject`・`move`・`cancel`・`create`）で、済んだかを聞ける。`{ ok, done: false }` か `{ ok, done: true, booking, tell }`。何も変えない。予約の姿だけでは、ほかの人が後から変えたのか、よく似た別の予約なのかが分からないので、番号で答える。要求がまだ動いている間は `false` になりうるので、最後に送ってから 30 秒より後に聞く。番号は 24 時間残る。
 
@@ -75,7 +76,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 | 番号と `error` | 意味 |
 |---|---|
 | 409 `changed` | 見ていた版と違う |
-| 409 `done` | もう済んでいる。または、この番号の予約が、別の中身で入っている |
+| 409 `done` | もう済んでいる。または、この番号で、別のお客様の予約が入っている |
 | 409 `taken`・`double`・`blocked` | 埋まった・同じお客様の別の予約がある・予約を受けないお客様 |
 | 409 `overlap` | 承認する時間に、見せていない重なりがある。`clashes` にいまの全部を付ける |
 | 409 `no_line` | LINE に届かないので承認できない |

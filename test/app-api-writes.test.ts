@@ -33,6 +33,11 @@ const count = ({ db }: Shop, sql: string) => Number(Object.values(db.sqlite.prep
 const row = ({ db }: Shop, id: string) => db.sqlite.prepare("SELECT status, version, start_at FROM reservations WHERE id = ?").get(id) as { status: string; version: number; start_at: string };
 const messages = (shop: Shop) => count(shop, "notification_jobs WHERE recipient_type = 'customer'");
 
+/** Everything a change to a booking writes to. */
+const records = ({ db }: Shop) => JSON.stringify([
+  "reservations", "slot_locks", "customer_time_locks", "reservation_change_operations", "idempotency_keys", "audit_logs", "notification_jobs", "calendar_sync_jobs"
+].map((table) => db.sqlite.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()));
+
 const booking = { customerId: "hana", storeId: "kyoto", menuIds: ["menu-60"], start: LATER };
 /** One press of each button, and what it leaves behind when it worked. */
 const presses: [string, string, Record<string, unknown>, string, { status: string; message: string }][] = [
@@ -114,6 +119,13 @@ describe("approving", () => {
     expect([row(current, "ask"), messages(current)]).toEqual([{ status: "pending_approval", version: 1, start_at: AT }, 0]);
   });
 
+  it("asks again however many things sit on that time", async () => {
+    for (let index = 0; index < 11; index++) current.shop.block("google_calendar", AT, LATER);
+    const { clashes } = (await approve()).json as { clashes: { id: string }[] };
+    expect(clashes).toHaveLength(11);
+    expect(await approve({ clashes: clashes.slice(0, 10).map(({ id }) => id) })).toMatchObject({ status: 409, json: { error: "overlap" } });
+  });
+
   it("asks again when something from outside sits on that time and was not shown", async () => {
     current.shop.block("minimo", AT, LATER);
     const { clashes: [first] } = (await approve()).json as { clashes: { id: string }[] };
@@ -169,7 +181,9 @@ describe("booking and moving", () => {
     ["the menu is not on offer", { menuIds: ["nothing"] }, 400, "invalid"],
     ["the customer does not exist", { customerId: "nobody" }, 400, "invalid"],
     ["there is no time", { start: "soon" }, 400, "invalid"],
-    ["there is no menu", { menuIds: [] }, 400, "invalid"]
+    ["there is no such day", { start: "2027-02-29T01:00:00.000Z" }, 400, "invalid"],
+    ["there is no menu", { menuIds: [] }, 400, "invalid"],
+    ["one of the menus cannot be read", { menuIds: ["menu-60", "x".repeat(129)] }, 400, "invalid"]
   ])("does not book when %s", async (_name, body, status, error) => {
     current.db.sqlite.exec("INSERT INTO customers (id, display_name, block_status) VALUES ('stopped', 'Stopped', 'blocked')");
     // As if that booking were at another shop: only the customer's own time is taken.
@@ -188,8 +202,12 @@ describe("booking and moving", () => {
     const key = randomUUID();
     expect(await create({ key, start: jst("2027-01-13", "10:00") })).toMatchObject({ json: { error: "closed" } });
     expect(await create({ key })).toMatchObject({ status: 200, json: { booking: { start: LATER } } });
-    expect(await create({ key, start: jst("2027-01-08", "17:00") })).toMatchObject({ status: 409, json: { error: "done", booking: { start: LATER } } });
-    expect(await create({ key, menuIds: ["menu-15"] })).toMatchObject({ status: 409, json: { error: "done" } });
+    // Corrected before it was sent again: the app sees what went in, and compares.
+    expect(await create({ key, start: jst("2027-01-08", "17:00"), menuIds: ["menu-15"] })).toMatchObject({ status: 200, json: { booking: { start: LATER, menus: [{ id: "menu-60" }] } } });
+    // Moved by somebody else since then.
+    current.db.sqlite.prepare("UPDATE reservations SET start_at = ?, version = version + 1 WHERE start_at = ?").run(jst("2027-01-08", "16:00"), LATER);
+    expect(await create({ key })).toMatchObject({ status: 200, json: { booking: { start: jst("2027-01-08", "16:00") } } });
+    expect(await create({ key, customerId: "mao" })).toMatchObject({ status: 409, json: { error: "done" } });
     expect(count(current, "reservations")).toBe(3);
   });
 
@@ -200,6 +218,21 @@ describe("booking and moving", () => {
     expect(await send(current, "/bookings/set/move", { key: randomUUID(), version: 1, start })).toMatchObject({ status, json: { error } });
     expect(row(current, "set")).toMatchObject({ version: 1, start_at: jst("2027-01-09", "10:00") });
   });
+});
+
+it("refuses a move for good also when it is too late to offer one", async () => {
+  const press = { key: randomUUID(), version: 1, start: jst("2027-01-09", "15:00") };
+  let isAlone = true, again: Awaited<ReturnType<typeof send>> | undefined;
+  const shop: Shop = open(async () => {
+    if (!isAlone || count(shop, "reservation_change_operations WHERE status = 'started'") === 0) return;
+    isAlone = false;
+    vi.setSystemTime(jst("2027-01-09", "10:01"));
+    again = await send(shop, "/bookings/set/move", press);
+    vi.setSystemTime(NOW);
+  });
+  await send(shop, "/bookings/set/move", press);
+  expect([again?.status, again?.json.error]).toEqual([409, "done"]);
+  expect(row(shop, "set")).toEqual({ status: "confirmed", version: 1, start_at: jst("2027-01-09", "10:00") });
 });
 
 it("refuses a move for good, even while the first request with that number is still running", async () => {
@@ -215,7 +248,7 @@ it("refuses a move for good, even while the first request with that number is st
   });
   const first = await send(shop, "/bookings/set/move", press);
   expect([again?.status, again?.json.error]).toEqual([409, "taken"]);
-  expect(first.json.ok).toBe(false);
+  expect([first.status, first.json.error]).toEqual([409, "changed"]);
   expect([row(shop, "set"), messages(shop)]).toEqual([{ status: "confirmed", version: 1, start_at: jst("2027-01-09", "10:00") }, 0]);
 });
 
@@ -244,18 +277,37 @@ describe.each(presses)("%s, cut off", (name, path, body, id, { status }) => {
     }
   }, 60_000);
 
+  it("tells both of two sends of one number the same, whenever the second one comes", async () => {
+    let calls = 0;
+    await send(open((call) => { calls = call + 1; }), path, { key: randomUUID(), ...body });
+    for (let at = 0; at < calls; at++) {
+      const press = { key: randomUUID(), ...body };
+      let isAlone = true, second: Awaited<ReturnType<typeof send>> | undefined;
+      const shop: Shop = open(async (call, when) => {
+        if (!isAlone || call !== at || when !== "after") return;
+        isAlone = false;
+        second = await send(shop, path, press);
+      });
+      const total = count(shop, "reservations"), first = await send(shop, path, press);
+      const said = [first, second].map((response) => (response?.json.booking as { status: string } | undefined)?.status);
+      expect([at, first.status, second?.status, ...said]).toEqual([at, 200, 200, status, status]);
+      expect([messages(shop), count(shop, "reservations") - total]).toEqual([1, id ? 0 : 1]);
+    }
+  }, 60_000);
+
   it("does nothing more from the moment the device is stopped", async () => {
     let calls = 0;
     await send(open((call) => { calls = call + 1; }), path, { key: randomUUID(), ...body });
     for (let stop = 1; stop < calls; stop++) {
-      let shop: Shop | undefined, before = -1;
+      let shop: Shop | undefined, before = -1, left = "";
       shop = open((call, when) => {
         if (call !== stop || when !== "before" || !shop) return;
         before = messages(shop);
+        left = records(shop);
         shop.db.sqlite.exec("UPDATE app_devices SET stopped_at = '2027-01-07T03:00:00.000Z' WHERE stopped_at IS NULL");
       });
       const response = await send(shop, path, { key: randomUUID(), ...body });
-      expect([stop, messages(shop)]).toEqual([stop, before]);
+      expect([stop, messages(shop), records(shop) === left]).toEqual([stop, before, true]);
       if (before === 0) expect(response).toMatchObject({ status: 401, json: { error: "stopped" } });
     }
   }, 60_000);

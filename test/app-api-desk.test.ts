@@ -86,9 +86,9 @@ describe("GET /desk", () => {
 
   it("names outside blocks by where they came from", async () => {
     shop.block("minimo", jst("2027-01-08", "10:00"), jst("2027-01-08", "11:00"));
-    shop.block("google_calendar", jst("2027-01-08", "15:00"), jst("2027-01-08", "16:00"), "Dentist");
+    shop.block("google_calendar", jst("2027-01-08", "15:00"), jst("2027-01-08", "16:00"), "Dentist 090-0000-1234");
     shop.block("admin_block", jst("2027-01-08", "17:00"), jst("2027-01-08", "18:00"), " ");
-    expect((await desk()).blocks.map(({ source, label }) => [source, label])).toEqual([["minimo", "ミニモの予約"], ["google", "Dentist"], ["desk", "予約を受けない時間"]]);
+    expect((await desk()).blocks.map(({ source, label }) => [source, label])).toEqual([["minimo", "ミニモの予約"], ["google", "Dentist [電話番号]"], ["desk", "予約を受けない時間"]]);
   });
 
   it("offers nothing where it is not clear which chair would be taken", async () => {

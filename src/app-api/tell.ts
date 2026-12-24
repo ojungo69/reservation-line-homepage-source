@@ -10,9 +10,10 @@ export type Tell = "line" | "none" | "unlikely";
  */
 export const readDelivery = async (db: D1Database, env: Partial<WorkerBindings>): Promise<Tell> => {
   const status = await readLineQuotaStatus({ db, env });
-  if (!status || status.limit === null) return "line";
+  if (status?.limit == null) return "line";
   const used = status.used + await countLineSendsSince(db, status.asOf);
-  return used >= status.limit ? "none" : used >= status.softCap ? "unlikely" : "line";
+  if (used >= status.limit) return "none";
+  return used >= status.softCap ? "unlikely" : "line";
 };
 
 /** LINE accepts a message to someone who blocked the account and delivers nothing. */

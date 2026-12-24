@@ -23,7 +23,7 @@ const CLASHES_WITH = `
   JOIN external_blocks b ON b.resource_id = r.resource_id AND b.status = 'active' AND b.start_at < r.end_at AND b.end_at > r.start_at
   WHERE r.id = ? AND r.status = 'pending_approval'
     AND CAST(strftime('%s', b.start_at) AS INTEGER) < CAST(strftime('%s', r.end_at) AS INTEGER) - ${RESERVATION_INTERVAL_MINUTES * 60}
-  ORDER BY b.start_at LIMIT 10
+  ORDER BY b.start_at
 `;
 
 type ClashRow = { id: string; source: string; title_snapshot: string | null; start_at: string; end_at: string };
@@ -100,22 +100,26 @@ const toCustomer = (row: CustomerRow) => {
   };
 };
 
-const katakana = (text: string) => text.replace(/[ぁ-ゖ]/g, (letter) => String.fromCharCode(letter.charCodeAt(0) + 0x60));
+/** As typed, in katakana and in hiragana: nothing converts a name or a reading when it is saved. */
+const kanaForms = (text: string) => {
+  const shifted = (letters: RegExp, by: number) => text.replace(letters, (letter) => String.fromCodePoint((letter.codePointAt(0) ?? 0) + by));
+  return [...new Set([text, shifted(/[ぁ-ゖ]/g, 0x60), shifted(/[ァ-ヶ]/g, -0x60)])];
+};
 const squeezed = (column: string) => `lower(replace(replace(${column}, ' ', ''), '　', ''))`;
 
 /** By a part of the name, the reading or the phone number. Nothing typed lists whoever came last. */
 export const searchCustomers = async ({ c, db, body, nowMs }: AppRequest): Promise<Response> => {
   if (typeof body.text !== "string" || body.text.length > 100) return refuse(c, 400, "invalid");
   // instr() instead of LIKE: no wildcards to escape, and D1 refuses a LIKE pattern over 50 bytes.
-  const text = body.text.normalize("NFKC").replace(/\s/g, "").toLowerCase(), digits = text.replace(/[-+()]/g, "");
+  const text = body.text.normalize("NFKC").replace(/\s/g, "").toLowerCase(), digits = text.replace(/[-+().]/g, "");
   const isPhone = /^\d{3,}$/.test(digits), now = new Date(nowMs).toISOString();
-  const phones = isPhone ? [digits, ...phoneExactSearchVariants(text)] : [];
+  const phones = isPhone ? [digits, ...phoneExactSearchVariants(text)] : [], names = kanaForms(text);
   const matches = [
-    `instr(${squeezed("c.display_name")}, ?) > 0`, `instr(${squeezed("COALESCE(c.display_name_kana, '')")}, ?) > 0`,
+    ...["c.display_name", "COALESCE(c.display_name_kana, '')"].flatMap((column) => names.map(() => `instr(${squeezed(column)}, ?) > 0`)),
     ...phones.map(() => "instr(COALESCE(c.phone_normalized, ''), ?) > 0")
   ];
   const { results } = await db.prepare(selectCustomers(`c.archived_at IS NULL AND (${text === "" ? "1 = 1" : matches.join(" OR ")})`))
-    .bind(c.env.LINE_CHANNEL_ID ?? null, now, now, ...(text === "" ? [] : [text, katakana(text), ...phones])).all<CustomerRow>();
+    .bind(c.env.LINE_CHANNEL_ID ?? null, now, now, ...(text === "" ? [] : [...names, ...names, ...phones])).all<CustomerRow>();
   return answer(c, { customers: results.map(toCustomer) });
 };
 

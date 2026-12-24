@@ -12,7 +12,7 @@ export const DEVICE_PROOF_HEADER = "eyJhbGciOiJFUzI1NiIsInR5cCI6ImRldmljZS1wcm9v
 const PROOF = /^([\w-]{1,100})\.([\w-]{1,600})\.([\w-]{86})$/;
 
 const decode = (text: string) =>
-  Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (char) => char.charCodeAt(0));
+  Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (char) => char.codePointAt(0) ?? 0);
 
 export type DeviceProof =
   | { ok: true; signedBy: (publicKey: string) => Promise<boolean> }

@@ -80,8 +80,8 @@ describe("app API authentication", () => {
     expect((await put({}, { ...address, pad: "x".repeat(65 * 1024) })).status).toBe(413);
   });
 
-  it("does not mistake a fault at Access for a lost pairing", async () => {
-    vi.stubGlobal("fetch", async () => new Response("", { status: 503 }));
+  it.each([["", 503], ["null", 200]])("does not mistake a fault at Access for a lost pairing (%j, %i)", async (text, status) => {
+    vi.stubGlobal("fetch", async () => new Response(text, { status }));
     expect(await put()).toMatchObject({ status: 503, json: { error: "busy" } });
   });
 
@@ -127,7 +127,7 @@ describe("app API authentication", () => {
     expect(response.status).toBe(403);
   });
 
-  it.each([[{ ...address, pushToken: "xyz" }], [{ ...address, pushEnvironment: "other" }], [{ ...address, expiresAt: "soon" }], [{}], [[]]])("refuses a malformed address %#", async (body) => {
+  it.each([[{ ...address, pushToken: "xyz" }], [{ ...address, pushEnvironment: "other" }], [{ ...address, expiresAt: "soon" }], [{ ...address, expiresAt: "2027" }], [{ ...address, expiresAt: "2027-02-30T00:00:00Z" }], [{}], [[]]])("refuses a malformed address %#", async (body) => {
     expect(await put({}, body)).toMatchObject({ status: 400, json: { error: "invalid" } });
   });
 
@@ -135,6 +135,11 @@ describe("app API authentication", () => {
     await put();
     await put(undefined, { pushToken: null });
     expect(device()).toMatchObject({ push_token: null, app_version: "1.0", app_expires_at: "2027-12-01T00:00:00.000Z" });
+  });
+
+  it("leaves out a version that the table would refuse, and keeps the rest", async () => {
+    expect((await put({}, { ...address, appVersion: "1\0" })).status).toBe(200);
+    expect(device()).toMatchObject({ push_token: "ab12", app_version: null });
   });
 
   it("forgets the address when the app has none", async () => {
@@ -195,6 +200,12 @@ describe("pairing", () => {
       return prepare(sql);
     });
     expect(await pair()).toMatchObject({ status: 200, json: { state: "paired" } });
+  });
+
+  it("turns away a key that another device already has", async () => {
+    phone.addDevice("device-2", { code: PAIR_CODE, expiresAt: later() });
+    expect(await pair({ publicKey: phone.key.publicKey }, phone.key)).toMatchObject({ status: 401, json: { error: "device" } });
+    expect(device("device-2")).toMatchObject({ public_key: null });
   });
 
   it("turns away everyone after the first key", async () => {

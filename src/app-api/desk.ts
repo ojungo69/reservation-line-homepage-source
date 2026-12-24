@@ -1,5 +1,6 @@
 import { normalizeBusinessHours, SLOT_STEP_MINUTES } from "../admin/operations";
 import { jstDayKey, jstDayRange } from "../admin/shared";
+import { redactEmailsAndPhones } from "../pii-normalize";
 import { applyPhotoComboDuration, RESERVATION_INTERVAL_MINUTES, SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
 import { answer, refuse, type AppRequest } from "./auth";
 import { readDelivery } from "./tell";
@@ -14,21 +15,19 @@ const MINUTE = 60_000;
 type Interval = readonly [start: number, end: number];
 const span = ([start, end]: Interval) => ({ start: new Date(start).toISOString(), end: new Date(end).toISOString() });
 
-/** What is left of the open hours after everything that takes them. No minimum length: the app joins neighbours. */
-export const subtract = (open: readonly Interval[], busy: readonly Interval[]): Interval[] => {
-  const sorted = [...busy].sort((a, b) => a[0] - b[0]);
-  return open.flatMap(([start, end]) => {
-    const free: Interval[] = [];
-    let cursor = start;
-    for (const [from, to] of sorted) {
-      if (to <= cursor || from >= end) continue;
-      if (from > cursor) free.push([cursor, from]);
-      cursor = Math.max(cursor, to);
-    }
-    if (cursor < end) free.push([cursor, end]);
-    return free;
-  });
-};
+/** What is left of the open hours after everything that takes them, which comes sorted. No minimum length: the app joins neighbours. */
+export const subtract = (open: readonly Interval[], busy: readonly Interval[]): Interval[] => open.flatMap(([start, end]) => {
+  const free: Interval[] = [];
+  let cursor = start;
+  for (const [from, to] of busy) {
+    if (from >= end) break;
+    if (to <= cursor) continue;
+    if (from > cursor) free.push([cursor, from]);
+    cursor = Math.max(cursor, to);
+  }
+  if (cursor < end) free.push([cursor, end]);
+  return free;
+});
 
 const STATUS: Record<string, string> = {
   pending_approval: "pending", completed: "visited", cancelled_by_customer: "cancelled", cancelled_by_admin: "cancelled"
@@ -80,8 +79,13 @@ const absorbedBy = (menu: { id: string; duration_minutes: number }, others: read
   ])[0] === 0).map((other) => other.id);
 
 const BLOCK_LABELS: Record<string, string> = { minimo: "ミニモの予約", google_calendar: "Google の予定" };
+const BLOCK_SOURCES: Record<string, string> = { minimo: "minimo", google_calendar: "google" };
+
+/** People type phone numbers into the titles of their own events. The plan, which a device reads all at once, carries none. */
+const masked = (text: string) => redactEmailsAndPhones(text, "[メール]", "[電話番号]", "[ID]");
+
 export const blockLabel = (block: { source: string; title_snapshot: string | null }) =>
-  (block.source === "minimo" ? BLOCK_LABELS.minimo : block.title_snapshot?.trim() || BLOCK_LABELS[block.source] || "予約を受けない時間");
+  (block.source === "minimo" ? BLOCK_LABELS.minimo : masked(block.title_snapshot?.trim() ?? "") || BLOCK_LABELS[block.source] || "予約を受けない時間");
 
 export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> => {
   const from = jstDayRange(nowMs, -PAST_DAYS).startAt, to = jstDayRange(nowMs, FUTURE_DAYS).endAt, today = jstDayRange(nowMs).startAt;
@@ -131,6 +135,7 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
   const busyOf = new Map<string, Interval[]>();
   for (const { resource_id, slot_at } of locks) add(busyOf, resource_id, [Date.parse(slot_at), Date.parse(slot_at) + SLOT_LOCK_INTERVAL_MINUTES * MINUTE]);
   for (const { resource_id, start_at, end_at } of blocks) add(busyOf, resource_id, [Date.parse(start_at), Date.parse(end_at)]);
+  for (const busy of busyOf.values()) busy.sort((a, b) => a[0] - b[0]);
 
   const hours = stores.flatMap(({ id: storeId }) => {
     const own = resources.filter((resource) => resource.store_id === storeId);
@@ -146,8 +151,8 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
       const reason = closing.map((closure) => closure.reason?.trim()).filter(Boolean).join("、");
       return {
         storeId, date: jstDayKey(dayMs), open: open.map(span),
-        free: busy ? subtract(open, [[0, nowMs], ...busy]).map(span) : [],
-        closure: closing.length > 0 ? reason || "休業" : null
+        free: busy ? subtract(subtract(open, [[0, nowMs]]), busy).map(span) : [],
+        closure: closing.length > 0 ? masked(reason) || "休業" : null
       };
     }).filter((day) => day.open.length > 0 || day.closure !== null);
   });
@@ -165,7 +170,7 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
     hours, bookings,
     blocks: blocks.map((block) => ({
       id: block.id, storeId: block.store_id, start: block.start_at, end: block.end_at,
-      source: block.source === "minimo" ? "minimo" : block.source === "google_calendar" ? "google" : "desk",
+      source: BLOCK_SOURCES[block.source] ?? "desk",
       label: blockLabel(block)
     })),
     requests: pending.map(booking).sort((a, b) => Date.parse(a.answerBy ?? a.start) - Date.parse(b.answerBy ?? b.start) || a.start.localeCompare(b.start)),
