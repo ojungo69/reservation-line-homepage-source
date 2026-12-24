@@ -74,12 +74,12 @@ const readAddresses = async (db: D1Database, nowMs: number): Promise<Address[]> 
 };
 
 type RequestRow = Pick<BookingRow, "id" | "store_id" | "start_at" | "pending_expires_at" | "created_at"> & {
-  updated_at: string; store_name: string; timezone: string; app_request_pushed_at: string | null; app_expiring_pushed_at: string | null;
+  store_name: string; timezone: string; app_request_pushed_at: string | null; app_expiring_pushed_at: string | null;
 };
 
 const WAITING_REQUESTS = `
   SELECT r.id, r.store_id, r.start_at, r.pending_expires_at, strftime('%Y-%m-%dT%H:%M:%fZ', r.created_at) AS created_at,
-    strftime('%Y-%m-%dT%H:%M:%fZ', r.updated_at) AS updated_at, r.app_request_pushed_at, r.app_expiring_pushed_at, s.name AS store_name, s.timezone
+    r.app_request_pushed_at, r.app_expiring_pushed_at, s.name AS store_name, s.timezone
   FROM reservations r JOIN stores s ON s.id = r.store_id
   WHERE r.status = 'pending_approval'
   ORDER BY julianday(r.created_at)
@@ -194,7 +194,7 @@ const dueNotice = (row: RequestRow, nowMs: number): Notice | null => {
   const askedMs = Date.parse(row.created_at), deadlineMs = Date.parse(answerBy(row)), lastHourMs = deadlineMs - HOUR;
   // Its first minute belongs to notifyAppDevices.
   if (nowMs - askedMs < MINUTE || deadlineMs <= nowMs) return null;
-  // A mark from before the last hour is of an earlier deadline: the visit has been moved since, here or in Google Calendar.
+  // A mark from before this deadline's last hour is of an earlier one: the visit has been moved since, here or in Google Calendar.
   const warned = Date.parse(row.app_expiring_pushed_at ?? "") >= lastHourMs;
   if (!warned && nowMs >= lastHourMs && askedMs < lastHourMs) return "expiring";
   return row.app_request_pushed_at ? null : "request";
@@ -232,16 +232,12 @@ export const readAppPushHealth = async (env: WorkerBindings, nowMs = Date.now())
   ]);
   // An app that no longer opens has had its warning, and must not hide the next one. A device without a date gives NaN, which compares false.
   const expiries = devices.map((device) => Date.parse(device.app_expires_at ?? "")).filter((at) => at > nowMs);
-  const lateMs = nowMs - 15 * MINUTE;
   return {
     status: "ok",
     devices: devices.length,
     // The cron runs every ten minutes: what has been due for longer shows that it does not run, or that nobody takes its notices.
-    // A visit moved to within the hour has its last hour behind it at once, but its notice is due only since the move.
-    overdue: waiting.filter((row) => {
-      const notice = dueNotice(row, lateMs) && dueNotice(row, nowMs);
-      return notice === "request" || (notice === "expiring" && Date.parse(row.updated_at) <= lateMs);
-    }).length,
+    // A visit just moved to within the hour counts at once, for want of the time of the move: updated_at changes for other reasons too, and would hide a real failure.
+    overdue: waiting.filter((row) => dueNotice(row, nowMs - 15 * MINUTE) && dueNotice(row, nowMs)).length,
     deliveredAt: delivered?.at || null,
     expiresAt: expiries.length > 0 ? new Date(Math.min(...expiries)).toISOString() : null
   };

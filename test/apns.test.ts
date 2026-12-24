@@ -49,13 +49,13 @@ const address = (id = "device-1") => {
 };
 
 /** A request as the public form stores it. Its deadline is a day after it was made, and the visit is in two days. */
-const ask = (id: string, values: { at?: number; start?: number; expires?: number | null; status?: string; told?: string; warned?: string; changed?: number } = {}) => {
+const ask = (id: string, values: { at?: number; start?: number; expires?: number | null; status?: string; told?: string; warned?: string } = {}) => {
   const at = values.at ?? now - 5 * MINUTE, start = values.start ?? now + 2 * DAY;
   db.sqlite.prepare("INSERT INTO customers (id, display_name, phone_normalized) VALUES (?, '山田花子', ?)").run(id, `0901234${String(db.sqlite.prepare("SELECT COUNT(*) AS n FROM customers").get()?.n).padStart(4, "0")}`);
   db.sqlite.prepare(`
-    INSERT INTO reservations (id, idempotency_key, store_id, service_id, customer_id, resource_id, source, status, start_at, end_at, duration_minutes, pending_expires_at, created_at, app_request_pushed_at, app_expiring_pushed_at, updated_at)
-    VALUES (?1, ?1, 'kyoto', 'service_kyoto_default_60', ?1, 'resource_kyoto_calendar', 'web_line', ?2, ?3, ?4, 60, ?5, ?6, ?7, ?8, ?9)
-  `).run(id, values.status ?? "pending_approval", iso(start), iso(start + HOUR), values.expires === null ? null : iso(values.expires ?? at + DAY), stored(at), values.told ?? null, values.warned ?? null, stored(values.changed ?? at));
+    INSERT INTO reservations (id, idempotency_key, store_id, service_id, customer_id, resource_id, source, status, start_at, end_at, duration_minutes, pending_expires_at, created_at, app_request_pushed_at, app_expiring_pushed_at)
+    VALUES (?1, ?1, 'kyoto', 'service_kyoto_default_60', ?1, 'resource_kyoto_calendar', 'web_line', ?2, ?3, ?4, 60, ?5, ?6, ?7, ?8)
+  `).run(id, values.status ?? "pending_approval", iso(start), iso(start + HOUR), values.expires === null ? null : iso(values.expires ?? at + DAY), stored(at), values.told ?? null, values.warned ?? null);
 };
 const move = (start: number, id = "r1") => db.sqlite.prepare("UPDATE reservations SET start_at = ?, end_at = ? WHERE id = ?").run(iso(start), iso(start + HOUR), id);
 const booking = (id = "r1") => db.sqlite.prepare("SELECT * FROM reservations WHERE id = ?").get(id);
@@ -302,7 +302,7 @@ describe("the mark on the request", () => {
     expect(marks()).toEqual([iso(now + 3 * SECOND), null]);
   });
 
-  it("is of the deadline it was sent for: a later one has its own notice, whatever moved the visit", async () => {
+  it("does not count for a deadline more than an hour after it, whatever moved the visit", async () => {
     ask("r1", { at: now - 4 * HOUR, start: now + HOUR, told: iso(now - 4 * HOUR) });
     await tick();
     move(now + 4 * HOUR);
@@ -679,9 +679,8 @@ describe("GET /app-push-health", () => {
     ["whose warning has been due for 15 minutes", 1, { at: now - 5 * HOUR, told: iso(now), expires: now + 45 * MINUTE }],
     ["whose warning has been due for 14 minutes", 0, { at: now - 5 * HOUR, told: iso(now), expires: now + 46 * MINUTE }],
     ["that has had its warning", 0, { at: now - 5 * HOUR, told: iso(now), warned: iso(now), expires: now + 30 * MINUTE }],
-    ["moved to within the hour 15 minutes ago", 1, { at: now - 5 * HOUR, told: iso(now), start: now + 30 * MINUTE, changed: now - 15 * MINUTE }],
-    ["moved to within the hour 14 minutes ago", 0, { at: now - 5 * HOUR, told: iso(now), start: now + 30 * MINUTE, changed: now - 14 * MINUTE }],
-    ["never told, and changed a minute ago", 1, { at: now - 16 * MINUTE, changed: now - MINUTE }],
+    ["never told, with its deadline near", 1, { at: now - 5 * HOUR, expires: now + 30 * MINUTE }],
+    ["whose warning was of an earlier deadline", 1, { at: now - 9 * HOUR, told: iso(now), warned: iso(now - 4 * HOUR), expires: now + 30 * MINUTE }],
     ["whose time has run out", 0, { at: now - 5 * HOUR, expires: now - MINUTE }]
   ])("a request %s: %i overdue", async (_name, overdue, values) => {
     ask("r1", values);
