@@ -65,5 +65,5 @@ it("signs, sends, marks the request and forgets a refused address", async () => 
   expect((await env.DB.prepare("SELECT id, push_token, push_environment FROM app_devices ORDER BY id").all()).results).toEqual([
     { id: "phone", push_token: "ab12", push_environment: "production" }, { id: "tablet", push_token: null, push_environment: null }
   ]);
-  expect(await readAppPushHealth(bindings, now)).toEqual({ status: "ok", devices: 1, latest: { at: "2027-01-10T04:00:00.000Z", sent: true }, expiresAt: null });
+  expect(await readAppPushHealth(bindings, now)).toEqual({ status: "ok", devices: 1, latest: { at: "2027-01-10T04:00:00.000Z", sent: true }, overdue: 0, expiresAt: null });
 });

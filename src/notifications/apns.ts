@@ -219,8 +219,9 @@ export const readAppPushHealth = async (env: WorkerBindings, nowMs = Date.now())
   if (!isAppApiEnabled(env, "push")) return { status: "off" };
   // Thrown, so that it is answered like a database that cannot be read: nothing goes out, and "off" would pass for that being meant.
   if (!await readKey(env, nowMs)) throw new Error("app_push_key_missing_or_invalid");
-  const [devices, latest] = await Promise.all([
+  const [devices, { results: waiting }, latest] = await Promise.all([
     readAddresses(env.DB, nowMs),
+    env.DB.prepare(WAITING_REQUESTS).all<RequestRow>(),
     // Only the public form writes 'web_line' (public-submit.ts). The state cannot tell who asked: an answer changes it.
     // shortcut: this reads every request there is, which is little for one question every few minutes; index created_at when the table is large.
     env.DB.prepare(`
@@ -230,11 +231,14 @@ export const readAppPushHealth = async (env: WorkerBindings, nowMs = Date.now())
       ORDER BY datetime(created_at) DESC, rowid DESC LIMIT 1
     `).bind(new Date(nowMs - 7 * DAY).toISOString(), new Date(nowMs - 15 * MINUTE).toISOString()).first<{ at: string; sent: number }>()
   ]);
+  // An app that no longer opens has had its warning, and must not hide the next one. A device without a date gives NaN, which compares false.
+  const expiries = devices.map((device) => Date.parse(device.app_expires_at ?? "")).filter((at) => at > nowMs);
   return {
     status: "ok",
     devices: devices.length,
     latest: latest && { at: latest.at, sent: latest.sent === 1 },
-    // As times: the text of a year past 9999 starts with a sign and would come first.
-    expiresAt: devices.map((device) => device.app_expires_at).filter((at) => at !== null).sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null
+    // The cron runs every ten minutes: what has been due for longer shows that it does not run, or that nobody takes its notices.
+    overdue: waiting.filter((row) => dueNotice(row, nowMs - 15 * MINUTE) && dueNotice(row, nowMs)).length,
+    expiresAt: expiries.length > 0 ? new Date(Math.min(...expiries)).toISOString() : null
   };
 };
