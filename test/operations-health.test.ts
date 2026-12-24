@@ -82,7 +82,8 @@ describe("private operations health", () => {
 
   it.each([
     ["POST", "/job-health"], ["GET", "/job-health?sql=select"], ["GET", "/"],
-    ["POST", "/minimo-health"], ["GET", "/minimo-health?sql=select"], ["GET", "/minimo-health/"]
+    ["POST", "/minimo-health"], ["GET", "/minimo-health?sql=select"], ["GET", "/minimo-health/"],
+    ["POST", "/app-push-health"], ["GET", "/app-push-health?sql=select"], ["GET", "/app-push-health/"]
   ])("refuses %s %s before querying D1", async (method, path) => {
     const prepare = vi.fn(() => { throw new Error("must not query D1"); });
     const entrypoint = new OperationsHealth({} as ExecutionContext, { DB: { prepare } } as unknown as WorkerBindings);

@@ -33,6 +33,7 @@ import { ReservationConfirmWorkflow as ReservationConfirmWorkflowBase } from "./
 import { dispatchDailyOpsSummary } from "./notifications/daily-ops-summary";
 import { dispatchReservationReminders } from "./notifications/reminder-dispatcher";
 import { dispatchExpiringApprovalPush } from "./notifications/admin-push";
+import { sendDueAppNotices } from "./notifications/apns";
 import { AUTO_COMPLETE_GRACE_MS, runAutoCompleteForCron } from "./reservations/auto-complete";
 import { expireReservationsBeforeSideEffects } from "./reservations/expiration-sweep";
 import { runRetentionSweepPhase1 } from "./retention-sweep";
@@ -56,7 +57,7 @@ import {
 import { dropSdkWorkflowEvent, safeCaptureException } from "./sentry-helpers";
 import { normalizePathnameTemplate } from "./sentry-path-templates";
 import { scrubSentryEvent, scrubSentryBreadcrumb, scrubSentryRequest } from "./sentry-pii-filter";
-import { isPushServiceHost, isSensitiveContextKey, redactPushEndpoints } from "./pii-normalize";
+import { isAnyPushHost, isSensitiveContextKey, redactPushEndpoints } from "./pii-normalize";
 
 import type { WorkerBindings } from "./bindings";
 import { errorText } from "./logging";
@@ -695,7 +696,7 @@ const normalizeUrlAttribute = (
     // Outbound push sends land here as span attributes (url.full / http.url).
     // The endpoint path is the per-device delivery token, so drop it and keep
     // only the push service origin.
-    if (isPushServiceHost(parsed.hostname)) {
+    if (isAnyPushHost(parsed.hostname)) {
       data[key] = `${parsed.origin}/[REDACTED_PUSH_ENDPOINT]`;
       return;
     }
@@ -1269,6 +1270,12 @@ function runScheduled(controller: ScheduledController, env: WorkerBindings, ctx:
           ).catch((error: unknown) => {
             safeCaptureException(error, {
               tags: { cron: cronSpec, dispatcher: "admin_push_expiring" }
+            });
+          }),
+          // Apart from the browser's push, so that each has a time limit of its own. Swallowed too: the next tick finds what is unmarked.
+          withTaskTimeout("app_push", sendDueAppNotices(env, env.DB, Date.now()), PER_TASK_TIMEOUT_MS).catch((error: unknown) => {
+            safeCaptureException(error, {
+              tags: { cron: cronSpec, dispatcher: "app_push" }
             });
           }),
           withTaskTimeout(

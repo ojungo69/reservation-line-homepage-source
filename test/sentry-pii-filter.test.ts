@@ -267,6 +267,7 @@ describe("phone number redaction", () => {
     ["the character that marks a raw label, in the input", "a?access_token＝\uE000 SECRET&b=1", "a?access_token=[REDACTED]"],
     ["a phone number next to a UUID", "id a1b2c3d4-e5f6-a7b8-c9d0-e1f2a3b4c5d6 tel 090-1234-5678", "id a1b2c3d4-e5f6-a7b8-c9d0-e1f2a3b4c5d6 tel [REDACTED_PHONE]"],
     ["a Web Push path that starts with a phone number and an address", "https://web.push.apple.com/090-1234-5678@x.jp/TOKENSECRET", "https://web.push.apple.com/[REDACTED_PUSH_ENDPOINT]"],
+    ["the address of a device of the operators' app that holds a phone-shaped number", "https://api.sandbox.push.apple.com/3/device/ab09012345678cd", "https://api.sandbox.push.apple.com/[REDACTED_PUSH_ENDPOINT]"],
     ["a Web Push endpoint that starts in a bearer token", "Bearer abchttps://fcm.googleapis.com/fcm/send/SECRET end", "[REDACTED] end"],
     ["a LINE userId that an address from a bearer token runs into", "Bearer taro@example.comUabcdef12abcdef34abcdef56abcdef78 end", "[REDACTED] end"],
     ["an address that starts in a bearer token", "Bearer taro@example.com end", "[REDACTED] end"],

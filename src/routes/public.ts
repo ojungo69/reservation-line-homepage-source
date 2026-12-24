@@ -23,6 +23,7 @@ import {
 import { createPublicReservation, type PublicReservationRequest } from "../reservations/public-submit";
 import { MAX_SERVICE_SELECTIONS } from "../reservations/slot-times";
 import { notifyAdminPush } from "../notifications/admin-push";
+import { notifyAppDevices } from "../notifications/apns";
 
 export const publicRoutes = new Hono<AppEnvironment>();
 
@@ -349,6 +350,7 @@ publicRoutes.post("/reservations", async (c) => {
     });
     if (!result.replayed) {
       notifyAdminPush(c, { event: "reservation_created", reservationId: result.reservationId });
+      notifyAppDevices(c, result.reservationId);
     }
   }
 

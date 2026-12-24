@@ -54,6 +54,7 @@ export const SERVICE_IDENTIFIER_KEY_PATTERN = /^calendar_?id$/i;
 const SENSITIVE_KEYS_NORMALIZED: ReadonlySet<string> = new Set<string>([
   "xdeviceauth",
   "pushtoken",
+  "apnskeyjson",
   "accesstoken",
   "idtoken",
   "lineaccesstoken",
@@ -629,6 +630,13 @@ export const PUSH_SERVICE_HOST_SUFFIX = ".notify.windows.com";
 export const isPushServiceHost = (hostname: string): boolean =>
   PUSH_SERVICE_HOSTS.includes(hostname) || hostname.endsWith(PUSH_SERVICE_HOST_SUFFIX);
 
+/** Apple's hosts for the operators' app, by build. Not in the list above, which also says what a browser may register. */
+export const APP_PUSH_HOSTS = { production: "api.push.apple.com", sandbox: "api.sandbox.push.apple.com" } as const;
+
+/** Every host whose URLs carry a device's address. For redaction only. */
+export const isAnyPushHost = (hostname: string): boolean =>
+  isPushServiceHost(hostname) || Object.values<string>(APP_PUSH_HOSTS).includes(hostname);
+
 /**
  * A push endpoint is a CAPABILITY URL: its path carries a per-device token, and
  * anyone holding the whole URL can deliver a notification to that device. The
@@ -637,13 +645,13 @@ export const isPushServiceHost = (hostname: string): boolean =>
  * The origin is kept — knowing a request went to Apple's push service is what
  * makes the trace useful, and it is not the secret part.
  */
-// A push endpoint's origin. Built from the host list above, not a second
+// A push endpoint's origin. Built from the host lists above, not a second
 // hand-written copy of it: a push service added to the allow-list but missed
 // in the regex would ship that provider's capability URLs to Sentry. Its host
 // is an identifier, so a phone-shaped number in it is not redacted, which
 // would leave the endpoint unrecognised.
 const PUSH_ORIGIN_PATTERN = new RegExp(
-  `https://[a-z0-9.-]*(?:${[...PUSH_SERVICE_HOSTS, PUSH_SERVICE_HOST_SUFFIX.slice(1)]
+  `https://[a-z0-9.-]*(?:${[...PUSH_SERVICE_HOSTS, ...Object.values(APP_PUSH_HOSTS), PUSH_SERVICE_HOST_SUFFIX.slice(1)]
     .map((host) => host.replaceAll(".", String.raw`\.`))
     .join("|")})`,
   "gi"
@@ -666,7 +674,7 @@ export function redactPushEndpoints(value: string): string {
 }
 
 /**
- * The push origins in `text` whose whole host is on the allow-list. The whole
+ * The push origins in `text` whose whole host is on a list above. The whole
  * host decides, not the part the pattern read: "fcm.googleapis.com_x.example"
  * and "api.fcm.googleapis.com" are other hosts.
  */
@@ -677,7 +685,7 @@ function pushOrigins(text: string): Array<{ start: number; end: number }> {
     host.lastIndex = match.index + "https://".length;
     host.exec(text);
     const end = match.index + match[0].length;
-    if (host.lastIndex === end && isPushServiceHost(text.slice(match.index + "https://".length, end).toLowerCase())) {
+    if (host.lastIndex === end && isAnyPushHost(text.slice(match.index + "https://".length, end).toLowerCase())) {
       origins.push({ start: match.index, end });
     }
   }

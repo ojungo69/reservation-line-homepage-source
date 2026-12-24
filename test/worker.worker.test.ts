@@ -23,6 +23,12 @@ describe("worker runtime", () => {
     await expect(response.json()).resolves.toEqual({ status: "off", stores: [] });
   });
 
+  it("reports the notices of the operators' app as off where they are not switched on", async () => {
+    const response = await exports.OperationsHealth.fetch(new Request("https://ops.internal/app-push-health"));
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ status: "off" });
+  });
+
   it("serves the health endpoint through the Cloudflare Workers runtime", async () => {
     const response = await exports.default.fetch(
       new Request("https://reservation.test/api/health")
