@@ -142,6 +142,12 @@ describe("app API authentication", () => {
     expect(device()).toMatchObject({ push_token: "ab12", app_version: null });
   });
 
+  it("keeps the address when the app reports without one", async () => {
+    await put();
+    expect((await put({}, { appVersion: "1.1", expiresAt: "2028-01-01T00:00:00Z" })).status).toBe(200);
+    expect(device()).toMatchObject({ push_token: "ab12", push_environment: "production", app_version: "1.1", app_expires_at: "2028-01-01T00:00:00.000Z" });
+  });
+
   it("forgets the address when the app has none", async () => {
     await put();
     expect((await put({}, { pushToken: null, appVersion: "1.0" })).status).toBe(200);
