@@ -107,8 +107,10 @@ describe("private operations health", () => {
     expect(await wait(59, "queued", null)).toEqual({ calendar: false, import: false, notification: false });
     expect(await wait(61, "queued", null)).toEqual({ calendar: true, import: true, notification: false });
     expect(await wait(61, "retryable", null)).toEqual({ calendar: true, import: true, notification: false });
-    // A long key is shortened. The comparison after a lost sync token belongs to no night.
-    expect(await wait(59, "queued", null, "1".repeat(300), "calendar:full_reconcile:sync_token_expired")).toEqual({ calendar: false, import: true, notification: false });
+    // Long keys are shortened.
+    expect(await wait(59, "queued", null, "1".repeat(300), nightlyReconcileKey("c".repeat(300), "2026-09-30"))).toEqual({ calendar: false, import: false, notification: false });
+    // The comparison after a lost sync token belongs to no night.
+    expect(await wait(59, "queued", null, "1", "calendar:full_reconcile:sync_token_expired")).toEqual({ calendar: false, import: true, notification: false });
     // A claim that was lost is not waiting for its turn.
     expect(await wait(21, "processing", minutesAgo(1))).toEqual({ calendar: true, import: true, notification: false });
   });

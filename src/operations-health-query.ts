@@ -57,7 +57,7 @@ SELECT
       AND (
         (j.status IN ('queued', 'retryable')
           AND CAST(strftime('%s', j.next_run_at) AS INTEGER) <= (SELECT stale_seconds FROM clock)
-            - (instr(j.dedupe_key, ':full_reconcile:2') > 0) * ${NIGHT_EXTRA_SECONDS})
+            - (instr(j.dedupe_key, ':full_reconcile:2') > 0 OR instr(j.dedupe_key, 'google-import:full:') = 1) * ${NIGHT_EXTRA_SECONDS})
         OR (j.status = 'processing'
           AND CAST(strftime('%s', j.locked_until) AS INTEGER) < (SELECT now_seconds FROM clock))
       )
