@@ -39,11 +39,13 @@ beforeAll(async () => {
   ]);
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 it("signs, sends, marks the request and forgets a refused address", async () => {
+  vi.useFakeTimers({ now, toFake: ["Date"] });
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const keys = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
   const privateKey = `-----BEGIN PRIVATE KEY-----\n${base64(await crypto.subtle.exportKey("pkcs8", keys.privateKey) as ArrayBuffer)}\n-----END PRIVATE KEY-----\n`;

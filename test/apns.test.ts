@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkerBindings } from "../src/bindings";
 import { notifyAppDevices, sendDueAppNotices } from "../src/notifications/apns";
 import { OperationsHealth } from "../src/operations-health";
+import { buildRescheduleStatements } from "../src/reservations/transitions";
 import type { AppEnvironment } from "../src/routes/types";
 import { createAppFixture } from "./helpers/app-device";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
@@ -294,6 +295,28 @@ describe("what Apple answers", () => {
 });
 
 describe("the mark on the request", () => {
+  it("says when a device took the notice, not when sending began", async () => {
+    ask("r1");
+    apple = (request) => { vi.setSystemTime(now + 3 * SECOND); return accept(request); };
+    await tick();
+    expect(marks()).toEqual([iso(now + 3 * SECOND), null]);
+  });
+
+  it("of the coming deadline is forgotten with a new time, so that the new deadline has its notice", async () => {
+    ask("r1", { at: now - 4 * HOUR, start: now + HOUR, told: iso(now - 4 * HOUR) });
+    await tick();
+    expect(marks()[1]).toBe(iso(now));
+    await db.batch(buildRescheduleStatements({
+      db: db as unknown as D1Database, reservationId: "r1", customerId: "r1", storeId: "kyoto", resourceId: "resource_kyoto_calendar", actor: { kind: "admin", adminId: "admin" }, nowIso: iso(now),
+      newStartAt: iso(now + 4 * HOUR), newEndAt: iso(now + 5 * HOUR), newDurationMinutes: 60, expectedStatusList: ["pending_approval"], newLockExpiresAt: null, newLockStatus: "pending"
+    }));
+    expect(marks()).toEqual([iso(now - 4 * HOUR), null]);
+    await tick(now + 2 * HOUR);
+    expect(sent).toHaveLength(1);
+    await tick(now + 3 * HOUR);
+    expect(sent).toHaveLength(2);
+  });
+
   it("is all that changes on it, and only when a device took the notice", async () => {
     addDevice("device-2", "cd34");
     ask("r1");
