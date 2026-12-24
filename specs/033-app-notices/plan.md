@@ -4,8 +4,8 @@
 
 ## 形
 
-- **記録は予約の行に 2 列**: 移行 0072 で `reservations` に `app_request_pushed_at` と `app_expiring_pushed_at`（どちらも NULL を許す TEXT）を足す。ブラウザの通知の `approval_expiry_pushed_at` と同じやり方。送信の表、回数、状態は持たない。「送れていない」は NULL で足り、送り直しは定期の処理が NULL を拾うだけになる。
-- **印は成功の後に付ける**: `UPDATE … SET <列> = ? WHERE id = ? AND <列> IS NULL`。`updated_at` と版は変えない（アプリと画面が、見ていた版として送ってくるため）。
+- **記録は予約の行に 2 列**: 移行 0072 で `reservations` に `app_request_pushed_at` と `app_expiring_pushed_at`（どちらも NULL を許す TEXT）を足す。ブラウザの通知の `approval_expiry_pushed_at` と同じやり方。送信の表、回数、状態は持たない。「送れていない」は NULL で足り、送り直しは定期の処理が NULL を拾うだけになる。期限の知らせの印は、期限の 1 時間前より後の時刻のときだけ数える。それより古い印は、日時を変える前の期限のもの。日時を変える側では印を消さない: 変える経路は複数あり、送っている途中の通知が後から印を書くこともあり、消すと「最後に届いた時刻」が戻って見張りが復旧に気づけない。
+- **印は成功の後に付ける**: 1 つの `UPDATE reservations … WHERE id = ?` で書く。`app_request_pushed_at` は `COALESCE` で最初の時刻を残し、`app_expiring_pushed_at` は期限の知らせのたびに上書きする（`IS NULL` の条件を付けると、日時を変えた後の知らせの印が付かず、送り続ける）。`updated_at` と版は変えない（アプリと画面が、見ていた版として送ってくるため）。
 - **送る処理**: `src/notifications/apns.ts`。
   - 設定は 1 つの secret `APNS_KEY_JSON`（`teamId`、`keyId`、`privateKey`〔PKCS#8 の PEM〕、`topic`）。
   - 送信用のトークンは ES256 の JWT。作った時刻（`iat`）は 40 分刻みに切り捨てる。Apple は 20 分より短い間隔の作り直しを断り、1 時間を超えたものも断る。Worker は同時にいくつも動くので、どれも同じ時刻になるようにする。そろうのは時刻だけで、署名は毎回違うので、トークンの文字は isolate ごとに違う（下の「順番」3 で確かめる）。

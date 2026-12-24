@@ -85,12 +85,8 @@ const WAITING_REQUESTS = `
   ORDER BY julianday(r.created_at)
 `;
 
-const NOTICES = {
-  request: { title: "新しい申込み", marks: ["app_request_pushed_at"] },
-  // It tells of the request as well: a first notice that never got through must not follow it.
-  expiring: { title: "返事の期限が近づいています", marks: ["app_request_pushed_at", "app_expiring_pushed_at"] }
-} as const;
-type Notice = keyof typeof NOTICES;
+const TITLES = { request: "新しい申込み", expiring: "返事の期限が近づいています" };
+type Notice = keyof typeof TITLES;
 
 const whenText = (row: RequestRow) => new Intl.DateTimeFormat("ja-JP", {
   timeZone: row.timezone, month: "long", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
@@ -145,7 +141,6 @@ const openRound = async (env: Partial<WorkerBindings>, db: D1Database, nowMs: nu
   if (devices.length === 0) return null;
 
   const send = async (row: RequestRow, notice: Notice): Promise<void> => {
-    const { title, marks } = NOTICES[notice];
     const message = {
       headers: {
         authorization: key.authorization,
@@ -158,7 +153,7 @@ const openRound = async (env: Partial<WorkerBindings>, db: D1Database, nowMs: nu
       },
       body: JSON.stringify({
         aps: {
-          alert: { title, body: `${row.store_name} ${whenText(row)}` }, sound: "default", badge: waiting.length,
+          alert: { title: TITLES[notice], body: `${row.store_name} ${whenText(row)}` }, sound: "default", badge: waiting.length,
           "thread-id": row.store_id, "interruption-level": "time-sensitive"
         },
         booking: row.id
@@ -166,10 +161,13 @@ const openRound = async (env: Partial<WorkerBindings>, db: D1Database, nowMs: nu
     };
     const taken = await mapConcurrent(devices, (device) => deliver(db, device, message, nowMs));
     if (!taken.includes(true)) return;
-    // When it arrived, not when sending began: a monitor compares it with the time of its own mail (GET /app-push-health).
+    // The end of the round, not its start: a monitor that mailed meanwhile must find a later time (GET /app-push-health).
     const takenAt = new Date(nowMs + Date.now() - startedMs).toISOString();
+    // The one about the deadline tells of the request as well: a first notice that never got through must not follow it.
     // Nothing else of the row may change: the app and the admin pages send back the version they saw.
-    await db.batch(marks.map((mark) => db.prepare(`UPDATE reservations SET ${mark} = ? WHERE id = ? AND ${mark} IS NULL`).bind(takenAt, row.id)));
+    await db.prepare(`
+      UPDATE reservations SET app_request_pushed_at = COALESCE(app_request_pushed_at, ?1)${notice === "expiring" ? ", app_expiring_pushed_at = ?1" : ""} WHERE id = ?2
+    `).bind(takenAt, row.id).run();
   };
   return { waiting, send };
 };
@@ -193,10 +191,12 @@ export const notifyAppDevices = (c: Context<AppEnvironment>, reservationId: stri
 
 /** What to say of a request now. The deadline is the one the app shows: the visit, where that comes before the stored one. */
 const dueNotice = (row: RequestRow, nowMs: number): Notice | null => {
-  const askedMs = Date.parse(row.created_at), deadlineMs = Date.parse(answerBy(row));
+  const askedMs = Date.parse(row.created_at), deadlineMs = Date.parse(answerBy(row)), lastHourMs = deadlineMs - HOUR;
   // Its first minute belongs to notifyAppDevices.
   if (nowMs - askedMs < MINUTE || deadlineMs <= nowMs) return null;
-  if (!row.app_expiring_pushed_at && deadlineMs - nowMs <= HOUR && deadlineMs - askedMs > HOUR) return "expiring";
+  // A mark from before this deadline's last hour is of an earlier one: the visit has been moved since, here or in Google Calendar.
+  const warned = Date.parse(row.app_expiring_pushed_at ?? "") >= lastHourMs;
+  if (!warned && nowMs >= lastHourMs && askedMs < lastHourMs) return "expiring";
   return row.app_request_pushed_at ? null : "request";
 };
 
@@ -236,6 +236,7 @@ export const readAppPushHealth = async (env: WorkerBindings, nowMs = Date.now())
     status: "ok",
     devices: devices.length,
     // The cron runs every ten minutes: what has been due for longer shows that it does not run, or that nobody takes its notices.
+    // A visit just moved to within the hour counts at once, for want of the time of the move: updated_at changes for other reasons too, and would hide a real failure.
     overdue: waiting.filter((row) => dueNotice(row, nowMs - 15 * MINUTE) && dueNotice(row, nowMs)).length,
     deliveredAt: delivered?.at || null,
     expiresAt: expiries.length > 0 ? new Date(Math.min(...expiries)).toISOString() : null
