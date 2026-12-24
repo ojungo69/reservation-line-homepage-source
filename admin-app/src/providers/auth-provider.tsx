@@ -1,7 +1,8 @@
-import { useMemo, type ReactNode } from "react";
+import { useCallback, useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "@/lib/api-client";
 import { reloginPath } from "@/lib/auth-logout";
+import { isSessionExpired } from "@/lib/error-messages";
 import { trackAuthMeFetch } from "@/lib/calendar-switch-state";
 import { Button } from "@/components/ui/button";
 import { AuthContext, type AuthUser } from "@/providers/auth-context";
@@ -19,6 +20,15 @@ type MeResponse = {
   menuChange?: boolean;
 };
 
+/** The failed read of an open screen that shows that the login is gone. */
+function useExpiredSession(): ApiError | undefined {
+  const cache = useQueryClient().getQueryCache();
+  return useSyncExternalStore(
+    useCallback((onChange) => cache.subscribe(onChange), [cache]),
+    () => cache.getAll().filter((query) => query.getObserversCount() > 0).map((query) => query.state.error).find(isSessionExpired),
+  );
+}
+
 export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
   const queryClient = useQueryClient();
   const { data, isPending, isError, error, refetch, isFetching } = useQuery({
@@ -27,6 +37,8 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
     staleTime: 5 * 60_000,
     retry: false,
   });
+
+  const expired = useExpiredSession();
 
   const user = data?.ok ? data.admin : undefined;
   const isPrivileged = user?.role === "owner" || user?.role === "system_admin";
@@ -80,6 +92,10 @@ export function AuthProvider({ children }: Readonly<{ children: ReactNode }>) {
 
   return (
     <AuthContext value={contextValue}>
+      {expired && <div className="flex flex-wrap items-center justify-center gap-2 border-b p-2 text-sm" role="alert">
+        <p>ログインの有効期限が切れた可能性があります。再ログインすると、入力中の内容は消えます。</p>
+        <Button asChild size="sm" variant="outline"><a href={reloginPath(expired.status)}>再ログイン</a></Button>
+      </div>}
       {isError && <div className="flex items-center justify-center gap-2 border-b p-2 text-sm" role="alert">
         <p>ログイン状態の更新に失敗しました。入力内容は保持されています。</p>
         <Button size="sm" variant="outline" onClick={() => { void refetch(); }} disabled={isFetching}>再取得</Button>
