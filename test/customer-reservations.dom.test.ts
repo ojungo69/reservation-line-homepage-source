@@ -285,27 +285,58 @@ describe("customer reservations page of the mini app (JSDOM)", () => {
     expect(permission.asked).toBe(1);
   });
 
-  it("leaves a newer run alone when LINE answers an older question late", async () => {
-    let answerLate = () => {};
-    const { permission, liff } = withPermission(() => new Promise<void>((resolve) => { answerLate = resolve; }));
-    let respond = () => {};
-    const fetch = vi.fn(async () => {
-      await new Promise<void>((resolve) => { respond = resolve; });
-      return listFetch()();
-    });
+  // Two runs whose LINE screens the test answers one by one.
+  const pressTwice = async () => {
+    const answers: (() => void)[] = [];
+    const { permission, liff } = withPermission(() => new Promise<void>((resolve) => { answers.push(resolve); }));
+    const fetch = listFetch();
     await setup([], fetch, { miniApp: true, liff });
-    permission.state = "granted";
     retry().click();
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
-    answerLate();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    // Still loading: a press now would start a third run.
-    expect(retry().disabled).toBe(true);
-    respond();
+    await vi.waitFor(() => expect(permission.asked).toBe(2));
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    return { permission, answers, fetch, settle };
+  };
+
+  it.each([["older", 0, 1], ["newer", 1, 0]])("shows the list once when the customer allows it on the %s of two screens", async (_name, allowed, late) => {
+    const { permission, answers, fetch, settle } = await pressTwice();
+    permission.state = "granted";
+    answers[allowed]();
     await shown();
+    const page = dom.window.document.body.innerHTML;
+    answers[late]();
+    await settle();
     expect(fetch).toHaveBeenCalledOnce();
-    expect(banner()).toBe("");
+    expect(dom.window.document.body.innerHTML).toBe(page);
     expect(retry()).toMatchObject({ hidden: true, disabled: false });
+  });
+
+  it("keeps the text of the newer screen when the older one ends without the permission", async () => {
+    const { permission, answers, settle } = await pressTwice();
+    answers[0]();
+    await vi.waitFor(() => expect(permission.queried).toBe(3));
+    await settle();
+    expect([banner(), retry().disabled]).toEqual([WAITING, false]);
+    answers[1]();
+    await vi.waitFor(() => expect(banner()).toBe(DECLINED));
+  });
+
+  type Reply = { resolve: (response: unknown) => void; reject: (error: Error) => void };
+  it.each<[string, (reply: Reply) => void]>([
+    ["an error", ({ resolve }) => resolve({ status: 503, json: async () => ({}) })],
+    ["no answer", ({ reject }) => reject(new Error("network"))]
+  ])("keeps the list when an overtaken run gets %s", async (_name, end) => {
+    const { permission, answers, settle } = await pressTwice();
+    const replies: Reply[] = [];
+    dom.window.fetch = (() => new Promise<unknown>((resolve, reject) => { replies.push({ resolve, reject }); })) as typeof fetch;
+    permission.state = "granted";
+    for (const answer of answers) answer();
+    await vi.waitFor(() => expect(replies).toHaveLength(2));
+    replies[1].resolve(await listFetch()());
+    await shown();
+    end(replies[0]);
+    await settle();
+    expect(banner()).toBe("");
+    expect(retry().hidden).toBe(true);
   });
 
   it.each([

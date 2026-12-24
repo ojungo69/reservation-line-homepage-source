@@ -385,6 +385,29 @@ describe("auto LINE verification on load (JSDOM)", () => {
     expect(q("recognized-contact").hidden).toBe(false);
   });
 
+  it("applies the first success of several checks, and takes a press on to the next step also after the silent one", async () => {
+    gateQueue = [];
+    const NEXT_STEP = "お客様情報と同意事項を入力してください";
+    // Without a phone on file, the stored name lands in a field that the customer can edit.
+    const customer = { displayName: "山田 花子", displayNameKana: null, phoneMasked: null };
+    const success = { allowed: true, lineUserId: "U1", stage: "form", customer };
+    await setup({ loggedIn: true, customer });
+    // The silent check, and two presses.
+    for (const count of [1, 2, 3]) {
+      await vi.waitFor(() => expect(gateQueue).toHaveLength(count));
+      if (count < 3) (q("line-login") as HTMLButtonElement).click();
+    }
+    settleGate(0, success);
+    await vi.waitFor(() => expect(lineLoginLabel()).toBe("本人確認済み"));
+    expect(q("status").textContent).not.toBe(NEXT_STEP);
+    settleGate(1, success);
+    await vi.waitFor(() => expect(q("status").textContent).toBe(NEXT_STEP));
+    input("display-name").value = "山田 はなこ";
+    settleGate(2, success);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(input("display-name").value).toBe("山田 はなこ");
+  });
+
   // liff.requestFriendship() は LINE アプリ内ブラウザ限定。外部ブラウザで呼ぶと SDK が
   // 投げるので呼ばない。ただしこのボタンは「友だち追加後に再確認」も兼ねているので、
   // LINE アプリ側で友だち追加を済ませて外部ブラウザのフォームに戻ってきた人が、
@@ -636,20 +659,99 @@ describe("mini app entrance (JSDOM)", () => {
     expect(gateCalls()).toBe(1);
   });
 
-  it("does not verify again when LINE answers an older press late", async () => {
-    let answerLate = () => {};
-    const { permission, liff } = withPermission(() => new Promise<void>((resolve) => { answerLate = resolve; }));
+  // Two presses whose LINE screens the test answers one by one.
+  const pressTwice = async () => {
+    const answers: (() => void)[] = [];
+    const { permission, liff } = withPermission(() => new Promise<void>((resolve) => { answers.push(resolve); }));
     await setup({ miniApp: true, liff });
-    tapLogin();
-    await vi.waitFor(() => expect(permission.asked).toBe(1));
+    for (const count of [1, 2]) {
+      tapLogin();
+      await vi.waitFor(() => expect(permission.asked).toBe(count));
+    }
+    return { permission, answers };
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it.each([["older", 0, 1], ["newer", 1, 0]])("verifies once when the customer allows it on the %s of two screens", async (_name, allowed, late) => {
+    const { permission, answers } = await pressTwice();
     permission.state = "granted";
-    tapLogin();
+    answers[allowed]();
     await verified();
     const shown = lineState();
-    answerLate();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    answers[late]();
+    await settle();
     expect(gateCalls()).toBe(1);
     expect(lineState()).toBe(shown);
+  });
+
+  it("keeps the text of the newer screen when the older one ends without the permission", async () => {
+    const { permission, answers } = await pressTwice();
+    const queried = permission.queried;
+    answers[0]();
+    await vi.waitFor(() => expect(permission.queried).toBe(queried + 1));
+    await settle();
+    expect(lineState()).toBe(WAITING);
+    answers[1]();
+    await vi.waitFor(() => expect(lineState()).toContain(DECLINED));
+  });
+
+  it.each([["the silent check", false], ["an older press", true]])("keeps what the customer has typed when %s ends after a newer press has verified", async (_name, isPress) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let asked = 0;
+      // LINE answers only the last question.
+      const query = () => (++asked === (isPress ? 3 : 2) ? Promise.resolve({ state: "granted" }) : new Promise(() => undefined));
+      await setup({ miniApp: true, liff: { permission: { query } } });
+      await vi.waitFor(() => expect(asked).toBe(1));
+      if (isPress) {
+        tapLogin();
+        await vi.waitFor(() => expect(asked).toBe(2));
+      }
+      tapLogin();
+      await verified();
+      input("phone").value = "09000000000";
+      const shown = lineState();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect([gateCalls(), input("phone").value, lineState()]).toEqual([1, "09000000000", shown]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks the server once when the silent check waited for the SDK together with a press", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let asked = 0;
+      const query = () => (++asked === 1 ? Promise.resolve({ state: "granted" }) : new Promise(() => undefined));
+      await setup({ miniApp: true, lateSdk: true, liff: { permission: { query } } });
+      tapLogin();
+      bringSdk();
+      await verified();
+      await vi.waitFor(() => expect(asked).toBe(2));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(gateCalls()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not log out for an old press without tokens once a newer one has verified", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let token: string | null = null;
+      const logout = vi.fn();
+      await setup({ miniApp: false, liff: { logout, getIDToken: () => token, permission: { query: () => new Promise(() => undefined) } } });
+      tapLogin();
+      await vi.advanceTimersByTimeAsync(1);
+      token = "id-token";
+      tapLogin();
+      await verified();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(logout).not.toHaveBeenCalled();
+      expect(assignSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("goes on as today when LINE does not answer about the permission", async () => {

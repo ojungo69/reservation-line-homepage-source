@@ -95,11 +95,12 @@ const readProfilePermission = async (liff) => {
   }
 };
 
-// Only the newest run goes on: an older one, whose question LINE answers late, leaves the page alone.
-let latestRun = 0;
+// While LINE's screen is open, the customer can start another run. The newest one writes to the page, and once any of them has shown the list, the others stop.
+let newestRun = 0;
+let listsShown = 0;
 
 // Same flow as ensureProfilePermission in public/app.js; keep both in step.
-const ensureProfilePermission = async (liff, run) => {
+const ensureProfilePermission = async (liff, { isNewest, isOvertaken }) => {
   if ((await readProfilePermission(liff)) !== "prompt" || typeof liff.permission.requestAll !== "function") return true;
   // Shown, with a working button, before LINE's screen opens: LINE does not say that requestAll() settles when the customer closes it.
   list?.removeAttribute("aria-busy");
@@ -113,12 +114,17 @@ const ensureProfilePermission = async (liff, run) => {
     // The first message means that LINE has no such screen here (before the review).
     nothingToAsk = /SkipChannelVerificationScreen is unavailable|already been approved/.test(error?.message);
   }
-  if (run !== latestRun) return false;
-  // LINE's screen has ended: loading again, as bootstrap() began it.
-  retryButton.disabled = true;
-  list?.setAttribute("aria-busy", "true");
-  setStatus("読み込み中…");
-  if (!nothingToAsk && (await readProfilePermission(liff)) === "prompt") throw new Error("line_permission_declined");
+  if (isOvertaken()) return false;
+  if (isNewest()) {
+    // LINE's screen has ended: loading again, as bootstrap() began it.
+    retryButton.disabled = true;
+    list?.setAttribute("aria-busy", "true");
+    setStatus("読み込み中…");
+  }
+  if (!nothingToAsk && (await readProfilePermission(liff)) === "prompt") {
+    if (!isNewest()) return false;
+    throw new Error("line_permission_declined");
+  }
   return true;
 };
 
@@ -257,8 +263,10 @@ const renderReservation = (reservation) => {
 
 const bootstrap = async (tokensInput) => {
   if (retryButton.disabled) return;
-  latestRun += 1;
-  const run = latestRun;
+  newestRun += 1;
+  const number = newestRun;
+  const before = listsShown;
+  const run = { isNewest: () => number === newestRun, isOvertaken: () => listsShown !== before };
   retryButton.disabled = true;
   list?.setAttribute("aria-busy", "true");
   list?.replaceChildren();
@@ -267,6 +275,7 @@ const bootstrap = async (tokensInput) => {
     const tokens = tokensInput ?? (await initLiff(run));
     if (!tokens) return;
     const { status: code, body } = await fetchMyReservations(tokens);
+    if (run.isOvertaken()) return;
     if (code !== 200 || !body?.ok) {
       showError(body?.reason ?? (code >= 400 && code < 500 ? "invalid_request" : "network_error"));
       return;
@@ -274,11 +283,13 @@ const bootstrap = async (tokensInput) => {
     setStatus("", null);
     renderReservations(body.reservations);
     retryButton.hidden = true;
+    listsShown += 1;
   } catch (error) {
+    if (run.isOvertaken()) return;
     const reason = error instanceof Error ? error.message : "network_error";
     showError(reason);
   } finally {
-    if (run === latestRun) retryButton.disabled = false;
+    retryButton.disabled = false;
   }
 };
 

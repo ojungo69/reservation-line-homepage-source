@@ -91,7 +91,7 @@ LINE Login channel とその LIFF app、Messaging API channel と公式アカウ
 LINE ミニアプリからも予約を受ける場合（任意）は、上の LINE Login channel と同じ Provider にミニアプリの channel を作り、`profile` scope を付け、同じ公式アカウントを連携します。値は Worker secret の `LINE_MINI_APP_JSON` に、1 行の JSON で設定します。無いか空なら、ミニアプリの入口は開きません。
 
 ```json
-{"mini": {"channelId": "2000000001", "liffId": "2000000001-AbcdEfgh", "channelSecret": "…"}}
+{"mini": {"channelId": "2000000001", "liffId": "2000000001-AbcdEfgh"}}
 ```
 
 - `mini` は入口の名前で、そのままパスになります。LINE に登録するエンドポイント URL は `https://<予約のホスト>/mini/` です。開発用・審査用の内部 channel には、`mini-review` のように `mini-` と小文字の英数字・ハイフンの名前で、入口を 1 つずつ足します。

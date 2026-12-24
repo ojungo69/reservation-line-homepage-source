@@ -31,10 +31,8 @@ const parseMiniApp = (raw: string, env: LineEntranceEnv): MiniAppEntrance[] => {
   const used = new Set<unknown>([env.LINE_CHANNEL_ID, env.LINE_LIFF_ID]);
   return Object.entries(parsed).map(([name, entry]) => {
     if (!MINI_APP_NAME.test(name) || !isRecord(entry)) throw new Error("not an entrance");
-    const { channelId, liffId, channelSecret } = entry;
-    if (!isChannelId(channelId) || !isLiffId(liffId) || typeof channelSecret !== "string" || !channelSecret.trim()) {
-      throw new Error("incomplete entrance");
-    }
+    const { channelId, liffId } = entry;
+    if (!isChannelId(channelId) || !isLiffId(liffId)) throw new Error("incomplete entrance");
     // Two entrances with one ID could not be told apart.
     if (used.has(channelId) || used.has(liffId)) throw new Error("repeated ID");
     used.add(channelId).add(liffId);

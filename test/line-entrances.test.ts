@@ -305,8 +305,6 @@ describe("LINE_MINI_APP_JSON", () => {
     ["a LIFF ID in the place of the channel ID", { mini: { ...mini, channelId: mini.liffId } }],
     ["a channel ID in the place of the LIFF ID", { mini: { ...mini, liffId: mini.channelId } }],
     ["a LIFF ID that would leave its HTML attribute", { mini: { ...mini, liffId: '"><script>' } }],
-    ["no secret", { mini: { ...mini, channelSecret: undefined } }],
-    ["an empty secret", { mini: { ...mini, channelSecret: "" } }],
     ["two entrances with one channel", { mini, "mini-review": { ...review, channelId: MINI } }],
     ["two entrances with one LIFF app", { mini, "mini-review": { ...review, liffId: mini.liffId } }],
     ["the present channel", { mini: { ...mini, channelId: LIFF } }],

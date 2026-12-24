@@ -2217,15 +2217,15 @@ const refreshLiffSession = (liff, liffId) => {
   return true;
 };
 
-// Only the customer's newest press goes on: a double tap opens LINE's screen once, and a late answer does not verify again over what the customer has typed since.
-let permissionAttempt = 0;
+// Counts the presses, so that a double tap opens LINE's screen once and only the newest press writes to the page.
+let permissionPress = 0;
 
 // The server's profile and friendship checks need "profile", which LINE stops granting at the first opening once the mini app has passed its review.
-const ensureProfilePermission = async (liff, ask) => {
-  if (ask) permissionAttempt += 1;
-  const attempt = permissionAttempt;
+const ensureProfilePermission = async (liff, ask, isOvertaken) => {
+  if (ask) permissionPress += 1;
+  const press = permissionPress;
   const permission = await readLiffPermissionState(liff, "profile");
-  if (attempt !== permissionAttempt) return false;
+  if (press !== permissionPress) return false;
   if (permission !== "prompt") return true;
   // Without the permission the server refuses every time, and each refusal uses up the rate limit.
   if (!ask) return false;
@@ -2239,9 +2239,10 @@ const ensureProfilePermission = async (liff, ask) => {
     // The first message means that LINE has no such screen here (before the review).
     nothingToAsk = /SkipChannelVerificationScreen is unavailable|already been approved/.test(error?.message);
   }
-  if (attempt !== permissionAttempt) return false;
-  setLineState("確認中です…");
+  if (isOvertaken()) return false;
+  if (press === permissionPress) setLineState("確認中です…");
   if (!nothingToAsk && (await readLiffPermissionState(liff, "profile")) === "prompt") {
+    if (press !== permissionPress) return false;
     throw createLineError(
       "line_permission_declined",
       "LINEの許可がまだありません。もう一度ボタンを押して、LINEの画面で許可を選んでください。解決しない場合は、公式LINEのトークからお問い合わせください"
@@ -2277,7 +2278,7 @@ const startLiff = async (liffId) => {
 // liff.init() never redirects to a login: it just reflects the existing session via isLoggedIn(),
 // and the explicit liff.login() below performs the redirect only when allowed. The config
 // is identical on every path so re-initialising never changes behaviour.
-const getLineTokens = async ({ allowRedirect = true } = {}) => {
+const getLineTokens = async ({ allowRedirect, isOvertaken }) => {
   const liffId = MINI_APP_LIFF_ID || state.options?.liffId;
   if (!liffId) {
     throw createLineError(
@@ -2300,7 +2301,7 @@ const getLineTokens = async ({ allowRedirect = true } = {}) => {
     return null;
   }
 
-  if (MINI_APP_LIFF_ID && inClient && !(await ensureProfilePermission(liff, allowRedirect))) {
+  if (MINI_APP_LIFF_ID && inClient && !(await ensureProfilePermission(liff, allowRedirect, isOvertaken))) {
     return null;
   }
 
@@ -2316,6 +2317,9 @@ const getLineTokens = async ({ allowRedirect = true } = {}) => {
       readLiffPermissionState(liff, "openid"),
       readLiffPermissionState(liff, "profile")
     ]);
+    if (isOvertaken()) {
+      return null;
+    }
     if (refreshLiffSession(liff, liffId)) {
       return null;
     }
@@ -2427,6 +2431,11 @@ const applyVerifiedGate = (tokens, body, { interactive, preserveContactOverride 
   }
 };
 
+// The checks that have verified the customer. LINE may answer one long after another is done: it then stops, instead of
+// putting the stored name and phone back over what the customer has typed since. A press looks only at other presses,
+// because it also takes the customer on to the next step, which the silent check does not.
+const lineChecksDone = { all: 0, pressed: 0 };
+
 // `interactive` (default true) means the customer pressed "LINEでログイン". The load-time
 // auto-verify passes false: getLineTokens then never redirects (it bails silently when
 // the LIFF session is absent), the step UI is not advanced, and a denied gate surfaces no
@@ -2434,8 +2443,11 @@ const applyVerifiedGate = (tokens, body, { interactive, preserveContactOverride 
 // to verify. No in-flight guard is needed: a successful auto-verify disables the button,
 // and a benign concurrent manual click just re-runs the same idempotent flow.
 const verifyLineGate = async ({ interactive = true, preserveContactOverride = false } = {}) => {
-  const tokens = await getLineTokens({ allowRedirect: interactive });
-  if (!tokens) {
+  const kind = interactive ? "pressed" : "all";
+  const before = lineChecksDone[kind];
+  const isOvertaken = () => lineChecksDone[kind] !== before;
+  const tokens = await getLineTokens({ allowRedirect: interactive, isOvertaken });
+  if (!tokens || isOvertaken()) {
     return;
   }
 
@@ -2453,6 +2465,9 @@ const verifyLineGate = async ({ interactive = true, preserveContactOverride = fa
   });
 
   if (response.ok && body.allowed) {
+    if (isOvertaken()) return;
+    lineChecksDone.all += 1;
+    if (interactive) lineChecksDone.pressed += 1;
     applyVerifiedGate(tokens, body, { interactive, preserveContactOverride });
     return;
   }

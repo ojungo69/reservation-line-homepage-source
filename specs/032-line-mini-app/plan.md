@@ -4,7 +4,7 @@
 
 ## 形
 
-- **設定**: 秘密の設定 `LINE_MINI_APP_JSON` を 1 つ足す。入口の名前ごとに、チャネル ID・LIFF ID・シークレットを持つ（例: `{"mini": {"channelId": "…", "liffId": "…", "channelSecret": "…"}}`）。無ければ今と同じ。形が違えば、起動時ではなく使うときに、ミニアプリの入口だけを断る。お客様を引く鍵の `LINE_CHANNEL_ID` が空か、ID の形でないときも、同じように断る。`LINE_CHANNEL_ID`・`LINE_LIFF_ID`・`LINE_CHANNEL_SECRET` は変えない。
+- **設定**: 秘密の設定 `LINE_MINI_APP_JSON` を 1 つ足す。入口の名前ごとに、チャネル ID・LIFF ID を持つ（例: `{"mini": {"channelId": "…", "liffId": "…"}}`）。シークレットは、通知を送る段で足す（それまでは、読む所が無い）。無ければ今と同じ。形が違えば、起動時ではなく使うときに、ミニアプリの入口だけを断る。お客様を引く鍵の `LINE_CHANNEL_ID` が空か、ID の形でないときも、同じように断る。`LINE_CHANNEL_ID`・`LINE_LIFF_ID`・`LINE_CHANNEL_SECRET` は変えない。
 - **入口の URL**: 専用のパス `/mini/`（設定の入口の名前がそのままパスになる。名前は `mini` か `mini-…`）。その下の `/`・`/customer/reservations`・`/legal/…`・`/source` は、前の部分を外して今のページをそのまま作り、HTML の中の、この 4 種類へのリンクにだけ入口のパスを付けて返す。入口の LIFF ID は、返す HTML に書く。ページは、それがあれば使い、無ければ今と同じ。クエリや `sessionStorage` には覚えない（今の入口と同じ URL になって、見分けられなくなるため）。
 - **転送しない**: `/` に来た `liff.state` をサーバーが 302 で送る今の処理は、`/mini/` には使わない。LINE は、`liff.init()` が終わる前の 301・302 と、URL を変える処理を禁じている。1 つ目の行き先で `liff.init()` を動かし、2 つ目の行き先への移動は SDK に任せる。
 - **本人の確認**: ID トークンの発行先（`aud`）を先に読み、設定にある入口のどれかなら、その入口のチャネル ID で LINE に検証させる。知らない発行先は、LINE に聞かずに断る。その後の、お客様を引く鍵は `LINE_CHANNEL_ID` のまま。
