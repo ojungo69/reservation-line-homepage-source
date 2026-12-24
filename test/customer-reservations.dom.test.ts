@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { miniAppMeta } from "../src/customer/mini-app-pages";
 import { renderCustomerReservationsPage } from "../src/customer/reservations-page";
 
 const APPLICATION_NOTICE =
@@ -11,13 +12,15 @@ const APPLICATION_NOTICE =
 
 let dom: JSDOM;
 
-const setup = async (reservations: unknown[], fetch = vi.fn(async () => ({
+const openPage = (reservations: unknown[], fetch = vi.fn(async () => ({
   status: 200,
   json: async () => ({ ok: true, reservations })
-}))) => {
-  dom = new JSDOM(renderCustomerReservationsPage({ liffId: "test-liff" }), {
+})), { miniApp = false, liff = {} }: { miniApp?: boolean; liff?: Record<string, unknown> } = {}) => {
+  const html = renderCustomerReservationsPage({ liffId: "test-liff" });
+  // The mini app's page, as the server makes it: its own LIFF ID in place of the present one.
+  dom = new JSDOM(miniApp ? html.replace(/<meta name="line-liff-id"[^>]*>/, miniAppMeta("test-mini-app")) : html, {
     runScripts: "outside-only",
-    url: "https://example.com/customer/reservations"
+    url: `https://example.com${miniApp ? "/mini" : ""}/customer/reservations`
   });
   // Exercise the page's real bootstrap; only LINE and the HTTP boundary are fake.
   Object.assign(dom.window, {
@@ -28,10 +31,15 @@ const setup = async (reservations: unknown[], fetch = vi.fn(async () => ({
       isLoggedIn: () => true,
       getIDToken: () => "fictional-id-token",
       getAccessToken: () => "fictional-access-token",
-      getDecodedIDToken: () => ({ nonce: "fictional-nonce" })
+      getDecodedIDToken: () => ({ nonce: "fictional-nonce" }),
+      ...liff
     }
   });
   dom.window.eval(readFileSync(join(process.cwd(), "public/customer/reservations.js"), "utf8"));
+};
+
+const setup = async (...args: Parameters<typeof openPage>) => {
+  openPage(...args);
   await vi.waitFor(() => {
     expect(dom.window.document.querySelector("#reservations")?.hasAttribute("aria-busy")).toBe(false);
   });
@@ -163,5 +171,163 @@ describe("customer reservations page (JSDOM)", () => {
     } finally {
       timeoutSpy.mockRestore();
     }
+  });
+});
+
+describe("customer reservations page of the mini app (JSDOM)", () => {
+  afterEach(() => dom?.window.close());
+
+  const RESERVATION = {
+    id: "reservation-mini", storeName: "架空店", serviceName: "サンプル施術",
+    startAt: "2026-11-17T01:00:00Z", endAt: "2026-11-17T02:00:00Z", status: "confirmed"
+  };
+  const listFetch = () => vi.fn(async () => ({ status: 200, json: async () => ({ ok: true, reservations: [RESERVATION] }) }));
+  const DECLINED =
+    "LINEの許可がまだありません。もう一度ボタンを押して、LINEの画面で許可を選んでください。解決しない場合は、公式LINEのトークからお問い合わせください";
+  const WAITING = "LINEの画面で許可を選んでください。画面を閉じたときは、ボタンを押すともう一度開きます";
+  const banner = () => dom.window.document.getElementById("status-banner")?.textContent;
+  const tone = () => dom.window.document.getElementById("status-banner")?.dataset.tone;
+  const retry = () => dom.window.document.querySelector("button") as HTMLButtonElement;
+  const shown = () => vi.waitFor(() => expect(dom.window.document.querySelector("#reservations article h2")?.textContent).toBe("架空店 / サンプル施術"));
+
+  // A customer who has not allowed "profile" yet; requestAll() shows LINE's screen and does what the test says.
+  const withPermission = (requestAll: () => Promise<void>, isInClient = true) => {
+    const permission = { state: "prompt", asked: 0, queried: 0 };
+    return {
+      permission,
+      liff: {
+        isInClient: () => isInClient,
+        permission: {
+          query: async () => {
+            permission.queried += 1;
+            return { state: permission.state };
+          },
+          requestAll: () => {
+            permission.asked += 1;
+            return requestAll();
+          }
+        }
+      }
+    };
+  };
+
+  it("starts with its own LIFF ID and comes back from the LINE login to the same entrance", async () => {
+    const init = vi.fn(async () => undefined);
+    const login = vi.fn();
+    openPage([], undefined, { miniApp: true, liff: { init, login, isLoggedIn: () => false } });
+    await vi.waitFor(() => expect(login.mock.calls).toEqual([[{ redirectUri: "https://example.com/mini/customer/reservations" }]]));
+    expect(init.mock.calls).toEqual([[{ liffId: "test-mini-app" }]]);
+  });
+
+  it("asks for the permission when it opens, before it reads the tokens", async () => {
+    const order: string[] = [];
+    const { permission, liff } = withPermission(async () => {
+      order.push("asked");
+      permission.state = "granted";
+    });
+    const loading: unknown[] = [];
+    const fetch = vi.fn(async () => {
+      loading.push([banner(), retry().disabled, dom.window.document.getElementById("reservations")?.getAttribute("aria-busy")]);
+      return listFetch()();
+    });
+    const getIDToken = () => {
+      order.push("token");
+      return "fictional-id-token";
+    };
+    await setup([], fetch, { miniApp: true, liff: { ...liff, getIDToken } });
+    await shown();
+    // The customer has allowed it: the page loads like the present one, and no press starts a second request.
+    expect(loading).toEqual([["読み込み中…", true, "true"]]);
+    expect(order).toEqual(["asked", "token"]);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(banner()).toBe("");
+    expect(retry().hidden).toBe(true);
+  });
+
+  it.each([
+    ["LINE's screen ends without the permission", async () => undefined],
+    ["LINE rejects", async () => { throw new Error("The user closed the screen."); }]
+  ])("tells the customer to press again when %s, and never asks by itself", async (_name, decline) => {
+    let answer: () => Promise<void> = decline;
+    const whileAsking: unknown[] = [];
+    const { permission, liff } = withPermission(() => {
+      whileAsking.push([banner(), tone()]);
+      return answer();
+    });
+    const fetch = listFetch();
+    await setup([], fetch, { miniApp: true, liff });
+    await vi.waitFor(() => expect(permission.queried).toBe(2));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Nobody has refused anything while LINE's screen opens.
+    expect(whileAsking).toEqual([[WAITING, undefined]]);
+    expect([banner(), tone()]).toEqual([DECLINED, "error"]);
+    expect(retry()).toMatchObject({ hidden: false, disabled: false });
+    expect(permission.asked).toBe(1);
+    expect(fetch).not.toHaveBeenCalled();
+
+    answer = async () => { permission.state = "granted"; };
+    retry().click();
+    await shown();
+    expect(permission.asked).toBe(2);
+    expect(banner()).toBe("");
+  });
+
+  it("lets the customer press again when LINE's screen never answers", async () => {
+    const { permission, liff } = withPermission(() => new Promise(() => undefined));
+    const fetch = listFetch();
+    await setup([], fetch, { miniApp: true, liff });
+    expect(permission.asked).toBe(1);
+    expect(banner()).toBe(WAITING);
+    expect(retry()).toMatchObject({ hidden: false, disabled: false });
+    permission.state = "granted";
+    retry().click();
+    await shown();
+    expect(permission.asked).toBe(1);
+  });
+
+  it.each([
+    "SkipChannelVerificationScreen is unavailable.",
+    "All permissions have already been approved."
+  ])("goes on as today when LINE answers %j", async (message) => {
+    const { permission, liff } = withPermission(async () => { throw Object.assign(new Error(message), { code: "FORBIDDEN" }); });
+    await setup([], listFetch(), { miniApp: true, liff });
+    await shown();
+    expect(permission.asked).toBe(1);
+  });
+
+  it("goes on as today when the SDK has no permission screen", async () => {
+    await setup([], listFetch(), { miniApp: true, liff: { isInClient: () => true, permission: { query: async () => ({ state: "prompt" }) } } });
+    await shown();
+  });
+
+  it("goes on as today when the SDK cannot tell the permission", async () => {
+    const { permission, liff } = withPermission(async () => undefined);
+    const query = async () => { throw new Error("unavailable"); };
+    await setup([], listFetch(), { miniApp: true, liff: { ...liff, permission: { ...liff.permission, query } } });
+    await shown();
+    expect(permission.asked).toBe(0);
+  });
+
+  it("goes on as today when LINE does not answer about the permission", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { permission, liff } = withPermission(async () => undefined);
+      openPage([], listFetch(), { miniApp: true, liff: { ...liff, permission: { ...liff.permission, query: () => new Promise(() => undefined) } } });
+      await vi.advanceTimersByTimeAsync(15_000);
+      await shown();
+      expect(permission.asked).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["outside LINE", true, false],
+    ["on the present page", false, true]
+  ])("never asks %s", async (_name, miniApp, isInClient) => {
+    const { permission, liff } = withPermission(async () => undefined, isInClient);
+    await setup([], listFetch(), { miniApp, liff });
+    await shown();
+    expect(permission).toMatchObject({ asked: 0, queried: 0 });
   });
 });

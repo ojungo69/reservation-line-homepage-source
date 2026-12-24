@@ -88,6 +88,17 @@ LINE Login channel とその LIFF app、Messaging API channel と公式アカウ
 
 `LINE_CHANNEL_ID` は Login 側の ID、`LINE_CHANNEL_SECRET` は webhook 署名検証に使う Messaging API 側の channel secret です。非秘密値は `wrangler.jsonc` の `vars`、秘密値は自分の Worker の secrets に設定します。`.dev.vars` の値はリモートへ自動反映されません。
 
+LINE ミニアプリからも予約を受ける場合（任意）は、上の LINE Login channel と同じ Provider にミニアプリの channel を作り、`profile` scope を付け、同じ公式アカウントを連携します。値は Worker secret の `LINE_MINI_APP_JSON` に、1 行の JSON で設定します。無いか空なら、ミニアプリの入口は開きません。
+
+```json
+{"mini": {"channelId": "2000000001", "liffId": "2000000001-AbcdEfgh", "channelSecret": "…"}}
+```
+
+- `mini` は入口の名前で、そのままパスになります。LINE に登録するエンドポイント URL は `https://<予約のホスト>/mini/` です。開発用・審査用の内部 channel には、`mini-review` のように `mini-` と小文字の英数字・ハイフンの名前で、入口を 1 つずつ足します。
+- channel ID と LIFF ID は、入口どうしでも、`LINE_CHANNEL_ID`・`LINE_LIFF_ID` とも重ねられません。形が違うとミニアプリの入口がすべて閉じ、ログに `line_mini_app_config_invalid` が出ます。LIFF の入口はそのまま動きます。`LINE_CHANNEL_ID` が空か、前後に空白があるなど ID の形でないときも、同じログが出てミニアプリの入口が閉じます（このときは、LIFF の入口のログインも断られます）。
+- ミニアプリを足しても、`LINE_CHANNEL_ID` を変えたり、その LINE Login channel を消したりしないでください。`LINE_CHANNEL_ID` は、どの入口から来たお客様も見分ける鍵の一部です。変えると今のお客様が全員新しいお客様として登録され、予約の一覧と受付停止も引き継がれません。channel を消すと、LIFF の入口（前に配ったリンクや QR）が開かなくなります。Provider が違う channel では、利用者の ID も変わります。
+- 予約がどの入口から来たかは、`audit_logs` の `public_reservation_created` の `metadata_json` に `entrance` として残ります（LIFF の入口は `liff`、ミニアプリは入口の名前）。
+
 Google Calendar API を自分の project で使い、対象店舗の Calendar ID、service account email / private key、予定の読み書きに必要な Calendar 共有権限を設定します。`GOOGLE_CALENDAR_WEBHOOK_URL` は実公開ホストの `/api/google/calendar/webhook` に合わせます。Google import と live availability は Calendar 共有、service account のアクセス、watch/webhook、競合・同期処理を実接続で確認するまで false のままにします。確認後は `GOOGLE_IMPORT_ENABLED=true` と `GOOGLE_LIVE_AVAILABILITY_ENABLED=true` に設定し、空き枠と同期を再確認してください。[Calendar 共有権限](https://developers.google.com/workspace/calendar/api/concepts/sharing)と[push 通知](https://developers.google.com/workspace/calendar/api/guides/push)を確認してください。
 
 初期データの Calendar ID は NULL です。次の SQL を gitignored の `.wrangler/calendar.sql` に保存し、例の値を Calendar の設定画面で確認した実 ID に置き換えてください。ID が未設定のまま Google のフラグを有効にすると、空き枠・予約の検証が失敗します。

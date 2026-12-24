@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { miniAppMeta } from "../src/customer/mini-app-pages";
+
 // Behavioural test (JSDOM) for auto LINE verification on page load:
 // when the LIFF session is already present (opened inside the LINE app, or a cached
 // external-browser session), the booking page runs the form-stage gate automatically
@@ -13,6 +15,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // liff.login() when the button is clicked.
 
 type GateCustomer = { displayName: string; displayNameKana: string | null; phoneMasked: string | null };
+
+const MINI_APP_LIFF_ID = "2000000001-MiniTest";
 
 const OPTIONS_BODY = {
   ok: true,
@@ -44,6 +48,7 @@ let gateUpcoming: unknown[] = [];
 // When non-null, each /reservation-gate call parks a resolver here so a test can resolve
 // the load-time auto request and a manual-click request in a controlled order.
 let gateQueue: Array<(body: unknown) => void> | null = null;
+let optionsFail = false;
 
 const settleGate = (index: number, body: unknown): void => {
   const resolver = gateQueue?.[index];
@@ -73,7 +78,9 @@ const optionsBody = () => ({
 });
 
 const stubFetch = (url: string) => {
-  if (url.includes("/api/public/reservation-options")) return Promise.resolve(jsonResponse(optionsBody()));
+  if (url.includes("/api/public/reservation-options")) {
+    return optionsFail ? Promise.reject(new TypeError("offline")) : Promise.resolve(jsonResponse(optionsBody()));
+  }
   if (url.includes("/api/public/availability")) return Promise.resolve(jsonResponse(AVAILABILITY_BODY));
   if (url.includes("/api/public/reservation-gate")) {
     if (!gateQueue) return Promise.resolve(jsonResponse(defaultGateBody()));
@@ -90,6 +97,12 @@ type SetupOptions = {
   allowed?: boolean;
   cap?: number | null;
   upcoming?: unknown[];
+  /** Opens the page of the mini app entrance, as the server makes it. */
+  miniApp?: boolean;
+  /** Parts of the fake LIFF SDK that a test replaces. */
+  liff?: Record<string, unknown>;
+  /** The LIFF SDK is still loading when the page is ready; bringSdk() lets it arrive. */
+  lateSdk?: boolean;
 };
 
 // Spies let tests assert the LINE OAuth redirect and how many times the LIFF SDK is
@@ -97,16 +110,21 @@ type SetupOptions = {
 let loginSpy: ReturnType<typeof vi.fn>;
 let initSpy: ReturnType<typeof vi.fn>;
 let isLoggedInSpy: ReturnType<typeof vi.fn>;
+let assignSpy: ReturnType<typeof vi.fn>;
+let fetchSpy: ReturnType<typeof vi.fn>;
+let bringSdk: () => void;
 
 const setup = async (options: SetupOptions = {}): Promise<void> => {
-  const { loggedIn = true, customer = null, allowed = true, cap = null, upcoming = [] } = options;
+  const { loggedIn = true, customer = null, allowed = true, cap = null, upcoming = [], miniApp = false, liff = {}, lateSdk = false } = options;
   gateCustomer = customer;
   gateAllowed = allowed;
   storeCap = cap;
   gateUpcoming = upcoming;
   const html = readFileSync(join(process.cwd(), "public/index.html"), "utf8");
   const appJs = readFileSync(join(process.cwd(), "public/app.js"), "utf8");
-  dom = new JSDOM(html, { runScripts: "outside-only", url: "https://example.com/", pretendToBeVisual: true });
+  dom = miniApp
+    ? new JSDOM(html.replace("<head>", `<head>${miniAppMeta(MINI_APP_LIFF_ID)}`), { runScripts: "outside-only", url: "https://example.com/mini/", pretendToBeVisual: true })
+    : new JSDOM(html, { runScripts: "outside-only", url: "https://example.com/", pretendToBeVisual: true });
   const { window } = dom;
   const win = window as unknown as Record<string, unknown> & { crypto?: { randomUUID?: () => string } };
   const FIXED_NOW = new Date("2026-06-01T00:00:00.000Z").getTime();
@@ -119,7 +137,8 @@ const setup = async (options: SetupOptions = {}): Promise<void> => {
   (win as { Date: DateConstructor }).Date = FixedDate as unknown as DateConstructor;
   win.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   win.scrollTo = () => {};
-  win.fetch = vi.fn((input: unknown) => stubFetch(String(input)));
+  fetchSpy = vi.fn((input: unknown) => stubFetch(String(input)));
+  win.fetch = fetchSpy;
   if (!win.crypto?.randomUUID) {
     win.crypto = {
       randomUUID: () => `uuid-${Math.random().toString(16).slice(2)}`,
@@ -141,7 +160,8 @@ const setup = async (options: SetupOptions = {}): Promise<void> => {
     getDecodedIDToken: () => ({ nonce: "nonce_1" }),
     requestFriendship: async () => undefined,
     permission: { query: async () => ({ state: "granted" }) },
-    logout: () => {}
+    logout: () => {},
+    ...liff
   };
   win.turnstile = {
     render: (_el: unknown, opts: { callback?: (t: string) => void }) => {
@@ -154,12 +174,22 @@ const setup = async (options: SetupOptions = {}): Promise<void> => {
   // Pre-register the SDK <script> ids BEFORE eval so loadExternalScript short-circuits
   // when the auto-verify (which runs during init, before any user interaction) resolves
   // the faked liff global instead of attempting a real network load.
-  for (const id of ["liff-sdk", "turnstile-sdk"]) {
+  for (const id of lateSdk ? ["turnstile-sdk"] : ["liff-sdk", "turnstile-sdk"]) {
     const script = window.document.createElement("script");
     script.id = id;
     window.document.head.appendChild(script);
   }
-  window.eval(appJs);
+  const sdk = win.liff;
+  if (lateSdk) delete win.liff;
+  bringSdk = () => {
+    win.liff = sdk;
+    q("liff-sdk").dispatchEvent(new window.Event("load"));
+  };
+  // jsdom cannot navigate, so the script's one navigation is handed to the test.
+  assignSpy = vi.fn();
+  win.assignSpy = assignSpy;
+  window.eval(appJs.replace("globalThis.location.assign(", "globalThis.assignSpy("));
+  if (optionsFail) return;
   await vi.waitFor(() => {
     if (window.document.querySelectorAll("#services input[name='serviceIds']").length === 0) {
       throw new Error("menu not rendered yet");
@@ -209,6 +239,7 @@ describe("auto LINE verification on load (JSDOM)", () => {
   afterEach(() => {
     dom?.window.close();
     gateQueue = null;
+    optionsFail = false;
   });
 
   it("verifies automatically without a button click when already LINE-logged-in", async () => {
@@ -435,5 +466,206 @@ describe("auto LINE verification on load (JSDOM)", () => {
     });
     // 追加し直せるよう、ボタンは押せるまま残す。
     expect((q("friendship") as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe("mini app entrance (JSDOM)", () => {
+  afterEach(() => {
+    dom?.window.close();
+    gateQueue = null;
+    optionsFail = false;
+  });
+
+  const gateCalls = () => fetchSpy.mock.calls.filter(([url]) => String(url).includes("/reservation-gate")).length;
+  const tapLogin = () => (q("line-login") as HTMLButtonElement).click();
+  const lineState = () => q("line-state").textContent ?? "";
+  const verified = () => vi.waitFor(() => expect(lineLoginLabel()).toBe("本人確認済み"));
+  const WAITING = "LINEの画面で許可を選んでください。画面を閉じたときは、ボタンを押すともう一度開きます";
+  const DECLINED = "もう一度ボタンを押して、LINEの画面で許可を選んでください";
+
+  // A customer who has not allowed "profile" yet; requestAll() shows LINE's screen and does what the test says.
+  const withPermission = (requestAll: () => Promise<void>, first = "prompt") => {
+    const permission = { state: first, asked: 0, queried: 0 };
+    return {
+      permission,
+      liff: {
+        permission: {
+          query: async () => {
+            permission.queried += 1;
+            return { state: permission.state };
+          },
+          requestAll: () => {
+            permission.asked += 1;
+            return requestAll();
+          }
+        }
+      }
+    };
+  };
+
+  it("starts with the LIFF ID that the server wrote into the page", async () => {
+    await setup({ miniApp: true });
+    await verified();
+    expect(initSpy.mock.calls).toEqual([[{ liffId: MINI_APP_LIFF_ID }]]);
+  });
+
+  it("starts with the LIFF ID of the options API on the present page", async () => {
+    await setup();
+    await verified();
+    expect(initSpy.mock.calls).toEqual([[{ liffId: "liff-1" }]]);
+  });
+
+  // LINE opens a link to another page here first, and only liff.init() moves on to it.
+  it("starts LIFF even when the options cannot be loaded", async () => {
+    optionsFail = true;
+    await setup({ miniApp: true });
+    await vi.waitFor(() => expect(initSpy).toHaveBeenCalledWith({ liffId: MINI_APP_LIFF_ID }));
+  });
+
+  it.each([
+    ["the present page", false],
+    ["the mini app", true]
+  ])("recognizes the customer without a press on %s, however long the SDK takes to load", async (_name, miniApp) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await setup({ miniApp, lateSdk: true });
+      await vi.advanceTimersByTimeAsync(10_000);
+      bringSdk();
+      await verified();
+      expect(initSpy).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stays silent at page load while the permission is missing", async () => {
+    const { permission, liff } = withPermission(async () => undefined);
+    await setup({ miniApp: true, liff });
+    await vi.waitFor(() => expect(permission.queried).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(permission.asked).toBe(0);
+    expect(gateCalls()).toBe(0);
+    expect(lineLoginLabel()).toBe("LINEでログイン");
+    expect(lineState()).toBe("未確認");
+  });
+
+  it("asks when the customer taps, before it reads the tokens", async () => {
+    const order: string[] = [];
+    const { permission, liff } = withPermission(async () => {
+      order.push("asked");
+      permission.state = "granted";
+    });
+    const getIDToken = () => {
+      order.push("token");
+      return "id_token_1";
+    };
+    gateQueue = [];
+    await setup({ miniApp: true, liff: { ...liff, getIDToken } });
+    tapLogin();
+    await vi.waitFor(() => expect(gateQueue).toHaveLength(1));
+    // The customer has allowed it: the page no longer says that the permission is missing.
+    expect(lineState()).toBe("確認中です…");
+    settleGate(0, defaultGateBody());
+    await verified();
+    expect(order).toEqual(["asked", "token"]);
+    expect(gateCalls()).toBe(1);
+  });
+
+  it.each([
+    ["LINE's screen ends without the permission", async () => undefined],
+    ["LINE rejects", async () => { throw new Error("The user closed the screen."); }]
+  ])("tells the customer to press again when %s, and never asks by itself", async (_name, decline) => {
+    let answer: () => Promise<void> = decline;
+    const whileAsking: unknown[] = [];
+    const { permission, liff } = withPermission(() => {
+      whileAsking.push([lineState(), q("line-state").dataset.tone]);
+      return answer();
+    });
+    await setup({ miniApp: true, liff });
+    tapLogin();
+    await vi.waitFor(() => expect(q("line-state").dataset.tone).toBe("danger"));
+    // Nobody has refused anything while LINE's screen opens.
+    expect(whileAsking).toEqual([[WAITING, undefined]]);
+    expect(lineState()).toContain(DECLINED);
+    expect(permission.asked).toBe(1);
+    expect(gateCalls()).toBe(0);
+
+    answer = async () => { permission.state = "granted"; };
+    tapLogin();
+    await verified();
+    expect(permission.asked).toBe(2);
+    expect(lineState()).toBe("本人確認が完了しました");
+  });
+
+  // The contact fields come before the button. Without the permission, the silent check cannot recognize a customer before that.
+  it.each([
+    ["stays on the mini app's page", true, ["登録 太郎", "シケン ハナコ", "09012345678"]],
+    ["goes on the present page, as before", false, ["登録 太郎", "", ""]]
+  ])("what the customer typed before the login and the record lacks %s", async (_name, miniApp, expected) => {
+    await setup({ miniApp, allowed: false, customer: { displayName: "登録 太郎", displayNameKana: null, phoneMasked: null } });
+    await vi.waitFor(() => expect(gateCalls()).toBe(1));
+    input("display-name").value = "試験 花子";
+    input("display-name-kana").value = "シケン ハナコ";
+    input("phone").value = "09012345678";
+    gateAllowed = true;
+    tapLogin();
+    await verified();
+    expect(["display-name", "display-name-kana", "phone"].map((id) => input(id).value)).toEqual(expected);
+  });
+
+  it("shows what to do while LINE's screen is open, and lets the customer press again when it never answers", async () => {
+    const { permission, liff } = withPermission(() => new Promise(() => undefined));
+    await setup({ miniApp: true, liff });
+    tapLogin();
+    await vi.waitFor(() => expect(permission.asked).toBe(1));
+    expect(lineState()).toBe(WAITING);
+    expect((q("line-login") as HTMLButtonElement).disabled).toBe(false);
+    permission.state = "granted";
+    tapLogin();
+    await verified();
+    expect(permission.asked).toBe(1);
+  });
+
+  it.each([
+    "SkipChannelVerificationScreen is unavailable.",
+    "All permissions have already been approved."
+  ])("goes on as today when LINE answers %j", async (message) => {
+    const { permission, liff } = withPermission(async () => { throw Object.assign(new Error(message), { code: "FORBIDDEN" }); });
+    await setup({ miniApp: true, liff });
+    tapLogin();
+    await verified();
+    expect(permission.asked).toBe(1);
+    expect(gateCalls()).toBe(1);
+  });
+
+  it("goes on as today when the SDK has no permission screen", async () => {
+    await setup({ miniApp: true, liff: { permission: { query: async () => ({ state: "prompt" }) } } });
+    tapLogin();
+    await verified();
+  });
+
+  it.each([
+    ["outside LINE", { miniApp: true, inClient: false }],
+    ["on the present page", { miniApp: false, inClient: true }]
+  ])("never asks %s", async (_name, { miniApp, inClient }) => {
+    const { permission, liff } = withPermission(async () => undefined);
+    await setup({ miniApp, liff: { ...liff, isInClient: () => inClient } });
+    await verified();
+    expect(permission).toMatchObject({ asked: 0, queried: 0 });
+  });
+
+  it.each([
+    [true, MINI_APP_LIFF_ID],
+    [false, "liff-1"]
+  ])("renews a session without tokens through the LIFF app in use (mini app: %s)", async (miniApp, liffId) => {
+    await setup({ miniApp, liff: { getIDToken: () => null } });
+    tapLogin();
+    await vi.waitFor(() => expect(assignSpy.mock.calls).toEqual([[`https://liff.line.me/${liffId}`]]));
+  });
+
+  it("comes back from the LINE login to the same entrance", async () => {
+    await setup({ miniApp: true, loggedIn: false });
+    tapLogin();
+    await vi.waitFor(() => expect(loginSpy.mock.calls).toEqual([[{ redirectUri: "https://example.com/mini/" }]]));
   });
 });

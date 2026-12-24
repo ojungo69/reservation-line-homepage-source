@@ -1184,6 +1184,13 @@ describe("sanitize", () => {
       expect(json).toContain("visible");
     });
 
+    it.each([
+      "notificationToken", "lineServiceToken", "line_service_token", "liffAccessToken", "channelSecret", "LINE_MINI_APP_JSON"
+    ])("redacts the mini app's %s, as a key and in text", (key) => {
+      expect(sanitizeValue("root", { [key]: "mini-app-secret" })).toEqual({ [key]: "[REDACTED]" });
+      expect(errorText(new Error(`refused {"${key}":"mini-app-secret"}`))).not.toContain("mini-app-secret");
+    });
+
     it("redacts nextSyncToken key (camelCase from Google API)", () => {
       const input = { nextSyncToken: "google-next-sync-secret" };
       const result = sanitizeValue("root", input) as Record<string, unknown>;

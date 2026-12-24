@@ -114,7 +114,7 @@ const base64UrlToBytes = (value: string) => {
   return bytes;
 };
 
-const decodeJsonPart = <T>(part: string): T | undefined => {
+export const decodeJsonPart = <T>(part: string): T | undefined => {
   try {
     return JSON.parse(textDecoder.decode(base64UrlToBytes(part))) as T;
   } catch {

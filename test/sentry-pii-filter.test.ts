@@ -544,7 +544,12 @@ describe("sensitive key redaction via deepScrub", () => {
     "provider_message_id",
     "recipient_user_id",
     "recipient_id",
-    "recipientLineUserId"
+    "recipientLineUserId",
+    "notificationToken",
+    "lineServiceToken",
+    "liffAccessToken",
+    "channelSecret",
+    "LINE_MINI_APP_JSON"
   ];
 
   for (const key of sensitiveKeys) {

@@ -6,6 +6,8 @@ const LIFF_REAUTH_STORAGE_PREFIX = "liff-reauth-attempted:";
 const LIFF_SCRIPT_URL = "https://static.line-scdn.net/liff/edge/2/sdk.js";
 const TURNSTILE_SCRIPT_URL = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 const MAX_SERVICE_SELECTIONS = 12;
+// Only the page of a mini app entrance carries its LIFF ID (src/customer/mini-app-pages.ts). The present page asks the options API.
+const MINI_APP_LIFF_ID = document.querySelector('meta[name="line-liff-id"][data-mini-app]')?.content ?? "";
 
 const createIdempotencyKey = () => {
   if (globalThis.crypto?.randomUUID) {
@@ -116,7 +118,10 @@ const state = {
   // 型注釈を付けるのは、リテラルの `null` だけだと型が `null` に推論され、
   // `await state.liffInitPromise` が SonarCloud javascript:S4123 で上がるため。
   /** @type {Promise<void> | null} */
-  liffInitPromise: null
+  liffInitPromise: null,
+  // ミニアプリのページで最初に始めた SDK の読み込みと liff.init()。自動の確認は、これが終わるまで待つ (getLineTokens)。
+  /** @type {Promise<unknown> | null} */
+  miniAppStart: null
 };
 
 const elements = {
@@ -1339,15 +1344,17 @@ const showRecognizedSummary = (rc) => {
 };
 
 // No phone on file, or "情報を変更": show & enable inputs, pre-fill name/kana,
-// clear phone. Overwrite with registered values so stale pre-login input loses.
+// clear phone. Overwrite with registered values so stale pre-login input loses
+// (on the mini app's page, only to values that the record has: see below).
 const showEditableContact = (rc, { preserveInputs = false } = {}) => {
   if (elements.recognizedContact) elements.recognizedContact.hidden = true;
   if (elements.contactFields) elements.contactFields.hidden = false;
   setContactFieldsDisabled(false);
   if (preserveInputs) return;
   if (elements.displayName) elements.displayName.value = rc.displayName ?? "";
-  if (elements.displayNameKana) elements.displayNameKana.value = rc.displayNameKana ?? "";
-  if (elements.phone) elements.phone.value = "";
+  // The mini app asks for LINE's permission after the customer has typed, in the same visit: there, what the record lacks stays as typed.
+  if (elements.displayNameKana) elements.displayNameKana.value = rc.displayNameKana ?? (MINI_APP_LIFF_ID ? elements.displayNameKana.value : "");
+  if (elements.phone && !MINI_APP_LIFF_ID) elements.phone.value = "";
 };
 
 const applyRecognizedCustomer = ({ preserveInputs = false } = {}) => {
@@ -2208,26 +2215,32 @@ const refreshLiffSession = (liff, liffId) => {
   return true;
 };
 
-// `allowRedirect` controls whether a not-logged-in / stale-session state is allowed to
-// navigate the browser away (LINE OAuth via liff.login, or the LIFF session refresh).
-// The manual "LINEでログイン" button passes true. The load-time auto-verify passes false
-// so it stays completely silent for not-logged-in visitors (no surprise redirect) and
-// only completes when the LIFF session is already present.
-//
-// NOTE: liff.init is intentionally called WITHOUT `withLoginOnExternalBrowser` — that
-// option makes liff.init() itself auto-redirect a not-logged-in external-browser visitor
-// at init time, which would defeat the silent auto-verify. With the default config,
-// liff.init() never redirects: it just reflects the existing session via isLoggedIn(),
-// and the explicit liff.login() below performs the redirect only when allowed. The config
-// is identical on every path so re-initialising never changes behaviour.
-const getLineTokens = async ({ allowRedirect = true } = {}) => {
-  const liffId = state.options?.liffId;
-  if (!liffId) {
+// The server's profile and friendship checks need "profile", which LINE stops granting at the first opening once the mini app has passed its review.
+const ensureProfilePermission = async (liff, ask) => {
+  if ((await readLiffPermissionState(liff, "profile")) !== "prompt") return true;
+  // Without the permission the server refuses every time, and each refusal uses up the rate limit.
+  if (!ask) return false;
+  if (typeof liff.permission.requestAll !== "function") return true;
+  // Shown before LINE's screen opens: LINE does not say that requestAll() settles when the customer closes it.
+  setLineState("LINEの画面で許可を選んでください。画面を閉じたときは、ボタンを押すともう一度開きます");
+  let nothingToAsk = false;
+  try {
+    await liff.permission.requestAll();
+  } catch (error) {
+    // The first message means that LINE has no such screen here (before the review).
+    nothingToAsk = /SkipChannelVerificationScreen is unavailable|already been approved/.test(error?.message);
+  }
+  setLineState("確認中です…");
+  if (!nothingToAsk && (await readLiffPermissionState(liff, "profile")) === "prompt") {
     throw createLineError(
-      "missing_liff_id",
-      "ページを開けませんでした。お手数ですが、LINEのトーク画面から開き直してください。解決しない場合は店舗までお問い合わせください"
+      "line_permission_declined",
+      "LINEの許可がまだありません。もう一度ボタンを押して、LINEの画面で許可を選んでください。解決しない場合は、公式LINEのトークからお問い合わせください"
     );
   }
+  return true;
+};
+
+const startLiff = async (liffId) => {
   const liff = await waitForScriptGlobal("liff-sdk", LIFF_SCRIPT_URL, "liff");
   // Cache the single init promise so the load-time auto-verify and a near-simultaneous
   // manual click share ONE liff.init() instead of initialising concurrently. A rejected
@@ -2239,6 +2252,32 @@ const getLineTokens = async ({ allowRedirect = true } = {}) => {
     });
   }
   await state.liffInitPromise;
+  return liff;
+};
+
+// `allowRedirect` controls whether a not-logged-in / stale-session state is allowed to
+// navigate the browser away (LINE OAuth via liff.login, or the LIFF session refresh).
+// The manual "LINEでログイン" button passes true. The load-time auto-verify passes false
+// so it stays completely silent for not-logged-in visitors (no surprise redirect) and
+// only completes when the LIFF session is already present.
+//
+// NOTE: liff.init is intentionally called WITHOUT `withLoginOnExternalBrowser` — that
+// option makes liff.init() itself auto-redirect a not-logged-in external-browser visitor
+// at init time, which would defeat the silent auto-verify. With the default config,
+// liff.init() never redirects to a login: it just reflects the existing session via isLoggedIn(),
+// and the explicit liff.login() below performs the redirect only when allowed. The config
+// is identical on every path so re-initialising never changes behaviour.
+const getLineTokens = async ({ allowRedirect = true } = {}) => {
+  const liffId = MINI_APP_LIFF_ID || state.options?.liffId;
+  if (!liffId) {
+    throw createLineError(
+      "missing_liff_id",
+      "ページを開けませんでした。お手数ですが、LINEのトーク画面から開き直してください。解決しない場合は店舗までお問い合わせください"
+    );
+  }
+  // init() asked for the SDK first here: without this wait, the silent check gives up on a slow connection, which it does not on the present page.
+  if (MINI_APP_LIFF_ID && !allowRedirect) await state.miniAppStart;
+  const liff = await startLiff(liffId);
   const inClient = typeof liff.isInClient === "function" ? liff.isInClient() : undefined;
   const loggedIn = liff.isLoggedIn();
   if (!loggedIn) {
@@ -2248,6 +2287,10 @@ const getLineTokens = async ({ allowRedirect = true } = {}) => {
     liff.login({
       redirectUri: globalThis.location.href
     });
+    return null;
+  }
+
+  if (MINI_APP_LIFF_ID && inClient && !(await ensureProfilePermission(liff, allowRedirect))) {
     return null;
   }
 
@@ -2901,6 +2944,8 @@ const init = async () => {
   setStatus("ご予約はLINEアカウントが必要です");
   showBookingStep();
   clearSlots("空き時間を準備しています…");
+  // LINE opens a link to another page of the mini app here first, and only liff.init() moves on to it, whatever the options do.
+  if (MINI_APP_LIFF_ID) state.miniAppStart = startLiff(MINI_APP_LIFF_ID).catch(() => {});
   await loadInitialOptions();
   if (elements.step1Next) {
     elements.step1Next.addEventListener("click", () => {

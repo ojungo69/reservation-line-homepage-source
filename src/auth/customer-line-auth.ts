@@ -17,10 +17,9 @@
  * cannot easily synthesize headers.
  */
 
-import { verifyLineAccessTokenUser, verifyLineFriendship, verifyLineIdToken } from "./line";
+import { verifyLineAccessTokenUser, verifyLineFriendship } from "./line";
+import { verifyEntranceIdToken, type LineEntranceEnv } from "./line-entrances";
 import { checkCustomerBlocked, enforceRateLimit } from "./reservation-gate";
-
-import type { WorkerBindings } from "../bindings";
 
 export type CustomerLineAuthAction = "customer_reservations_read";
 
@@ -88,11 +87,12 @@ const lookupLineIdentity = async (
 
 export async function verifyCustomerLineAuth(
   db: D1Database,
-  env: Pick<WorkerBindings, "LINE_CHANNEL_ID">,
+  env: LineEntranceEnv,
   request: CustomerLineAuthRequest,
   fetcher: typeof fetch = fetch.bind(globalThis),
   now: () => number = Date.now
 ): Promise<CustomerLineAuthResult> {
+  // The customer's key, whichever entrance the token came through.
   const channelId = env.LINE_CHANNEL_ID ?? "";
 
   // See reservation-gate.ts: an absent client IP must fail closed, never collapse
@@ -107,11 +107,11 @@ export async function verifyCustomerLineAuth(
     return { ok: false, reason: "rate_limited" };
   }
 
-  const idToken = await verifyLineIdToken(
+  const idToken = await verifyEntranceIdToken(
+    env,
     {
       idToken: request.idToken,
-      nonce: request.nonce,
-      channelId
+      nonce: request.nonce
     },
     fetcher,
     now

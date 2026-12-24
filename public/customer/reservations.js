@@ -21,6 +21,8 @@ const FAILURE_LABEL = {
   line_user_mismatch: "LINEログイン情報が一致しません。LINEでこのページを開き直してください",
   line_friendship_failed: "公式アカウントの友だち情報を確認できませんでした。時間をおいてもう一度お試しください",
   line_not_friend: "公式アカウントの友だち追加が必要です",
+  line_permission_declined:
+    "LINEの許可がまだありません。もう一度ボタンを押して、LINEの画面で許可を選んでください。解決しない場合は、公式LINEのトークからお問い合わせください",
   customer_blocked: "ご利用を停止されています",
   customer_lookup_failed: "顧客情報を取得できません。時間をおいてもう一度お試しください",
   line_identity_not_found: "予約済みの本人確認が必要です",
@@ -83,6 +85,38 @@ const waitForLiff = () =>
     }, 100);
   });
 
+const readProfilePermission = async (liff) => {
+  try {
+    // LINE answers this over the network, and the SDK sets no limit.
+    const limit = new Promise((resolve) => { globalThis.setTimeout(resolve, MY_RESERVATIONS_TIMEOUT_MS, { state: "unknown" }); });
+    return (await Promise.race([liff.permission.query("profile"), limit])).state;
+  } catch {
+    return "unknown";
+  }
+};
+
+// Same flow as ensureProfilePermission in public/app.js; keep both in step.
+const ensureProfilePermission = async (liff) => {
+  if ((await readProfilePermission(liff)) !== "prompt" || typeof liff.permission.requestAll !== "function") return;
+  // Shown, with a working button, before LINE's screen opens: LINE does not say that requestAll() settles when the customer closes it.
+  list?.removeAttribute("aria-busy");
+  setStatus("LINEの画面で許可を選んでください。画面を閉じたときは、ボタンを押すともう一度開きます");
+  retryButton.hidden = false;
+  retryButton.disabled = false;
+  let nothingToAsk = false;
+  try {
+    await liff.permission.requestAll();
+  } catch (error) {
+    // The first message means that LINE has no such screen here (before the review).
+    nothingToAsk = /SkipChannelVerificationScreen is unavailable|already been approved/.test(error?.message);
+  }
+  // LINE's screen has ended: loading again, as bootstrap() began it.
+  retryButton.disabled = true;
+  list?.setAttribute("aria-busy", "true");
+  setStatus("読み込み中…");
+  if (!nothingToAsk && (await readProfilePermission(liff)) === "prompt") throw new Error("line_permission_declined");
+};
+
 const initLiff = async () => {
   const meta = document.querySelector('meta[name="line-liff-id"]');
   const liffId = meta?.getAttribute("content");
@@ -95,6 +129,8 @@ const initLiff = async () => {
     liff.login({ redirectUri: globalThis.location.href });
     return null;
   }
+  // Only the page of a mini app entrance is marked (src/customer/mini-app-pages.ts).
+  if (meta.hasAttribute("data-mini-app") && liff.isInClient()) await ensureProfilePermission(liff);
   const idToken = liff.getIDToken();
   const accessToken = liff.getAccessToken();
   const decoded = liff.getDecodedIDToken?.();
