@@ -1,16 +1,24 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { WorkerBindings } from "./bindings";
+import { readMinimoHealth } from "./minimo/health";
 import { readOperationsHealth } from "./operations-health-query";
 
 // Named entrypoints are reached through explicit Service bindings, not the
-// default Worker fetch/route. The only output is a fixed allowlist of states.
+// default Worker fetch/route. The only output is fixed states, store IDs and held dates.
 export class OperationsHealth extends WorkerEntrypoint<WorkerBindings> {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
-    if (request.method !== "GET" || url.pathname !== "/job-health" || url.search) {
+    if (request.method !== "GET" || !["/job-health", "/minimo-health"].includes(url.pathname) || url.search) {
       return new Response(null, { status: 404 });
     }
     const headers = { "Cache-Control": "no-store" };
+    if (url.pathname === "/minimo-health") {
+      try {
+        return Response.json(await readMinimoHealth(this.env), { headers });
+      } catch {
+        return Response.json({ status: "unknown", stores: [] }, { status: 503, headers });
+      }
+    }
     try {
       const states = await readOperationsHealth(this.env.DB, this.env);
       const sources = [

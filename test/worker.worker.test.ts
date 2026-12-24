@@ -17,6 +17,12 @@ describe("worker runtime", () => {
     await expect(unavailable.json()).resolves.toEqual({ status: "unknown", sources: [] });
   });
 
+  it("reports Minimo health as off where Minimo is not configured", async () => {
+    const response = await exports.OperationsHealth.fetch(new Request("https://ops.internal/minimo-health"));
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ status: "off", stores: [] });
+  });
+
   it("serves the health endpoint through the Cloudflare Workers runtime", async () => {
     const response = await exports.default.fetch(
       new Request("https://reservation.test/api/health")

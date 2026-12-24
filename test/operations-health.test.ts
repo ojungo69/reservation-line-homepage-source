@@ -3,6 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readOperationsHealth } from "../src/operations-health-query";
 import { OperationsHealth } from "../src/operations-health";
 import type { WorkerBindings } from "../src/bindings";
+import { readMinimoHealth } from "../src/minimo/health";
+import { meterMinimoD1 } from "../src/minimo/state";
+import { createMinimoFixture } from "./helpers/minimo";
 
 const now = Date.parse("2026-09-30T00:00:00Z");
 const old = "2026-09-29T23:30:00Z";
@@ -76,7 +79,8 @@ describe("private operations health", () => {
   });
 
   it.each([
-    ["POST", "/job-health"], ["GET", "/job-health?sql=select"], ["GET", "/"]
+    ["POST", "/job-health"], ["GET", "/job-health?sql=select"], ["GET", "/"],
+    ["POST", "/minimo-health"], ["GET", "/minimo-health?sql=select"], ["GET", "/minimo-health/"]
   ])("refuses %s %s before querying D1", async (method, path) => {
     const prepare = vi.fn(() => { throw new Error("must not query D1"); });
     const entrypoint = new OperationsHealth({} as ExecutionContext, { DB: { prepare } } as unknown as WorkerBindings);
@@ -151,5 +155,136 @@ describe("private operations health", () => {
     const broken = { prepare: () => ({ bind: () => ({ first: async () => ({ calendar: 0 }) }) }) };
     await expect(readOperationsHealth(broken as unknown as D1Database, {}, now))
       .rejects.toThrow("operations_health_invalid_result");
+  });
+});
+
+function minimoFixture(at = now) {
+  const f = createMinimoFixture("apply");
+  databases.push(f.db.sqlite);
+  const db = f.db as unknown as D1Database;
+  const env = { ...f.env, DB: db } as unknown as WorkerBindings;
+  const ago = (ms: number) => new Date(at - ms).toISOString();
+  const store = (storeId: string, inbound: string | null, paused: string | null = null,
+    sweep: { success?: string | null; attempt?: string; error?: string } = {}) =>
+    f.db.sqlite.prepare(`INSERT INTO minimo_sync_state (store_id, config_hash, next_attempt_at, last_inbound_success_at, paused_reason,
+      last_success_at, last_attempt_at, last_error) VALUES (?, 'private-hash', ?, ?, ?, ?, ?, ?)`).run(storeId, ago(0), inbound, paused,
+      sweep.success === undefined ? ago(0) : sweep.success, sweep.attempt ?? ago(0), sweep.error ?? null);
+  const day = (storeId: string, date: string, status: string, updatedAt = ago(HOUR)) =>
+    f.db.sqlite.prepare(`INSERT INTO minimo_schedule_state (store_id, date, snapshot_json, owned_json, status, updated_at)
+      VALUES (?, ?, '{}', '{}', ?, ?)`).run(storeId, date, status, updatedAt);
+  return { ...f, db, env, ago, store, day, read: () => readMinimoHealth(env, at) };
+}
+
+const HOUR = 60 * 60 * 1000;
+
+describe("private Minimo health", () => {
+  it("returns only held dates from today and each store's state, in configuration order", async () => {
+    const { db, env, ago, store, day } = minimoFixture();
+    for (const id of ["wakayama", "nagoya", "osaka", "kyoto"]) store(id, ago(0), id === "osaka" ? "private-reason" : null);
+    day("kyoto", "2026-10-02", "blocked");
+    day("kyoto", "2026-09-30", "pending");
+    day("kyoto", "2026-09-29", "pending");
+    day("kyoto", "2026-10-01", "verified");
+    day("osaka", "2026-10-03", "pending");
+    const metered = meterMinimoD1(db);
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const entrypoint = new OperationsHealth({} as ExecutionContext, { ...env, DB: metered.db });
+    const response = await entrypoint.fetch(new Request("https://ops.internal/minimo-health"));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(await response.json()).toEqual({ status: "ok", stores: [
+      { storeId: "kyoto", state: "paused", held: ["2026-09-30", "2026-10-02"] },
+      { storeId: "osaka", state: "paused", held: ["2026-10-03"] },
+      { storeId: "nagoya", state: "paused", held: [] },
+      { storeId: "wakayama", state: "paused", held: [] }
+    ] });
+    expect(metered.requests()).toBe(1);
+  });
+
+  it("counts today by the date in Japan", async () => {
+    const { store, day, ago, read } = minimoFixture(Date.parse("2026-09-30T15:00:00Z"));
+    store("kyoto", ago(0));
+    day("kyoto", "2026-09-30", "pending");
+    day("kyoto", "2026-10-01", "pending");
+    expect((await read()).stores[0]).toEqual({ storeId: "kyoto", state: "ok", held: ["2026-10-01"] });
+  });
+
+  it("is late when the import is over two hours old or has never finished", async () => {
+    const { ago, store, read, env, accounts } = minimoFixture();
+    // wakayama has no row.
+    store("kyoto", ago(2 * HOUR + 1));
+    store("osaka", ago(2 * HOUR));
+    store("nagoya", null);
+    expect((await read()).stores.map((row) => row.state)).toEqual(["late", "ok", "late", "late"]);
+    // A store that left the configuration is not reported.
+    env.MINIMO_ACCOUNTS_JSON = JSON.stringify(accounts.slice(0, 1));
+    expect((await read()).stores.map((row) => row.storeId)).toEqual(["kyoto"]);
+  });
+
+  it("is paused everywhere when any row is paused, as the engine stops every store", async () => {
+    const { ago, store, read, env, accounts } = minimoFixture();
+    store("kyoto", ago(0), "private-reason");
+    store("osaka", ago(2 * HOUR + 1));
+    env.MINIMO_ACCOUNTS_JSON = JSON.stringify(accounts.slice(1));
+    expect((await read()).stores.map((row) => row.state)).toEqual(["paused", "paused", "paused"]);
+  });
+
+  // [case, state, hours since the last finished sweep, hours since the last attempt, last error, saved day]
+  it.each([
+    ["finished two hours ago", "ok", 2, 0, undefined, undefined],
+    ["finished over two hours ago", "late", 2.001, 0, undefined, undefined],
+    ["never finished", "late", null, 0, undefined, undefined],
+    ["finished lately, last saved day now past", "ok", 0, 0, undefined, ["2026-09-29", "verified", 3]],
+    ["a current day saved lately", "ok", 3, 0, undefined, ["2026-09-30", "verified", 2]],
+    ["only a past day saved lately", "late", 3, 0, undefined, ["2026-09-29", "verified", 0]],
+    ["held, still attempted", "ok", 3, 2, "minimo_write_review_required", ["2026-09-30", "blocked", 3]],
+    ["held, no longer attempted", "late", 3, 2.001, undefined, ["2026-09-30", "blocked", 3]],
+    ["held, stopped at the menu check", "late", 3, 0, "minimo_duration_exceeds_mapping", ["2026-09-30", "blocked", 3]],
+    ["stalled, kept fresh by priority closes", "late", 3, 0, "minimo_outbound_stalled", ["2026-09-30", "verified", 0]]
+  ] as const)("reads the sweep clock: %s", async (_, state, success, attempt, error, saved) => {
+    const { ago, store, day, read } = minimoFixture();
+    store("kyoto", ago(0), null, { success: success === null ? null : ago(success * HOUR), attempt: ago(attempt * HOUR), error });
+    if (saved) day("kyoto", saved[0], saved[1], ago(saved[2] * HOUR));
+    expect((await read()).stores[0].state).toBe(state);
+  });
+
+  it("waits two sweep intervals for a slow store, but not for its import", async () => {
+    const { ago, store, read, env, accounts } = minimoFixture();
+    env.MINIMO_ACCOUNTS_JSON = JSON.stringify(accounts.map((account) => ({ ...account, intervalMinutes: 180 })));
+    store("kyoto", ago(0), null, { success: ago(6 * HOUR) });
+    store("osaka", ago(0), null, { success: ago(6 * HOUR + 1) });
+    store("nagoya", ago(2 * HOUR + 1));
+    expect((await read()).stores.slice(0, 3).map((row) => row.state)).toEqual(["ok", "late", "late"]);
+  });
+
+  it("does not list a write still in flight as held", async () => {
+    const { ago, store, day, read } = minimoFixture();
+    store("kyoto", ago(0));
+    day("kyoto", "2026-09-30", "pending", ago(3 * 60_000));
+    day("kyoto", "2026-10-01", "pending", ago(3 * 60_000 - 1));
+    day("kyoto", "2026-10-02", "blocked", ago(0));
+    expect((await read()).stores[0].held).toEqual(["2026-09-30", "2026-10-02"]);
+  });
+
+  it.each(["off", "preview"])("is off without reading D1 in %s mode", async (mode) => {
+    const { env } = minimoFixture();
+    const prepare = vi.fn(() => { throw new Error("must not query D1"); });
+    const entrypoint = new OperationsHealth({} as ExecutionContext,
+      { ...env, MINIMO_SYNC_MODE: mode, DB: { prepare } as unknown as D1Database });
+    const response = await entrypoint.fetch(new Request("https://ops.internal/minimo-health"));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "off", stores: [] });
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it.each(["configuration", "database"])("answers unknown when the %s cannot be read", async (broken) => {
+    const { env, db } = minimoFixture();
+    if (broken === "configuration") env.MINIMO_ACCOUNTS_JSON = "private-broken";
+    else (db as unknown as { sqlite: DatabaseSync }).sqlite.exec("DROP TABLE minimo_schedule_state");
+    const entrypoint = new OperationsHealth({} as ExecutionContext, env);
+    const response = await entrypoint.fetch(new Request("https://ops.internal/minimo-health"));
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(await response.json()).toEqual({ status: "unknown", stores: [] });
   });
 });
