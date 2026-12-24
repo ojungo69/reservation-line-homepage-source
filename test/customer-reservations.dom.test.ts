@@ -285,6 +285,29 @@ describe("customer reservations page of the mini app (JSDOM)", () => {
     expect(permission.asked).toBe(1);
   });
 
+  it("leaves a newer run alone when LINE answers an older question late", async () => {
+    let answerLate = () => {};
+    const { permission, liff } = withPermission(() => new Promise<void>((resolve) => { answerLate = resolve; }));
+    let respond = () => {};
+    const fetch = vi.fn(async () => {
+      await new Promise<void>((resolve) => { respond = resolve; });
+      return listFetch()();
+    });
+    await setup([], fetch, { miniApp: true, liff });
+    permission.state = "granted";
+    retry().click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    answerLate();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Still loading: a press now would start a third run.
+    expect(retry().disabled).toBe(true);
+    respond();
+    await shown();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(banner()).toBe("");
+    expect(retry()).toMatchObject({ hidden: true, disabled: false });
+  });
+
   it.each([
     "SkipChannelVerificationScreen is unavailable.",
     "All permissions have already been approved."

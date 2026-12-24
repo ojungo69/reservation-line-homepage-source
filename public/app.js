@@ -2168,7 +2168,9 @@ const readLiffPermissionState = async (liff, permission) => {
     return "unknown";
   }
   try {
-    const result = await liff.permission.query(permission);
+    // LINE answers this over the network, and the SDK sets no limit.
+    const limit = new Promise((resolve) => { globalThis.setTimeout(resolve, PUBLIC_FETCH_TIMEOUT_MS); });
+    const result = await Promise.race([liff.permission.query(permission), limit]);
     return typeof result?.state === "string" ? result.state : "unknown";
   } catch {
     return "unknown";
@@ -2215,9 +2217,16 @@ const refreshLiffSession = (liff, liffId) => {
   return true;
 };
 
+// Only the customer's newest press goes on: a double tap opens LINE's screen once, and a late answer does not verify again over what the customer has typed since.
+let permissionAttempt = 0;
+
 // The server's profile and friendship checks need "profile", which LINE stops granting at the first opening once the mini app has passed its review.
 const ensureProfilePermission = async (liff, ask) => {
-  if ((await readLiffPermissionState(liff, "profile")) !== "prompt") return true;
+  if (ask) permissionAttempt += 1;
+  const attempt = permissionAttempt;
+  const permission = await readLiffPermissionState(liff, "profile");
+  if (attempt !== permissionAttempt) return false;
+  if (permission !== "prompt") return true;
   // Without the permission the server refuses every time, and each refusal uses up the rate limit.
   if (!ask) return false;
   if (typeof liff.permission.requestAll !== "function") return true;
@@ -2230,6 +2239,7 @@ const ensureProfilePermission = async (liff, ask) => {
     // The first message means that LINE has no such screen here (before the review).
     nothingToAsk = /SkipChannelVerificationScreen is unavailable|already been approved/.test(error?.message);
   }
+  if (attempt !== permissionAttempt) return false;
   setLineState("確認中です…");
   if (!nothingToAsk && (await readLiffPermissionState(liff, "profile")) === "prompt") {
     throw createLineError(

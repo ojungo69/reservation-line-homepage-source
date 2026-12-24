@@ -95,9 +95,12 @@ const readProfilePermission = async (liff) => {
   }
 };
 
+// Only the newest run goes on: an older one, whose question LINE answers late, leaves the page alone.
+let latestRun = 0;
+
 // Same flow as ensureProfilePermission in public/app.js; keep both in step.
-const ensureProfilePermission = async (liff) => {
-  if ((await readProfilePermission(liff)) !== "prompt" || typeof liff.permission.requestAll !== "function") return;
+const ensureProfilePermission = async (liff, run) => {
+  if ((await readProfilePermission(liff)) !== "prompt" || typeof liff.permission.requestAll !== "function") return true;
   // Shown, with a working button, before LINE's screen opens: LINE does not say that requestAll() settles when the customer closes it.
   list?.removeAttribute("aria-busy");
   setStatus("LINEの画面で許可を選んでください。画面を閉じたときは、ボタンを押すともう一度開きます");
@@ -110,14 +113,16 @@ const ensureProfilePermission = async (liff) => {
     // The first message means that LINE has no such screen here (before the review).
     nothingToAsk = /SkipChannelVerificationScreen is unavailable|already been approved/.test(error?.message);
   }
+  if (run !== latestRun) return false;
   // LINE's screen has ended: loading again, as bootstrap() began it.
   retryButton.disabled = true;
   list?.setAttribute("aria-busy", "true");
   setStatus("読み込み中…");
   if (!nothingToAsk && (await readProfilePermission(liff)) === "prompt") throw new Error("line_permission_declined");
+  return true;
 };
 
-const initLiff = async () => {
+const initLiff = async (run) => {
   const meta = document.querySelector('meta[name="line-liff-id"]');
   const liffId = meta?.getAttribute("content");
   if (!liffId) {
@@ -130,7 +135,7 @@ const initLiff = async () => {
     return null;
   }
   // Only the page of a mini app entrance is marked (src/customer/mini-app-pages.ts).
-  if (meta.hasAttribute("data-mini-app") && liff.isInClient()) await ensureProfilePermission(liff);
+  if (meta.hasAttribute("data-mini-app") && liff.isInClient() && !(await ensureProfilePermission(liff, run))) return null;
   const idToken = liff.getIDToken();
   const accessToken = liff.getAccessToken();
   const decoded = liff.getDecodedIDToken?.();
@@ -252,12 +257,14 @@ const renderReservation = (reservation) => {
 
 const bootstrap = async (tokensInput) => {
   if (retryButton.disabled) return;
+  latestRun += 1;
+  const run = latestRun;
   retryButton.disabled = true;
   list?.setAttribute("aria-busy", "true");
   list?.replaceChildren();
   setStatus("読み込み中…");
   try {
-    const tokens = tokensInput ?? (await initLiff());
+    const tokens = tokensInput ?? (await initLiff(run));
     if (!tokens) return;
     const { status: code, body } = await fetchMyReservations(tokens);
     if (code !== 200 || !body?.ok) {
@@ -271,7 +278,7 @@ const bootstrap = async (tokensInput) => {
     const reason = error instanceof Error ? error.message : "network_error";
     showError(reason);
   } finally {
-    retryButton.disabled = false;
+    if (run === latestRun) retryButton.disabled = false;
   }
 };
 

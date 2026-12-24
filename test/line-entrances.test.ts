@@ -155,7 +155,7 @@ describe("one customer through both entrances", () => {
   });
 
   // LINE_CHANNEL_ID is part of every customer's key: under another one, a blocked customer would be a stranger.
-  it.each([undefined, "", `${LIFF} `])("opens no entrance while LINE_CHANNEL_ID is %j", async (LINE_CHANNEL_ID) => {
+  it.each([undefined, "", `${LIFF} `, `${LIFF}-LiffTest`])("opens no entrance while LINE_CHANNEL_ID is %j", async (LINE_CHANNEL_ID) => {
     const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
     expect((await book(idToken({ aud: LIFF }))).status).toBe(201);
     d1.sqlite.exec("UPDATE customers SET block_status = 'blocked' WHERE display_name = '架空 花子'");
@@ -302,6 +302,8 @@ describe("LINE_MINI_APP_JSON", () => {
     ["a channel ID that is a number", { mini: { ...mini, channelId: 2_000_000_001 } }],
     ["an empty channel ID", { mini: { ...mini, channelId: "" } }],
     ["no LIFF ID", { mini: { ...mini, liffId: undefined } }],
+    ["a LIFF ID in the place of the channel ID", { mini: { ...mini, channelId: mini.liffId } }],
+    ["a channel ID in the place of the LIFF ID", { mini: { ...mini, liffId: mini.channelId } }],
     ["a LIFF ID that would leave its HTML attribute", { mini: { ...mini, liffId: '"><script>' } }],
     ["no secret", { mini: { ...mini, channelSecret: undefined } }],
     ["an empty secret", { mini: { ...mini, channelSecret: "" } }],

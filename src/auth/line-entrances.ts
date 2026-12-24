@@ -19,19 +19,20 @@ const MINI_APP_NAME = /^mini(?:-[a-z0-9-]+)?$/;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-// Without quotes and brackets, because the LIFF ID is written into HTML.
-const isLineId = (value: unknown): value is string => typeof value === "string" && /^[\w-]{1,128}$/.test(value);
+// LINE's own forms, so that one ID in the place of the other is refused. The LIFF ID is also written into HTML.
+const isChannelId = (value: unknown): value is string => typeof value === "string" && /^\d{1,64}$/.test(value);
+const isLiffId = (value: unknown): value is string => typeof value === "string" && /^\d{1,64}-\w{1,64}$/.test(value);
 
 const parseMiniApp = (raw: string, env: LineEntranceEnv): MiniAppEntrance[] => {
   const parsed: unknown = JSON.parse(raw);
   if (!isRecord(parsed)) throw new Error("not an object");
   // Every entrance finds its customers under this ID: with a wrong one a blocked customer would be a new one.
-  if (!isLineId(env.LINE_CHANNEL_ID)) throw new Error("no customer key");
+  if (!isChannelId(env.LINE_CHANNEL_ID)) throw new Error("no customer key");
   const used = new Set<unknown>([env.LINE_CHANNEL_ID, env.LINE_LIFF_ID]);
   return Object.entries(parsed).map(([name, entry]) => {
     if (!MINI_APP_NAME.test(name) || !isRecord(entry)) throw new Error("not an entrance");
     const { channelId, liffId, channelSecret } = entry;
-    if (!isLineId(channelId) || !isLineId(liffId) || typeof channelSecret !== "string" || !channelSecret.trim()) {
+    if (!isChannelId(channelId) || !isLiffId(liffId) || typeof channelSecret !== "string" || !channelSecret.trim()) {
       throw new Error("incomplete entrance");
     }
     // Two entrances with one ID could not be told apart.

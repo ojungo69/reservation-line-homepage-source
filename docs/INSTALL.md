@@ -95,7 +95,7 @@ LINE ミニアプリからも予約を受ける場合（任意）は、上の LI
 ```
 
 - `mini` は入口の名前で、そのままパスになります。LINE に登録するエンドポイント URL は `https://<予約のホスト>/mini/` です。開発用・審査用の内部 channel には、`mini-review` のように `mini-` と小文字の英数字・ハイフンの名前で、入口を 1 つずつ足します。
-- channel ID と LIFF ID は、入口どうしでも、`LINE_CHANNEL_ID`・`LINE_LIFF_ID` とも重ねられません。形が違うとミニアプリの入口がすべて閉じ、ログに `line_mini_app_config_invalid` が出ます。LIFF の入口はそのまま動きます。`LINE_CHANNEL_ID` が空か、前後に空白があるなど ID の形でないときも、同じログが出てミニアプリの入口が閉じます（このときは、LIFF の入口のログインも断られます）。
+- channel ID は数字だけ、LIFF ID は `2000000001-AbcdEfgh` の形です。入口どうしでも、`LINE_CHANNEL_ID`・`LINE_LIFF_ID` とも重ねられません。形が違うとミニアプリの入口がすべて閉じ、ログに `line_mini_app_config_invalid` が出ます。LIFF の入口はそのまま動きます。閉じている間は、`/mini/` の下のどのアドレスにも、エラーではなく今の予約ページが出ます。値を変えたら `/mini/customer/reservations` を開き、予約の一覧のページが出ることを確かめてください。`LINE_CHANNEL_ID` が空か、前後に空白があるなど ID の形でないときも、同じログが出てミニアプリの入口が閉じます（このときは、LIFF の入口のログインも断られます）。
 - ミニアプリを足しても、`LINE_CHANNEL_ID` を変えたり、その LINE Login channel を消したりしないでください。`LINE_CHANNEL_ID` は、どの入口から来たお客様も見分ける鍵の一部です。変えると今のお客様が全員新しいお客様として登録され、予約の一覧と受付停止も引き継がれません。channel を消すと、LIFF の入口（前に配ったリンクや QR）が開かなくなります。Provider が違う channel では、利用者の ID も変わります。
 - 予約がどの入口から来たかは、`audit_logs` の `public_reservation_created` の `metadata_json` に `entrance` として残ります（LIFF の入口は `liff`、ミニアプリは入口の名前）。
 

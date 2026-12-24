@@ -626,6 +626,45 @@ describe("mini app entrance (JSDOM)", () => {
     expect(permission.asked).toBe(1);
   });
 
+  it("opens LINE's screen once for a double tap", async () => {
+    const { permission, liff } = withPermission(async () => { permission.state = "granted"; });
+    await setup({ miniApp: true, liff });
+    tapLogin();
+    tapLogin();
+    await verified();
+    expect(permission.asked).toBe(1);
+    expect(gateCalls()).toBe(1);
+  });
+
+  it("does not verify again when LINE answers an older press late", async () => {
+    let answerLate = () => {};
+    const { permission, liff } = withPermission(() => new Promise<void>((resolve) => { answerLate = resolve; }));
+    await setup({ miniApp: true, liff });
+    tapLogin();
+    await vi.waitFor(() => expect(permission.asked).toBe(1));
+    permission.state = "granted";
+    tapLogin();
+    await verified();
+    const shown = lineState();
+    answerLate();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(gateCalls()).toBe(1);
+    expect(lineState()).toBe(shown);
+  });
+
+  it("goes on as today when LINE does not answer about the permission", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await setup({ miniApp: true, liff: { permission: { query: () => new Promise(() => undefined) } } });
+      tapLogin();
+      await vi.advanceTimersByTimeAsync(15_000);
+      await verified();
+      expect(gateCalls()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     "SkipChannelVerificationScreen is unavailable.",
     "All permissions have already been approved."
