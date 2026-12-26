@@ -221,6 +221,8 @@ function DetailFrame({
 
 type ConfirmState = (typeof ACTION_CONFIG)[number] | null;
 
+const isCorrection = (action: ReservationAction) => action === "correct-no-show" || action === "restore-completed";
+
 // 全予約承認制: 承認/却下は staff も操作できる (backend が自店舗 scope を強制する)
 // ため、これらは role による表示ゲートを持たない。例外は privilegedOnly を立てた
 // 完了への復元で、こちらは owner+ 限定 (backend も ownerOnly で 403 を返す)。
@@ -450,7 +452,7 @@ export function ReservationDetailPanel({
   const onNewCalendar = calendarReschedule !== undefined;
   useEffect(() => {
     if (formOpen) {
-      returnFocus.current = onNewCalendar || menuOpen;
+      returnFocus.current = true;
       return;
     }
     if (!returnFocus.current || isFetching) return;
@@ -461,7 +463,7 @@ export function ReservationDetailPanel({
     // Someone who moved on inside the detail during a slow refetch keeps their place.
     if (focused && focused !== detail && detail?.contains(focused)) return;
     (opener?.isConnected && !opener.disabled ? opener : detail)?.focus();
-  }, [formOpen, menuOpen, isFetching, onNewCalendar]);
+  }, [formOpen, isFetching]);
   // A new form starts a new choice: the last result's notice goes, so an error that kept one
   // form open is never shown in another. Any error notice while a form is open is that form's.
   const openForm = (opener: HTMLButtonElement) => {
@@ -481,6 +483,8 @@ export function ReservationDetailPanel({
       menuWorking.current = false;
       menuChangeRef.current?.cancel();
     }
+    // A correction sends the version on screen, so one asked about the old booking closes too.
+    setConfirm((open) => (open && isCorrection(open.action) ? null : open));
   }, [reservationVersion]);
   const hardConsent = reservation?.duplicateConsent?.stage === "hard";
   // The menu save raises the booking's version, so a write meanwhile would conflict.
@@ -496,9 +500,10 @@ export function ReservationDetailPanel({
   const leaveBlocked = [onOpenChart && chartBlocked && "カルテ", rebookShown && rebookBlocked && "次回予約"].filter(Boolean);
   const leaveReason = leaveBlocked.length > 0 ? `保存の確認が終わるまで、${leaveBlocked.join("と")}は開けません。` : null;
   // The booking as the detail read it, whole and settled: a change is checked against its version.
-  const readUnsettled = isFetching || reservationQuery.isError ||
+  const readUnavailable = isFetching || reservationQuery.isError;
+  const readUnsettled = readUnavailable ||
     !reservation || !Number.isSafeInteger(reservation.version) || reservation.version < 1;
-  const calendarChangeUnavailable = menuHeldHere || (calendarReschedule !== undefined && (
+  const calendarChangeUnavailable = menuHeldHere || readUnavailable || (calendarReschedule !== undefined && (
     calendarReschedule.disabled || calendarChangePending || readUnsettled
   ));
   // The menu change has its own switch (menuChange.disabled); the time change's stop flag is not part of it.
@@ -566,7 +571,7 @@ export function ReservationDetailPanel({
     // 訂正後はパネルを閉じない。no_show はスケジュール表示から外れるため、
     // 閉じると「同じ画面から戻す」導線が消える。再取得後に fromStatuses が
     // 切り替わる。staff は訂正結果を確認でき、owner+ には復元ボタンも出る。
-    const keepOpen = confirm.action === "correct-no-show" || confirm.action === "restore-completed";
+    const keepOpen = isCorrection(confirm.action);
     runAction(
       {
         reservationId,
@@ -717,7 +722,7 @@ export function ReservationDetailPanel({
               <CalendarRescheduleFeedback change={calendarReschedule.change} disabled={calendarReschedule.disabled} />
             )}
             {menuChangeState && <MenuChangeFeedback change={menuChangeState} reservationId={reservation.id} hideNotice={menuOpen} />}
-            {(calendarReschedule || menuChange) && reservationQuery.isError && (
+            {reservationQuery.isError && (
               <div className="space-y-2">
                 <p role="alert" className="text-sm">最新の予約情報を取得できませんでした。</p>
                 <Button size="sm" variant="outline" onClick={() => { void reservationQuery.refetch(); }} disabled={isFetching}>
@@ -898,7 +903,7 @@ export function ReservationDetailPanel({
                   variant={cfg.variant}
                   className={v2 && cfg.variant === "default" ? V2_PRIMARY : undefined}
                   size="sm"
-                  disabled={isActioning || calendarChangePending}
+                  disabled={isActioning || calendarChangePending || readUnavailable}
                   onClick={() => { setApprovalFailure(""); setConfirm(cfg); }}
                 >
                   {cfg.label}

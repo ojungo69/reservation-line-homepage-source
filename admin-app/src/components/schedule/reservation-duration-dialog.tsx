@@ -105,10 +105,8 @@ function DurationForm({
     minutes >= MIN_TREATMENT_MINUTES &&
     minutes <= MAX_TREATMENT_MINUTES;
 
-  // プレビュー終了 = 開始 + 施術時間（片付けは含まない）。無効入力時は現状維持でプレビューだけ止める。
-  const previewEndIso = validMinutes
-    ? new Date(new Date(reservation.startAt).getTime() + minutes * 60000).toISOString()
-    : null;
+  // プレビュー終了 = 開始 + 施術時間（枠の解放は、その後の片付けまで）。無効入力時は現状維持でプレビューだけ止める。
+  const timeAfter = (added: number) => formatTime(new Date(Date.parse(reservation.startAt) + added * 60_000).toISOString());
 
   const currentLabel = `${formatDateDisplay(new Date(reservation.startAt))} ${formatTime(
     reservation.startAt,
@@ -188,8 +186,8 @@ function DurationForm({
             onChange={(e) => setMinutes(e.target.valueAsNumber)}
           />
           <p className="text-xs text-muted-foreground">
-            {previewEndIso
-              ? `終了予定 ${formatTime(reservation.startAt)} → ${formatTime(previewEndIso)}`
+            {validMinutes
+              ? `終了予定 ${formatTime(reservation.startAt)} → ${timeAfter(minutes)}（枠の解放 ${timeAfter(minutes + CLEANING_MINUTES)}）`
               : `${MIN_TREATMENT_MINUTES}〜${MAX_TREATMENT_MINUTES}分の${STEP_MINUTES}分刻みで入力してください`}
           </p>
         </div>

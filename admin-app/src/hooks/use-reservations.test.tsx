@@ -248,6 +248,7 @@ describe("reservation queries", () => {
     await waitFor(() => expect(result.current.data).toBe(response));
     expect(mocks.api.get).toHaveBeenCalledWith(
       "/api/admin/reservations/reservation-1",
+      { signal: expect.any(AbortSignal) },
     );
     expect(
       client.getQueryCache().find({

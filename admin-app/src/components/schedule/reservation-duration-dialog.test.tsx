@@ -44,7 +44,7 @@ describe("ReservationDurationDialog", () => {
 
     // 90分に伸ばすと 終了 = 開始 + 90 = 10:30（片付けの 5 分は含まない）。
     fireEvent.change(input, { target: { value: "90" } });
-    expect(screen.getByText("終了予定 09:00 → 10:30")).toBeTruthy();
+    expect(screen.getByText("終了予定 09:00 → 10:30（枠の解放 10:35）")).toBeTruthy();
   });
 
   it("現在と同じ長さの送信を拒否し、reschedule を呼ばない", async () => {

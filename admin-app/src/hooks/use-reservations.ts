@@ -66,13 +66,12 @@ export function useReservationDetail(id: string | null, calendarScope?: string) 
   const path = `/api/admin/reservations/${id}`;
   return useQuery({
     queryKey: reservationDetailKey(id, calendarScope),
-    queryFn: (context) => calendarScope === undefined
-      ? api.get<ReservationDetailResponse>(path)
-      : api.get<ReservationDetailResponse>(path, { signal: context.signal }),
+    queryFn: ({ signal }) => api.get<ReservationDetailResponse>(path, { signal }),
     enabled: !!id,
     // 開くたびに読み直す。自動で更新される一覧より古い日時を、詳細に出さないため。
-    // 開いている間は読み直さない: 確認や入力の途中で、送る版や入力欄が入れ替わってしまう。
+    // 開いている間は自動で読み直さない: 確認や入力の途中で、送る版や入力欄が入れ替わる。
     staleTime: 0,
+    refetchOnReconnect: (query) => query.state.data === undefined,
   });
 }
 

@@ -336,13 +336,20 @@ describe("ReservationsPage user flows", () => {
 
   it("読み直しに失敗しても、前の結果を残して失敗を伝え、承認と却下を止める", () => {
     const search = vi.mocked(useReservationSearch).getMockImplementation()!;
-    vi.mocked(useReservationSearch).mockImplementation((filter) => ({ ...search(filter), isError: true, error: new Error("offline") }) as ReturnType<typeof useReservationSearch>);
+    const refetch = vi.fn();
+    const { rerender } = render(<ReservationsPage />);
+    fireEvent.click(screen.getByRole("button", { name: "承認" }));
+    vi.mocked(useReservationSearch).mockImplementation((filter) => ({ ...search(filter), isError: true, error: new Error("offline"), refetch }) as unknown as ReturnType<typeof useReservationSearch>);
     try {
-      render(<ReservationsPage />);
+      rerender(<ReservationsPage />);
+      expect(screen.getByRole("button", { name: "承認する" })).toHaveProperty("disabled", true);
+      fireEvent.click(screen.getByRole("button", { name: "キャンセル" }));
       expect(screen.getByRole("alert").textContent).toBe("予約の更新に失敗しました。前回取得した一覧を表示しています。");
       expect(screen.getByText("佐藤 太郎")).toBeTruthy();
       expect(screen.getByRole("button", { name: "承認" })).toHaveProperty("disabled", true);
       expect(screen.getByRole("button", { name: "却下" })).toHaveProperty("disabled", true);
+      fireEvent.click(screen.getByRole("button", { name: "予約を再読み込み" }));
+      expect(refetch).toHaveBeenCalledTimes(1);
     } finally {
       vi.mocked(useReservationSearch).mockImplementation(search);
     }

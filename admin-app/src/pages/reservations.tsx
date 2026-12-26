@@ -298,13 +298,14 @@ export default function ReservationsPage() {
     };
   }, [from, to, viewMode, dateValidationMessage, storeId, serviceId, statusFilter, debouncedKeyword]);
 
-  const { data: searchData, isPending, isError, error, isPlaceholderData } = useReservationSearch(filter);
+  const { data: searchData, isPending, isError, error, isPlaceholderData, refetch } = useReservationSearch(filter);
   // placeholder は前の条件の結果なので、件数や承認操作も含めて新しい結果として表示しない。
   // 無効な条件では query が止まっても placeholder が残るため、filter も確認する。
   // 開いたままの読み直しが失敗したときは、前の結果を残して、失敗を上に出す（承認・却下は止める）。
   const data = filter && !isDebouncing && !isPlaceholderData ? searchData : undefined;
   const isSearching = viewMode !== "pending" && !!filter && (isDebouncing || isPending || isPlaceholderData);
   const queryErrorMessage = reservationQueryErrorMessage(error);
+  const isActionBlocked = (id: string) => isError || pendingReservationIds.has(id) || id === heldReservationId;
 
   const reservations = useMemo(() => {
     if (!data?.ok) return [];
@@ -569,9 +570,12 @@ export default function ReservationsPage() {
         ))}
 
       {filter && isError && (
-        <p role="alert" className="text-sm text-destructive">
-          {data?.ok ? "予約の更新に失敗しました。前回取得した一覧を表示しています。" : queryErrorMessage}
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p role="alert" className="text-sm text-destructive">
+            {data?.ok ? "予約の更新に失敗しました。前回取得した一覧を表示しています。" : queryErrorMessage}
+          </p>
+          <Button variant="outline" size="sm" onClick={() => void refetch()}>予約を再読み込み</Button>
+        </div>
       )}
 
       {data?.ok && isNarrow && (
@@ -622,7 +626,7 @@ export default function ReservationsPage() {
                 <>
                   <Button
                     size="sm"
-                    disabled={isError || pendingReservationIds.has(r.id) || r.id === heldReservationId}
+                    disabled={isActionBlocked(r.id)}
                     aria-describedby={r.id === heldReservationId ? heldReasonId : undefined}
                     onClick={() => setApproveTarget(r)}
                   >
@@ -631,7 +635,7 @@ export default function ReservationsPage() {
                   <Button
                     size="sm"
                     variant="destructive"
-                    disabled={isError || pendingReservationIds.has(r.id) || r.id === heldReservationId}
+                    disabled={isActionBlocked(r.id)}
                     aria-describedby={r.id === heldReservationId ? heldReasonId : undefined}
                     onClick={() => setRejectTarget(r)}
                   >
@@ -742,7 +746,7 @@ export default function ReservationsPage() {
                       <div className="flex w-fit items-center gap-1.5" data-row-actions="">
                         <Button
                           size="sm"
-                          disabled={isError || pendingReservationIds.has(r.id) || r.id === heldReservationId}
+                          disabled={isActionBlocked(r.id)}
                           aria-describedby={r.id === heldReservationId ? heldReasonId : undefined}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -754,7 +758,7 @@ export default function ReservationsPage() {
                         <Button
                           size="sm"
                           variant="destructive"
-                          disabled={isError || pendingReservationIds.has(r.id) || r.id === heldReservationId}
+                          disabled={isActionBlocked(r.id)}
                           aria-describedby={r.id === heldReservationId ? heldReasonId : undefined}
                           onClick={(e) => {
                             e.stopPropagation();
