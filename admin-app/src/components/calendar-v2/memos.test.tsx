@@ -44,6 +44,7 @@ it("draws a memo as one, in words, and hands it over when pressed", () => {
   expect(button.textContent).toContain("時間の相談");
   fireEvent.click(button);
   expect(onMemo).toHaveBeenCalledExactlyOnceWith(one, button);
+  expect(fireEvent.keyDown(button, { key: "Enter", repeat: true })).toBe(false);
 });
 
 const boxesOf = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>("[data-event-tone]")].map((box) => {
@@ -75,9 +76,11 @@ it.each([
   });
 });
 
-it("leaves bookings that no memo touches as wide as before", () => {
+it("leaves a booking outside the run of a memo as wide as before, and tabs by time", () => {
   const boxes = boxesOf(show(day({ reservations: [booking("b1", "12:00", "13:00"), booking("b2", "16:00", "17:00")], memos: [memo("m1", "12:55", "15:00")] })));
   expect(boxes.map(({ tone, left, right }) => [tone, left, right])).toEqual([["confirmed", 0, 50], ["memo", 50, 100], ["confirmed", 0, 100]]);
+  const long = boxesOf(show(day({ reservations: [booking("b1", "10:00", "11:00"), booking("b2", "18:00", "18:30")], memos: [memo("m1", "09:55", "18:10")] })));
+  expect(long.map(({ tone }) => tone)).toEqual(["memo", "confirmed", "confirmed"]);
 });
 
 it("does not cover what a hidden booking says", () => {

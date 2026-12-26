@@ -783,6 +783,15 @@ describe("ScheduleV2Page の予約と外部予定", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("日をまたぐメモは、押した日の内容で開く", async () => {
+    const memo = { id: "memo-1", storeId: "s1", title: "前に読んだ題名", startAt: jst("2026-11-19", "23:00"), endAt: jst("2026-11-20", "10:00") };
+    memosByDay = { "2026-11-19": [memo], "2026-11-20": [{ ...memo, title: "今の題名" }] };
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await eventButton(/^メモ、今の題名、/));
+    expect(screen.getByRole("dialog", { name: "今の題名" })).toBeTruthy();
+  });
+
   it("メモの内容は、ログインや権限が変わると閉じる", async () => {
     memosByDay = { "2026-11-20": [{ id: "memo-1", storeId: "s1", title: "時間の相談", startAt: jst("2026-11-20", "10:30"), endAt: jst("2026-11-20", "12:00") }] };
     const user = userEvent.setup();

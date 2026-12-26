@@ -1,4 +1,5 @@
 import { useSyncExternalStore, type CSSProperties, type MouseEvent, type PointerEventHandler } from "react";
+import { ignoreHeldEnter } from "@/hooks/use-confirmed-submit";
 import { cn } from "@/lib/utils";
 
 export type EventTone = "confirmed" | "pending" | "external" | "memo";
@@ -110,7 +111,7 @@ function oneRowLines(marker: string | null, title: string, start: string, detail
 function headingLines(marker: string | null, title: string, width: number, rows: number, hasMenu: boolean): EventLine[] {
   const narrow = width < NARROW_PX;
   // A memo is its title, so a long one takes a second line at every width.
-  const wrap = marker === "メモ" ? title.length * 12 > width - 12 : narrow && !marker;
+  const wrap = marker === "メモ" ? title.length * 12 > width - 14 : narrow && !marker;
   const name: EventLine = { part: "title", text: title, strong: true, wrap: rows > 2 && wrap };
   if (!marker) return [name];
   if (!title) return [{ part: "marker", text: marker, strong: true, wrap: narrow }];
@@ -313,6 +314,8 @@ export function CalendarEvent({
       aria-current={selected || undefined}
       onClick={(event: MouseEvent<HTMLButtonElement>) => onSelect(event.currentTarget)}
       onPointerDown={onPointerDown}
+      // Held on the button that closed it, Enter would open it again.
+      onKeyDown={ignoreHeldEnter}
       className={cn(
         className,
         "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-cal-primary",

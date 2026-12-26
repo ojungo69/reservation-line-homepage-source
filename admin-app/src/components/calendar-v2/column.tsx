@@ -165,7 +165,8 @@ function placeItems(items: readonly Drawn[]) {
     return [
       ...beside.map((entry) => ({ ...entry, lanes: entry.lanes * 2 })),
       ...layoutLanes(memos).map((entry) => ({ ...entry, lane: entry.lane + entry.lanes, lanes: entry.lanes * 2 })),
-    ];
+      // Tab goes by time.
+    ].sort((a, b) => a.start - b.start);
   });
 }
 

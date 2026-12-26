@@ -374,10 +374,11 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [cancelBlock, setCancelBlock] = useState<ExternalBlock | null>(null);
-  const [memoId, setMemoId] = useState<string | null>(null);
-  // As the last read has it: one that is gone meanwhile closes, and does not open again by itself.
-  const memo = days.flatMap((day) => day.memos).find((one) => one.id === memoId);
-  if (memoId !== null && !memo) setMemoId(null);
+  const [openMemo, setOpenMemo] = useState<Readonly<{ id: string; dateKey: string }> | null>(null);
+  // As the last read of its day has it. One that is gone, or whose day is no longer shown, closes and does not open
+  // again by itself.
+  const memo = openMemo ? dayByKey.get(openMemo.dateKey)?.memos.find((one) => one.id === openMemo.id) : undefined;
+  if (openMemo && !memo) setOpenMemo(null);
   const [layers, setLayers] = useCalendarLayers(saved?.layers);
   // The one scale the time axis is drawn and measured by (T014c).
   const [density, chooseDensity] = useCalendarDensity(saved?.density);
@@ -607,7 +608,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
     setSearchOpen(false);
     setSearchTerm("");
     setCancelBlock(null);
-    setMemoId(null);
+    setOpenMemo(null);
   }, [calendarScope]);
 
   // 次回予約 from a customer's chart lands here with the customer in the history
@@ -783,9 +784,11 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
     setCancelBlock(block);
   };
   const onMemo = (next: CalendarMemo, from: HTMLElement) => {
-    if (calendarChange.busy) return;
+    // The pressed one: past midnight a memo is in two days, which are not read together.
+    const day = days.find((one) => one.memos.includes(next));
+    if (calendarChange.busy || !day) return;
     opener.current = from;
-    setMemoId(next.id);
+    setOpenMemo({ id: next.id, dateKey: day.dateKey });
   };
   // The pressed day header goes away with the week, so focus moves to the heading,
   // which names the day just opened.
@@ -1220,7 +1223,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
         }}
       />
       {memo && (
-        <Dialog open onOpenChange={() => setMemoId(null)}>
+        <Dialog open onOpenChange={() => setOpenMemo(null)}>
           <DialogContent className="max-h-[85dvh] overflow-y-auto" onKeyDown={ignoreHeldEnter}>
             <DialogHeader>
               <DialogTitle className="leading-snug wrap-anywhere">{memo.title}</DialogTitle>
