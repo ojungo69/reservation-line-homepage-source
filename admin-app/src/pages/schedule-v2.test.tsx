@@ -747,7 +747,9 @@ describe("ScheduleV2Page の予約と外部予定", () => {
     const button = await eventButton(/^メモ、時間の相談、11月20日（金）、10:30から12:00、枠は押さえていません$/);
     await user.click(button);
     const dialog = screen.getByRole("dialog", { name: "時間の相談" });
-    expect(dialog.textContent).toContain("11月20日（金）、10:30から12:00");
+    expect(dialog.textContent).toMatch(/店、11月20日（金）、10:30から12:00/);
+    // Enter still held down from the press must not close it, and open it again.
+    expect(fireEvent.keyDown(within(dialog).getByRole("button", { name: "閉じる" }), { key: "Enter", repeat: true })).toBe(false);
     expect(dialog.textContent).toContain("この時間の枠は押さえていません。変えるときは、Google カレンダーで直してください。");
     await user.click(within(dialog).getByRole("button", { name: "閉じる" }));
     await waitFor(() => expect(document.activeElement).toBe(button));

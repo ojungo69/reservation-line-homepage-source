@@ -124,6 +124,8 @@ it("lists the day's memos under the bookings, for the store and the layer that a
   const rows = () => within(screen.getByRole("list", { name: "メモ" })).getAllByRole("listitem").map((row) => row.textContent);
   expect(screen.getByRole("heading", { name: "メモ（3件）" })).toBeTruthy();
   expect(rows().map((row) => /題名 ([a-z]+)/.exec(row ?? "")?.[1])).toEqual(["early", "late", "night"]);
+  // The part in this day is seen, the real days and times are read out, as on the grid.
+  expect(rows()[2]).toContain("23:00–24:00");
   expect(rows()[2]).toContain("12月1日（火）、23:00から12月2日（水）01:00");
   expect(screen.getByText(/枠は押さえていません。変えるときは、Google カレンダーで直してください。/)).toBeTruthy();
   const first = screen.getByText("試験 花子");

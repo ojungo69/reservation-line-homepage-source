@@ -1221,10 +1221,12 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
       />
       {memo && (
         <Dialog open onOpenChange={() => setMemoId(null)}>
-          <DialogContent className="max-h-[85dvh] overflow-y-auto">
+          <DialogContent className="max-h-[85dvh] overflow-y-auto" onKeyDown={ignoreHeldEnter}>
             <DialogHeader>
               <DialogTitle className="leading-snug wrap-anywhere">{memo.title}</DialogTitle>
-              <DialogDescription>{spanLabel(memo.startAt, memo.endAt)}</DialogDescription>
+              <DialogDescription>
+                {[stores.find((store) => store.id === memo.storeId)?.name, spanLabel(memo.startAt, memo.endAt)].filter(Boolean).join("、")}
+              </DialogDescription>
             </DialogHeader>
             <p className="text-sm">
               Google カレンダーの予定です。取り込むときに予約などと重なっていたため、メモとして表示しています。この時間の枠は押さえていません。変えるときは、Google カレンダーで直してください。

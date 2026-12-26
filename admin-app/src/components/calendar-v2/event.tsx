@@ -109,8 +109,9 @@ function oneRowLines(marker: string | null, title: string, start: string, detail
 // With no title the source can use both lines on a narrow lane.
 function headingLines(marker: string | null, title: string, width: number, rows: number, hasMenu: boolean): EventLine[] {
   const narrow = width < NARROW_PX;
-  // A memo is its title, so that takes a second line at every width.
-  const name: EventLine = { part: "title", text: title, strong: true, wrap: rows > 2 && (marker === "メモ" || (narrow && !marker)) };
+  // A memo is its title, so a long one takes a second line at every width.
+  const wrap = marker === "メモ" ? title.length * 12 > width - 12 : narrow && !marker;
+  const name: EventLine = { part: "title", text: title, strong: true, wrap: rows > 2 && wrap };
   if (!marker) return [name];
   if (!title) return [{ part: "marker", text: marker, strong: true, wrap: narrow }];
   if (rows === 2 && (!narrow || hasMenu)) {
