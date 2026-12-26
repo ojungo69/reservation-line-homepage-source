@@ -8,6 +8,8 @@ const day = "2026-09-29";
 const remoteKey = `salon-kyoto:${day}`;
 const open = `${day} 16:00:00`;
 const later = `${day} 18:00:00`;
+// The batch that reads a day has this many statements: bookings, blocks, memos, closures and hours.
+const DAY_READ = 5;
 
 async function afterSweep(twoOpenSlots = false) {
   const f = createMinimoFixture("apply");
@@ -401,7 +403,7 @@ describe("Minimo priority closure", () => {
     const original = f.db.batch.bind(f.db);
     f.db.batch = async statements => {
       const rows = await original(statements);
-      if (stage === "last local read" && statements.length === 4 && f.state().status === "pending" && f.now() === before) {
+      if (stage === "last local read" && statements.length === DAY_READ && f.state().status === "pending" && f.now() === before) {
         f.advance(2_000);
       }
       return rows;
@@ -422,9 +424,9 @@ describe("Minimo priority closure", () => {
   });
 
   it.each([
-    ["initial lookup", 4, 1],
+    ["initial lookup", DAY_READ, 1],
     ["pending marker", 2, 2],
-    ["final local lookup", 4, 3]
+    ["final local lookup", DAY_READ, 3]
   ] as const)("retries only the affected booking after a temporary D1 export lock during %s", async (_, size, failAt) => {
     const f = await afterSweep();
     const kyoto = f.book(0, "06:55", "07:25");
@@ -433,7 +435,7 @@ describe("Minimo priority closure", () => {
     let failed = false;
     let reads = 0;
     f.db.batch = async statements => {
-      if (statements.length === 4) reads++;
+      if (statements.length === DAY_READ) reads++;
       if (!failed && statements.length === size && reads === failAt) {
         if (failAt === 3) expect(f.state().status).toBe("pending");
         failed = true;
@@ -484,7 +486,7 @@ describe("Minimo priority closure", () => {
     const original = f.db.batch.bind(f.db);
     let failed = false;
     f.db.batch = async statements => {
-      if (!failed && statements.length === 4 && f.posts().length === 1) {
+      if (!failed && statements.length === DAY_READ && f.posts().length === 1) {
         failed = true;
         throw new Error("D1_ERROR: Currently processing a long-running export.");
       }

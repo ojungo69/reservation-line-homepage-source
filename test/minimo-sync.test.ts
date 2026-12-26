@@ -3,7 +3,7 @@ import { getAdminMinimoStatus } from "../src/admin/minimo-sync";
 import { runMinimoSync } from "../src/minimo/sync";
 import { minimoConnectionHash } from "../src/minimo/state";
 import { claimStoreLease, recordMinimoLocalFailure } from "../src/minimo/state";
-import { createMinimoFixture as fixture } from "./helpers/minimo";
+import { addMemo, createMinimoFixture as fixture } from "./helpers/minimo";
 
 /** The run's results for all four configured stores, so a check over each one cannot pass on a short or empty list. */
 function allStores<T extends { storeId: string }>(result: { stores: T[] }): T[] {
@@ -553,6 +553,34 @@ describe("Minimo four-store synchronization", () => {
     expect(partialMatch.reads).toBe(unchanged.reads);
     expect(partialMatch.store.availabilityReview).toMatchObject({ days: 2, matchingDays: 1, emptyDays: 1, removedSlots: 1 });
     expect(kyotoPosts(f)).toBe(2);
+    f.db.sqlite.close();
+  });
+
+  it("closes the time of a plan the calendar import left out, and reopens only that once the plan is gone", async () => {
+    const f = fixture("apply");
+    f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
+    const db = f.db as unknown as D1Database;
+    const day = "2026-09-30";
+    f.remote.set(`salon-kyoto:${day}`, [`${day} 10:00:00`, `${day} 13:00:00`, `${day} 16:00:00`]);
+    addMemo(f.db.sqlite, "memo", "kyoto", `${day}T05:00:00.000Z`, `${day}T06:00:00.000Z`);
+    // Another store's plan at 16:00 says nothing about this one.
+    addMemo(f.db.sqlite, "elsewhere", "osaka", `${day}T07:00:00.000Z`, `${day}T08:00:00.000Z`);
+    await runMinimoSync({ ...f, db });
+    expect(f.remote.get(`salon-kyoto:${day}`)).toEqual([`${day} 10:00:00`, `${day} 16:00:00`]);
+    // The plan is taken in as a block of the same time: nothing to write.
+    f.db.sqlite.exec("UPDATE google_calendar_events SET status = 'active' WHERE id = 'memo'");
+    f.db.sqlite.prepare(`INSERT INTO external_blocks (id, store_id, resource_id, source, start_at, end_at, status, google_event_id)
+      VALUES ('taken-in', 'kyoto', ?, 'google_calendar', ?, ?, 'active', 'memo')`)
+      .run(f.accounts[0].staff[0].resourceId, `${day}T05:00:00.000Z`, `${day}T06:00:00.000Z`);
+    f.advance(31 * 60_000);
+    const posts = kyotoPosts(f);
+    await runMinimoSync({ ...f, db });
+    expect(kyotoPosts(f)).toBe(posts);
+    // The plan is deleted. 11:00 was never open on Minimo, so it stays closed.
+    f.db.sqlite.exec("UPDATE external_blocks SET status = 'cancelled' WHERE id = 'taken-in'");
+    f.advance(31 * 60_000);
+    await runMinimoSync({ ...f, db });
+    expect(f.remote.get(`salon-kyoto:${day}`)).toEqual([`${day} 10:00:00`, `${day} 13:00:00`, `${day} 16:00:00`]);
     f.db.sqlite.close();
   });
 
