@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { flushSync } from "react-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReservationDetail } from "@/types/api";
 import type { CalendarReschedule } from "@/hooks/use-calendar-reschedule";
@@ -189,19 +190,6 @@ describe("ReservationDetailPanel", () => {
     await act(async () => { runAction.mock.calls[0]?.[1]?.onError?.(new ApiError(409, { reason: "invalid_transition" })); });
     expect(within(screen.getByRole("alertdialog")).getByRole("alert").textContent)
       .toBe("承認できません。LINEの友だち状態・承認期限・予約状態を再確認してください。");
-  });
-
-  it("承認が断られ、新しい版を読んで確認が閉じても、確認点は残る", async () => {
-    const user = userEvent.setup();
-    reservation = { ...reservation, status: "pending_approval", lineFriendStatus: "friend", version: 7 };
-    const { rerender } = render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
-    await user.click(screen.getByRole("button", { name: "承認" }));
-    await user.click(screen.getByRole("button", { name: "予約を承認する" }));
-    await act(async () => { runAction.mock.calls[0]?.[1]?.onError?.(new ApiError(409, { reason: "invalid_transition" })); });
-    reservation = { ...reservation, status: "expired", version: 8 };
-    rerender(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
-    expect(screen.queryByRole("alertdialog")).toBeNull();
-    expect(screen.getByRole("alert").textContent).toContain("予約状態を再確認してください");
   });
 
   it("完了のinvalid_transitionでは承認用の確認点を表示しない", async () => {
@@ -666,18 +654,30 @@ describe("ReservationDetailPanel の終端状態の訂正", () => {
     expect(screen.queryByRole("button", { name: send })).toBeNull();
   });
 
+  it("新しい版を描いてから確認を閉じるまでの間に押されても、見ていた版を送る", async () => {
+    const user = userEvent.setup();
+    reservation = { ...reservation, status: "pending_approval", lineFriendStatus: "friend", version: 7 };
+    const { rerender } = render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
+    await user.click(screen.getByRole("button", { name: "承認" }));
+    const send = screen.getByRole("button", { name: "予約を承認する" });
+
+    reservation = { ...reservation, version: 9 };
+    act(() => {
+      flushSync(() => rerender(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />));
+      fireEvent.click(send);
+    });
+    expect(runAction).toHaveBeenCalledWith(expect.objectContaining({ action: "approve", expectedVersion: 7 }), expect.anything());
+  });
+
   it("却下の確認が閉じても、書いた理由は残る", async () => {
     const user = userEvent.setup();
     reservation = { ...reservation, status: "pending_approval", version: 7 };
-    const onDraftChange = vi.fn();
-    const { rerender } = render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} onDraftChange={onDraftChange} />);
+    const { rerender } = render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
     await user.click(screen.getByRole("button", { name: "却下" }));
     await user.type(screen.getByLabelText("却下理由（任意・お客様に通知されます）"), "別日時をご案内します");
 
     reservation = { ...reservation, version: 9 };
-    rerender(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} onDraftChange={onDraftChange} />);
-    // 残っている間は、書きかけとして守る。
-    expect(onDraftChange).toHaveBeenLastCalledWith(true);
+    rerender(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
     await user.click(screen.getByRole("button", { name: "却下" }));
     await user.click(screen.getByRole("button", { name: "予約を却下する" }));
     expect(runAction).toHaveBeenCalledWith(

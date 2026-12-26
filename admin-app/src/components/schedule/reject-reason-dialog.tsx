@@ -30,13 +30,19 @@ export function RejectReasonDialog({
   onConfirm: (reason: string) => void;
   confirmDisabled?: boolean;
 }>) {
-  // 打った理由は、その予約の分だけ。別の予約には引き継がない。断られたり通信が切れたりした後に、
-  // 同じ予約で開き直すと残っている。
+  // 送ると先に閉じるので、断られたり通信が切れたりした後に同じ予約で開き直すと、打った理由が残っている。
+  // やめたときと、別の予約には残さない。
   const [draft, setDraft] = useState({ bookingId, text: "" });
   const reason = draft.bookingId === bookingId ? draft.text : "";
 
   return (
-    <AlertDialog open={bookingId !== null} onOpenChange={onOpenChange}>
+    <AlertDialog
+      open={bookingId !== null}
+      onOpenChange={(open) => {
+        if (!open) setDraft({ bookingId: null, text: "" });
+        onOpenChange(open);
+      }}
+    >
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>予約を却下しますか?</AlertDialogTitle>

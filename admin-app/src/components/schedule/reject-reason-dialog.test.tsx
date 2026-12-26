@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { RejectReasonDialog } from "./reject-reason-dialog";
 
-it("断られた後に同じ予約で開き直すと、打った理由が残っている。別の予約には引き継がない", async () => {
+it("送った後に同じ予約で開き直すと、打った理由が残っている。別の予約と、やめた後には残さない", async () => {
   const onConfirm = vi.fn();
   const dialog = (bookingId: string | null) => (
     <RejectReasonDialog bookingId={bookingId} description="" onOpenChange={() => {}} onConfirm={onConfirm} />
@@ -22,5 +22,10 @@ it("断られた後に同じ予約で開き直すと、打った理由が残っ�
 
   view.rerender(dialog(null));
   view.rerender(dialog("booking-2"));
+  expect(field().value).toBe("");
+
+  view.rerender(dialog("booking-1"));
+  expect(field().value).toBe("予定変更のため");
+  await userEvent.click(screen.getByRole("button", { name: "キャンセル" }));
   expect(field().value).toBe("");
 });

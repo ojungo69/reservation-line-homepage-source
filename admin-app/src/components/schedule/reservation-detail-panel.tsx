@@ -527,7 +527,7 @@ export function ReservationDetailPanel({
   // 施術メモの破棄確認は、保存済みの値と違うときだけ出す。
   const hasUnsavedNotes = (editingNotes || showNotesPrompt) && notesText !== (notesBaseline ?? "");
   // メニューの選択はダイアログが持つので、開いている間は /me の自動再取得を止める。
-  const hasDraft = reservationId !== null && (menuOpen || hasUnsavedNotes || rejectReason !== "");
+  const hasDraft = reservationId !== null && (menuOpen || hasUnsavedNotes || (confirm?.action === "reject" && rejectReason !== ""));
   useLayoutEffect(() => {
     onDraftChange?.(hasDraft);
   }, [hasDraft, onDraftChange]);
@@ -738,8 +738,6 @@ export function ReservationDetailPanel({
             )}
             {menuChangeState && <MenuChangeFeedback change={menuChangeState} reservationId={reservation.id} hideNotice={menuOpen} />}
             {readNotice}
-            {/* 新しい版を読んで確認が閉じた後も、承認できなかったわけを残す。 */}
-            {!confirm && approvalFailure && <p role="alert" className="text-sm text-destructive">{approvalFailure}</p>}
 
             <Separator />
 
