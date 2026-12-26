@@ -357,6 +357,15 @@ async function verifyMarkedPlan(
   return true;
 }
 
+function isReadable(account: MinimoAccount, schedule: MinimoSchedule): boolean {
+  try {
+    checkSchedule(account, schedule);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Returns whether our own bookings changed while a write was confirmed. */
 async function writeAvailabilityPlan(
   context: StoreContext, schedule: MinimoSchedule, inputs: AvailabilityInputs,
@@ -389,8 +398,8 @@ async function writeAvailabilityPlan(
   // The POST sends only open slots; a reservation that changed on its own says nothing about it, as in the settlement.
   const observedAt = context.now();
   if (availabilityKey(observed, observedAt) !== availabilityKey(plan.schedule, observedAt)) throw new Error("minimo_write_unverified");
-  // Its bookings were not checked; those of the list just before the write were.
-  await saveVerified(context, plan.schedule, plan.owned);
+  // It may show a booking that came during the write. With one that nobody can read, the bookings of the plan have to do.
+  await saveVerified(context, isReadable(account, observed) ? observed : plan.schedule, plan.owned);
   result.closed += plan.closed;
   result.reopened += plan.reopened;
   return JSON.stringify(freshInputs) !== JSON.stringify(await loadAvailabilityInputs(db, account, schedule.date, context.now()));

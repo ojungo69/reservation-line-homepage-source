@@ -125,23 +125,40 @@ describe("Minimo uncertain write", () => {
     expect(f.accepts()).toEqual([{ date: day, closed: 0, opened: 0 }]);
   });
 
-  it("makes no baseline of a read-back with a booking whose status it does not know", async () => {
-    const f = await sweptDay();
-    f.occupy("07:00");
+  /** The schedule read right after a write also shows this booking. */
+  const bookedAtReadBack = (f: Awaited<ReturnType<typeof sweptDay>>, booking: Record<string, unknown>): typeof fetch => {
     let posted = false;
-    const fetchImpl: typeof fetch = async (input, init) => {
+    return async (input, init) => {
       const response = await f.fetchImpl(input, init);
       if (!new URL(String(input)).pathname.endsWith("/schedule")) return response;
       const isReadBack = posted;
       posted = init?.method === "POST";
       if (!isReadBack) return response;
       const body = await response.json() as { entries: { reservation: unknown[] }[] };
-      body.entries[0].reservation.push({ reservation_id: "strange", status: 99 });
+      body.entries[0].reservation.push(booking);
       return Response.json(body);
     };
-    expect(await f.sweep({ fetchImpl })).toMatchObject({ outcome: "complete", closed: 1, error: undefined });
+  };
+
+  it("makes no baseline of a read-back with a booking whose status it does not know", async () => {
+    const f = await sweptDay();
+    f.occupy("07:00");
+    expect(await f.sweep({ fetchImpl: bookedAtReadBack(f, { reservation_id: "strange", status: 99 }) }))
+      .toMatchObject({ outcome: "complete", closed: 1, error: undefined });
     expect(f.baseline()).toMatchObject({ status: "verified", owned_json: owned("04:00", "07:00") });
     expect(f.row().snapshot_json).not.toContain("strange");
+  });
+
+  it("remembers a booking that came to a start while that was being closed, so that nobody else opened it when it goes", async () => {
+    const f = await sweptDay();
+    f.occupy("07:00");
+    const raced = { reservation_id: "raced", status: 1, visit_datetime: `${day} 16:00:00`, new_menu_entity: { time_required: 60 } };
+    expect(await f.sweep({ fetchImpl: bookedAtReadBack(f, raced) })).toMatchObject({ outcome: "complete", closed: 1 });
+    // The store cancels it, and Minimo opens 16:00 again.
+    f.remote.set(remoteKey, jst("16:00", "18:00"));
+    expect(await f.sweep()).toMatchObject({ outcome: "complete", closed: 1, error: undefined });
+    expect(f.accepts()).toEqual([]);
+    expect(f.baseline()).toMatchObject({ status: "verified", owned_json: owned("04:00", "07:00") });
   });
 
   it("does not bring the rights from before a person's change back when it withdraws a write", async () => {
