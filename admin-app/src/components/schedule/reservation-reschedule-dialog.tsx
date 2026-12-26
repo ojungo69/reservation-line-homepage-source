@@ -14,7 +14,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { badgeVariants } from "@/components/ui/badge-variants";
 import { useConfirmedSubmit } from "@/hooks/use-confirmed-submit";
 import { useRescheduleReservation, useAvailableSlots } from "@/hooks/use-reservations";
-import { formatJstDate, formatTime, formatDateDisplay } from "@/lib/timeline";
+import { formatJstDate, formatTime, formatDateDisplay, treatmentEndAt } from "@/lib/timeline";
 import { resolveRescheduleKey, type RescheduleKeyState } from "@/lib/reschedule-idempotency";
 import { cn } from "@/lib/utils";
 import type { AvailableSlot } from "@/types/api";
@@ -189,7 +189,7 @@ function RescheduleForm({
     );
   }, [slotsData, reservation.resourceId, reservation.startAt]);
 
-  const currentLabel = `${formatDateDisplay(new Date(reservation.startAt))} ${formatTime(reservation.startAt)}–${formatTime(reservation.endAt)}`;
+  const currentLabel = `${formatDateDisplay(new Date(reservation.startAt))} ${formatTime(reservation.startAt)}–${formatTime(treatmentEndAt(reservation))}`;
   // <input type="time"> は step 次第で HH:MM:SS を返すことがあるため HH:MM に正規化する
   // （そのまま :00 を足すと ISO が壊れる）。
   const startAt = `${date}T${time.slice(0, 5)}:00+09:00`;

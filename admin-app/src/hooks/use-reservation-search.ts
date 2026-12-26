@@ -35,6 +35,10 @@ export function useReservationSearch(filter: ReservationSearchFilter | null) {
       ),
     enabled: !!filter,
     staleTime: 30_000,
+    // 開いたままの一覧にも、ほかの人の変更とお客様の予約を出す（予定表と同じ間隔）。
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: "always",
     placeholderData: (prev) => prev,
   });
 }

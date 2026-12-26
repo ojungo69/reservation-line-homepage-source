@@ -313,12 +313,36 @@ describe("ReservationsPage user flows", () => {
   });
 
   it("同一ログインの履歴stateから条件を復元し、検索語をURLへ入れず保存する", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-16T05:00:00Z"));
     reservationState.locationState = { reservationSearch: { scope: "undefined:owner:", value: { from: "2026-10-18", to: "2026-11-16", keyword: "山田", serviceId: "__all__", statusFilter: "__all__", sortKey: "startAt", sortDir: "desc", viewMode: "history" } } };
     render(<ReservationsPage />);
     expect(screen.getByLabelText("顧客名・カナ・電話番号")).toHaveProperty("value", "山田");
     expect(useReservationSearch).toHaveBeenLastCalledWith(expect.objectContaining({ from: "2026-10-18", to: "2026-11-16", keyword: "山田" }));
     fireEvent.click(screen.getByRole("button", { name: "今日" }));
     expect(reservationState.navigate).toHaveBeenLastCalledWith(".", expect.objectContaining({ replace: true, state: expect.objectContaining({ reservationSearch: expect.objectContaining({ value: expect.objectContaining({ keyword: "山田" }) }) }) }));
+  });
+
+  it("「今日」は、前の日の履歴から戻っても、開いたまま日が変わっても、その日を出す", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-16T14:59:30Z"));
+    reservationState.locationState = { reservationSearch: { scope: "undefined:owner:", value: { from: "2026-11-15", to: "2026-11-15", keyword: "", serviceId: "__all__", statusFilter: "__all__", sortKey: "startAt", sortDir: "asc", viewMode: "today" } } };
+    render(<ReservationsPage />);
+    expect(useReservationSearch).toHaveBeenLastCalledWith(expect.objectContaining({ from: "2026-11-16", to: "2026-11-16" }));
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(useReservationSearch).toHaveBeenLastCalledWith(expect.objectContaining({ from: "2026-11-17", to: "2026-11-17" }));
+  });
+
+  it("読み直しに失敗しても、前の結果を残して失敗を伝える", () => {
+    const search = vi.mocked(useReservationSearch).getMockImplementation()!;
+    vi.mocked(useReservationSearch).mockImplementation((filter) => ({ ...search(filter), isError: true, error: new Error("offline") }) as ReturnType<typeof useReservationSearch>);
+    try {
+      render(<ReservationsPage />);
+      expect(screen.getByRole("alert")).toBeTruthy();
+      expect(screen.getByText("佐藤 太郎")).toBeTruthy();
+    } finally {
+      vi.mocked(useReservationSearch).mockImplementation(search);
+    }
   });
 
   it("狭い一覧領域では画面全体の幅に関わらずカードを使う", () => {

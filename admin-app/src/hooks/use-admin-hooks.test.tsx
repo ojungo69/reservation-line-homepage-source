@@ -217,6 +217,25 @@ describe("reservation and audit search queries", () => {
     ).toBeDefined();
   });
 
+  it("開いたままの予約一覧を 30 秒ごとと、画面に戻ったときに読み直す", async () => {
+    mocks.api.get.mockResolvedValue({ ok: true, reservations: [], total: 0 });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { result } = renderHook(
+        () => useReservationSearch({ from: "2026-07-01", to: "2026-07-31" }),
+        { wrapper: createWrapper(createClient()) },
+      );
+      await waitFor(() => expect(result.current.data).toBeDefined());
+      const calls = mocks.api.get.mock.calls.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+      expect(mocks.api.get).toHaveBeenCalledTimes(calls + 1);
+      await act(async () => { window.dispatchEvent(new Event("visibilitychange")); await vi.advanceTimersByTimeAsync(100); });
+      expect(mocks.api.get).toHaveBeenCalledTimes(calls + 2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("omits optional reservation filters and keeps previous data while the filter changes", async () => {
     const firstFilter = {
       from: "2026-07-01",

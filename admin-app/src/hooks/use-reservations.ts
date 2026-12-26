@@ -71,6 +71,8 @@ export function useReservationDetail(id: string | null, calendarScope?: string) 
       : api.get<ReservationDetailResponse>(path, { signal: context.signal }),
     enabled: !!id,
     staleTime: calendarScope === undefined ? 15_000 : 0,
+    // 開いたまま離れて戻ったとき、その間にほかの人が変えた日時を出す。
+    refetchOnWindowFocus: "always",
   });
 }
 

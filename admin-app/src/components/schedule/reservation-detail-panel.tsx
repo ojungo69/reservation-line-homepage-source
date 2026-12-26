@@ -28,7 +28,7 @@ import { ignoreHeldEnter } from "@/hooks/use-confirmed-submit";
 import { ReservationRescheduleDialog } from "./reservation-reschedule-dialog";
 import { ReservationDurationDialog } from "./reservation-duration-dialog";
 import { ReservationMenuDialog } from "./reservation-menu-dialog";
-import { statusLabel, statusColor, formatTime, formatDateDisplay, formatFullJstDate, isRebookableStatus } from "@/lib/timeline";
+import { statusLabel, statusColor, formatTime, formatDateDisplay, formatFullJstDate, isRebookableStatus, treatmentEndAt } from "@/lib/timeline";
 import { lineFriendStatusLabel } from "@/lib/line-friend-label";
 import { useAuth } from "@/hooks/use-auth";
 import { useSettings, useSettingsSelect } from "@/hooks/use-settings";
@@ -707,7 +707,7 @@ export function ReservationDetailPanel({
             <Section title="予約情報">
               <Row label="メニュー" value={displayServiceName(reservation.serviceName)} />
               {showResourceRow && <Row label="リソース" value={reservation.resourceName} />}
-              <Row label="日時" value={`${formatDateDisplay(new Date(reservation.startAt))} ${formatTime(reservation.startAt)}–${formatTime(reservation.endAt)}`} />
+              <Row label="日時" value={`${formatDateDisplay(new Date(reservation.startAt))} ${formatTime(reservation.startAt)}–${formatTime(treatmentEndAt(reservation))}（枠の解放 ${formatTime(reservation.endAt)}）`} />
               <Row label="店舗" value={reservation.storeName} />
               {reservationOriginLabel(reservation.reservationOrigin) && (
                 <Row label="予約経路" value={reservationOriginLabel(reservation.reservationOrigin)!} />

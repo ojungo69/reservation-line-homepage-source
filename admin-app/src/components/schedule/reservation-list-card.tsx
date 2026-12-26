@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { V2_CAUTION_BADGE, V2_TEXT, v2StatusBadge, type ReservationLook } from "./reservation-look";
 import { displayServiceName } from "@/lib/service-pricing";
-import { addDays, formatDateDisplay, formatJstDate, formatTime, statusColor, statusLabel } from "@/lib/timeline";
+import { addDays, formatDateDisplay, formatJstDate, formatTime, statusColor, statusLabel, treatmentEndAt } from "@/lib/timeline";
 import type { Reservation } from "@/types/api";
 
 type ReservationListCardProps = {
@@ -21,7 +21,8 @@ type ReservationListCardProps = {
 export function ReservationListCard({ reservation, onDetails, onCustomerClick, actions, showDate = false, showStoreName = true, look }: Readonly<ReservationListCardProps>) {
   const v2 = look === "calendar-v2";
   const start = new Date(reservation.startAt);
-  const end = new Date(reservation.endAt);
+  const treatmentEnd = treatmentEndAt(reservation);
+  const end = new Date(treatmentEnd);
   const endDay = formatJstDate(end);
   let endDate = "";
   if (endDay !== formatJstDate(start)) {
@@ -38,7 +39,7 @@ export function ReservationListCard({ reservation, onDetails, onCustomerClick, a
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium tabular-nums">
             {showDate && <>{formatDateDisplay(start)} </>}
-            {formatTime(reservation.startAt)}–{endDate}{formatTime(reservation.endAt)}
+            {formatTime(reservation.startAt)}–{endDate}{formatTime(treatmentEnd)}
           </p>
           {onCustomerClick ? (
             <button

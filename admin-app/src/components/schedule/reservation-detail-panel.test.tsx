@@ -158,6 +158,11 @@ beforeEach(() => {
 });
 
 describe("ReservationDetailPanel", () => {
+  it("予定表と同じ施術の終わりを出し、片付けを含む枠の解放を添える", () => {
+    render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
+    expect(screen.getByText(/10:00–10:55（枠の解放 11:00）$/)).toBeTruthy();
+  });
+
   it("承認確認中に予約状態が変わった場合は理由を示して送信を止める", async () => {
     const user = userEvent.setup();
     reservation = { ...reservation, status: "pending_approval", lineFriendStatus: "friend" };

@@ -61,12 +61,15 @@ import {
   type ReservationSearchFilter,
 } from "@/hooks/use-reservation-search";
 import { useReservationAction } from "@/hooks/use-reservations";
+import { useCalendarDate } from "@/components/calendar-v2/use-calendar-days";
 import type { ReservationSearchItem, ReservationSearchResponse, Service } from "@/types/api";
 import {
   statusLabel,
   statusColor,
+  formatJstDate,
   formatTime,
   formatDateDisplay,
+  treatmentEndAt,
 } from "@/lib/timeline";
 import { errorMessage } from "@/lib/error-messages";
 import { ApiError } from "@/lib/api-client";
@@ -260,6 +263,14 @@ export default function ReservationsPage() {
       setSortDir(mode === "history" ? "desc" : "asc");
     }
   };
+  // 「今日」などの期間は、開いたまま日が変わっても、履歴から戻っても、その日から数える。
+  const today = formatJstDate(useCalendarDate().now);
+  useEffect(() => {
+    if (viewMode === "pending" || viewMode === "custom") return;
+    const range = reservationPresetRange(viewMode);
+    setFrom(range.from);
+    setTo(range.to);
+  }, [today, viewMode]);
   const resetFilters = () => {
     setKeyword("");
     setDebouncedKeyword("");
@@ -288,11 +299,12 @@ export default function ReservationsPage() {
     };
   }, [from, to, viewMode, dateValidationMessage, storeId, serviceId, statusFilter, debouncedKeyword]);
 
-  const { data: searchData, isPending, isError, error, isPlaceholderData, isFetching } = useReservationSearch(filter);
+  const { data: searchData, isPending, isError, error, isPlaceholderData } = useReservationSearch(filter);
   // placeholder は前の条件の結果なので、件数や承認操作も含めて新しい結果として表示しない。
   // 無効な条件では query が止まっても placeholder が残るため、filter も確認する。
-  const data = filter && !isDebouncing && !isPlaceholderData && !isError ? searchData : undefined;
-  const isSearching = viewMode !== "pending" && !!filter && (isDebouncing || isPending || isPlaceholderData || isFetching);
+  // 開いたままの読み直しが失敗したときは、前の結果を残して、失敗を上に出す。
+  const data = filter && !isDebouncing && !isPlaceholderData ? searchData : undefined;
+  const isSearching = viewMode !== "pending" && !!filter && (isDebouncing || isPending || isPlaceholderData);
   const queryErrorMessage = reservationQueryErrorMessage(error);
 
   const reservations = useMemo(() => {
@@ -699,7 +711,7 @@ export default function ReservationsPage() {
                 >
                   <TableCell className="whitespace-nowrap text-sm">
                     {formatDateDisplay(new Date(r.startAt))}{" "}
-                    {formatTime(r.startAt)}–{formatTime(r.endAt)}
+                    {formatTime(r.startAt)}–{formatTime(treatmentEndAt(r))}
                   </TableCell>
                   <TableCell className="text-sm">
                     <button
