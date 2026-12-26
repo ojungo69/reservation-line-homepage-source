@@ -864,6 +864,24 @@ export async function rescheduleAdminReservation(input: {
   if (!target.ok) return target;
   const { reservation } = target;
   if (!isReschedulableReservation(reservation)) return { ok: false, reason: "invalid_transition" };
+
+  // A repeat is answered from the request alone, before the checks below: the booking may have moved since.
+  const requestHash = await createRequestHash({
+    reservationId: input.reservationId,
+    normalizedStartAt: requestValidation.startAt && toIso(requestValidation.startAt),
+    durationMinutes: durationOverride
+  });
+  const nowIso = toIso(new Date(nowMs));
+  const idempotencyResult = await resolveRescheduleIdempotency({
+    db: input.db,
+    idempotencyKey: input.request.idempotencyKey,
+    requestHash,
+    nowIso
+  });
+  if (idempotencyResult) {
+    return idempotencyResult;
+  }
+
   const startAt = requestValidation.startAt ?? new Date(reservation.start_at);
 
   const effectiveDuration = durationOverride ?? reservation.duration_minutes;
@@ -876,23 +894,6 @@ export async function rescheduleAdminReservation(input: {
   const businessTimeError = await ensureBusinessTime(input.db, reservation.store_id, reservation.timezone, startAt, endAt);
   if (businessTimeError) {
     return businessTimeError;
-  }
-
-  const requestHash = await createRequestHash({
-    reservationId: input.reservationId,
-    // Only a start that was sent: a repeat must match even after the booking has moved.
-    normalizedStartAt: requestValidation.startAt && toIso(startAt),
-    durationMinutes: durationOverride
-  });
-  const nowIso = toIso(new Date(nowMs));
-  const idempotencyResult = await resolveRescheduleIdempotency({
-    db: input.db,
-    idempotencyKey: input.request.idempotencyKey,
-    requestHash,
-    nowIso
-  });
-  if (idempotencyResult) {
-    return idempotencyResult;
   }
 
   const idempotencyId = crypto.randomUUID();
