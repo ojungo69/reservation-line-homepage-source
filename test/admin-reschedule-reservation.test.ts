@@ -1376,6 +1376,58 @@ describe("admin reservation reschedule API", () => {
     }
   });
 
+  it("changes only the length, from the start the booking has now, when no start is sent", async () => {
+    const db = createMigratedSqliteD1();
+    const access = createAdminRescheduleAccessFixture();
+    vi.stubGlobal("fetch", createAccessJwksFetchMock(TEAM_DOMAIN, access.jwk));
+
+    try {
+      insertAdminUser(db);
+      insertConfirmedReservation(db); // start 01:00
+      // Someone moves the booking to 03:00 while another screen still shows 01:00.
+      const moved = await postReschedule(db, access.token, RESERVATION_ID, {
+        idempotencyKey: "admin-reschedule-elsewhere-1",
+        startAt: "2026-06-01T03:00:00.000Z"
+      });
+      expect(moved.status).toBe(200);
+
+      const response = await postReschedule(db, access.token, RESERVATION_ID, {
+        idempotencyKey: "admin-reschedule-length-only-1",
+        treatmentMinutes: 70
+      });
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        ok: true,
+        startAt: "2026-06-01T03:00:00.000Z",
+        endAt: "2026-06-01T04:15:00.000Z" // 03:00 + (70 + 5 buffer)
+      });
+      // Only the move is worth a notice.
+      expect(db.sqlite.prepare(
+        "SELECT COUNT(*) AS count FROM notification_jobs WHERE reservation_id = ? AND template_key = 'reservation_time_changed'"
+      ).get(RESERVATION_ID)).toEqual({ count: 1 });
+    } finally {
+      db.sqlite.close();
+    }
+  });
+
+  it.each([
+    { name: "neither a start nor a length", body: {} },
+    { name: "a start that is not text", body: { startAt: 1, treatmentMinutes: 70 } }
+  ])("refuses $name", async ({ body }) => {
+    const db = createMigratedSqliteD1();
+    const access = createAdminRescheduleAccessFixture();
+    vi.stubGlobal("fetch", createAccessJwksFetchMock(TEAM_DOMAIN, access.jwk));
+
+    try {
+      insertAdminUser(db);
+      insertConfirmedReservation(db);
+      const response = await postReschedule(db, access.token, RESERVATION_ID, { idempotencyKey: "admin-reschedule-refused-1", ...body });
+      expect(response.status).toBe(400);
+    } finally {
+      db.sqlite.close();
+    }
+  });
+
   it("notifies when a request moves the start time even if treatmentMinutes is also present", async () => {
     const db = createMigratedSqliteD1();
     const access = createAdminRescheduleAccessFixture();

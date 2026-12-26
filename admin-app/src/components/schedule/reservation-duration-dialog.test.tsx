@@ -81,10 +81,10 @@ describe("ReservationDurationDialog", () => {
     await user.click(screen.getByRole("button", { name: "この長さに変更" }));
 
     expect(reschedule).toHaveBeenCalledTimes(1);
-    expect(reschedule.mock.calls[0][0]).toMatchObject({
+    expect(reschedule.mock.calls[0][0]).toEqual({
       reservationId: "res-1",
-      startAt: "2026-09-01T09:00:00+09:00",
       treatmentMinutes: 90,
+      idempotencyKey: expect.any(String),
     });
   });
 
