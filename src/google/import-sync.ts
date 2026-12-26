@@ -1,6 +1,6 @@
 import { defaultGoogleCalendarAccessTokenProvider } from "./service-account";
 import { fetchStoreCalendars } from "./store-calendars";
-import { freedMemosStatement } from "./calendar-memos";
+import { freedMemosStatement, isTimeTakenSql } from "./calendar-memos";
 import { privateMinimoTitle } from "../minimo/calendar-label";
 import { finishMinimoCreation, hasPrivateMinimoOwner } from "./minimo-event";
 import { calculateGoogleRetryDelayMs } from "./retry-backoff";
@@ -1757,10 +1757,6 @@ const recordReservationMarkerMismatch = async (input: {
   });
 };
 
-/**
- * A Minimo booking that came to a partly taken time holds the free part and takes the rest once that is free
- * (minimo/inbound.ts), so its whole time counts, except for what this block held before the booking came.
- */
 const hasExternalBlockSlotConflict = async (input: {
   db: D1Database;
   storeId: string;
@@ -1769,41 +1765,14 @@ const hasExternalBlockSlotConflict = async (input: {
   endAt: string;
   externalBlockId: string;
 }) => {
-  const { storeId, resourceId, startAt, endAt, externalBlockId } = input;
   const conflict = await input.db
     .prepare(
       `
-        SELECT 1
-        FROM slot_locks
-        WHERE store_id = ?
-          AND resource_id = ?
-          AND slot_at >= ?
-          AND slot_at < ?
-          AND NOT (
-            owner_type = 'external_block'
-            AND owner_id = ?
-          )
-        UNION ALL
-        SELECT 1
-        FROM external_blocks booking
-        WHERE booking.store_id = ?
-          AND booking.resource_id = ?
-          AND booking.source = 'minimo'
-          AND booking.status = 'active'
-          AND booking.start_at < ?
-          AND booking.end_at > ?
-          AND NOT EXISTS (
-            SELECT 1
-            FROM external_blocks own
-            WHERE own.id = ?
-              AND own.status = 'active'
-              AND own.start_at <= max(booking.start_at, ?)
-              AND own.end_at >= min(booking.end_at, ?)
-          )
-        LIMIT 1
+        WITH plan(storeId, resourceId, startAt, endAt, blockId) AS (VALUES (?, ?, ?, ?, ?))
+        SELECT 1 FROM plan WHERE ${isTimeTakenSql("plan")}
       `
     )
-    .bind(storeId, resourceId, startAt, endAt, externalBlockId, storeId, resourceId, endAt, startAt, externalBlockId, startAt, endAt)
+    .bind(input.storeId, input.resourceId, input.startAt, input.endAt, input.externalBlockId)
     .first();
   return conflict !== null;
 };

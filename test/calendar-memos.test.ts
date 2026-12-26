@@ -266,10 +266,10 @@ describe("calendar memos (specs/034-calendar-memos, specs/035-calendar-moves)", 
   });
 
   // It took what was free of its time, and waits for the rest.
-  const waitingMinimo = (from: string, to: string) => d1.sqlite.prepare(
+  const waitingMinimo = (from: string, to: string, resourceId = "resource_kyoto_calendar") => d1.sqlite.prepare(
     `INSERT INTO external_blocks (id, store_id, resource_id, source, start_at, end_at, status, minimo_reservation_id, minimo_staff_id)
-     VALUES ('minimo-block', 'kyoto', 'resource_kyoto_calendar', 'minimo', ?, ?, 'active', 'minimo-1', 'staff-1')`
-  ).run(utc(from), utc(to));
+     VALUES ('minimo-block', 'kyoto', ?, 'minimo', ?, ?, 'active', 'minimo-1', 'staff-1')`
+  ).run(resourceId, utc(from), utc(to));
 
   it("lets a Minimo booking that still waits for part of its time go first", async () => {
     await importEvents([event()], ordinary);
@@ -303,6 +303,30 @@ describe("calendar memos (specs/034-calendar-memos, specs/035-calendar-moves)", 
     expect(now.memos).toEqual([]);
     expect(now.externalBlocks.find((block) => block.id !== "minimo-block")).toMatchObject({ titleSnapshot: "研修", startAt: utc("14:00"), endAt: utc("15:00") });
     expect(held()).toEqual(steps("14:00", "15:00"));
+    // What it held before the booking came is all that it may keep of the booking's time.
+    await importEvents([event({ etag: "etag-3", start: at("14:00"), end: at("15:30") })], ordinary);
+    expect((await list()).memos).toMatchObject([{ startAt: utc("14:00"), endAt: utc("15:30") }]);
+    expect(held()).toEqual(steps("14:00", "15:00"));
+  });
+
+  it("takes in a plan that was made longer although a Minimo booking came over the part it still holds", async () => {
+    await importEvents([event({ start: at("14:00"), end: at("16:00") })], ordinary);
+    waitingMinimo("14:30", "15:00");
+    await importEvents([event({ etag: "etag-2", start: at("12:30"), end: at("16:00") })], ordinary);
+    expect((await list()).memos).toHaveLength(1);
+    cancelBooking();
+    await importEvents([], ordinary);
+    expect((await list()).memos).toEqual([]);
+    expect(held()).toEqual(steps("12:30", "16:00"));
+  });
+
+  it("holds nothing against a Minimo booking of another calendar of the store, and sees one that began twelve hours before", async () => {
+    await importEvents([event({ start: at("14:00"), end: at("15:00") })], ordinary);
+    // Plans go to the store's first calendar, and this one is now before the other.
+    d1.sqlite.exec("INSERT INTO store_resources (id, store_id, name, resource_type) VALUES ('resource_a', 'kyoto', 'Fixture', 'staff_calendar')");
+    waitingMinimo("02:05", "14:05", "resource_a");
+    await importEvents([event({ etag: "etag-2", summary: "研修", start: at("14:00"), end: at("15:00") })], ordinary);
+    expect((await list()).memos).toMatchObject([{ title: "研修", startAt: utc("14:00") }]);
   });
 
   it("takes in ten memos at a time, the earliest first, and one of two at the same time", async () => {

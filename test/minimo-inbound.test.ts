@@ -104,7 +104,11 @@ describe("Minimo imported bookings", () => {
       expect(await apply(booking.endAt)).toMatchObject({ updated: 0, conflicts: 1 });
     }
     // Made shorter again, it gives its time up only once nothing is in the way.
-    db.sqlite.exec("DELETE FROM slot_locks WHERE id = 'foreign-lock'");
+    db.sqlite.exec("DELETE FROM slot_locks WHERE id = 'foreign-lock' OR slot_at = '2026-09-29T01:30:00.000Z'");
+    addForeignMinimoLock(db.sqlite, "foreign-lock-2", "kyoto", resourceId, "2026-09-29T01:30:00.000Z");
+    expect(await apply("2026-09-29T02:00:00.000Z")).toMatchObject({ updated: 0, conflicts: 1 });
+    expect(block()).toEqual({ start_at: booking.startAt, end_at: booking.endAt });
+    db.sqlite.exec("DELETE FROM slot_locks WHERE id = 'foreign-lock-2'");
     expect(await apply("2026-09-29T02:00:00.000Z")).toMatchObject({ updated: 1, conflicts: 0 });
     expect(block()).toEqual({ start_at: booking.startAt, end_at: "2026-09-29T02:00:00.000Z" });
     db.sqlite.close();

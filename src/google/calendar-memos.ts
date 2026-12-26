@@ -31,28 +31,41 @@ export const calendarMemosStatement = (
   `).bind(storeId, storeId, to, from);
 
 /**
- * The Google event ids (`eventId`) of one calendar's memos, not yet over, whose whole time is free. Their own block may
- * still hold a part of it. A Minimo booking can hold only some of its time while it waits for the rest, so it comes first.
+ * Whether anything but its own block has a part of a plan's time. `plan` names a row with storeId, resourceId, startAt,
+ * endAt and blockId. A Minimo booking that came to a partly taken time holds the free part and takes the rest once that is
+ * free (minimo/inbound.ts), so its whole time counts, except for what the plan's block held before the booking came.
+ * None is longer than twelve hours, and that bound keeps the index from reading every block before the plan.
  */
+export const isTimeTakenSql = (plan: string) => `(
+  EXISTS (
+    SELECT 1 FROM slot_locks
+    WHERE store_id = ${plan}.storeId AND resource_id = ${plan}.resourceId AND slot_at >= ${plan}.startAt AND slot_at < ${plan}.endAt
+      AND NOT (owner_type = 'external_block' AND owner_id IS ${plan}.blockId)
+  )
+  OR EXISTS (
+    SELECT 1 FROM external_blocks booking
+    WHERE booking.store_id = ${plan}.storeId AND booking.resource_id = ${plan}.resourceId
+      AND booking.source = 'minimo' AND booking.status = 'active'
+      AND booking.start_at < ${plan}.endAt AND booking.end_at > ${plan}.startAt
+      AND booking.start_at > strftime('%Y-%m-%dT%H:%M:%fZ', ${plan}.startAt, '-12 hours')
+      AND NOT EXISTS (
+        SELECT 1 FROM external_blocks own
+        WHERE own.id = ${plan}.blockId AND own.status = 'active' AND own.resource_id = booking.resource_id
+          AND own.start_at <= max(booking.start_at, ${plan}.startAt) AND own.end_at >= min(booking.end_at, ${plan}.endAt)
+      )
+  )
+)`;
+
+/** The Google event ids (`eventId`) of one calendar's memos, not yet over, whose whole time is free. */
 export const freedMemosStatement = (
   db: D1Database,
   { storeId, calendarId, resourceId, now, limit }: { storeId: string; calendarId: string; resourceId: string; now: string; limit: number }
 ) =>
   db.prepare(`
-    SELECT eventId FROM (${MEMOS_SQL}) memo
-    WHERE storeId = ? AND calendarId = ? AND endAt > ?
-      AND NOT EXISTS (
-        SELECT 1 FROM slot_locks
-        WHERE store_id = memo.storeId AND resource_id = ? AND slot_at >= memo.startAt AND slot_at < memo.endAt
-          AND NOT (owner_type = 'external_block' AND owner_id IS memo.blockId)
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM external_blocks
-        WHERE store_id = memo.storeId AND resource_id = ? AND source = 'minimo' AND status = 'active'
-          AND start_at < memo.endAt AND end_at > memo.startAt
-      )
+    SELECT eventId FROM (SELECT *, ? AS resourceId FROM (${MEMOS_SQL})) memo
+    WHERE storeId = ? AND calendarId = ? AND endAt > ? AND NOT ${isTimeTakenSql("memo")}
     ORDER BY startAt, id LIMIT ?
-  `).bind(storeId, calendarId, now, resourceId, resourceId, limit);
+  `).bind(resourceId, storeId, calendarId, now, limit);
 
 /** The titles by which staff mark a plan as their own copy of a Minimo booking. */
 export const isMinimoTitleSql = (column: string) => `(${column} LIKE '%minimo%' OR ${column} LIKE '%ミニモ%')`;
