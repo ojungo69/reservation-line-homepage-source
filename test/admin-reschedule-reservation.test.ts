@@ -736,7 +736,8 @@ describe("admin reservation reschedule API", () => {
           idempotencyKey: "admin-reschedule-legacy-1",
           startAt: "2026-06-01T03:00:00.000Z"
         },
-        now: () => Date.parse("2026-05-12T00:00:00.000Z")
+        // After the requested 03:00: a repeat is answered although its time has passed.
+        now: () => Date.parse("2026-06-01T04:00:00.000Z")
       });
 
       expect(result).toMatchObject({ ok: true, replayed: true });
