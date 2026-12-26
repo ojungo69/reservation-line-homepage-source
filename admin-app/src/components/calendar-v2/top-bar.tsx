@@ -6,6 +6,7 @@ import { useShellV2 } from "@/components/shell-v2/shell-context";
 import { StoreSwitchV2 } from "@/components/shell-v2/store-switch-v2";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ignoreHeldEnter } from "@/hooks/use-confirmed-submit";
 import { cn } from "@/lib/utils";
 import type { CalendarView } from "./columns";
 import { GUTTER_CLASS } from "./grid";
@@ -163,6 +164,7 @@ export function CalendarTopBar({
           // would wrap the bar to a third row.
           <button
             type="button"
+            onKeyDown={ignoreHeldEnter}
             onClick={(event) => shell.openPalette(event.currentTarget)}
             aria-label="ページ移動 (Cmd/Ctrl+K)"
             aria-keyshortcuts="Meta+K Control+K"
@@ -173,6 +175,7 @@ export function CalendarTopBar({
         )}
         <button
           type="button"
+          onKeyDown={ignoreHeldEnter}
           onClick={(event) => onOpenSearch(event.currentTarget)}
           aria-label="予約を探す"
           aria-keyshortcuts={letterKeys ? "/" : undefined}
@@ -183,6 +186,7 @@ export function CalendarTopBar({
         <StoreSwitchV2 onOpenChange={(open) => { if (open) onToolOpen?.(); }} />
         <button
           type="button"
+          onKeyDown={ignoreHeldEnter}
           onClick={(event) => onOpenPending(event.currentTarget)}
           className={cn("min-h-11 rounded-full bg-cal-pending px-4 text-sm font-medium text-cal-on-pending max-sm:px-3", PRESSABLE)}
         >

@@ -1676,7 +1676,10 @@ describe("Google Calendar import jobs", () => {
     expect(captureExceptionSpy).not.toHaveBeenCalled();
   });
 
-  it("stores the actual Google event title as title_snapshot instead of a hardcoded placeholder", async () => {
+  it.each([
+    ["the actual Google event title", "Team standup meeting"],
+    ["a long title whole, so that a phone number at its end can still be masked", `${"相".repeat(505)} 090-1234-5678`]
+  ])("stores %s as title_snapshot", async (_name, title) => {
     insertActiveChannel(null);
     insertImportJob("full_reconcile");
     const fetchMock = vi.fn(async () =>
@@ -1686,7 +1689,7 @@ describe("Google Calendar import jobs", () => {
             id: "google_title_event_1",
             etag: "google_title_etag_1",
             status: "confirmed",
-            summary: "Team standup meeting",
+            summary: title,
             transparency: "opaque",
             updated: "2026-06-01T00:00:00.000Z",
             start: {
@@ -1719,7 +1722,7 @@ describe("Google Calendar import jobs", () => {
     const block = d1.sqlite
       .prepare("SELECT title_snapshot FROM external_blocks WHERE google_event_id = 'google_title_event_1'")
       .get() as { title_snapshot: string };
-    expect(block.title_snapshot).toBe("Team standup meeting");
+    expect(block.title_snapshot).toBe(title);
   });
 
   it("uses fallback title when Google event summary is missing or empty", async () => {

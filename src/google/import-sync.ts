@@ -2009,7 +2009,8 @@ const importExternalBlock = async (input: ExternalBlockImportInput) => {
   const { slots, existing, externalBlockId, googleEventId } = plan;
   const googleEtag = isNonEmptyString(input.event.etag, 512) ? input.event.etag : null;
   const googleUpdatedAt = isNonEmptyString(input.event.updated, 64) ? input.event.updated : null;
-  const titleSnapshot = (extractEventSummary(input.event) ?? "（タイトルなし）").slice(0, 512);
+  // Whole: a cut can leave half a phone number, which the operators' app then cannot mask.
+  const titleSnapshot = extractEventSummary(input.event) ?? "（タイトルなし）";
   const statements = [
     existing
       ? input.db

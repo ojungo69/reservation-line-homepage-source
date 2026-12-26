@@ -1085,6 +1085,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
           aria-label="予約を追加"
           disabled={menuBusy}
           aria-describedby={menuHeldReasonId}
+          onKeyDown={ignoreHeldEnter}
           onClick={(event) => openCreate(event.currentTarget)}
           className={cn(
             "glass-thick absolute bottom-[calc(1rem+env(safe-area-inset-bottom))] right-4 z-40 grid size-14 place-items-center rounded-full",
