@@ -191,6 +191,19 @@ describe("ReservationDetailPanel", () => {
       .toBe("承認できません。LINEの友だち状態・承認期限・予約状態を再確認してください。");
   });
 
+  it("承認が断られ、新しい版を読んで確認が閉じても、確認点は残る", async () => {
+    const user = userEvent.setup();
+    reservation = { ...reservation, status: "pending_approval", lineFriendStatus: "friend", version: 7 };
+    const { rerender } = render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
+    await user.click(screen.getByRole("button", { name: "承認" }));
+    await user.click(screen.getByRole("button", { name: "予約を承認する" }));
+    await act(async () => { runAction.mock.calls[0]?.[1]?.onError?.(new ApiError(409, { reason: "invalid_transition" })); });
+    reservation = { ...reservation, status: "expired", version: 8 };
+    rerender(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain("予約状態を再確認してください");
+  });
+
   it("完了のinvalid_transitionでは承認用の確認点を表示しない", async () => {
     const user = userEvent.setup();
     reservation = { ...reservation, status: "confirmed" };
@@ -656,12 +669,15 @@ describe("ReservationDetailPanel の終端状態の訂正", () => {
   it("却下の確認が閉じても、書いた理由は残る", async () => {
     const user = userEvent.setup();
     reservation = { ...reservation, status: "pending_approval", version: 7 };
-    const { rerender } = render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
+    const onDraftChange = vi.fn();
+    const { rerender } = render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} onDraftChange={onDraftChange} />);
     await user.click(screen.getByRole("button", { name: "却下" }));
     await user.type(screen.getByLabelText("却下理由（任意・お客様に通知されます）"), "別日時をご案内します");
 
     reservation = { ...reservation, version: 9 };
-    rerender(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
+    rerender(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} onDraftChange={onDraftChange} />);
+    // 残っている間は、書きかけとして守る。
+    expect(onDraftChange).toHaveBeenLastCalledWith(true);
     await user.click(screen.getByRole("button", { name: "却下" }));
     await user.click(screen.getByRole("button", { name: "予約を却下する" }));
     expect(runAction).toHaveBeenCalledWith(

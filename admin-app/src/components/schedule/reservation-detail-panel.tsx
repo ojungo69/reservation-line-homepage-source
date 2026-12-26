@@ -219,7 +219,8 @@ function DetailFrame({
   );
 }
 
-type ConfirmState = (typeof ACTION_CONFIG)[number] | null;
+/** version は、確認を開いた時に見ていた版。 */
+type ConfirmState = ((typeof ACTION_CONFIG)[number] & { version: number }) | null;
 
 const isCorrection = (action: ReservationAction) => action === "correct-no-show" || action === "restore-completed";
 
@@ -526,7 +527,7 @@ export function ReservationDetailPanel({
   // 施術メモの破棄確認は、保存済みの値と違うときだけ出す。
   const hasUnsavedNotes = (editingNotes || showNotesPrompt) && notesText !== (notesBaseline ?? "");
   // メニューの選択はダイアログが持つので、開いている間は /me の自動再取得を止める。
-  const hasDraft = reservationId !== null && (menuOpen || hasUnsavedNotes || (confirm?.action === "reject" && rejectReason !== ""));
+  const hasDraft = reservationId !== null && (menuOpen || hasUnsavedNotes || rejectReason !== "");
   useLayoutEffect(() => {
     onDraftChange?.(hasDraft);
   }, [hasDraft, onDraftChange]);
@@ -578,7 +579,7 @@ export function ReservationDetailPanel({
         action: confirm.action,
         reason: confirm.action === "reject" ? rejectReason.trim() || undefined : undefined,
         // 画面で見た版にだけ行う。その後に日時などが変わっていたら、サーバーが断る（訂正では必須）。
-        expectedVersion: reservation?.version,
+        expectedVersion: confirm.version,
       },
       {
         onSuccess: () => {
@@ -737,6 +738,8 @@ export function ReservationDetailPanel({
             )}
             {menuChangeState && <MenuChangeFeedback change={menuChangeState} reservationId={reservation.id} hideNotice={menuOpen} />}
             {readNotice}
+            {/* 新しい版を読んで確認が閉じた後も、承認できなかったわけを残す。 */}
+            {!confirm && approvalFailure && <p role="alert" className="text-sm text-destructive">{approvalFailure}</p>}
 
             <Separator />
 
@@ -911,7 +914,7 @@ export function ReservationDetailPanel({
                   className={v2 && cfg.variant === "default" ? V2_PRIMARY : undefined}
                   size="sm"
                   disabled={isActioning || calendarChangePending || readUnavailable}
-                  onClick={() => { setApprovalFailure(""); setConfirm(cfg); }}
+                  onClick={() => { setApprovalFailure(""); setConfirm({ ...cfg, version: reservation.version }); }}
                 >
                   {cfg.label}
                 </Button>
