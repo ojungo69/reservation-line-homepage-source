@@ -441,7 +441,7 @@ export function PendingApprovalsCard({
       </AlertDialog>
 
       <RejectReasonDialog
-        open={rejectTarget !== null}
+        bookingId={rejectTarget?.id ?? null}
         description={
           rejectTarget
             ? `${formatWhen(rejectTarget.startAt)} ${rejectTarget.customerDisplayName} 様の予約を却下します。顧客に通知されます。${readStatus}${rejectHeld ? ` ${MENU_CHANGE_APPROVAL_BLOCKED_REASON}` : ""}`

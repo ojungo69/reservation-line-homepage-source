@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -17,27 +17,26 @@ import { Textarea } from "@/components/ui/textarea";
  * 理由は任意 (500字まで)。監査ログに記録し、入力時はお客様への却下通知にも本文として届く。
  */
 export function RejectReasonDialog({
-  open,
+  bookingId,
   description,
   onOpenChange,
   onConfirm,
   confirmDisabled = false,
 }: Readonly<{
-  open: boolean;
+  /** 却下する予約。null の間は閉じている。 */
+  bookingId: string | null;
   description: string;
   onOpenChange: (open: boolean) => void;
   onConfirm: (reason: string) => void;
   confirmDisabled?: boolean;
 }>) {
-  const [reason, setReason] = useState("");
-
-  // 開くたびに前回の入力を引き継がない。
-  useEffect(() => {
-    if (open) setReason("");
-  }, [open]);
+  // 打った理由は、その予約の分だけ。別の予約には引き継がない。断られたり通信が切れたりした後に、
+  // 同じ予約で開き直すと残っている。
+  const [draft, setDraft] = useState({ bookingId, text: "" });
+  const reason = draft.bookingId === bookingId ? draft.text : "";
 
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
+    <AlertDialog open={bookingId !== null} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>予約を却下しますか?</AlertDialogTitle>
@@ -48,7 +47,7 @@ export function RejectReasonDialog({
           <Textarea
             id="reject-reason"
             value={reason}
-            onChange={(e) => setReason(e.target.value)}
+            onChange={(e) => setDraft({ bookingId, text: e.target.value })}
             maxLength={500}
             rows={3}
             placeholder="例: 同時間帯に別のご予約が重なったため"

@@ -817,7 +817,7 @@ export default function ReservationsPage() {
       </AlertDialog>
 
       <RejectReasonDialog
-        open={rejectTarget !== null}
+        bookingId={rejectTarget?.id ?? null}
         confirmDisabled={isError}
         description={
           rejectTarget

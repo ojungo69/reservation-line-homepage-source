@@ -490,6 +490,10 @@ describe("reservation action mutation", () => {
     });
     // 訂正は customer_visits を動かすので顧客側のキャッシュも落とす。
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["customers"] });
+    // 読み直すのは画面のほう。「再読み込みしてください」とは言わない。
+    expect(mocks.showErrorToast).toHaveBeenCalledWith(conflict, undefined, {
+      stale_snapshot: expect.not.stringContaining("再読み込み"),
+    });
   });
 
   it("releases the per-reservation lock after a request error", async () => {
@@ -509,7 +513,7 @@ describe("reservation action mutation", () => {
         }),
       ).rejects.toBe(error);
     });
-    expect(mocks.showErrorToast).toHaveBeenCalledWith(error);
+    expect(mocks.showErrorToast.mock.lastCall?.[0]).toBe(error);
 
     await act(async () => {
       await result.current.mutateAsync({
@@ -548,7 +552,7 @@ describe("reservation action mutation", () => {
       body: { reason: "bulk_in_progress" },
     });
     expect(mocks.api.post).not.toHaveBeenCalled();
-    expect(mocks.showErrorToast).toHaveBeenCalledWith(received);
+    expect(mocks.showErrorToast.mock.lastCall?.[0]).toBe(received);
   });
 });
 
