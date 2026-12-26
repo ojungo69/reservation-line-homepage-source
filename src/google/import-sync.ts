@@ -131,7 +131,6 @@ type ReservationForGoogleMoveRow = {
   customer_id: string;
   resource_id: string;
   line_identity_id: string | null;
-  google_event_etag: string | null;
   status: string;
   start_at: string;
   end_at: string;
@@ -1096,7 +1095,6 @@ const fetchReservationForGoogleMove = async (input: {
           reservations.customer_id,
           reservations.resource_id,
           reservations.line_identity_id,
-          reservations.google_event_etag,
           reservations.status,
           reservations.start_at,
           reservations.end_at,
@@ -3305,6 +3303,60 @@ const validateReservationMoveCandidate = async (input: {
       };
 };
 
+// Staff have moved a booking's event only when its time differs from the one last recorded for it, by our own
+// write or by an earlier import. Otherwise the booking was changed here after that record, and taking the
+// event's time would undo the change, for example when staff change a booking twice within seconds.
+// Returns true when the event is no move, after recording what it does say.
+const keepBookingTime = async (input: {
+  db: D1Database;
+  job: ImportJobRow;
+  event: GoogleEvent;
+  safeSnapshot: SafeGoogleSnapshot;
+  reservationId: string;
+  nowIso: string;
+}) => {
+  const recorded = await input.db
+    .prepare(
+      `
+        SELECT
+          json_extract(google_safe_snapshot_json, '$.start_at') AS start_at,
+          json_extract(google_safe_snapshot_json, '$.end_at') AS end_at,
+          google_updated_at,
+          EXISTS (
+            SELECT 1
+            FROM calendar_sync_jobs
+            WHERE owner_type = 'reservation'
+              AND owner_id = ?
+              AND google_action = 'upsert'
+              AND status IN ('queued', 'retryable', 'processing')
+          ) AS has_waiting_write
+        FROM google_calendar_events
+        WHERE calendar_id = ?
+          AND google_event_id = ?
+      `
+    )
+    .bind(input.reservationId, input.job.calendar_id, input.safeSnapshot.google_event_id)
+    .first<{ start_at: string | null; end_at: string | null; google_updated_at: string | null; has_waiting_write: number }>();
+  if (!recorded) {
+    return false;
+  }
+  const { googleEtag, googleUpdatedAt } = getGoogleEventMetadata(input.event);
+  // The page was fetched before a newer version was recorded, so it says nothing about the event now.
+  if (Date.parse(googleUpdatedAt ?? "") < Date.parse(recorded.google_updated_at ?? "")) {
+    return true;
+  }
+  if (recorded.start_at !== input.safeSnapshot.start_at || recorded.end_at !== input.safeSnapshot.end_at) {
+    return false;
+  }
+  await recordUnchangedReservationGoogleEvent({
+    ...input,
+    // The change made here has its own write. Queue one only when that write is no longer waiting.
+    activeOutbound: recorded.has_waiting_write === 1,
+    incomingGoogleEtag: googleEtag
+  });
+  return true;
+};
+
 // Handle a Google event whose reservation is no longer active (status is not
 // pending_approval/confirmed). Extracted from processReservationGoogleEvent to
 // keep that function's cognitive complexity in check (SonarCloud S3776). Every
@@ -3325,6 +3377,9 @@ const handleNonActiveReservationGoogleEvent = async (input: {
       input.safeSnapshot.end_at !== reservation.end_at
     )
   ) {
+    if (await keepBookingTime({ ...input, reservationId: reservation.id })) {
+      return;
+    }
     await rejectReservationMoveConflict({
       db: input.db,
       job: input.job,
@@ -3455,16 +3510,10 @@ const processReservationGoogleEvent = async (input: {
     return undefined;
   }
 
-  const isSameTime =
+  if (
     input.safeSnapshot.start_at === reservation.start_at &&
-    input.safeSnapshot.end_at === reservation.end_at;
-  // A version we wrote or already took in has not been moved in Google since, so a different time means
-  // the booking was changed here afterwards. Taking the older time would undo that change, for example
-  // when staff change a booking twice within seconds. Keep ours and write it again.
-  const isKnownVersion =
-    activeOutbound ||
-    (incomingEtagForOutbound !== null && incomingEtagForOutbound === reservation.google_event_etag);
-  if (isSameTime || isKnownVersion) {
+    input.safeSnapshot.end_at === reservation.end_at
+  ) {
     await recordUnchangedReservationGoogleEvent({
       db: input.db,
       job: input.job,
@@ -3472,9 +3521,13 @@ const processReservationGoogleEvent = async (input: {
       safeSnapshot: input.safeSnapshot,
       reservationId: reservation.id,
       nowIso,
-      activeOutbound: activeOutbound && isSameTime,
+      activeOutbound,
       incomingGoogleEtag: incomingEtagForOutbound
     });
+    return undefined;
+  }
+
+  if (await keepBookingTime({ ...input, reservationId: reservation.id, nowIso })) {
     return undefined;
   }
 
