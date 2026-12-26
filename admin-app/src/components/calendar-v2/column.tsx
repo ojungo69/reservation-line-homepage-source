@@ -1,6 +1,7 @@
 import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { GripHorizontal, MoveVertical, X } from "lucide-react";
 import { canChangeReservationTime } from "@/hooks/use-calendar-reschedule";
+import { ignoreHeldEnter } from "@/hooks/use-confirmed-submit";
 import { displayServiceName } from "@/lib/service-pricing";
 import { CLEANING_MINUTES, formatTime, statusLabel, treatmentEndAt } from "@/lib/timeline";
 import { cn } from "@/lib/utils";
@@ -33,6 +34,7 @@ const STATUS_MARKERS: Partial<Record<string, string>> = {
 // Arrow keys walk the column's open slots: up and down to the next one, Home and
 // End to the ends, left and right to the nearest time next door.
 function moveSlotFocus(event: KeyboardEvent<HTMLButtonElement>) {
+  ignoreHeldEnter(event);
   const slot = event.currentTarget;
   const column = slot.closest<HTMLElement>("[data-calendar-column]");
   if (!column) return;

@@ -1368,6 +1368,9 @@ describe("ScheduleV2Page のフォーカス (UX-22)", () => {
     renderPage();
     const entry = await screen.findByRole("button", { name: "11月19日（木） 10:00 本店に予約を追加" });
     expect(entry.tabIndex).toBe(0);
+    // An Enter still held from the form that just closed does not open it again.
+    expect(fireEvent.keyDown(entry, { key: "Enter", repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(entry, { key: "Enter" })).toBe(true);
     entry.focus();
     await user.keyboard("{ArrowDown}");
     const next = screen.getByRole("button", { name: "11月19日（木） 10:15 本店に予約を追加" });
