@@ -42,9 +42,9 @@ describe("ReservationDurationDialog", () => {
     // occupancyToTreatment(60分) = 55 が初期値。
     expect(input.value).toBe("55");
 
-    // 90分に伸ばすと 終了 = 開始 + 90 + 5分バッファ = 10:35。
+    // 90分に伸ばすと 終了 = 開始 + 90 = 10:30（片付けの 5 分は含まない）。
     fireEvent.change(input, { target: { value: "90" } });
-    expect(screen.getByText("終了予定 09:00 → 10:35")).toBeTruthy();
+    expect(screen.getByText("終了予定 09:00 → 10:30")).toBeTruthy();
   });
 
   it("現在と同じ長さの送信を拒否し、reschedule を呼ばない", async () => {

@@ -70,9 +70,9 @@ export function useReservationDetail(id: string | null, calendarScope?: string) 
       ? api.get<ReservationDetailResponse>(path)
       : api.get<ReservationDetailResponse>(path, { signal: context.signal }),
     enabled: !!id,
-    staleTime: calendarScope === undefined ? 15_000 : 0,
-    // 開いたまま離れて戻ったとき、その間にほかの人が変えた日時を出す。
-    refetchOnWindowFocus: "always",
+    // 開くたびに読み直す。自動で更新される一覧より古い日時を、詳細に出さないため。
+    // 開いている間は読み直さない: 確認や入力の途中で、送る版や入力欄が入れ替わってしまう。
+    staleTime: 0,
   });
 }
 

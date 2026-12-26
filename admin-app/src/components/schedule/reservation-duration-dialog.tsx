@@ -10,12 +10,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useConfirmedSubmit } from "@/hooks/use-confirmed-submit";
 import { useRescheduleReservation } from "@/hooks/use-reservations";
-import { formatTime, formatDateDisplay } from "@/lib/timeline";
+import { CLEANING_MINUTES, formatTime, formatDateDisplay } from "@/lib/timeline";
 import { resolveRescheduleKey, type RescheduleKeyState } from "@/lib/reschedule-idempotency";
 
 // worker src/reservations/slot-times.ts と keep-in-sync。
 // 予約の占有時間 = 施術時間 + 清掃バッファ。管理画面では施術時間（バッファ除く）で扱う。
-const INTERVAL_MINUTES = 5; // RESERVATION_INTERVAL_MINUTES（清掃バッファ）
 const STEP_MINUTES = 5; // SLOT_LOCK_INTERVAL_MINUTES（入力の刻み）
 const MAX_TREATMENT_MINUTES = 235; // MAX_TOTAL_SERVICE_DURATION_MINUTES
 const MIN_TREATMENT_MINUTES = 5;
@@ -29,7 +28,7 @@ export type DurationTarget = {
 // 占有時間（end - start, 分）から施術時間（バッファ除く）を逆算する。下限で丸める。
 export const occupancyToTreatment = (startAt: string, endAt: string, minimum = MIN_TREATMENT_MINUTES): number => {
   const occ = Math.round((new Date(endAt).getTime() - new Date(startAt).getTime()) / 60000);
-  return Math.max(minimum, occ - INTERVAL_MINUTES);
+  return Math.max(minimum, occ - CLEANING_MINUTES);
 };
 
 export function ReservationDurationDialog({
@@ -106,9 +105,9 @@ function DurationForm({
     minutes >= MIN_TREATMENT_MINUTES &&
     minutes <= MAX_TREATMENT_MINUTES;
 
-  // プレビュー終了 = 開始 + 施術時間 + バッファ。無効入力時は現状維持でプレビューだけ止める。
+  // プレビュー終了 = 開始 + 施術時間（片付けは含まない）。無効入力時は現状維持でプレビューだけ止める。
   const previewEndIso = validMinutes
-    ? new Date(new Date(reservation.startAt).getTime() + (minutes + INTERVAL_MINUTES) * 60000).toISOString()
+    ? new Date(new Date(reservation.startAt).getTime() + minutes * 60000).toISOString()
     : null;
 
   const currentLabel = `${formatDateDisplay(new Date(reservation.startAt))} ${formatTime(

@@ -257,6 +257,17 @@ describe("reservation queries", () => {
     ).toBeDefined();
   });
 
+  it("reads the detail again each time it is opened, so it is not older than the list", async () => {
+    mocks.api.get.mockResolvedValue({ ok: true, reservation: { id: "reservation-1" } });
+    const wrapper = createWrapper(createClient());
+    const first = renderHook(() => useReservationDetail("reservation-1"), { wrapper });
+    await waitFor(() => expect(first.result.current.data).toBeDefined());
+    first.unmount();
+
+    renderHook(() => useReservationDetail("reservation-1"), { wrapper });
+    await waitFor(() => expect(mocks.api.get).toHaveBeenCalledTimes(2));
+  });
+
   it("gates available slots until both store and date are present", () => {
     const client = createClient();
     renderHook(() => useAvailableSlots(null, "2026-07-30"), {

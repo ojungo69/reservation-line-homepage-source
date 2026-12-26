@@ -2,13 +2,13 @@ import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState, type Keyboa
 import { GripHorizontal, MoveVertical, X } from "lucide-react";
 import { canChangeReservationTime } from "@/hooks/use-calendar-reschedule";
 import { displayServiceName } from "@/lib/service-pricing";
-import { formatTime, statusLabel, treatmentEndAt } from "@/lib/timeline";
+import { CLEANING_MINUTES, formatTime, statusLabel, treatmentEndAt } from "@/lib/timeline";
 import { cn } from "@/lib/utils";
 import type { ExternalBlock, Reservation } from "@/types/api";
 import type { Layers } from "./body";
 import type { CalendarColumn } from "./columns";
 import { CalendarEvent, eventLines, useRootFontScale, type EventTone } from "./event";
-import { CLEANING_MINUTES, DAY_MINUTES, MIN_EVENT_PX, SLOT_MINUTES, clipToDay, drawnSpan, layoutLanes, type Span } from "./geometry";
+import { DAY_MINUTES, MIN_EVENT_PX, SLOT_MINUTES, clipToDay, drawnSpan, layoutLanes, type Span } from "./geometry";
 import { useCalendarScale } from "./density";
 import { gridTime, spanLabel } from "./labels";
 import type { CalendarDirectManipulation, Candidate } from "./use-direct-manipulation";

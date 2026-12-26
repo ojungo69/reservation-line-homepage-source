@@ -218,7 +218,7 @@ export function ConflictList({ conflicts, ownerOnly = false }: Readonly<Props>) 
                 <p className="font-medium">重複する予約:</p>
                 {conflict.overlappingReservations.map((r) => (
                   <p key={r.id}>
-                    {r.customerDisplayName}: {formatDateTime(r.startAt)}〜{formatDateTime(r.endAt)}{" "}
+                    {r.customerDisplayName}: {formatDateTime(r.startAt)}〜{formatDateTime(r.endAt)}（片付けを含む）{" "}
                     <Badge variant="secondary" className="text-xs py-0">
                       {r.status}
                     </Badge>

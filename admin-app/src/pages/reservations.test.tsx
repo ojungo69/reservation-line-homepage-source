@@ -329,17 +329,20 @@ describe("ReservationsPage user flows", () => {
     reservationState.locationState = { reservationSearch: { scope: "undefined:owner:", value: { from: "2026-11-15", to: "2026-11-15", keyword: "", serviceId: "__all__", statusFilter: "__all__", sortKey: "startAt", sortDir: "asc", viewMode: "today" } } };
     render(<ReservationsPage />);
     expect(useReservationSearch).toHaveBeenLastCalledWith(expect.objectContaining({ from: "2026-11-16", to: "2026-11-16" }));
+    expect(useReservationSearch).not.toHaveBeenCalledWith(expect.objectContaining({ from: "2026-11-15" }));
     act(() => { vi.advanceTimersByTime(60_000); });
     expect(useReservationSearch).toHaveBeenLastCalledWith(expect.objectContaining({ from: "2026-11-17", to: "2026-11-17" }));
   });
 
-  it("読み直しに失敗しても、前の結果を残して失敗を伝える", () => {
+  it("読み直しに失敗しても、前の結果を残して失敗を伝え、承認と却下を止める", () => {
     const search = vi.mocked(useReservationSearch).getMockImplementation()!;
     vi.mocked(useReservationSearch).mockImplementation((filter) => ({ ...search(filter), isError: true, error: new Error("offline") }) as ReturnType<typeof useReservationSearch>);
     try {
       render(<ReservationsPage />);
-      expect(screen.getByRole("alert")).toBeTruthy();
+      expect(screen.getByRole("alert").textContent).toBe("予約の更新に失敗しました。前回取得した一覧を表示しています。");
       expect(screen.getByText("佐藤 太郎")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "承認" })).toHaveProperty("disabled", true);
+      expect(screen.getByRole("button", { name: "却下" })).toHaveProperty("disabled", true);
     } finally {
       vi.mocked(useReservationSearch).mockImplementation(search);
     }

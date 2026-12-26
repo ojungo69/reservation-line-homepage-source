@@ -1,7 +1,6 @@
 import { addDays, jstWeekday, parseHHMM } from "@/lib/timeline";
 import type { BusinessHour } from "@/types/api";
 
-export { CLEANING_MINUTES } from "@/lib/timeline";
 
 // The approved prototype's grid: 48px per hour over the whole day (DESIGN.md §5). This is the
 // compact density's scale; what is drawn reads the chosen density's (density.tsx).
