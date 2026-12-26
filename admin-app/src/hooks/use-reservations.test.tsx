@@ -272,6 +272,15 @@ describe("reservation queries", () => {
     expect(mocks.api.get).toHaveBeenCalledTimes(2);
   });
 
+  it("reads a detail that could not be read again when the connection is back", async () => {
+    mocks.api.get.mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ ok: true, reservation: { id: "reservation-1" } });
+    const { result } = renderHook(() => useReservationDetail("reservation-1"), { wrapper: createWrapper(createClient()) });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    await act(async () => { onlineManager.setOnline(false); onlineManager.setOnline(true); });
+    await waitFor(() => expect(result.current.data).toBeDefined());
+    expect(mocks.api.get).toHaveBeenCalledTimes(2);
+  });
+
   it("gates available slots until both store and date are present", () => {
     const client = createClient();
     renderHook(() => useAvailableSlots(null, "2026-07-30"), {

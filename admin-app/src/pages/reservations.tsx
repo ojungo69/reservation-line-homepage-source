@@ -306,6 +306,7 @@ export default function ReservationsPage() {
   const isSearching = viewMode !== "pending" && !!filter && (isDebouncing || isPending || isPlaceholderData);
   const queryErrorMessage = reservationQueryErrorMessage(error);
   const isActionBlocked = (id: string) => isError || pendingReservationIds.has(id) || id === heldReservationId;
+  const readStatus = isError ? "予約の一覧を確認できないため、再取得が完了するまで操作できません。" : "";
 
   const reservations = useMemo(() => {
     if (!data?.ok) return [];
@@ -789,9 +790,9 @@ export default function ReservationsPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>予約を承認しますか?</AlertDialogTitle>
-            <AlertDialogDescription>
+            <AlertDialogDescription aria-live="polite">
               {approveTarget
-                ? `${formatDateDisplay(new Date(approveTarget.startAt))} ${formatTime(approveTarget.startAt)} ${approveTarget.customerDisplayName} 様の予約を承認して確定します。顧客に通知されます。`
+                ? `${formatDateDisplay(new Date(approveTarget.startAt))} ${formatTime(approveTarget.startAt)} ${approveTarget.customerDisplayName} 様の予約を承認して確定します。顧客に通知されます。${readStatus}`
                 : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -820,7 +821,7 @@ export default function ReservationsPage() {
         confirmDisabled={isError}
         description={
           rejectTarget
-            ? `${formatDateDisplay(new Date(rejectTarget.startAt))} ${formatTime(rejectTarget.startAt)} ${rejectTarget.customerDisplayName} 様の予約を却下します。顧客に通知されます。`
+            ? `${formatDateDisplay(new Date(rejectTarget.startAt))} ${formatTime(rejectTarget.startAt)} ${rejectTarget.customerDisplayName} 様の予約を却下します。顧客に通知されます。${readStatus}`
             : ""
         }
         onOpenChange={(open) => {

@@ -653,6 +653,20 @@ export function ReservationDetailPanel({
     return visit.treatmentNotes;
   }} onResume={(latest) => { setNotesBaseline(latest); setNotesConflict(false); }} />;
 
+  // 読めていない間は確認も送れない。訳と読み直しは、詳細を覆う確認の中にも出す（書いた却下理由を残したまま直せるように）。
+  const readNotice = (reservationQuery.isError || reservationQuery.isPaused) && (
+    <div className="space-y-2">
+      <p role="alert" className="text-sm">{reservationQuery.isPaused
+        ? "オフラインのため、最新の予約情報を読み込めません。通信が回復すると読み込みます。"
+        : "最新の予約情報を取得できませんでした。"}</p>
+      {!reservationQuery.isPaused && (
+        <Button size="sm" variant="outline" onClick={() => { void reservationQuery.refetch(); }} disabled={isFetching}>
+          予約情報を再取得
+        </Button>
+      )}
+    </div>
+  );
+
   return (
     <>
       {menuChangeState && <MenuChangeAnnouncement change={menuChangeState} reservationId={reservationId} />}
@@ -722,14 +736,7 @@ export function ReservationDetailPanel({
               <CalendarRescheduleFeedback change={calendarReschedule.change} disabled={calendarReschedule.disabled} />
             )}
             {menuChangeState && <MenuChangeFeedback change={menuChangeState} reservationId={reservation.id} hideNotice={menuOpen} />}
-            {reservationQuery.isError && (
-              <div className="space-y-2">
-                <p role="alert" className="text-sm">最新の予約情報を取得できませんでした。</p>
-                <Button size="sm" variant="outline" onClick={() => { void reservationQuery.refetch(); }} disabled={isFetching}>
-                  予約情報を再取得
-                </Button>
-              </div>
-            )}
+            {readNotice}
 
             <Separator />
 
@@ -1067,6 +1074,7 @@ export function ReservationDetailPanel({
             </AlertDialogDescription>
           </AlertDialogHeader>
           {approvalFailure && <p role="alert" className="text-sm text-destructive">{approvalFailure}</p>}
+          {readNotice}
           {confirm?.action === "reject" && (
             <div className="space-y-1.5">
               <Label htmlFor="detail-reject-reason">却下理由（任意・お客様に通知されます）</Label>

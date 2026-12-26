@@ -1799,22 +1799,49 @@ describe("ReservationDetailPanel の「メニューを変更」の入口の止�
   });
 
   it.each([
-    ["読み直し中", () => { fetching = true; }],
-    ["オフラインで読み直しを待つ間", () => { paused = true; }],
-    ["読み直しの失敗", () => { queryFailed = true; }],
-  ])("どの画面でも、%s は、古い内容から変更を始めず、開いていた確認も送らない", async (_name, given) => {
+    ["読み直し中", () => { fetching = true; }, null],
+    ["オフラインで読み直しを待つ間", () => { paused = true; }, "オフラインのため、最新の予約情報を読み込めません。通信が回復すると読み込みます。"],
+    ["読み直しの失敗", () => { queryFailed = true; }, "最新の予約情報を取得できませんでした。"],
+  ])("どの画面でも、%s は、古い内容から変更を始めず、開いていた確認も送らない", async (_name, given, notice) => {
     const user = userEvent.setup();
     reservation = { ...reservation, status: "pending_approval" };
     const { rerender } = render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
     await user.click(screen.getByRole("button", { name: "承認" }));
     given();
     rerender(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
-    expect(screen.getByRole("button", { name: "予約を承認する" })).toHaveProperty("disabled", true);
-    await user.click(screen.getByRole("button", { name: "戻る" }));
+    const dialog = within(screen.getByRole("alertdialog"));
+    expect(dialog.getByRole("button", { name: "予約を承認する" })).toHaveProperty("disabled", true);
+    expect(dialog.queryByRole("alert")?.textContent ?? null).toBe(notice);
+    await user.click(dialog.getByRole("button", { name: "戻る" }));
     for (const name of ["承認", "却下", "開始時刻を変更", "長さを変更"]) {
       expect(screen.getByRole("button", { name })).toHaveProperty("disabled", true);
     }
-    expect(screen.queryByText("最新の予約情報を取得できませんでした。") !== null).toBe(queryFailed);
+    expect(screen.queryByRole("alert")?.textContent ?? null).toBe(notice);
+    // オフラインの間は、つながれば続きを読むので、押すものは無い。
+    expect(screen.queryByRole("button", { name: "予約情報を再取得" }) !== null).toBe(queryFailed);
+  });
+
+  it("却下の送信と読み直しが続けて失敗しても、確認の中で読み直し、書いた理由のまま送れる", async () => {
+    const user = userEvent.setup();
+    reservation = { ...reservation, status: "pending_approval" };
+    const { rerender } = render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
+    await user.click(screen.getByRole("button", { name: "却下" }));
+    await user.type(screen.getByLabelText("却下理由（任意・お客様に通知されます）"), "別日時をご案内します");
+    await user.click(screen.getByRole("button", { name: "予約を却下する" }));
+    await act(async () => { runAction.mock.calls[0][1].onError(new TypeError("Failed to fetch")); });
+
+    queryFailed = true;
+    rerender(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
+    const dialog = within(screen.getByRole("alertdialog"));
+    expect(dialog.getByRole("button", { name: "予約を却下する" })).toHaveProperty("disabled", true);
+    await user.click(dialog.getByRole("button", { name: "予約情報を再取得" }));
+    expect(refetchReservation).toHaveBeenCalledTimes(1);
+
+    queryFailed = false;
+    rerender(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
+    await user.click(dialog.getByRole("button", { name: "予約を却下する" }));
+    expect(runAction).toHaveBeenCalledTimes(2);
+    expect(runAction).toHaveBeenLastCalledWith(expect.objectContaining({ action: "reject", reason: "別日時をご案内します" }), expect.anything());
   });
 
   it("メニュー側の止め（disabled）なら、入口は出ない", () => {
@@ -1824,8 +1851,11 @@ describe("ReservationDetailPanel の「メニューを変更」の入口の止�
 
   it("Enter を押し続けても、calendarReschedule が無い画面で繰り返しを受け付けない (INT-12-14)", () => {
     open();
-    expect(fireEvent.keyDown(entry(), { key: "Enter", repeat: true })).toBe(false);
-    expect(fireEvent.keyDown(entry(), { key: "Enter" })).toBe(true);
+    for (const name of ["開始時刻を変更", "長さを変更", ENTRY]) {
+      const button = screen.getByRole("button", { name });
+      expect(fireEvent.keyDown(button, { key: "Enter", repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(true);
+    }
   });
 
   it("押してダイアログを開くとき、前の結果の文を消す（dismiss）", async () => {
