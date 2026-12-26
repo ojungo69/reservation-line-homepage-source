@@ -131,6 +131,7 @@ type ReservationForGoogleMoveRow = {
   customer_id: string;
   resource_id: string;
   line_identity_id: string | null;
+  google_event_etag: string | null;
   status: string;
   start_at: string;
   end_at: string;
@@ -1095,6 +1096,7 @@ const fetchReservationForGoogleMove = async (input: {
           reservations.customer_id,
           reservations.resource_id,
           reservations.line_identity_id,
+          reservations.google_event_etag,
           reservations.status,
           reservations.start_at,
           reservations.end_at,
@@ -3453,10 +3455,16 @@ const processReservationGoogleEvent = async (input: {
     return undefined;
   }
 
-  if (
+  const isSameTime =
     input.safeSnapshot.start_at === reservation.start_at &&
-    input.safeSnapshot.end_at === reservation.end_at
-  ) {
+    input.safeSnapshot.end_at === reservation.end_at;
+  // A version we wrote or already took in has not been moved in Google since, so a different time means
+  // the booking was changed here afterwards. Taking the older time would undo that change, for example
+  // when staff change a booking twice within seconds. Keep ours and write it again.
+  const isKnownVersion =
+    activeOutbound ||
+    (incomingEtagForOutbound !== null && incomingEtagForOutbound === reservation.google_event_etag);
+  if (isSameTime || isKnownVersion) {
     await recordUnchangedReservationGoogleEvent({
       db: input.db,
       job: input.job,
@@ -3464,7 +3472,7 @@ const processReservationGoogleEvent = async (input: {
       safeSnapshot: input.safeSnapshot,
       reservationId: reservation.id,
       nowIso,
-      activeOutbound,
+      activeOutbound: activeOutbound && isSameTime,
       incomingGoogleEtag: incomingEtagForOutbound
     });
     return undefined;

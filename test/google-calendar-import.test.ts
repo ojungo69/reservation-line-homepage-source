@@ -5586,6 +5586,84 @@ describe("Google Calendar import jobs", () => {
     expect(conflicts.count).toBe(0);
   });
 
+  // Staff change a booking, and change it again before our first write has been read back. The version
+  // read back is our own, so nobody moved it in Google: the newer change made here has to stay.
+  it.each([
+    { known: "the stored etag", etag: "google_reservation_etag_deleted_1", startAt: "2026-06-01T03:00:00.000Z", minutes: 60 },
+    { known: "the write ledger", etag: "google_reservation_etag_echo_1", startAt: "2026-06-01T03:00:00.000Z", minutes: 60 },
+    { known: "the stored etag, with a new length", etag: "google_reservation_etag_deleted_1", startAt: "2026-06-01T01:00:00.000Z", minutes: 90 }
+  ])("keeps a newer time when our own older write is read back ($known)", async ({ etag, startAt, minutes }) => {
+    const reservationId = await createConfirmedReservationWithGoogleEvent();
+    const endAt = new Date(Date.parse(startAt) + minutes * 60_000).toISOString();
+    insertActiveChannel(null);
+    insertImportJob("full_reconcile");
+    if (etag === "google_reservation_etag_echo_1") {
+      d1.sqlite
+        .prepare(
+          `
+            INSERT INTO google_calendar_outbound_writes (
+              id, dedupe_key, calendar_id, google_event_id, owner_type, owner_id,
+              action, expected_fingerprint, google_etag_after, expires_at
+            ) VALUES ('older_write', 'older_write', ?, 'google_reservation_event_deleted_1', 'reservation', ?,
+              'upsert', 'fingerprint', ?, '${OUTBOUND_WRITE_EXPIRES_AT}')
+          `
+        )
+        .run(CALENDAR_ID, reservationId, etag);
+    }
+    d1.sqlite
+      .prepare("UPDATE reservations SET start_at = ?, end_at = ?, duration_minutes = ?, version = version + 1 WHERE id = ?")
+      .run(startAt, endAt, minutes, reservationId);
+    d1.sqlite.prepare("DELETE FROM slot_locks WHERE owner_id = ?").run(reservationId);
+    for (const [index, slotAt] of fiveMinuteSlots(startAt, minutes).entries()) {
+      d1.sqlite
+        .prepare(
+          `
+            INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+            VALUES (?, 'kyoto', 'resource_kyoto_calendar', ?, 'reservation', ?, 'confirmed')
+          `
+        )
+        .run(`newer_lock_${index}`, slotAt, reservationId);
+    }
+
+    await processDueGoogleCalendarImportJobs({
+      db: d1 as unknown as D1Database,
+      env: {
+        GOOGLE_SERVICE_ACCOUNT_EMAIL: "calendar-sync@example.iam.gserviceaccount.com",
+        GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: "unused",
+        LINE_OPERATIONS_USER_IDS: "",
+        GOOGLE_DRIFT_ALERT_LIVE: "false"
+      },
+      fetcher: vi.fn(async () =>
+        Response.json({
+          items: [
+            {
+              id: "google_reservation_event_deleted_1",
+              etag,
+              status: "confirmed",
+              start: { dateTime: "2026-06-01T01:00:00.000Z" },
+              end: { dateTime: "2026-06-01T02:00:00.000Z" },
+              extendedProperties: {
+                private: { owner_type: "reservation", reservation_id: reservationId, store_id: "kyoto" }
+              }
+            }
+          ],
+          nextSyncToken: "sync_token_after_older_write"
+        })
+      ) as unknown as typeof fetch,
+      accessTokenProvider: async () => "google_access_token",
+      now: () => 1_800_000_000_000
+    });
+
+    const count = (sql: string) => (d1.sqlite.prepare(sql).get(reservationId) as { count: number }).count;
+    expect(d1.sqlite.prepare("SELECT start_at, end_at FROM reservations WHERE id = ?").get(reservationId))
+      .toEqual({ start_at: startAt, end_at: endAt });
+    expect(count("SELECT COUNT(*) AS count FROM audit_logs WHERE target_id = ? AND action = 'google_reservation_time_changed'")).toBe(0);
+    expect(count("SELECT COUNT(*) AS count FROM notification_jobs WHERE reservation_id = ? AND template_key = 'reservation_time_changed'")).toBe(0);
+    expect(count("SELECT COUNT(*) AS count FROM google_calendar_conflicts WHERE reservation_id = ?")).toBe(0);
+    // Google still shows the older time, so the newer one is written again even if its own job was lost.
+    expect(count("SELECT COUNT(*) AS count FROM calendar_sync_jobs WHERE owner_id = ? AND google_action = 'upsert' AND status = 'queued'")).toBe(1);
+  });
+
   it("does not reopen conflicts for invalid edit pushes while a canonical revert write is active", async () => {
     const reservationId = await createConfirmedReservationWithGoogleEvent();
     insertActiveChannel(null);
