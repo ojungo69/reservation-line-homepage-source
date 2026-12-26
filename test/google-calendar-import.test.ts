@@ -5586,6 +5586,186 @@ describe("Google Calendar import jobs", () => {
     expect(conflicts.count).toBe(0);
   });
 
+  describe("a booking changed here after its event was recorded", () => {
+    const EVENT_ID = "google_reservation_event_deleted_1";
+    const older = { startAt: "2026-06-01T01:00:00.000Z", endAt: "2026-06-01T02:00:00.000Z" };
+    const newer = { startAt: "2026-06-01T03:00:00.000Z", endAt: "2026-06-01T04:00:00.000Z" };
+    const count = (sql: string, id: string) => (d1.sqlite.prepare(sql).get(id) as { count: number }).count;
+    const timeOf = (id: string) => d1.sqlite.prepare("SELECT start_at AS startAt, end_at AS endAt FROM reservations WHERE id = ?").get(id);
+    const movesOf = (id: string) => count("SELECT COUNT(*) AS count FROM audit_logs WHERE target_id = ? AND action = 'google_reservation_time_changed'", id);
+    const conflictsOf = (id: string) => count("SELECT COUNT(*) AS count FROM google_calendar_conflicts WHERE reservation_id = ?", id);
+    const writesOf = (id: string) => count("SELECT COUNT(*) AS count FROM calendar_sync_jobs WHERE owner_id = ? AND google_action = 'upsert'", id);
+
+    // A booking at `booked`, whose event was last recorded at `recorded`, and an import that reads `event`.
+    const importEvent = async (input: {
+      booked: typeof older;
+      recorded: typeof older;
+      event: typeof older & { etag: string; updated: string };
+      status?: string;
+      write?: { status: "queued" | "processing"; lockedUntil: string | null };
+    }) => {
+      const id = await createConfirmedReservationWithGoogleEvent();
+      insertActiveChannel(null);
+      insertImportJob("full_reconcile");
+      const minutes = (Date.parse(input.booked.endAt) - Date.parse(input.booked.startAt)) / 60_000;
+      d1.sqlite
+        .prepare("UPDATE reservations SET start_at = ?, end_at = ?, duration_minutes = ?, status = ?, version = version + 1 WHERE id = ?")
+        .run(input.booked.startAt, input.booked.endAt, minutes, input.status ?? "confirmed", id);
+      d1.sqlite.prepare("DELETE FROM slot_locks WHERE owner_id = ?").run(id);
+      for (const [index, slotAt] of fiveMinuteSlots(input.booked.startAt, minutes).entries()) {
+        d1.sqlite
+          .prepare(
+            `
+              INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+              VALUES (?, 'kyoto', 'resource_kyoto_calendar', ?, 'reservation', ?, 'confirmed')
+            `
+          )
+          .run(`booked_lock_${index}`, slotAt, id);
+      }
+      d1.sqlite
+        .prepare(
+          `
+            INSERT INTO google_calendar_events (
+              id, store_id, calendar_id, google_event_id, reservation_id, google_etag, google_updated_at,
+              last_seen_at, last_imported_at, source_type, status, google_safe_snapshot_json
+            ) VALUES ('recorded_event', 'kyoto', ?, ?, ?, 'google_reservation_etag_deleted_1', '2026-05-10T00:00:00.000Z',
+              '2026-05-10T00:00:00.000Z', '2026-05-10T00:00:00.000Z', 'reservation', 'active', ?)
+          `
+        )
+        .run(CALENDAR_ID, EVENT_ID, id, JSON.stringify({ start_at: input.recorded.startAt, end_at: input.recorded.endAt }));
+      if (input.write) {
+        d1.sqlite
+          .prepare(
+            `
+              INSERT INTO calendar_sync_jobs (id, dedupe_key, owner_type, owner_id, google_action, status, available_at, locked_until)
+              VALUES ('earlier_write', 'earlier_write', 'reservation', ?, 'upsert', ?, '2026-05-10T00:00:00.000Z', ?)
+            `
+          )
+          .run(id, input.write.status, input.write.lockedUntil);
+      }
+      await processDueGoogleCalendarImportJobs({
+        db: d1 as unknown as D1Database,
+        env: {
+          GOOGLE_SERVICE_ACCOUNT_EMAIL: "calendar-sync@example.iam.gserviceaccount.com",
+          GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: "unused",
+          LINE_OPERATIONS_USER_IDS: "",
+          GOOGLE_DRIFT_ALERT_LIVE: "false"
+        },
+        fetcher: vi.fn(async () =>
+          Response.json({
+            items: [
+              {
+                id: EVENT_ID,
+                etag: input.event.etag,
+                status: "confirmed",
+                updated: input.event.updated,
+                start: { dateTime: input.event.startAt },
+                end: { dateTime: input.event.endAt },
+                extendedProperties: { private: { owner_type: "reservation", reservation_id: id, store_id: "kyoto" } }
+              }
+            ],
+            nextSyncToken: "sync_token_after_older_time"
+          })
+        ) as unknown as typeof fetch,
+        accessTokenProvider: async () => "google_access_token",
+        now: () => 1_800_000_000_000
+      });
+      return id;
+    };
+
+    it.each([
+      { read: "our own write", etag: "google_reservation_etag_deleted_1", updated: "2026-05-10T00:00:00.000Z", booked: newer },
+      { read: "an event whose title staff edited", etag: "google_reservation_etag_title", updated: "2026-05-10T00:01:00.000Z", booked: newer },
+      { read: "our own write, after a change of length", etag: "google_reservation_etag_deleted_1", updated: "2026-05-10T00:00:00.000Z", booked: { startAt: older.startAt, endAt: "2026-06-01T02:30:00.000Z" } }
+    ])("keeps its time when the import reads $read", async ({ etag, updated, booked }) => {
+      const id = await importEvent({ booked, recorded: older, event: { ...older, etag, updated } });
+
+      expect(timeOf(id)).toEqual(booked);
+      expect(movesOf(id)).toBe(0);
+      expect(conflictsOf(id)).toBe(0);
+      expect(count("SELECT COUNT(*) AS count FROM notification_jobs WHERE reservation_id = ? AND template_key = 'reservation_time_changed'", id)).toBe(0);
+      // Its own write is gone, so one is queued: Google still shows the older time.
+      expect(writesOf(id)).toBe(1);
+    });
+
+    it.each([
+      { own: "waiting", status: "queued" as const, lockedUntil: null, total: 1 },
+      { own: "running", status: "processing" as const, lockedUntil: "2027-01-15T08:05:00.000Z", total: 1 },
+      { own: "stopped halfway", status: "processing" as const, lockedUntil: "2027-01-15T07:55:00.000Z", total: 2 }
+    ])("has $total write(s) in all when its own is $own", async ({ status, lockedUntil, total }) => {
+      const id = await importEvent({
+        booked: newer, recorded: older, write: { status, lockedUntil },
+        event: { ...older, etag: "google_reservation_etag_deleted_1", updated: "2026-05-10T00:00:00.000Z" }
+      });
+
+      expect(timeOf(id)).toEqual(newer);
+      expect(writesOf(id)).toBe(total);
+    });
+
+    it.each([
+      { now: "at the recorded time", booked: newer, writes: 0 },
+      // Google shows the recorded time, so the booking's own is written again.
+      { now: "back at the time of that version", booked: older, writes: 1 }
+    ])("does not record a version older than the recorded one, with the booking $now", async ({ booked, writes }) => {
+      const id = await importEvent({
+        booked, recorded: newer,
+        event: { ...older, etag: "google_reservation_etag_before", updated: "2026-05-09T23:59:00.000Z" }
+      });
+
+      expect(timeOf(id)).toEqual(booked);
+      expect(movesOf(id)).toBe(0);
+      expect(writesOf(id)).toBe(writes);
+      expect(d1.sqlite.prepare(`
+        SELECT google_etag, json_extract(google_safe_snapshot_json, '$.start_at') AS start_at
+        FROM google_calendar_events WHERE google_event_id = ?
+      `).get(EVENT_ID)).toEqual({ google_etag: "google_reservation_etag_deleted_1", start_at: newer.startAt });
+    });
+
+    it("opens no conflict when the booking has been completed since", async () => {
+      const id = await importEvent({
+        booked: newer, recorded: older, status: "completed",
+        event: { ...older, etag: "google_reservation_etag_deleted_1", updated: "2026-05-10T00:00:00.000Z" }
+      });
+
+      expect(timeOf(id)).toEqual(newer);
+      expect(conflictsOf(id)).toBe(0);
+      expect(writesOf(id)).toBe(1);
+    });
+
+    it("gives way when the answer to our own write is recorded while the move is being checked", async () => {
+      const middle = { startAt: "2026-06-01T05:00:00.000Z", endAt: "2026-06-01T06:00:00.000Z" };
+      const batch = d1.batch.bind(d1);
+      vi.spyOn(d1, "batch").mockImplementation(async (statements) => {
+        if (containsSql(statements, "UPDATE reservations")) {
+          d1.sqlite
+            .prepare("UPDATE google_calendar_events SET google_updated_at = ?, google_safe_snapshot_json = ? WHERE google_event_id = ?")
+            .run("2026-05-10T00:01:00.000Z", JSON.stringify({ start_at: middle.startAt, end_at: middle.endAt }), EVENT_ID);
+        }
+        return batch(statements);
+      });
+      // The booking went from older to middle, which is what Google shows, and then to newer.
+      const id = await importEvent({
+        booked: newer, recorded: older,
+        event: { ...middle, etag: "google_reservation_etag_middle", updated: "2026-05-10T00:01:00.000Z" }
+      });
+
+      expect(timeOf(id)).toEqual(newer);
+      expect(movesOf(id)).toBe(0);
+      expect(d1.sqlite.prepare("SELECT status, last_error FROM google_calendar_import_jobs").get())
+        .toEqual({ status: "retryable", last_error: "reservation-move-lost-race" });
+    });
+
+    it("still takes in a move that staff make in Google", async () => {
+      const id = await importEvent({
+        booked: older, recorded: older,
+        event: { ...newer, etag: "google_reservation_etag_moved", updated: "2026-05-10T00:01:00.000Z" }
+      });
+
+      expect(timeOf(id)).toEqual(newer);
+      expect(movesOf(id)).toBe(1);
+    });
+  });
+
   it("does not reopen conflicts for invalid edit pushes while a canonical revert write is active", async () => {
     const reservationId = await createConfirmedReservationWithGoogleEvent();
     insertActiveChannel(null);

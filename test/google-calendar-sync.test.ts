@@ -213,10 +213,16 @@ describe("Google Calendar outbound sync", () => {
       google_event_etag: "google_etag_1",
       google_sync_state: "synced"
     });
-    const eventCount = d1.sqlite
-      .prepare("SELECT COUNT(*) AS count FROM google_calendar_events WHERE reservation_id = ?")
-      .get(reservationId) as { count: number };
-    expect(eventCount.count).toBe(1);
+    // The import tells a staff move from a change made here by this recorded time.
+    const recorded = d1.sqlite
+      .prepare(`
+        SELECT json_extract(google_safe_snapshot_json, '$.start_at') AS start_at,
+          json_extract(google_safe_snapshot_json, '$.end_at') AS end_at, google_updated_at
+        FROM google_calendar_events WHERE reservation_id = ?
+      `)
+      .all(reservationId);
+    const booked = d1.sqlite.prepare("SELECT start_at, end_at FROM reservations WHERE id = ?").get(reservationId) as object;
+    expect(recorded).toEqual([{ ...booked, google_updated_at: "2026-06-01T00:00:00.000Z" }]);
     const outboundCount = d1.sqlite
       .prepare("SELECT COUNT(*) AS count FROM google_calendar_outbound_writes WHERE owner_id = ?")
       .get(reservationId) as { count: number };
