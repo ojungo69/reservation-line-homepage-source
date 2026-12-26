@@ -18,7 +18,7 @@ BEGIN
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_external_blocks_minimo_event_update
-BEFORE UPDATE OF google_event_id ON external_blocks
+BEFORE UPDATE OF google_event_id, source ON external_blocks
 WHEN NEW.google_event_id IS NOT NULL AND EXISTS (
   SELECT 1 FROM external_blocks
   WHERE google_event_id = NEW.google_event_id AND id <> NEW.id AND (source = 'minimo' OR NEW.source = 'minimo')

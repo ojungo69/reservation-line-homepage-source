@@ -219,17 +219,25 @@ describe("calendar memos (specs/034-calendar-memos, specs/035-calendar-moves)", 
     expect(await list()).toMatchObject({ memos: [], externalBlocks: [] });
   });
 
-  it.each<[string, unknown, number]>([
-    ["was made into a series, which Google does not report", event({ etag: "etag-2", recurrence: ["RRULE:FREQ=WEEKLY"] }), 0],
-    ["is gone from Google", event({ status: "cancelled" }), 0],
-    ["is not in this calendar any more", 404, 1]
-  ])("takes no time for a memo whose plan %s", async (_name, now, memos) => {
-    await importEvents([event(), event({ id: "event-2", start: at("12:50"), end: at("12:55") })], ordinary);
+  it.each<[string, unknown]>([
+    ["was made into a series, which Google does not report", event({ etag: "etag-2", recurrence: ["RRULE:FREQ=WEEKLY"] })],
+    ["is gone from Google", event({ status: "cancelled" })],
+    ["is not in this calendar any more", 404],
+    ["was deleted long ago", 410]
+  ])("drops a memo whose plan %s, and the part of its old time that it held", async (_name, now) => {
+    await importEvents([event({ start: at("14:00"), end: at("16:00") })], ordinary);
+    await importEvents([event({ etag: "etag-2", start: at("12:30"), end: at("15:00") }), event({ id: "event-2", start: at("12:00"), end: at("12:05") })], ordinary);
+    expect(held()).toEqual(steps("14:00", "15:00"));
     cancelBooking();
     google["event-1"] = now;
     await importEvents([], ordinary);
-    expect((await list()).memos).toHaveLength(memos);
-    expect(held()).toEqual(steps("12:50", "12:55"));
+    expect(await list()).toMatchObject({ memos: [], externalBlocks: [{ startAt: utc("12:00") }] });
+    expect(held()).toEqual(steps("12:00", "12:05"));
+    // Nothing is left for staff to settle, and Google is not asked for it again.
+    expect(conflicts().map((row) => row.resolution_status)).toEqual(["ignored", "ignored"]);
+    expect(rows("google_calendar_conflicts")).toHaveLength(2);
+    await importEvents([], ordinary);
+    expect(asked).toEqual(["event-2", "event-1"]);
   });
 
   it("takes a memo in by the very import that clears the plan in its way", async () => {
@@ -257,18 +265,44 @@ describe("calendar memos (specs/034-calendar-memos, specs/035-calendar-moves)", 
     expect(held()).toEqual([]);
   });
 
+  // It took what was free of its time, and waits for the rest.
+  const waitingMinimo = (from: string, to: string) => d1.sqlite.prepare(
+    `INSERT INTO external_blocks (id, store_id, resource_id, source, start_at, end_at, status, minimo_reservation_id, minimo_staff_id)
+     VALUES ('minimo-block', 'kyoto', 'resource_kyoto_calendar', 'minimo', ?, ?, 'active', 'minimo-1', 'staff-1')`
+  ).run(utc(from), utc(to));
+
   it("lets a Minimo booking that still waits for part of its time go first", async () => {
     await importEvents([event()], ordinary);
-    d1.sqlite.prepare(
-      `INSERT INTO external_blocks (id, store_id, resource_id, source, start_at, end_at, status, minimo_reservation_id, minimo_staff_id)
-       VALUES ('minimo-block', 'kyoto', 'resource_kyoto_calendar', 'minimo', ?, ?, 'active', 'minimo-1', 'staff-1')`
-    ).run(utc("12:30"), utc("13:30"));
+    waitingMinimo("12:30", "13:30");
     cancelBooking();
     await importEvents([], ordinary);
     expect((await list()).memos).toHaveLength(1);
+    expect(asked).toEqual([]);
     d1.sqlite.exec("UPDATE external_blocks SET status = 'cancelled' WHERE id = 'minimo-block'");
     await importEvents([], ordinary);
     expect((await list()).memos).toEqual([]);
+  });
+
+  it("lets it go first when the plan has moved there since, and when Google sends the plan itself", async () => {
+    await importEvents([event()], ordinary);
+    cancelBooking();
+    waitingMinimo("16:00", "17:00");
+    google["event-1"] = event({ etag: "etag-2", start: at("16:30"), end: at("17:30") });
+    await importEvents([], ordinary);
+    expect((await list()).memos).toMatchObject([{ startAt: utc("16:30") }]);
+    await importEvents([event({ id: "event-2", start: at("15:30"), end: at("16:05") })], ordinary);
+    expect((await list()).memos).toHaveLength(2);
+    expect(held()).toEqual([]);
+  });
+
+  it("keeps a plan that a Minimo booking came over later a plan when only its title changes", async () => {
+    await importEvents([event({ start: at("14:00"), end: at("15:00") })], ordinary);
+    waitingMinimo("14:30", "16:00");
+    await importEvents([event({ etag: "etag-2", summary: "研修", start: at("14:00"), end: at("15:00") })], ordinary);
+    const now = await list();
+    expect(now.memos).toEqual([]);
+    expect(now.externalBlocks.find((block) => block.id !== "minimo-block")).toMatchObject({ titleSnapshot: "研修", startAt: utc("14:00"), endAt: utc("15:00") });
+    expect(held()).toEqual(steps("14:00", "15:00"));
   });
 
   it("takes in ten memos at a time, the earliest first, and one of two at the same time", async () => {
@@ -295,6 +329,25 @@ describe("calendar memos (specs/034-calendar-memos, specs/035-calendar-moves)", 
     expect(held()).toEqual([]);
     await importEvents([], ordinary);
     expect((await list()).memos).toEqual([]);
+  });
+
+  it("goes on with the next memo when one cannot be taken in, but not when Google does not answer", async () => {
+    await importEvents([event({ start: at("12:00"), end: at("12:30") }), event({ id: "event-2", start: at("12:30"), end: at("13:30") })], ordinary);
+    cancelBooking();
+    google["event-1"] = 503;
+    await importEvents([], ordinary);
+    expect(asked).toEqual(["event-1"]);
+    expect(held()).toEqual([]);
+    google["event-1"] = event({ start: at("12:00"), end: at("12:30") });
+    await importEvents([], { ...ordinary, db: justBefore("INSERT INTO external_blocks", () => { throw new Error("D1_ERROR: boom"); }) });
+    expect(held()).toEqual(steps("12:30", "13:30"));
+    await importEvents([], ordinary);
+    expect(held()).toEqual(steps("12:00", "13:30"));
+  });
+
+  it("knows a copy of a Minimo booking's own event for one, without the customer's name", async () => {
+    await importEvents([event({ summary: "ミニモ予約（自動連携）｜カット｜山田様" })]);
+    expect((await list()).memos).toMatchObject([{ title: "ミニモ予約（自動連携）" }]);
   });
 
   it("takes no memo in once another run has the import", async () => {
@@ -410,22 +463,51 @@ describe("calendar memos (specs/034-calendar-memos, specs/035-calendar-moves)", 
     });
 
     const minimoEvent = `mn01${"a".repeat(32)}`;
+    const minimoTitle = "ミニモ予約（自動連携）｜カット｜山田様";
     const minimoBlock = (id: string | null) => d1.sqlite.prepare(
       `INSERT INTO external_blocks (id, store_id, resource_id, source, start_at, end_at, status, minimo_reservation_id, minimo_staff_id, google_event_id)
        VALUES ('minimo-block', 'kyoto', 'resource_kyoto_calendar', 'minimo', ?, ?, 'active', 'minimo-1', 'staff-1', ?)`
     ).run(utc("16:00"), utc("17:00"), id);
 
-    it.each([
+    it.each<[string, string | null, Record<string, unknown>]>([
       ["still has it", minimoEvent, {}],
-      ["has already let it go", null, {}],
+      ["has already let it go", null, { id: minimoEvent }],
+      ["got it before these ids had a form of their own", "older-event", {}],
+      ["got it before that and has already let it go", null, { id: "released-event" }],
       ["still has it and it is now an all-day event", minimoEvent, { start: { date: DAY }, end: { date: "2026-06-02" } }]
     ])("leaves out a Minimo booking's event from the other store, which %s", async (_name, id, over) => {
       minimoBlock(id);
-      await importEvents([plan({ id: minimoEvent, summary: "ミニモ予約（自動連携）｜カット｜山田様", ...over })], osaka);
-      expect(blocks()).toEqual([{ ...kyotoBlock, status: "active" }]);
+      d1.sqlite.exec(`INSERT INTO google_calendar_events (id, store_id, calendar_id, google_event_id, external_block_id, source_type, status, google_safe_snapshot_json)
+        VALUES ('released', 'kyoto', '${CALENDAR_ID}', 'released-event', 'minimo-block', 'external_block', 'conflict', '{}')`);
+      await importEvents([event({ id: "osaka-plan", start: at("16:30"), end: at("17:30") })], osaka);
+      await importEvents([plan({ id, summary: minimoTitle, ...over })], osaka);
+      expect(held("osaka")).toEqual(steps("16:30", "17:30"));
       expect((await list()).memos).toEqual([]);
       expect(rows("google_calendar_conflicts")).toEqual([]);
       expect(JSON.stringify(rows("google_calendar_events"))).not.toContain("山田");
+    });
+
+    it("leaves out one whose store has not heard yet that Google has it", async () => {
+      minimoBlock(null);
+      d1.sqlite.prepare("INSERT INTO minimo_calendar_creations (external_block_id, calendar_id, google_event_id) VALUES ('minimo-block', ?, ?)")
+        .run(CALENDAR_ID, minimoEvent);
+      await importEvents([plan({ id: minimoEvent, summary: minimoTitle })], osaka);
+      expect(rows("google_calendar_conflicts")).toEqual([]);
+      expect(held("osaka")).toEqual([]);
+    });
+
+    it("gives up the time that an older version held for another store's Minimo booking", async () => {
+      d1.sqlite.prepare(
+        `INSERT INTO external_blocks (id, store_id, resource_id, source, title_snapshot, start_at, end_at, status, google_event_id)
+         SELECT 'osaka-block', 'osaka', id, 'google_calendar', ?, ?, ?, 'active', ? FROM store_resources WHERE store_id = 'osaka' LIMIT 1`
+      ).run(minimoTitle, utc("16:00"), utc("17:00"), minimoEvent);
+      await importEvents([plan({ id: minimoEvent, summary: minimoTitle })], osaka);
+      expect(blocks()).toEqual([{ ...osakaBlock, status: "cancelled" }]);
+    });
+
+    it("takes in a plan whose id only begins like a Minimo booking's", async () => {
+      await importEvents([plan({ id: "mn01abcde" })], osaka);
+      expect(held("osaka")).toEqual(steps("16:00", "17:00"));
     });
 
     it("lets no other block hold the event id of a Minimo booking, whichever comes first", () => {
@@ -437,6 +519,11 @@ describe("calendar memos (specs/034-calendar-memos, specs/035-calendar-moves)", 
       hold.run(utc("16:00"), utc("17:00"), "other-event");
       expect(() => d1.sqlite.exec("UPDATE external_blocks SET google_event_id = 'other-event' WHERE id = 'minimo-block'")).toThrow("minimo_event_id_taken");
       d1.sqlite.exec(`UPDATE external_blocks SET google_event_id = '${minimoEvent}' WHERE id = 'minimo-block'`);
+      // Two stores may hold one hand-written plan, but neither row may turn into a Minimo booking then.
+      d1.sqlite.exec(`INSERT INTO external_blocks (id, store_id, resource_id, source, start_at, end_at, status, google_event_id)
+        VALUES ('kyoto-block', 'kyoto', 'resource_kyoto_calendar', 'google_calendar', '${utc("18:00")}', '${utc("19:00")}', 'active', 'other-event')`);
+      expect(() => d1.sqlite.exec(`UPDATE external_blocks SET source = 'minimo', minimo_reservation_id = 'minimo-2', minimo_staff_id = 'staff-1'
+        WHERE id = 'kyoto-block'`)).toThrow("minimo_event_id_taken");
     });
   });
 

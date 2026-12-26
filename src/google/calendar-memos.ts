@@ -6,6 +6,7 @@ export type CalendarMemo = { id: string; storeId: string; title: string; startAt
  * (recordGoogleEventConflict), so an event deleted, freed, taken in or left out for another reason is not here, and
  * times are never compared to guess it (specs/034-calendar-memos).
  * The snapshot has no CHECK: one row that is not JSON must not take the whole calendar down with it.
+ * The plus keeps D1 on the index by status: few of all the events that a calendar ever had are conflicts.
  */
 const MEMOS_SQL = `
   SELECT c.id, e.store_id AS storeId, e.calendar_id AS calendarId, e.google_event_id AS eventId, e.external_block_id AS blockId,
@@ -15,7 +16,7 @@ const MEMOS_SQL = `
   FROM google_calendar_events e
   JOIN google_calendar_conflicts c ON c.id = CASE WHEN json_valid(e.google_safe_snapshot_json)
     THEN json_extract(e.google_safe_snapshot_json, '$.overlap_conflict_id') END
-  JOIN stores s ON s.id = e.store_id AND s.google_calendar_id = e.calendar_id
+  JOIN stores s ON s.id = e.store_id AND s.google_calendar_id = +e.calendar_id
   WHERE e.status = 'conflict'`;
 
 /** The memos of a period, by overlap, as CalendarMemo rows. */
@@ -53,10 +54,13 @@ export const freedMemosStatement = (
     ORDER BY startAt, id LIMIT ?
   `).bind(storeId, calendarId, now, resourceId, resourceId, limit);
 
+/** The titles by which staff mark a plan as their own copy of a Minimo booking. */
+export const isMinimoTitleSql = (column: string) => `(${column} LIKE '%minimo%' OR ${column} LIKE '%ミニモ%')`;
+
 /** The memos of a period as busy time: on the resource the import would have used, and without a title. */
 export const memoTimesStatement = (db: D1Database, { from, to, storeId }: { from: string; to: string; storeId: string }) =>
   db.prepare(`
-    SELECT resource.id AS resourceId, startAt, endAt, title LIKE '%minimo%' OR title LIKE '%ミニモ%' AS minimoOrigin
+    SELECT resource.id AS resourceId, startAt, endAt, ${isMinimoTitleSql("title")} AS minimoOrigin
     FROM (${MEMOS_SQL}) memo
     JOIN store_resources resource ON resource.id = (
       SELECT id FROM store_resources WHERE store_id = memo.storeId AND resource_type = 'staff_calendar' AND active = 1 ORDER BY id LIMIT 1

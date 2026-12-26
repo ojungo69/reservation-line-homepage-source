@@ -1,3 +1,4 @@
+import { isMinimoTitleSql } from "../google/calendar-memos";
 import { generateSlotTimesForRange, SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
 import { classifyReservationWriteError } from "../reservations/write-error";
 import type { MinimoAccount } from "./config";
@@ -6,8 +7,7 @@ import type { MinimoReservationIndex } from "./reservations";
 import type { MinimoReservation, MinimoSchedule } from "./schedule";
 import { fencedBatch, recordSyncConflict, syncConflictAudit, type StoreLease } from "./state";
 
-export const GOOGLE_MINIMO_COPY_SQL = `source = 'google_calendar'
-  AND (title_snapshot LIKE '%minimo%' OR title_snapshot LIKE '%ミニモ%')`;
+export const GOOGLE_MINIMO_COPY_SQL = `source = 'google_calendar' AND ${isMinimoTitleSql("title_snapshot")}`;
 
 type ImportedBlock = {
   id: string; resource_id: string; minimo_staff_id: string; start_at: string; end_at: string; status: string;
@@ -99,11 +99,13 @@ function blockWrite(db: D1Database, storeId: string, reservation: MinimoReservat
       .bind(blockId, storeId, resourceId, reservation.startAt, reservation.endAt, reservation.id, reservation.staffId, nowIso);
 }
 
-// Only a time change corroborated by detail can release the old interval across a conflict.
+// Only a time change corroborated by detail can release the old interval across a conflict. The detail shows no end, but a
+// booking made longer releases nothing, and its new time has to count while it waits for the rest of the locks.
 async function checkTimeMove(context: ImportContext, existing: ImportedBlock | null,
   reservation: MinimoReservation, resourceId: string): Promise<"confirmed" | "cancelled" | "unknown"> {
-  if (existing?.status !== "active" || existing.start_at === reservation.startAt
+  if (existing?.status !== "active"
     || existing.minimo_staff_id !== reservation.staffId || existing.resource_id !== resourceId) return "unknown";
+  if (existing.start_at === reservation.startAt) return existing.end_at < reservation.endAt! ? "confirmed" : "unknown";
   const detail = await context.readDetail?.();
   if (detail?.id !== reservation.id) return "unknown";
   if (detail.status === "cancelled") return "cancelled";

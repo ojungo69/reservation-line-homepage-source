@@ -83,6 +83,33 @@ describe("Minimo imported bookings", () => {
     db.sqlite.close();
   });
 
+  it("keeps the whole time of a booking that was made longer, although a part of it is still taken", async () => {
+    const db = createMigratedSqliteD1();
+    const resourceId = "resource_kyoto_calendar";
+    const account = { storeId: "kyoto", salonId: "test", password: "synthetic", intervalMinutes: 30,
+      staff: [{ rimaUserId: "artist", resourceId, maxDurationMinutes: 120 }] };
+    const lease = (await claimStoreLease(db as unknown as D1Database, "kyoto", [resourceId], now))!;
+    const apply = (endAt: string) => applyInboundDay(db as unknown as D1Database, account,
+      { date: "2026-09-29", entries: [{ staffId: "artist", openSlots: [], reservations: [{ ...booking, endAt }] }] }, lease, "apply", () => now);
+    const block = () => db.sqlite.prepare("SELECT start_at, end_at FROM external_blocks WHERE source = 'minimo'").get();
+    const counts = () => db.sqlite.prepare(`SELECT (SELECT COUNT(*) FROM slot_locks WHERE owner_type = 'external_block') AS locks,
+      (SELECT COUNT(*) FROM calendar_sync_jobs) AS jobs`).get();
+    await apply("2026-09-29T02:00:00.000Z");
+    addForeignMinimoLock(db.sqlite, "foreign-lock", "kyoto", resourceId, "2026-09-29T02:25:00.000Z");
+    // The detail has no end, and nothing is given up, so the day's schedule is enough. Google is told once.
+    expect(await apply(booking.endAt)).toMatchObject({ updated: 1, conflicts: 1 });
+    for (let run = 0; run < 2; run += 1) {
+      expect(block()).toEqual({ start_at: booking.startAt, end_at: booking.endAt });
+      expect(counts()).toEqual({ locks: 17, jobs: 2 });
+      expect(await apply(booking.endAt)).toMatchObject({ updated: 0, conflicts: 1 });
+    }
+    // Made shorter again, it gives its time up only once nothing is in the way.
+    db.sqlite.exec("DELETE FROM slot_locks WHERE id = 'foreign-lock'");
+    expect(await apply("2026-09-29T02:00:00.000Z")).toMatchObject({ updated: 1, conflicts: 0 });
+    expect(block()).toEqual({ start_at: booking.startAt, end_at: "2026-09-29T02:00:00.000Z" });
+    db.sqlite.close();
+  });
+
   it("releases an earlier conflicted destination when Minimo moves the booking again onto taken time", async () => {
     const db = createMigratedSqliteD1();
     const { id: resourceId } = db.sqlite.prepare("SELECT id FROM store_resources WHERE store_id = 'osaka' AND active = 1 LIMIT 1")

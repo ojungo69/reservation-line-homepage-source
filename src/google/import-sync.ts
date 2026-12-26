@@ -1004,9 +1004,11 @@ const buildConflictSnapshot = (
   source?: ExternalBlockRow["source"]
 ): ConflictSnapshot => {
   const summary = extractEventSummary(event);
+  // The bare label still tells a copy of a Minimo booking's event from any other plan (google/calendar-memos.ts).
+  const label = privateMinimoTitle();
   const base: ConflictSnapshot = {
     ...safe,
-    summary: source === "minimo" || summary?.startsWith(privateMinimoTitle() + "｜") ? null : summary
+    summary: source === "minimo" || summary?.startsWith(label + "｜") ? label : summary
   };
   // Ensure date-only fields are included when present
   if (safe.start_date !== undefined) base.start_date = safe.start_date;
@@ -1755,37 +1757,55 @@ const recordReservationMarkerMismatch = async (input: {
   });
 };
 
+/**
+ * A Minimo booking that came to a partly taken time holds the free part and takes the rest once that is free
+ * (minimo/inbound.ts), so its whole time counts, except for what this block held before the booking came.
+ */
 const hasExternalBlockSlotConflict = async (input: {
   db: D1Database;
   storeId: string;
   resourceId: string;
-  slots: string[];
+  startAt: string;
+  endAt: string;
   externalBlockId: string;
 }) => {
-  for (const chunk of chunkBindValues(input.slots)) {
-    const placeholders = chunk.map(() => "?").join(", ");
-    const conflict = await input.db
-      .prepare(
-        `
-          SELECT id
-          FROM slot_locks
-          WHERE store_id = ?
-            AND resource_id = ?
-            AND slot_at IN (${placeholders})
-            AND NOT (
-              owner_type = 'external_block'
-              AND owner_id = ?
-            )
-          LIMIT 1
-        `
-      )
-      .bind(input.storeId, input.resourceId, ...chunk, input.externalBlockId)
-      .first<{ id: string }>();
-    if (conflict) {
-      return true;
-    }
-  }
-  return false;
+  const { storeId, resourceId, startAt, endAt, externalBlockId } = input;
+  const conflict = await input.db
+    .prepare(
+      `
+        SELECT 1
+        FROM slot_locks
+        WHERE store_id = ?
+          AND resource_id = ?
+          AND slot_at >= ?
+          AND slot_at < ?
+          AND NOT (
+            owner_type = 'external_block'
+            AND owner_id = ?
+          )
+        UNION ALL
+        SELECT 1
+        FROM external_blocks booking
+        WHERE booking.store_id = ?
+          AND booking.resource_id = ?
+          AND booking.source = 'minimo'
+          AND booking.status = 'active'
+          AND booking.start_at < ?
+          AND booking.end_at > ?
+          AND NOT EXISTS (
+            SELECT 1
+            FROM external_blocks own
+            WHERE own.id = ?
+              AND own.status = 'active'
+              AND own.start_at <= max(booking.start_at, ?)
+              AND own.end_at >= min(booking.end_at, ?)
+          )
+        LIMIT 1
+      `
+    )
+    .bind(storeId, resourceId, startAt, endAt, externalBlockId, storeId, resourceId, endAt, startAt, externalBlockId, startAt, endAt)
+    .first();
+  return conflict !== null;
 };
 
 const recordExternalBlockInvalidTime = async (input: {
@@ -1958,7 +1978,8 @@ const prepareExternalBlockImport = async (
       db: input.db,
       storeId: input.job.store_id,
       resourceId: input.resourceId,
-      slots,
+      startAt: input.safeSnapshot.start_at,
+      endAt: input.safeSnapshot.end_at,
       externalBlockId
     })
   ) {
@@ -3860,6 +3881,9 @@ const processTransparentGoogleEvent = async (input: {
 
 type MinimoObservation = Omit<ExternalBlockImportInput, "resourceId">;
 
+// Only this system makes these ids (google/minimo-event.ts).
+const MINIMO_EVENT_ID = /^mn01[0-9a-f]{32}$/;
+
 type MinimoOwner = {
   id: string;
   kind: "pending" | "linked" | "released";
@@ -3872,11 +3896,11 @@ type MinimoOwner = {
 // Read both in one statement so an acknowledgement cannot fall between the lookups.
 const findMinimoOwner = ({ db, job, event, safeSnapshot }: MinimoObservation, legacyIds: Set<string>) => {
   const id = safeSnapshot.google_event_id;
-  if (!id.startsWith("mn01") && !event.extendedProperties?.private?.external_block_id
+  if (!MINIMO_EVENT_ID.test(id) && !event.extendedProperties?.private?.external_block_id
     && safeSnapshot.status !== "cancelled" && !legacyIds.has(id)) return null;
   return db.prepare(`
     SELECT b.id, 'pending' AS kind, b.status, NULL AS google_event_etag,
-      (b.store_id = ? AND b.source = 'minimo' AND b.google_event_id IS NULL
+      (b.source = 'minimo' AND b.google_event_id IS NULL
         AND c.calendar_id = ? AND s.google_calendar_id IS c.calendar_id
         AND ${pendingMinimoOwnerSql}
         AND NOT EXISTS (
@@ -3888,7 +3912,7 @@ const findMinimoOwner = ({ db, job, event, safeSnapshot }: MinimoObservation, le
     FROM minimo_calendar_creations c
     JOIN external_blocks b ON b.id = c.external_block_id
     JOIN stores s ON s.id = b.store_id
-    WHERE c.google_event_id = ?
+    WHERE c.google_event_id = ? AND b.store_id = ?
     UNION ALL
     SELECT b.id, 'linked', b.status, b.google_event_etag,
       (s.google_calendar_id = ? AND e.external_block_id IS b.id AND e.store_id = b.store_id
@@ -3914,7 +3938,7 @@ const findMinimoOwner = ({ db, job, event, safeSnapshot }: MinimoObservation, le
       AND NOT EXISTS (
         SELECT 1 FROM external_blocks WHERE store_id = e.store_id AND google_event_id = e.google_event_id AND source = 'minimo'
       )
-  `).bind(job.store_id, job.calendar_id, id, job.calendar_id, job.store_id, id, job.store_id, job.calendar_id, id)
+  `).bind(job.calendar_id, id, job.store_id, job.calendar_id, job.store_id, id, job.store_id, job.calendar_id, id)
     .first<MinimoOwner>();
 };
 
@@ -3961,10 +3985,16 @@ const recordMinimoObservation = async (input: MinimoObservation, owner: MinimoOw
 };
 
 const processMinimoEvent = async (input: MinimoObservation, legacyIds: Set<string>) => {
-  const owner = await findMinimoOwner(input, legacyIds);
-  if (!owner) return false;
-
   const { event, safeSnapshot } = input;
+  const owner = await findMinimoOwner(input, legacyIds);
+  if (!owner) {
+    // Another store's Minimo booking, moved or shared here by hand. A block of this store would keep that booking's
+    // changes and its cancellation from Google (google/minimo-event.ts), and show its customer here.
+    const isForeign = MINIMO_EVENT_ID.test(safeSnapshot.google_event_id) || legacyIds.has(safeSnapshot.google_event_id);
+    if (isForeign) await cancelExternalBlock(input);
+    return isForeign;
+  }
+
   const cancelled = safeSnapshot.status === "cancelled";
   const current = owner.kind !== "released" && owner.status === "active";
   const deletion = owner.eligible && cancelled && !getReservationMarker(event);
@@ -4011,13 +4041,6 @@ const processGoogleEvent = async (input: {
   const nowIso = toIso(input.nowMs);
   const incoming = { db: input.db, job: input.job, event: input.event, safeSnapshot, nowIso };
   if (await processMinimoEvent(incoming, input.legacyIds)) return undefined;
-  // Only this system makes these ids. One that no booking of this store owns is another store's Minimo booking, moved or
-  // shared here by hand. A block of this store would keep that booking's changes and cancellation from reaching Google
-  // (google/minimo-event.ts), and show its customer here.
-  if (safeSnapshot.google_event_id.startsWith("mn01") && safeSnapshot.status !== "cancelled") {
-    await recordIgnoredGoogleEvent({ ...incoming, status: "ignored" });
-    return undefined;
-  }
   const reservationId = getReservationMarker(input.event);
   if (safeSnapshot.status === "cancelled") {
     const lookup = { db: input.db, job: input.job, googleEventId: safeSnapshot.google_event_id };
@@ -4315,19 +4338,20 @@ const processEventsListItems = async (input: {
 }) => {
   // Older linked IDs have no prefix, and a staff copy may have stripped its marker.
   // Check those IDs by page instead of adding a round trip to each ordinary event.
+  // The event may have come from another store's calendar, so any store's booking counts.
   const legacyIds = new Set<string>();
-  const ids = input.events.flatMap(({ id }) => isNonEmptyString(id, 1024) && !id.startsWith("mn01") ? [id] : []);
+  const ids = input.events.flatMap(({ id }) => isNonEmptyString(id, 1024) && !MINIMO_EVENT_ID.test(id) ? [id] : []);
   for (const chunk of chunkBindValues(ids)) {
     const rows = await input.db.prepare(`
       WITH candidates(id) AS (VALUES ${chunk.map(() => "(?)").join(",")})
       SELECT google_event_id FROM external_blocks
-      WHERE store_id = ? AND source = 'minimo' AND google_event_id IN (SELECT id FROM candidates)
+      WHERE source = 'minimo' AND google_event_id IN (SELECT id FROM candidates)
       UNION ALL
       SELECT g.google_event_id FROM google_calendar_events g
       JOIN external_blocks b ON b.id = g.external_block_id AND b.store_id = g.store_id
-      WHERE g.store_id = ? AND g.calendar_id = ? AND g.source_type = 'external_block' AND b.source = 'minimo'
+      WHERE g.calendar_id IN (SELECT google_calendar_id FROM stores) AND g.source_type = 'external_block' AND b.source = 'minimo'
         AND g.google_event_id IN (SELECT id FROM candidates)
-    `).bind(...chunk, input.job.store_id, input.job.store_id, input.job.calendar_id).all<{ google_event_id: string }>();
+    `).bind(...chunk).all<{ google_event_id: string }>();
     for (const row of rows.results) legacyIds.add(row.google_event_id);
   }
   for (const event of input.events) {
@@ -4802,47 +4826,62 @@ const runFullReconcilePostWalk = async (input: FullReconcilePostWalkInput) => {
 };
 
 const FREED_MEMOS_PER_JOB = 10;
+// The jobs of one run share its time, and the next run asks again.
+const FREED_MEMO_TIMEOUT_MS = 5_000;
+
+type FreedMemoInput = {
+  db: D1Database; job: ImportJobRow; resourceId: string; editModeEnabled: boolean;
+  accessToken: string; fetcher: typeof fetch; nowMs: number;
+};
+
+const fetchFreedMemo = async ({ job, accessToken, fetcher }: FreedMemoInput, eventId: string): Promise<GoogleEvent> => {
+  const response = await fetcher(
+    `${GOOGLE_CALENDAR_API_BASE}/calendars/${encodeURIComponent(job.calendar_id)}/events/${encodeURIComponent(eventId)}`,
+    { method: "GET", headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(FREED_MEMO_TIMEOUT_MS) }
+  );
+  if (!response.ok) await cancelUnreadBody(response);
+  // Google never says that a plan went when it was made into a series: from then on it sends the series' days alone.
+  const gone = { id: eventId, status: "cancelled" };
+  if (response.status === 404 || response.status === 410) return gone;
+  if (!response.ok) throw new Error(`google-event-get-http-${response.status}`);
+  const event = await response.json() as GoogleEvent;
+  if (event.id !== eventId) throw new Error("google-event-get-invalid-response");
+  return isRecurringEvent(event) ? gone : event;
+};
 
 /**
  * Google does not send a plan again when only what it overlapped has gone. So an ordinary import ends by asking for the
- * memos whose time is free now, one by one, and handles each as if Google had just sent it: the plan may be gone without
- * a word, as when it was made into a series, and its record here is no proof that it still exists.
- * This never fails the import, whose sync token is already saved: the next one tries again, and the nightly walk reads
- * every plan anyway.
+ * memos whose time is free now, one by one, and handles each as if Google had just sent it: its record here is no proof
+ * that the plan still exists.
+ * This never fails the import, whose sync token is already saved. When Google does not answer, the next one asks again;
+ * a plan that cannot be taken in does not hold up the others. The nightly walk reads every plan anyway.
  */
-const takeInFreedMemos = async (input: {
-  db: D1Database; job: ImportJobRow; resourceId: string; editModeEnabled: boolean;
-  accessToken: string; fetcher: typeof fetch; nowMs: number;
-}) => {
+const takeInFreedMemos = async (input: FreedMemoInput) => {
   const { db, job, resourceId, editModeEnabled, nowMs } = input;
-  try {
+  const attempt = async (work: () => Promise<unknown>) => {
+    try {
+      await work();
+    } catch (error) {
+      if (error instanceof GoogleImportClaimLostError) throw error;
+      safeCaptureException(error, {
+        tags: { google_module: "import-sync", operation: "take_in_freed_memos" },
+        contexts: { d1_query: { calendar_id: job.calendar_id, store_id: job.store_id } }
+      });
+      logGoogleEvent({
+        event_type: "import_freed_memo_failed", outcome: "failure",
+        calendar_id: job.calendar_id, store_id: job.store_id, error_class: "unexpected"
+      });
+    }
+  };
+  await attempt(async () => {
     const freed = await freedMemosStatement(db, {
       storeId: job.store_id, calendarId: job.calendar_id, resourceId, now: toIso(nowMs), limit: FREED_MEMOS_PER_JOB
     }).all<{ eventId: string }>();
     for (const { eventId } of freed.results) {
-      const response = await input.fetcher(
-        `${GOOGLE_CALENDAR_API_BASE}/calendars/${encodeURIComponent(job.calendar_id)}/events/${encodeURIComponent(eventId)}`,
-        { method: "GET", headers: { Authorization: `Bearer ${input.accessToken}` } }
-      );
-      if (!response.ok) await cancelUnreadBody(response);
-      // Not in this calendar any more: the nightly walk clears its record.
-      if (response.status === 404 || response.status === 410) continue;
-      if (!response.ok) throw new Error(`google-event-get-http-${response.status}`);
-      const event = await response.json() as GoogleEvent;
-      if (event.id !== eventId) throw new Error("google-event-get-invalid-response");
-      await processEventsListItems({ db, job, resourceId, events: [event], editModeEnabled, nowMs });
+      const event = await fetchFreedMemo(input, eventId);
+      await attempt(() => processEventsListItems({ db, job, resourceId, events: [event], editModeEnabled, nowMs }));
     }
-  } catch (error) {
-    if (error instanceof GoogleImportClaimLostError) throw error;
-    safeCaptureException(error, {
-      tags: { google_module: "import-sync", operation: "take_in_freed_memos" },
-      contexts: { d1_query: { calendar_id: job.calendar_id, store_id: job.store_id } }
-    });
-    logGoogleEvent({
-      event_type: "import_freed_memo_failed", outcome: "failure",
-      calendar_id: job.calendar_id, store_id: job.store_id, error_class: "unexpected"
-    });
-  }
+  });
 };
 
 const runImportJob = async (input: {
