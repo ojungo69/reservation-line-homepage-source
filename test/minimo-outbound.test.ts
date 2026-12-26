@@ -1,7 +1,7 @@
 import { describe, expect, it, onTestFinished } from "vitest";
 import { availabilityKey, loadAvailabilityInputs, planOutboundDay, reviewAvailability, scheduleKey } from "../src/minimo/outbound";
 import { seedLockOwnerReservation } from "./helpers/lock-owner";
-import { createMinimoFixture } from "./helpers/minimo";
+import { addMemo, createMinimoFixture } from "./helpers/minimo";
 
 const date = "2026-09-29";
 const at = (time: string) => `${date}T${time}:00.000Z`;
@@ -252,6 +252,28 @@ describe("Minimo availability ownership", () => {
     // stylist, so it closes. 12:30 reaches only the covered half hour and stays open, as for an imported block.
     expect(planOutboundDay(hour, day, labeled, null, now)).toMatchObject({ closed: 1,
       schedule: { entries: [{ openSlots: [at("03:30")] }] } });
+  });
+
+  it("reads a memo as busy time on the resource its import would use, and nothing that names it", async () => {
+    const { db, accounts } = createMinimoFixture("apply");
+    const [{ resourceId }] = accounts[0].staff;
+    // The import uses the store's first active calendar, whoever else works there.
+    db.sqlite.prepare("INSERT INTO store_resources (id, store_id, resource_type, name, active) VALUES ('zz-second', 'kyoto', 'staff_calendar', '2', 1)").run();
+    addMemo(db.sqlite, "memo", "kyoto", at("01:00"), at("02:00"), "相談 山田様");
+    addMemo(db.sqlite, "copy", "kyoto", at("03:00"), at("04:00"), "Minimo 山田様");
+    addMemo(db.sqlite, "untitled", "kyoto", at("07:00"), at("08:00"), null);
+    const read = async () => (await loadAvailabilityInputs(db as unknown as D1Database, accounts[0], date, now)).intervals;
+    const memo = { resourceId, reopenOnly: false, minimoOrigin: false };
+    const before = await read();
+    expect(before).toEqual(expect.arrayContaining([
+      { ...memo, startAt: at("01:00"), endAt: at("02:00") },
+      { ...memo, startAt: at("03:00"), endAt: at("04:00"), minimoOrigin: true },
+      { ...memo, startAt: at("07:00"), endAt: at("08:00") }
+    ]));
+    // A new title alone must not look like a change between two reads of the day.
+    db.sqlite.exec("UPDATE google_calendar_conflicts SET google_safe_snapshot_json = json_set(google_safe_snapshot_json, '$.summary', '休憩') WHERE id = 'overlap-memo'");
+    expect(JSON.stringify(await read())).toBe(JSON.stringify(before));
+    db.sqlite.close();
   });
 
   it("honors closed days and ignores another resource's busy interval", () => {

@@ -1,4 +1,5 @@
 import { parseDateJstToUtcIso } from "../date-parse";
+import { memoTimesStatement } from "../google/calendar-memos";
 import { compareMinimoIds, type MinimoAccount } from "./config";
 import { GOOGLE_MINIMO_COPY_SQL } from "./inbound";
 import type { MinimoSchedule } from "./schedule";
@@ -175,7 +176,7 @@ export async function loadAvailabilityInputs(
   const end = new Date(Date.parse(start) + 86_400_000).toISOString();
   const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
   // Read one consistent view and make one D1 request for the day.
-  const [reservations, blocks, closures, hours] = await db.batch([
+  const [reservations, blocks, memos, closures, hours] = await db.batch([
     db.prepare(`SELECT id AS reservationId, resource_id AS resourceId, start_at AS startAt, end_at AS endAt,
         CASE WHEN status='pending_approval' THEN strftime('%Y-%m-%dT%H:%M:%fZ',pending_expires_at) END AS pendingExpiresAt,
         reservation_origin = 'minimo' AS minimoOrigin FROM reservations
@@ -188,6 +189,8 @@ export async function loadAvailabilityInputs(
         source = 'minimo' AS reopenOnly, (${GOOGLE_MINIMO_COPY_SQL}) AS minimoOrigin FROM external_blocks
       WHERE store_id = ? AND status = 'active' AND start_at < ? AND end_at > ?
       ORDER BY resource_id, start_at, end_at`).bind(account.storeId, end, start),
+    // A plan the import left out holds no time here, but its staff are taken: Minimo must not sell it.
+    memoTimesStatement(db, { from: start, to: end, storeId: account.storeId }),
     db.prepare(`SELECT NULL AS resourceId, starts_at AS startAt, ends_at AS endAt FROM store_closures
       WHERE store_id = ? AND starts_at < ? AND ends_at > ? ORDER BY starts_at, ends_at`)
       .bind(account.storeId, end, start),
@@ -196,7 +199,7 @@ export async function loadAvailabilityInputs(
       .bind(account.storeId, weekday)
   ]);
   return {
-    intervals: ([...reservations.results, ...blocks.results, ...closures.results] as BusyInterval[])
+    intervals: ([...reservations.results, ...blocks.results, ...memos.results, ...closures.results] as BusyInterval[])
       .map((interval) => ({ ...interval, reopenOnly: Boolean(interval.reopenOnly), minimoOrigin: Boolean(interval.minimoOrigin) })),
     hours: hours.results as AvailabilityInputs["hours"]
   };

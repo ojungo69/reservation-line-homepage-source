@@ -1,5 +1,6 @@
 import { defaultGoogleCalendarAccessTokenProvider } from "./service-account";
 import { fetchStoreCalendars } from "./store-calendars";
+import { freedMemosStatement, isTimeTakenSql } from "./calendar-memos";
 import { privateMinimoTitle } from "../minimo/calendar-label";
 import { finishMinimoCreation, hasPrivateMinimoOwner } from "./minimo-event";
 import { calculateGoogleRetryDelayMs } from "./retry-backoff";
@@ -992,6 +993,9 @@ const extractEventSummary = (event: GoogleEvent): string | null => {
   return trimmed.length > 0 ? trimmed : null;
 };
 
+// Whole: a cut can leave half a phone number, which the operators' app then cannot mask.
+const blockTitle = (event: GoogleEvent) => extractEventSummary(event) ?? "（タイトルなし）";
+
 type ConflictSnapshot = SafeGoogleSnapshot & { summary: string | null };
 
 const buildConflictSnapshot = (
@@ -1000,9 +1004,11 @@ const buildConflictSnapshot = (
   source?: ExternalBlockRow["source"]
 ): ConflictSnapshot => {
   const summary = extractEventSummary(event);
+  // The bare label still tells a copy of a Minimo booking's event from any other plan (google/calendar-memos.ts).
+  const label = privateMinimoTitle();
   const base: ConflictSnapshot = {
     ...safe,
-    summary: source === "minimo" || summary?.startsWith(privateMinimoTitle() + "｜") ? null : summary
+    summary: source === "minimo" || summary?.startsWith(label + "｜") ? label : summary
   };
   // Ensure date-only fields are included when present
   if (safe.start_date !== undefined) base.start_date = safe.start_date;
@@ -1569,20 +1575,35 @@ const insertExternalBlockDeletionConflict = (input: {
 };
 
 // Staff routinely put housekeeping events (掃除/休憩/勤怠/施術メモ) on the synced
-// Google calendar that overlap reservation slots. When the event is NEW (no existing
-// D1 external_block — external_block_id IS NULL) the import simply can't place a block
-// on the occupied slot: recurring noise, not an actionable conflict. Those are recorded
-// pre-resolved ("ignored") with this marker so they stay out of every reader (each
-// filters resolution_status='open'): the system_admin 要対応 list, the owner sync
-// summary, the daily ops summary, and the burst alert. Owner-approved 2026-06-15.
+// Google calendar that overlap reservation slots. The import can't place a block on the
+// occupied slot: recurring noise, not an actionable conflict. It is recorded pre-resolved
+// ("ignored") with this marker, so it stays out of every reader of open conflicts: the
+// system_admin 要対応 list, the owner sync summary, the daily ops summary, and the burst
+// alert. Owner-approved 2026-06-15. It is shown as a memo instead (calendar-memos.ts).
 //
-// A conflict on an ALREADY-IMPORTED block being MOVED into a now-occupied time
-// (existing truthy / external_block_id NOT NULL) is different: D1 keeps the block at
-// its old time while Google has it at the conflicting time — a real divergence the
-// operator should reconcile. Those stay 'open' (actionable). external_block_id thus
-// separates noise (NULL) from real divergence (NOT NULL); migration 0035 backfills the
-// same predicate for rows accumulated before this change.
+// The same goes for an already-imported plan that is moved or made longer onto a taken
+// time: the batch below gives up its old time, so D1 and Google no longer disagree about
+// where it is (specs/035-calendar-moves).
 const EXTERNAL_BLOCK_OVERLAP_AUTO_RESOLVED_BY = "system:auto_external_block_overlap";
+
+// The plan now overlaps something at its new time. Of its old time, only what the new one still covers stays held:
+// a plan that was merely made longer must not open its own middle to bookings. What stays is the same plan, so it takes
+// the new title too: a title is what tells a hand-made copy of a Minimo booking from any other plan.
+const releaseLeftTime = (
+  { db, event, safeSnapshot: { start_at: start, end_at: end } }: { db: D1Database; event: GoogleEvent; safeSnapshot: SafeGoogleSnapshot },
+  blockId: string
+) => [
+  db.prepare(`UPDATE external_blocks
+    SET title_snapshot = ?, start_at = max(start_at, ?), end_at = min(end_at, ?), updated_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND status = 'active' AND start_at < ? AND end_at > ?`).bind(blockTitle(event), start, end, blockId, end, start),
+  db.prepare(`UPDATE external_blocks SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND status = 'active' AND NOT (start_at < ? AND end_at > ?)`).bind(blockId, end, start),
+  db.prepare(`DELETE FROM slot_locks WHERE owner_type = 'external_block' AND owner_id = ?
+    AND NOT EXISTS (
+      SELECT 1 FROM external_blocks b
+      WHERE b.id = slot_locks.owner_id AND b.status = 'active' AND slot_locks.slot_at >= b.start_at AND slot_locks.slot_at < b.end_at
+    )`).bind(blockId)
+];
 
 const recordGoogleEventConflict = async (input: {
   db: D1Database;
@@ -1594,24 +1615,20 @@ const recordGoogleEventConflict = async (input: {
   reservationId?: string | null;
   externalBlockId?: string | null;
   observeOnly?: boolean;
-  // "ignored" records the conflict pre-resolved (terminal) so it never surfaces as
-  // actionable. Defaults to "open" for every other conflict type. resolvedBy stamps a
-  // machine marker for forensic queries; resolved_at is set from the wall clock.
-  resolutionStatus?: "open" | "ignored";
-  resolvedBy?: string | null;
 }) => {
   const googleEventId = input.safeSnapshot.google_event_id;
   const googleEtag = isNonEmptyString(input.event.etag, 512) ? input.event.etag : null;
   const googleUpdatedAt = isNonEmptyString(input.event.updated, 64) ? input.event.updated : null;
   const sourceType = input.sourceType ?? "unknown";
-  const resolutionStatus = input.resolutionStatus ?? "open";
-  const isAutoDismissed = resolutionStatus !== "open";
-  const resolvedBy = isAutoDismissed ? input.resolvedBy ?? null : null;
+  // An overlap is recorded pre-resolved (terminal), so it never surfaces as actionable; every
+  // other type is open. resolved_by stamps a machine marker for forensic queries.
+  const isOverlap = input.conflictType === "external_block_slot_conflict";
+  const resolutionStatus = isOverlap ? "ignored" : "open";
+  const resolvedBy = isOverlap ? EXTERNAL_BLOCK_OVERLAP_AUTO_RESOLVED_BY : null;
   // resolved_at is informational only (no TTL/idempotency reads it), so a direct
   // wall-clock read is fine here. (ponytail)
-  const resolvedAt = isAutoDismissed ? new Date().toISOString() : null;
+  const resolvedAt = isOverlap ? new Date().toISOString() : null;
   const conflictSnapshot = JSON.stringify(buildConflictSnapshot(input.safeSnapshot, input.event));
-  const isOverlap = input.conflictType === "external_block_slot_conflict";
   // An overlap depends on the store's own bookings: after a calendar moves to another store, that one gets its own row.
   const sameConflict = `calendar_id = ? AND google_event_id = ? AND conflict_type = ? AND resolution_status = ?${isOverlap ? " AND store_id = ?" : ""}`;
   const sameConflictValues = [
@@ -1622,13 +1639,14 @@ const recordGoogleEventConflict = async (input: {
     // Auto-dismissed noise must not read as a failure: a "failure" outcome would
     // keep the recurring overlap loud in log-based alerting even though it is no
     // longer actionable. Surface it as a benign no-op instead.
-    outcome: isAutoDismissed ? "noop" : "failure",
+    outcome: isOverlap ? "noop" : "failure",
     calendar_id: input.job.calendar_id,
     store_id: input.job.store_id,
     conflict_type: input.conflictType,
-    error_class: isAutoDismissed ? undefined : "conflict_detected"
+    error_class: isOverlap ? undefined : "conflict_detected"
   });
   await input.db.batch([
+    ...(isOverlap && input.externalBlockId ? releaseLeftTime(input, input.externalBlockId) : []),
     ...upsertGoogleEvent({
       db: input.db,
       storeId: input.job.store_id,
@@ -1698,11 +1716,12 @@ const recordGoogleEventConflict = async (input: {
             ))
             WHERE calendar_id = ? AND google_event_id = ?
               AND NOT EXISTS (
-                SELECT 1 FROM external_blocks WHERE id = ? AND status = 'active' AND (google_event_id IS NULL OR google_event_id = ?)
+                SELECT 1 FROM external_blocks
+                WHERE id = ? AND store_id = ? AND status = 'active' AND (google_event_id IS NULL OR google_event_id = ?)
               )
           `
         )
-        .bind(...sameConflictValues, input.job.calendar_id, googleEventId, getBlockMarker(input.event), googleEventId),
+        .bind(...sameConflictValues, input.job.calendar_id, googleEventId, getBlockMarker(input.event), input.job.store_id, googleEventId),
       input.db
         .prepare(
           `
@@ -1742,33 +1761,20 @@ const hasExternalBlockSlotConflict = async (input: {
   db: D1Database;
   storeId: string;
   resourceId: string;
-  slots: string[];
+  startAt: string;
+  endAt: string;
   externalBlockId: string;
 }) => {
-  for (const chunk of chunkBindValues(input.slots)) {
-    const placeholders = chunk.map(() => "?").join(", ");
-    const conflict = await input.db
-      .prepare(
-        `
-          SELECT id
-          FROM slot_locks
-          WHERE store_id = ?
-            AND resource_id = ?
-            AND slot_at IN (${placeholders})
-            AND NOT (
-              owner_type = 'external_block'
-              AND owner_id = ?
-            )
-          LIMIT 1
-        `
-      )
-      .bind(input.storeId, input.resourceId, ...chunk, input.externalBlockId)
-      .first<{ id: string }>();
-    if (conflict) {
-      return true;
-    }
-  }
-  return false;
+  const conflict = await input.db
+    .prepare(
+      `
+        WITH plan(storeId, resourceId, startAt, endAt, blockId) AS (VALUES (?, ?, ?, ?, ?))
+        SELECT 1 FROM plan WHERE ${isTimeTakenSql("plan")}
+      `
+    )
+    .bind(input.storeId, input.resourceId, input.startAt, input.endAt, input.externalBlockId)
+    .first();
+  return conflict !== null;
 };
 
 const recordExternalBlockInvalidTime = async (input: {
@@ -1941,7 +1947,8 @@ const prepareExternalBlockImport = async (
       db: input.db,
       storeId: input.job.store_id,
       resourceId: input.resourceId,
-      slots,
+      startAt: input.safeSnapshot.start_at,
+      endAt: input.safeSnapshot.end_at,
       externalBlockId
     })
   ) {
@@ -1952,12 +1959,7 @@ const prepareExternalBlockImport = async (
       safeSnapshot: input.safeSnapshot,
       conflictType: "external_block_slot_conflict",
       sourceType: existing ? "external_block" : "unknown",
-      externalBlockId: existing?.id ?? null,
-      // existing (an imported block moved into conflict) → keep 'open' (real D1↔Google
-      // divergence); new unknown event → 'ignored' (recurring noise). recordGoogleEventConflict
-      // nulls resolvedBy for the 'open' case.
-      resolutionStatus: existing ? "open" : "ignored",
-      resolvedBy: EXTERNAL_BLOCK_OVERLAP_AUTO_RESOLVED_BY
+      externalBlockId: existing?.id ?? null
     });
     return null;
   }
@@ -1990,11 +1992,7 @@ const handleExternalBlockBatchError = async (input: {
       safeSnapshot: input.safeSnapshot,
       conflictType: "external_block_slot_conflict",
       sourceType: input.existing ? "external_block" : "unknown",
-      externalBlockId: input.existing?.id ?? null,
-      // existing block moved into conflict → 'open' (real divergence); new unknown
-      // event → 'ignored' (recurring noise). resolvedBy is nulled for the 'open' case.
-      resolutionStatus: input.existing ? "open" : "ignored",
-      resolvedBy: EXTERNAL_BLOCK_OVERLAP_AUTO_RESOLVED_BY
+      externalBlockId: input.existing?.id ?? null
     });
     return undefined;
   }
@@ -2009,15 +2007,15 @@ const importExternalBlock = async (input: ExternalBlockImportInput) => {
   const { slots, existing, externalBlockId, googleEventId } = plan;
   const googleEtag = isNonEmptyString(input.event.etag, 512) ? input.event.etag : null;
   const googleUpdatedAt = isNonEmptyString(input.event.updated, 64) ? input.event.updated : null;
-  // Whole: a cut can leave half a phone number, which the operators' app then cannot mask.
-  const titleSnapshot = extractEventSummary(input.event) ?? "（タイトルなし）";
+  const titleSnapshot = blockTitle(input.event);
   const statements = [
     existing
       ? input.db
           .prepare(
             `
               UPDATE external_blocks
-              SET title_snapshot = ?,
+              SET resource_id = ?,
+                  title_snapshot = ?,
                   start_at = ?,
                   end_at = ?,
                   status = 'active',
@@ -2026,7 +2024,7 @@ const importExternalBlock = async (input: ExternalBlockImportInput) => {
               WHERE id = ?
             `
           )
-          .bind(titleSnapshot, input.safeSnapshot.start_at, input.safeSnapshot.end_at, googleEtag, externalBlockId)
+          .bind(input.resourceId, titleSnapshot, input.safeSnapshot.start_at, input.safeSnapshot.end_at, googleEtag, externalBlockId)
       : input.db
           .prepare(
             `
@@ -3852,6 +3850,9 @@ const processTransparentGoogleEvent = async (input: {
 
 type MinimoObservation = Omit<ExternalBlockImportInput, "resourceId">;
 
+// Only this system makes these ids (google/minimo-event.ts).
+const MINIMO_EVENT_ID = /^mn01[0-9a-f]{32}$/;
+
 type MinimoOwner = {
   id: string;
   kind: "pending" | "linked" | "released";
@@ -3864,11 +3865,11 @@ type MinimoOwner = {
 // Read both in one statement so an acknowledgement cannot fall between the lookups.
 const findMinimoOwner = ({ db, job, event, safeSnapshot }: MinimoObservation, legacyIds: Set<string>) => {
   const id = safeSnapshot.google_event_id;
-  if (!id.startsWith("mn01") && !event.extendedProperties?.private?.external_block_id
+  if (!MINIMO_EVENT_ID.test(id) && !event.extendedProperties?.private?.external_block_id
     && safeSnapshot.status !== "cancelled" && !legacyIds.has(id)) return null;
   return db.prepare(`
     SELECT b.id, 'pending' AS kind, b.status, NULL AS google_event_etag,
-      (b.store_id = ? AND b.source = 'minimo' AND b.google_event_id IS NULL
+      (b.source = 'minimo' AND b.google_event_id IS NULL
         AND c.calendar_id = ? AND s.google_calendar_id IS c.calendar_id
         AND ${pendingMinimoOwnerSql}
         AND NOT EXISTS (
@@ -3880,7 +3881,7 @@ const findMinimoOwner = ({ db, job, event, safeSnapshot }: MinimoObservation, le
     FROM minimo_calendar_creations c
     JOIN external_blocks b ON b.id = c.external_block_id
     JOIN stores s ON s.id = b.store_id
-    WHERE c.google_event_id = ?
+    WHERE c.google_event_id = ? AND b.store_id = ?
     UNION ALL
     SELECT b.id, 'linked', b.status, b.google_event_etag,
       (s.google_calendar_id = ? AND e.external_block_id IS b.id AND e.store_id = b.store_id
@@ -3906,7 +3907,7 @@ const findMinimoOwner = ({ db, job, event, safeSnapshot }: MinimoObservation, le
       AND NOT EXISTS (
         SELECT 1 FROM external_blocks WHERE store_id = e.store_id AND google_event_id = e.google_event_id AND source = 'minimo'
       )
-  `).bind(job.store_id, job.calendar_id, id, job.calendar_id, job.store_id, id, job.store_id, job.calendar_id, id)
+  `).bind(job.calendar_id, id, job.store_id, job.calendar_id, job.store_id, id, job.store_id, job.calendar_id, id)
     .first<MinimoOwner>();
 };
 
@@ -3953,10 +3954,16 @@ const recordMinimoObservation = async (input: MinimoObservation, owner: MinimoOw
 };
 
 const processMinimoEvent = async (input: MinimoObservation, legacyIds: Set<string>) => {
-  const owner = await findMinimoOwner(input, legacyIds);
-  if (!owner) return false;
-
   const { event, safeSnapshot } = input;
+  const owner = await findMinimoOwner(input, legacyIds);
+  if (!owner) {
+    // Another store's Minimo booking, moved or shared here by hand. A block of this store would keep that booking's
+    // changes and its cancellation from Google (google/minimo-event.ts), and show its customer here.
+    const isForeign = MINIMO_EVENT_ID.test(safeSnapshot.google_event_id) || legacyIds.has(safeSnapshot.google_event_id);
+    if (isForeign) await cancelExternalBlock(input);
+    return isForeign;
+  }
+
   const cancelled = safeSnapshot.status === "cancelled";
   const current = owner.kind !== "released" && owner.status === "active";
   const deletion = owner.eligible && cancelled && !getReservationMarker(event);
@@ -4300,19 +4307,20 @@ const processEventsListItems = async (input: {
 }) => {
   // Older linked IDs have no prefix, and a staff copy may have stripped its marker.
   // Check those IDs by page instead of adding a round trip to each ordinary event.
+  // The event may have come from another store's calendar, so any store's booking counts.
   const legacyIds = new Set<string>();
-  const ids = input.events.flatMap(({ id }) => isNonEmptyString(id, 1024) && !id.startsWith("mn01") ? [id] : []);
+  const ids = input.events.flatMap(({ id }) => isNonEmptyString(id, 1024) && !MINIMO_EVENT_ID.test(id) ? [id] : []);
   for (const chunk of chunkBindValues(ids)) {
     const rows = await input.db.prepare(`
       WITH candidates(id) AS (VALUES ${chunk.map(() => "(?)").join(",")})
       SELECT google_event_id FROM external_blocks
-      WHERE store_id = ? AND source = 'minimo' AND google_event_id IN (SELECT id FROM candidates)
+      WHERE source = 'minimo' AND google_event_id IN (SELECT id FROM candidates)
       UNION ALL
       SELECT g.google_event_id FROM google_calendar_events g
       JOIN external_blocks b ON b.id = g.external_block_id AND b.store_id = g.store_id
-      WHERE g.store_id = ? AND g.calendar_id = ? AND g.source_type = 'external_block' AND b.source = 'minimo'
+      WHERE g.calendar_id IN (SELECT google_calendar_id FROM stores) AND g.source_type = 'external_block' AND b.source = 'minimo'
         AND g.google_event_id IN (SELECT id FROM candidates)
-    `).bind(...chunk, input.job.store_id, input.job.store_id, input.job.calendar_id).all<{ google_event_id: string }>();
+    `).bind(...chunk).all<{ google_event_id: string }>();
     for (const row of rows.results) legacyIds.add(row.google_event_id);
   }
   for (const event of input.events) {
@@ -4786,6 +4794,65 @@ const runFullReconcilePostWalk = async (input: FullReconcilePostWalkInput) => {
   await runFullReconcileOrphanSweep(input);
 };
 
+const FREED_MEMOS_PER_JOB = 10;
+// The jobs of one run share its time, and the next run asks again.
+const FREED_MEMO_TIMEOUT_MS = 5_000;
+
+type FreedMemoInput = {
+  db: D1Database; job: ImportJobRow; resourceId: string; editModeEnabled: boolean;
+  accessToken: string; fetcher: typeof fetch; nowMs: number;
+};
+
+const fetchFreedMemo = async ({ job, accessToken, fetcher }: FreedMemoInput, eventId: string): Promise<GoogleEvent> => {
+  const response = await fetcher(
+    `${GOOGLE_CALENDAR_API_BASE}/calendars/${encodeURIComponent(job.calendar_id)}/events/${encodeURIComponent(eventId)}`,
+    { method: "GET", headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(FREED_MEMO_TIMEOUT_MS) }
+  );
+  if (!response.ok) await cancelUnreadBody(response);
+  // Google never says that a plan went when it was made into a series: from then on it sends the series' days alone.
+  const gone = { id: eventId, status: "cancelled" };
+  if (response.status === 404 || response.status === 410) return gone;
+  if (!response.ok) throw new Error(`google-event-get-http-${response.status}`);
+  const event = await response.json() as GoogleEvent;
+  if (event.id !== eventId) throw new Error("google-event-get-invalid-response");
+  return isRecurringEvent(event) ? gone : event;
+};
+
+/**
+ * Google does not send a plan again when only what it overlapped has gone. So an ordinary import ends by asking for the
+ * memos whose time is free now, one by one, and handles each as if Google had just sent it: its record here is no proof
+ * that the plan still exists.
+ * This never fails the import, whose sync token is already saved. When Google does not answer, the next one asks again;
+ * a plan that cannot be taken in does not hold up the others. The nightly walk reads every plan anyway.
+ */
+const takeInFreedMemos = async (input: FreedMemoInput) => {
+  const { db, job, resourceId, editModeEnabled, nowMs } = input;
+  const attempt = async (work: () => Promise<unknown>) => {
+    try {
+      await work();
+    } catch (error) {
+      if (error instanceof GoogleImportClaimLostError) throw error;
+      safeCaptureException(error, {
+        tags: { google_module: "import-sync", operation: "take_in_freed_memos" },
+        contexts: { d1_query: { calendar_id: job.calendar_id, store_id: job.store_id } }
+      });
+      logGoogleEvent({
+        event_type: "import_freed_memo_failed", outcome: "failure",
+        calendar_id: job.calendar_id, store_id: job.store_id, error_class: "unexpected"
+      });
+    }
+  };
+  await attempt(async () => {
+    const freed = await freedMemosStatement(db, {
+      storeId: job.store_id, calendarId: job.calendar_id, resourceId, now: toIso(nowMs), limit: FREED_MEMOS_PER_JOB
+    }).all<{ eventId: string }>();
+    for (const { eventId } of freed.results) {
+      const event = await fetchFreedMemo(input, eventId);
+      await attempt(() => processEventsListItems({ db, job, resourceId, events: [event], editModeEnabled, nowMs }));
+    }
+  });
+};
+
 const runImportJob = async (input: {
   db: D1Database;
   env: GoogleCalendarImportEnv;
@@ -4914,6 +4981,11 @@ const runImportJob = async (input: {
       driftCaptureFailed,
       processedEventCount: eventsResult.processedEventCount ?? 0,
       computeDrift: input.computeDrift
+    });
+  } else {
+    await takeInFreedMemos({
+      db: input.db, job: input.job, resourceId: resource.id, editModeEnabled,
+      accessToken: input.accessToken, fetcher: input.fetcher, nowMs: input.nowMs
     });
   }
 

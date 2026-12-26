@@ -119,11 +119,12 @@ describe("buildConflictSnapshot with date-only fields", () => {
     const event = { id: "device-event", status: "confirmed", summary: "ミニモ予約（自動連携）｜見本｜試験 花子",
       start: { dateTime: "2026-05-25T01:00:00Z" }, end: { dateTime: "2026-05-25T02:00:00Z" } };
     const safe = createSafeSnapshot(event)!;
-    expect(buildConflictSnapshot(safe, event, "minimo").summary).toBeNull();
-    expect(buildConflictSnapshot(safe, { ...event, status: "cancelled" }, "minimo").summary).toBeNull();
-    expect(buildConflictSnapshot(safe, event).summary).toBeNull();
-    expect(buildConflictSnapshot({ ...safe, all_day: true }, event).summary).toBeNull();
-    expect(buildConflictSnapshot({ ...safe, recurring: true }, event).summary).toBeNull();
+    const anonymous = "ミニモ予約（自動連携）";
+    expect(buildConflictSnapshot(safe, event, "minimo").summary).toBe(anonymous);
+    expect(buildConflictSnapshot(safe, { ...event, status: "cancelled" }, "minimo").summary).toBe(anonymous);
+    expect(buildConflictSnapshot(safe, event).summary).toBe(anonymous);
+    expect(buildConflictSnapshot({ ...safe, all_day: true }, event).summary).toBe(anonymous);
+    expect(buildConflictSnapshot({ ...safe, recurring: true }, event).summary).toBe(anonymous);
     expect(buildConflictSnapshot(safe, { ...event, summary: "ミニモ" }, "google_calendar").summary).toBe("ミニモ");
   });
 

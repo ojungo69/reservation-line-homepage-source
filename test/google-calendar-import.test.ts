@@ -1461,7 +1461,10 @@ describe("Google Calendar import jobs", () => {
       store_id: "kyoto", status: "active", start_at: "2026-06-01T03:00:00.000Z"
     });
     expect(d1.sqlite.prepare("SELECT COUNT(*) AS count FROM slot_locks WHERE owner_id='cross-calendar-block'").get()).toMatchObject({ count: 1 });
-    expect(result).toMatchObject(status === "cancelled" ? { succeeded: 1, failed: 0 } : { succeeded: 0, failed: 1 });
+    expect(result).toMatchObject({ succeeded: 1, failed: 0 });
+    expect(d1.sqlite.prepare("SELECT status,start_at FROM external_blocks WHERE store_id='osaka'").all()).toEqual(
+      status === "cancelled" ? [] : [{ status: "active", start_at: "2026-06-01T05:00:00.000Z" }]
+    );
   });
 
   it("rejects an import job for a calendar no longer assigned to its store", async () => {
@@ -2244,7 +2247,7 @@ describe("Google Calendar import jobs", () => {
     });
 
     it.each([true, false])("preserves a separate manual event with the same title (copied marker: %s)", async copied => {
-      await pull([{ ...first, id: "mn01" + "b".repeat(32), extendedProperties: copied ? first.extendedProperties : undefined }]);
+      await pull([{ ...first, id: "copied-by-hand", extendedProperties: copied ? first.extendedProperties : undefined }]);
       expect(d1.sqlite.prepare("SELECT title_snapshot FROM external_blocks WHERE source='google_calendar'").all())
         .toEqual([{ title_snapshot: first.summary }]);
     });
@@ -3798,12 +3801,9 @@ describe("Google Calendar import jobs", () => {
     expect(count.n).toBe(1);
   });
 
-  it("keeps an already-imported block moved into a conflicting time 'open' (real divergence, not auto-dismissed)", async () => {
-    // An ALREADY-IMPORTED google_calendar external block is moved (in Google) onto a
-    // time now held by a reservation. D1 keeps the block at its old time while Google
-    // has it at the conflicting time — a real divergence the operator must reconcile.
-    // Unlike a NEW unknown overlap (external_block_id IS NULL = recurring noise), this
-    // is recorded 'open' (actionable), NOT auto-dismissed to 'ignored'.
+  it("releases an already-imported block that is moved onto a taken time, and records the overlap pre-resolved", async () => {
+    // Its old time is given up, so D1 and Google no longer disagree about where it is and
+    // there is nothing left to reconcile (specs/035-calendar-moves).
     insertActiveChannel(null);
     insertImportJob("full_reconcile");
     d1.sqlite
@@ -3860,19 +3860,17 @@ describe("Google Calendar import jobs", () => {
       now: () => 1_800_000_000_000
     });
     expect(result).toMatchObject({ processed: 1, succeeded: 1, failed: 0 });
-    // Existing-block move-into-conflict is recorded actionable (open), with the block id.
     const conflict = d1.sqlite
       .prepare(
         "SELECT resolution_status, external_block_id FROM google_calendar_conflicts WHERE google_event_id = 'google_move_conflict_event_1' AND conflict_type = 'external_block_slot_conflict'"
       )
       .get() as { resolution_status: string; external_block_id: string | null } | undefined;
-    expect(conflict?.resolution_status).toBe("open");
+    expect(conflict?.resolution_status).toBe("ignored");
     expect(conflict?.external_block_id).toBe("external_block_move_conflict_1");
-    // The block was NOT moved — D1 keeps the old time (the divergence the operator reconciles).
     const block = d1.sqlite
-      .prepare("SELECT start_at FROM external_blocks WHERE id = 'external_block_move_conflict_1'")
-      .get() as { start_at: string };
-    expect(block.start_at).toBe("2026-06-01T09:00:00.000Z");
+      .prepare("SELECT status FROM external_blocks WHERE id = 'external_block_move_conflict_1'")
+      .get() as { status: string };
+    expect(block.status).toBe("cancelled");
   });
 
   it("records misaligned Google busy events as conflicts without creating external blocks", async () => {

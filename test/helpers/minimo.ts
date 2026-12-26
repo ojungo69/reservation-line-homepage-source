@@ -18,6 +18,23 @@ export function addForeignMinimoLock(
     VALUES (?, ?, ?, ?, 'reservation', ?, 'confirmed')`).run(id, storeId, resourceId, slotAt, ownerId);
 }
 
+/** A plan written by hand in Google that the import left out, as the import records it (specs/034-calendar-memos). */
+export function addMemo(
+  sqlite: SqliteD1Database["sqlite"], id: string, storeId: string, startAt: string, endAt: string, summary: string | null = "休憩"
+) {
+  const calendar = `${storeId}@example.invalid`;
+  const snapshot = { google_event_id: id, start_at: startAt, end_at: endAt };
+  sqlite.prepare("UPDATE stores SET google_calendar_id = ? WHERE id = ?").run(calendar, storeId);
+  sqlite.prepare(`INSERT INTO google_calendar_conflicts
+    (id, store_id, calendar_id, google_event_id, conflict_type, google_safe_snapshot_json, resolution_status)
+    VALUES (?, ?, ?, ?, 'external_block_slot_conflict', ?, 'ignored')`)
+    .run(`overlap-${id}`, storeId, calendar, id, JSON.stringify({ ...snapshot, summary }));
+  sqlite.prepare(`INSERT INTO google_calendar_events
+    (id, store_id, calendar_id, google_event_id, source_type, status, google_safe_snapshot_json)
+    VALUES (?, ?, ?, ?, 'unknown', 'conflict', ?)`)
+    .run(id, storeId, calendar, id, JSON.stringify({ ...snapshot, overlap_conflict_id: `overlap-${id}` }));
+}
+
 export function createMinimoFixture(mode: "preview" | "apply") {
   const db = createMigratedSqliteD1();
   db.sqlite.exec("UPDATE store_settings SET booking_window_days = 1");

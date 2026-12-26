@@ -10,6 +10,7 @@ type GoogleEventType =
   | "import_sync_token_invalid"
   | "import_conflict_detected"
   | "import_external_block_created"
+  | "import_freed_memo_failed"
   | "import_outbound_revert"
   | "import_reservation_marker_mismatch_suppressed"
   | "outbound_write_success"
