@@ -1321,6 +1321,10 @@ const buildGoogleEventHistoryInsert = (input: {
       input.capturedAt
     );
 
+const ONLY_IF_NOT_OLDER_SQL = `WHERE google_calendar_events.google_updated_at IS NULL
+            OR excluded.google_updated_at IS NULL
+            OR julianday(excluded.google_updated_at) >= julianday(google_calendar_events.google_updated_at)`;
+
 const upsertGoogleEvent = (input: {
   db: D1Database;
   storeId: string;
@@ -1334,7 +1338,7 @@ const upsertGoogleEvent = (input: {
   externalBlockId?: string | null;
   safeSnapshot: SafeGoogleSnapshot;
   nowIso?: string;
-  mode?: "afterUnlink" | "observe";
+  mode?: "afterUnlink" | "observe" | "notOlder";
 }): GoogleEventUpsertStatements => {
   const capturedAt = input.nowIso ?? toIso(Date.now());
   const observeActive = input.mode === "observe" && input.status === "active";
@@ -1352,7 +1356,8 @@ const upsertGoogleEvent = (input: {
           last_imported_at = excluded.last_imported_at,
           source_type = excluded.source_type,
           status = excluded.status,
-          google_safe_snapshot_json = excluded.google_safe_snapshot_json`;
+          google_safe_snapshot_json = excluded.google_safe_snapshot_json
+          ${input.mode === "notOlder" ? ONLY_IF_NOT_OLDER_SQL : ""}`;
   const upsert = input.db
     .prepare(
       `
@@ -3158,7 +3163,9 @@ const buildActiveReservationGoogleEventStatements = (input: {
     status: "active",
     reservationId: input.reservationId,
     safeSnapshot: input.safeSnapshot,
-    nowIso: input.nowIso
+    nowIso: input.nowIso,
+    // keepBookingTime relies on this record: an outdated page must not put an older time back into it.
+    mode: "notOlder"
   });
 };
 
@@ -3328,7 +3335,7 @@ const keepBookingTime = async (input: {
             WHERE owner_type = 'reservation'
               AND owner_id = ?
               AND google_action = 'upsert'
-              AND status IN ('queued', 'retryable', 'processing')
+              AND status IN ('queued', 'retryable')
           ) AS has_waiting_write
         FROM google_calendar_events
         WHERE calendar_id = ?
@@ -3341,7 +3348,7 @@ const keepBookingTime = async (input: {
     return false;
   }
   const { googleEtag, googleUpdatedAt } = getGoogleEventMetadata(input.event);
-  // The page was fetched before a newer version was recorded, so it says nothing about the event now.
+  // A newer version is recorded, so what this one says has already been replaced in Google.
   if (Date.parse(googleUpdatedAt ?? "") < Date.parse(recorded.google_updated_at ?? "")) {
     return true;
   }
@@ -3350,7 +3357,7 @@ const keepBookingTime = async (input: {
   }
   await recordUnchangedReservationGoogleEvent({
     ...input,
-    // The change made here has its own write. Queue one only when that write is no longer waiting.
+    // The change made here has its own write. Queue one unless that write is still to come.
     activeOutbound: recorded.has_waiting_write === 1,
     incomingGoogleEtag: googleEtag
   });

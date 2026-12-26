@@ -5602,7 +5602,7 @@ describe("Google Calendar import jobs", () => {
       recorded: typeof older;
       event: typeof older & { etag: string; updated: string };
       status?: string;
-      hasWaitingWrite?: boolean;
+      write?: "queued" | "processing";
     }) => {
       const id = await createConfirmedReservationWithGoogleEvent();
       insertActiveChannel(null);
@@ -5633,15 +5633,15 @@ describe("Google Calendar import jobs", () => {
           `
         )
         .run(CALENDAR_ID, EVENT_ID, id, JSON.stringify({ start_at: input.recorded.startAt, end_at: input.recorded.endAt }));
-      if (input.hasWaitingWrite) {
+      if (input.write) {
         d1.sqlite
           .prepare(
             `
               INSERT INTO calendar_sync_jobs (id, dedupe_key, owner_type, owner_id, google_action, status, available_at)
-              VALUES ('waiting_write', 'waiting_write', 'reservation', ?, 'upsert', 'queued', '2026-05-10T00:00:00.000Z')
+              VALUES ('earlier_write', 'earlier_write', 'reservation', ?, 'upsert', ?, '2026-05-10T00:00:00.000Z')
             `
           )
-          .run(id);
+          .run(id, input.write);
       }
       await processDueGoogleCalendarImportJobs({
         db: d1 as unknown as D1Database,
@@ -5688,27 +5688,35 @@ describe("Google Calendar import jobs", () => {
       expect(writesOf(id)).toBe(1);
     });
 
-    it("queues no second write while its own is waiting", async () => {
+    it.each([
+      { write: "queued" as const, total: 1 },
+      // It may have read the booking before the change, or have stopped for good.
+      { write: "processing" as const, total: 2 }
+    ])("has $total write(s) in all when its own is $write", async ({ write, total }) => {
       const id = await importEvent({
-        booked: newer, recorded: older, hasWaitingWrite: true,
+        booked: newer, recorded: older, write,
         event: { ...older, etag: "google_reservation_etag_deleted_1", updated: "2026-05-10T00:00:00.000Z" }
       });
 
       expect(timeOf(id)).toEqual(newer);
-      expect(writesOf(id)).toBe(1);
+      expect(writesOf(id)).toBe(total);
     });
 
-    it("skips a version that is older than the recorded one", async () => {
+    it.each([
+      { now: "at the recorded time", booked: newer },
+      { now: "back at the time of that version", booked: older }
+    ])("does not record a version older than the recorded one, with the booking $now", async ({ booked }) => {
       const id = await importEvent({
-        booked: newer, recorded: newer,
+        booked, recorded: newer,
         event: { ...older, etag: "google_reservation_etag_before", updated: "2026-05-09T23:59:00.000Z" }
       });
 
-      expect(timeOf(id)).toEqual(newer);
+      expect(timeOf(id)).toEqual(booked);
       expect(movesOf(id)).toBe(0);
-      expect(writesOf(id)).toBe(0);
-      expect(d1.sqlite.prepare("SELECT google_etag FROM google_calendar_events WHERE google_event_id = ?").get(EVENT_ID))
-        .toEqual({ google_etag: "google_reservation_etag_deleted_1" });
+      expect(d1.sqlite.prepare(`
+        SELECT google_etag, json_extract(google_safe_snapshot_json, '$.start_at') AS start_at
+        FROM google_calendar_events WHERE google_event_id = ?
+      `).get(EVENT_ID)).toEqual({ google_etag: "google_reservation_etag_deleted_1", start_at: newer.startAt });
     });
 
     it("opens no conflict when the booking has been completed since", async () => {
