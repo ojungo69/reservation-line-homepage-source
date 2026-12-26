@@ -2972,6 +2972,14 @@ const acceptReservationGoogleMove = async (input: {
             AND status = ?
             AND version = ?
             AND checked_in_at IS NULL
+            -- The answer to our own write of this version may have been recorded since keepBookingTime looked.
+            AND NOT EXISTS (
+              SELECT 1
+              FROM google_calendar_events
+              WHERE calendar_id = ?
+                AND google_event_id = ?
+                AND julianday(google_updated_at) >= julianday(?)
+            )
         `
       )
       .bind(
@@ -2981,7 +2989,10 @@ const acceptReservationGoogleMove = async (input: {
         nowIso,
         input.reservation.id,
         input.reservation.status,
-        input.reservation.version
+        input.reservation.version,
+        input.job.calendar_id,
+        input.safeSnapshot.google_event_id,
+        googleUpdatedAt
       ),
     // validateReservationMoveCandidate checked both times. A lost UPDATE must stay a lost race.
     minimoSlotGuard({
@@ -3335,14 +3346,14 @@ const keepBookingTime = async (input: {
             WHERE owner_type = 'reservation'
               AND owner_id = ?
               AND google_action = 'upsert'
-              AND status IN ('queued', 'retryable')
+              AND (status IN ('queued', 'retryable') OR (status = 'processing' AND locked_until >= ?))
           ) AS has_waiting_write
         FROM google_calendar_events
         WHERE calendar_id = ?
           AND google_event_id = ?
       `
     )
-    .bind(input.reservationId, input.job.calendar_id, input.safeSnapshot.google_event_id)
+    .bind(input.reservationId, input.nowIso, input.job.calendar_id, input.safeSnapshot.google_event_id)
     .first<{ start_at: string | null; end_at: string | null; google_updated_at: string | null; has_waiting_write: number }>();
   if (!recorded) {
     return false;
