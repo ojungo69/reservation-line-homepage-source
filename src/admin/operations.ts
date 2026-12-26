@@ -1,5 +1,5 @@
 import type { AdminUser } from "./access";
-import { calendarMemosStatement, toCalendarMemos, type CalendarMemo } from "../google/calendar-memos";
+import { calendarMemosStatement, type CalendarMemo } from "../google/calendar-memos";
 import { addMinimoLabels, type LabelEnvironment } from "./minimo-labels";
 import type { MinimoLabel } from "../minimo/calendar-label";
 import { OWN_STORE_MEMBERSHIP_ARMS, staffCanAccessCustomer } from "./customers";
@@ -1640,27 +1640,28 @@ export async function listAdminExternalBlocks(input: {
     `
   );
 
-  const [result, memoRows] = await Promise.all([
-    (params.length ? stmt.bind(...params) : stmt).all<{
-      id: string;
-      store_id: string;
-      store_name: string;
-      resource_id: string;
-      resource_name: string;
-      source: string;
-      title_snapshot: string | null;
-      start_at: string;
-      end_at: string;
-      status: string;
-      google_event_id: string | null;
-      created_by: string | null;
-      updated_at: string;
-    }>(),
+  // One batch, so an event that is taken in meanwhile is in one of the two answers.
+  const [result, memoRows] = await input.db.batch([
+    params.length ? stmt.bind(...params) : stmt,
     // The calendar's read of a period. A memo holds no time, so it is not one of the blocks.
-    filters.period && input.status === "active"
-      ? calendarMemosStatement(input.db, { ...filters.period, storeId: storeFilter }).all()
-      : undefined
-  ]);
+    ...(filters.period && input.status === "active"
+      ? [calendarMemosStatement(input.db, { ...filters.period, storeId: storeFilter })]
+      : [])
+  ]) as [D1Result<{
+    id: string;
+    store_id: string;
+    store_name: string;
+    resource_id: string;
+    resource_name: string;
+    source: string;
+    title_snapshot: string | null;
+    start_at: string;
+    end_at: string;
+    status: string;
+    google_event_id: string | null;
+    created_by: string | null;
+    updated_at: string;
+  }>, D1Result<CalendarMemo> | undefined];
 
   const externalBlocks = (result.results ?? []).slice(0, 200).map((block): AdminExternalBlockListItem => ({
       id: block.id,
@@ -1680,7 +1681,7 @@ export async function listAdminExternalBlocks(input: {
   if (input.env && input.status === "active" && input.from && input.from === input.to) {
     await addMinimoLabels(input.db, input.admin, input.env, externalBlocks);
   }
-  return { ok: true as const, truncated: (result.results ?? []).length > 200, externalBlocks, memos: toCalendarMemos(memoRows?.results) };
+  return { ok: true as const, truncated: (result.results ?? []).length > 200, externalBlocks, memos: memoRows?.results ?? [] };
 }
 
 export async function getAdminSettingsSnapshot(input: {

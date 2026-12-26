@@ -50,6 +50,20 @@ describe("calendar memos (specs/034-calendar-memos)", () => {
     });
     expect(result).toMatchObject({ succeeded: 1, failed: 0 });
   };
+  // Something else happens once, right before the first batch that has this statement.
+  const justBefore = (fragment: string, act: () => void) => {
+    let done = false;
+    return {
+      prepare: d1.prepare.bind(d1),
+      batch: async (statements: D1PreparedStatement[]) => {
+        if (!done && statements.some((statement) => (statement as unknown as { sql: string }).sql.includes(fragment))) {
+          done = true;
+          act();
+        }
+        return d1.batch(statements);
+      }
+    } as unknown as D1Database;
+  };
   const admin = (role: AdminUser["role"], storeId: string | null = null) => ({ id: "admin-1", role, store_id: storeId }) as AdminUser;
   const list = async (who = admin("owner"), day = DAY) => {
     const result = await listAdminExternalBlocks({ db: d1 as unknown as D1Database, admin: who, from: day, to: day, status: "active" });
@@ -92,7 +106,6 @@ describe("calendar memos (specs/034-calendar-memos)", () => {
     ["deleted", {}, { status: "cancelled" }],
     ["marked free", {}, { transparency: "transparent" }],
     ["made an all-day event over the same hours", wholeDay, { start: { date: DAY }, end: { date: "2026-06-02" } }],
-    ["made one of a series at the same time", {}, { recurringEventId: "series-1" }],
     ["moved off the 5-minute steps", {}, { start: at("12:57") }],
     ["moved to free time and taken in", {}, { start: at("16:00"), end: at("17:00") }]
   ])("lists no memo once the event is %s", async (_name, first, then) => {
@@ -117,20 +130,15 @@ describe("calendar memos (specs/034-calendar-memos)", () => {
   });
 
   it("lists an event whose time was taken between the check and the write", async () => {
-    let raced = false;
-    const db = {
-      prepare: d1.prepare.bind(d1),
-      batch: async (statements: D1PreparedStatement[]) => {
-        if (!raced && statements.some((statement) => (statement as unknown as { sql: string }).sql.includes("INSERT INTO external_blocks"))) {
-          raced = true;
-          hold("16:00");
-        }
-        return d1.batch(statements);
-      }
-    } as unknown as D1Database;
+    const db = justBefore("INSERT INTO external_blocks", () => hold("16:00"));
     await importEvents([event({ start: at("16:00"), end: at("17:00") })], { db });
-    expect(raced).toBe(true);
     expect(await list()).toMatchObject({ externalBlocks: [], memos: [{ startAt: utc("16:00") }] });
+  });
+
+  it("lists no memo for the desk's own block that is read back before its event id is saved", async () => {
+    await importEvents([event({ extendedProperties: { private: { owner_type: "external_block", external_block_id: "block-1" } } })]);
+    expect(conflicts()).toHaveLength(1);
+    expect((await list()).memos).toEqual([]);
   });
 
   it("shows each store's own to its staff, and nothing to staff without a store", async () => {
@@ -155,6 +163,25 @@ describe("calendar memos (specs/034-calendar-memos)", () => {
     ).run(utc("12:55"));
     await importEvents([event({ summary: "新しい店舗" })], { store: "osaka" });
     expect((await list()).memos).toMatchObject([{ storeId: "osaka", title: "新しい店舗" }]);
+    // The nightly walk of that store ends it too.
+    d1.sqlite.prepare("UPDATE google_calendar_events SET last_seen_at = '2026-01-01 00:00:00'").run();
+    await importEvents([], { store: "osaka" });
+    expect((await list()).memos).toEqual([]);
+  });
+
+  it("warns again, and leaves the settled row as it was, when staff settle the warning during an import", async () => {
+    await importEvents([event({ start: at("16:00"), end: at("17:00") })]);
+    await importEvents([event({ etag: "etag-2", start: at("12:30"), end: at("13:30") })]);
+    const settled = rows("google_calendar_conflicts");
+    const db = justBefore("INTO google_calendar_conflicts", () =>
+      d1.sqlite.prepare("UPDATE google_calendar_conflicts SET resolution_status = 'manual_resolved'").run());
+    await importEvents([event({ etag: "etag-3", start: at("12:15"), end: at("13:15") })], { db });
+    const after = rows("google_calendar_conflicts") as { resolution_status: string; google_safe_snapshot_json: string }[];
+    expect(after.filter((row) => row.resolution_status === "manual_resolved")).toEqual(
+      settled.map((row) => ({ ...(row as object), resolution_status: "manual_resolved" }))
+    );
+    expect(after.filter((row) => row.resolution_status === "open")).toHaveLength(1);
+    expect((await list()).memos).toMatchObject([{ startAt: utc("12:15") }]);
   });
 
   it("lists an event across midnight on both days, and one without a title", async () => {

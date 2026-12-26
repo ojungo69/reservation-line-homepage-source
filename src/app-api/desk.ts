@@ -1,6 +1,6 @@
 import { normalizeBusinessHours, SLOT_STEP_MINUTES } from "../admin/operations";
 import { jstDayKey, jstDayRange } from "../admin/shared";
-import { calendarMemosStatement, toCalendarMemos } from "../google/calendar-memos";
+import { calendarMemosStatement, type CalendarMemo } from "../google/calendar-memos";
 import { normalizeForPii, redactEmailsAndPhones } from "../pii-normalize";
 import { applyPhotoComboDuration, RESERVATION_INTERVAL_MINUTES, SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
 import { answer, refuse, type AppRequest } from "./auth";
@@ -125,7 +125,7 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
     { store_id: string; weekday: number; opens_at: string; closes_at: string }[], { store_id: string; starts_at: string; ends_at: string; reason: string | null }[],
     BookingRow[], BookingRow[], MenuRow[],
     { id: string; store_id: string; resource_id: string; source: string; title_snapshot: string | null; start_at: string; end_at: string }[],
-    { resource_id: string; slot_at: string }[], unknown[]
+    { resource_id: string; slot_at: string }[], CalendarMemo[]
   ];
   // A day that silently lacks a booking looks free. Say so instead.
   if ([booked, pending, blocks].some((rows) => rows.length > ROW_LIMIT)) return refuse(c, 500, "incomplete");
@@ -180,7 +180,7 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
       label: blockLabel(block)
     })),
     // They hold no time, so `free` above does not know them.
-    memos: toCalendarMemos(memos).map((memo) => ({ id: memo.id, storeId: memo.storeId, start: memo.startAt, end: memo.endAt, label: masked(memo.title) })),
+    memos: memos.map((memo) => ({ id: memo.id, storeId: memo.storeId, start: memo.startAt, end: memo.endAt, label: masked(memo.title) })),
     requests: pending.map(booking).sort((a, b) => Date.parse(a.answerBy ?? a.start) - Date.parse(b.answerBy ?? b.start) || a.start.localeCompare(b.start)),
     alerts: delivery === "none" ? [{ kind: "line", text: "今月の LINE は使い切りました。来月 1 日まで、お客様に知らせは届きません" }] : []
   });

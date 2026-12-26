@@ -157,8 +157,6 @@ type SafeGoogleSnapshot = {
   start_date?: string;
   /** Raw YYYY-MM-DD from Google `end.date` (all-day events only; exclusive) */
   end_date?: string;
-  // Set only when an overlap was the last outcome: the conflict row that has the title (calendar-memos.ts).
-  overlap_conflict_id?: string;
 };
 
 type EventsListPage =
@@ -1351,6 +1349,7 @@ const upsertGoogleEvent = (input: {
   const onConflict = input.mode === "observe" ? `
           last_seen_at = excluded.last_seen_at
           WHERE google_calendar_events.store_id = excluded.store_id` : `
+          store_id = excluded.store_id,
           reservation_id = excluded.reservation_id,
           external_block_id = excluded.external_block_id,
           google_etag = excluded.google_etag,
@@ -1606,28 +1605,9 @@ const recordGoogleEventConflict = async (input: {
   // resolved_at is informational only (no TTL/idempotency reads it), so a direct
   // wall-clock read is fine here. (ponytail)
   const resolvedAt = isAutoDismissed ? new Date().toISOString() : null;
-  // An overlap is shown as a memo, so its row is kept up to date and the ledger names it.
-  // Every other outcome rewrites the ledger without the name, which ends the memo.
-  const isOverlap = input.conflictType === "external_block_slot_conflict";
-  const recorded = isOverlap
-    ? await input.db
-        .prepare(
-          `
-            SELECT id
-            FROM google_calendar_conflicts
-            WHERE store_id = ?
-              AND calendar_id = ?
-              AND google_event_id = ?
-              AND conflict_type = ?
-              AND resolution_status = ?
-            ORDER BY created_at DESC, id
-            LIMIT 1
-          `
-        )
-        .bind(input.job.store_id, input.job.calendar_id, googleEventId, input.conflictType, resolutionStatus)
-        .first<{ id: string }>()
-    : null;
-  const conflictId = recorded?.id ?? crypto.randomUUID();
+  const conflictSnapshot = JSON.stringify(buildConflictSnapshot(input.safeSnapshot, input.event));
+  const sameConflict = "store_id = ? AND calendar_id = ? AND google_event_id = ? AND conflict_type = ? AND resolution_status = ?";
+  const sameConflictValues = [input.job.store_id, input.job.calendar_id, googleEventId, input.conflictType, resolutionStatus];
   logGoogleEvent({
     event_type: "import_conflict_detected",
     // Auto-dismissed noise must not read as a failure: a "failure" outcome would
@@ -1652,7 +1632,7 @@ const recordGoogleEventConflict = async (input: {
       reservationId: sourceType === "reservation" ? input.reservationId ?? null : null,
       externalBlockId: sourceType === "external_block" ? input.externalBlockId ?? null : null,
       mode: input.observeOnly ? "observe" : undefined,
-      safeSnapshot: isOverlap ? { ...input.safeSnapshot, overlap_conflict_id: conflictId } : input.safeSnapshot
+      safeSnapshot: input.safeSnapshot
     }),
     input.db
       .prepare(
@@ -1671,15 +1651,11 @@ const recordGoogleEventConflict = async (input: {
             resolved_by
           )
           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-          ${isOverlap ? `WHERE true
-          ON CONFLICT(id) DO UPDATE SET google_safe_snapshot_json = excluded.google_safe_snapshot_json` : `WHERE NOT EXISTS (
+          WHERE NOT EXISTS (
             SELECT 1
             FROM google_calendar_conflicts
-            WHERE calendar_id = ?
-              AND google_event_id = ?
-              AND conflict_type = ?
-              AND resolution_status = ?
-          )`}
+            WHERE ${sameConflict}
+          )
         `
       )
       // Dedup on the SAME status we are inserting: 'open' keeps the original
@@ -1687,19 +1663,38 @@ const recordGoogleEventConflict = async (input: {
       // auto-dismiss idempotent so a recurring overlap records exactly one ignored
       // row instead of piling up a fresh row on every sync.
       .bind(
-        conflictId,
+        crypto.randomUUID(),
         input.job.store_id,
         input.job.calendar_id,
         googleEventId,
         input.reservationId ?? null,
         input.externalBlockId ?? null,
         input.conflictType,
-        JSON.stringify(buildConflictSnapshot(input.safeSnapshot, input.event)),
+        conflictSnapshot,
         resolutionStatus,
         resolvedAt,
         resolvedBy,
-        ...(isOverlap ? [] : [input.job.calendar_id, googleEventId, input.conflictType, resolutionStatus])
-      )
+        ...sameConflictValues
+      ),
+    // An overlap is shown as a memo: its row takes this import's title and time, and the
+    // ledger names that row. Every other outcome rewrites the ledger without the name.
+    // Our own block, read back before D1 has its event id, overlaps itself: that is no memo.
+    ...(input.conflictType === "external_block_slot_conflict" && !input.event.extendedProperties?.private?.external_block_id ? [
+      input.db
+        .prepare(`UPDATE google_calendar_conflicts SET google_safe_snapshot_json = ? WHERE ${sameConflict}`)
+        .bind(conflictSnapshot, ...sameConflictValues),
+      input.db
+        .prepare(
+          `
+            UPDATE google_calendar_events
+            SET google_safe_snapshot_json = json_set(google_safe_snapshot_json, '$.overlap_conflict_id', (
+              SELECT id FROM google_calendar_conflicts WHERE ${sameConflict} ORDER BY created_at DESC, id LIMIT 1
+            ))
+            WHERE calendar_id = ? AND google_event_id = ?
+          `
+        )
+        .bind(...sameConflictValues, input.job.calendar_id, googleEventId)
+    ] : [])
   ]);
 };
 
