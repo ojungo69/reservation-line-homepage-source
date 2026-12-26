@@ -1410,6 +1410,30 @@ describe("admin reservation reschedule API", () => {
     }
   });
 
+  it("repeats a length-only change that succeeded, even after the booking has moved", async () => {
+    const db = createMigratedSqliteD1();
+    const access = createAdminRescheduleAccessFixture();
+    vi.stubGlobal("fetch", createAccessJwksFetchMock(TEAM_DOMAIN, access.jwk));
+
+    try {
+      insertAdminUser(db);
+      insertConfirmedReservation(db); // start 01:00
+      const lengthOnly = { idempotencyKey: "admin-reschedule-length-replay-1", treatmentMinutes: 70 };
+      expect((await postReschedule(db, access.token, RESERVATION_ID, lengthOnly)).status).toBe(200);
+      const moved = await postReschedule(db, access.token, RESERVATION_ID, {
+        idempotencyKey: "admin-reschedule-elsewhere-2",
+        startAt: "2026-06-01T03:00:00.000Z"
+      });
+      expect(moved.status).toBe(200);
+
+      const response = await postReschedule(db, access.token, RESERVATION_ID, lengthOnly);
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({ ok: true, startAt: "2026-06-01T03:00:00.000Z" });
+    } finally {
+      db.sqlite.close();
+    }
+  });
+
   it.each([
     { name: "neither a start nor a length", body: {} },
     { name: "a start that is not text", body: { startAt: 1, treatmentMinutes: 70 } }

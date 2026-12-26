@@ -157,7 +157,7 @@ export const fetchAuthorizedRescheduleReservation = async (
 
 const createRequestHash = async (input: {
   reservationId: string;
-  normalizedStartAt: string;
+  normalizedStartAt: string | undefined;
   durationMinutes: number | undefined;
 }) => {
   // 開始移動モード(durationMinutes 未指定)は旧来の { reservationId, startAt } 形を維持する。
@@ -880,7 +880,8 @@ export async function rescheduleAdminReservation(input: {
 
   const requestHash = await createRequestHash({
     reservationId: input.reservationId,
-    normalizedStartAt: toIso(startAt),
+    // Only a start that was sent: a repeat must match even after the booking has moved.
+    normalizedStartAt: requestValidation.startAt && toIso(startAt),
     durationMinutes: durationOverride
   });
   const nowIso = toIso(new Date(nowMs));
