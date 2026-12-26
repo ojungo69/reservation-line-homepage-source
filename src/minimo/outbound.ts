@@ -47,7 +47,7 @@ export type MinimoEdit = { closed: number; opened: number };
  * Any other difference is a person's edit. The stylist's rights to the day go, because a start that we closed looks
  * closed to that person as well (specs/036-minimo-accept-and-tell).
  * The right to a start that is open now is spent in any case: whoever closes that one next need not be us.
- * `changes` counts every difference that no booking explains, a cutoff's included.
+ * `changes` counts all that no booking explains, a cutoff's starts included.
  */
 export function carryOwnership(
   { snapshot, owned }: ScheduleOwnership, observed: MinimoSchedule, nowMs: number
@@ -62,22 +62,23 @@ export function carryOwnership(
     return { open: entry?.openSlots.filter((slot) => !(Date.parse(slot) <= nowMs)) ?? [], bookings: entry?.reservations ?? [] };
   };
   for (const [staffId, rights] of Object.entries(owned)) {
+    if (!rights.length) continue;
     const before = dayOf(snapshot, staffId);
     const after = dayOf(observed, staffId);
     const closed = unexplained(before, after);
     const opened = unexplained(after, before);
     const usable = rights.filter((slot) => !after.open.includes(slot));
-    changes += closed.length + opened.length;
     if (closed.length + opened.length === 0) {
       kept[staffId] = usable;
       continue;
     }
+    changes += closed.length + opened.length;
     // "~" sorts after every time, so that nothing is ahead of a list with no open start.
     const first = after.open.reduce((least, slot) => slot < least ? slot : least, "~");
     const mayBeCutOff = (slot: string) => isToday && slot < first && (first === "~" || Date.parse(slot) <= nowMs + LONGEST_CUTOFF_MS);
     if (!opened.length && closed.every(mayBeCutOff)) {
       kept[staffId] = usable.filter((slot) => !mayBeCutOff(slot));
-    } else if (rights.length) {
+    } else {
       edit.closed += closed.length;
       edit.opened += opened.length;
     }

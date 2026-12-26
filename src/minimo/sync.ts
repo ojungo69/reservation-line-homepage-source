@@ -389,8 +389,8 @@ async function writeAvailabilityPlan(
   // The POST sends only open slots; a reservation that changed on its own says nothing about it, as in the settlement.
   const observedAt = context.now();
   if (availabilityKey(observed, observedAt) !== availabilityKey(plan.schedule, observedAt)) throw new Error("minimo_write_unverified");
-  checkSchedule(account, observed);
-  await saveVerified(context, observed, plan.owned);
+  // Its bookings were not checked; those of the list just before the write were.
+  await saveVerified(context, plan.schedule, plan.owned);
   result.closed += plan.closed;
   result.reopened += plan.reopened;
   return JSON.stringify(freshInputs) !== JSON.stringify(await loadAvailabilityInputs(db, account, schedule.date, context.now()));

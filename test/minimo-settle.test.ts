@@ -132,17 +132,16 @@ describe("Minimo uncertain write", () => {
     const fetchImpl: typeof fetch = async (input, init) => {
       const response = await f.fetchImpl(input, init);
       if (!new URL(String(input)).pathname.endsWith("/schedule")) return response;
-      if (init?.method === "POST") posted = true;
-      if (!posted || init?.method === "POST") return response;
+      const isReadBack = posted;
+      posted = init?.method === "POST";
+      if (!isReadBack) return response;
       const body = await response.json() as { entries: { reservation: unknown[] }[] };
       body.entries[0].reservation.push({ reservation_id: "strange", status: 99 });
       return Response.json(body);
     };
-    expect(await f.sweep({ fetchImpl })).toMatchObject({ error: "minimo_unknown_reservation_status" });
-    expect(f.row().status).toBe("pending");
-    expect(await f.sweep()).toMatchObject({ outcome: "complete", error: undefined });
-    expect(f.settles()).toEqual([settled("verified")]);
-    expect(f.accepts()).toEqual([]);
+    expect(await f.sweep({ fetchImpl })).toMatchObject({ outcome: "complete", closed: 1, error: undefined });
+    expect(f.baseline()).toMatchObject({ status: "verified", owned_json: owned("04:00", "07:00") });
+    expect(f.row().snapshot_json).not.toContain("strange");
   });
 
   it("does not bring the rights from before a person's change back when it withdraws a write", async () => {
@@ -175,16 +174,17 @@ describe("Minimo uncertain write", () => {
     expect(f.accepts()).toEqual([]);
   });
 
-  it("keeps the right to a later start when the write reopened one that the cutoff had taken", async () => {
+  it("keeps the right to a later start when the write reopened two that the cutoff had taken", async () => {
     const f = await sweptDay();
     f.free("local-kyoto");
     await f.sweep();
-    f.remote.set(remoteKey, jst("12:00", "13:00", "16:00", "18:00"));
+    f.remote.set(remoteKey, jst("11:30", "12:00", "13:00", "16:00", "18:00"));
     for (const time of ["03:00", "05:00", "09:00"]) f.occupy(time);
     await f.sweep();
     expect(f.remote.get(remoteKey)).toEqual(jst("16:00"));
-    expect(f.baseline()).toMatchObject({ owned_json: owned("03:00", "04:00", "09:00") });
-    // The stylist takes no booking for 12:30 or earlier any more, so Minimo leaves the reopened 12:00 off its list.
+    expect(f.baseline()).toMatchObject({ owned_json: owned("02:30", "03:00", "04:00", "09:00") });
+    // The stylist takes no booking for 12:30 or earlier any more, so Minimo leaves two of the three reopened starts off its
+    // list. That is nearer to the list before the write, but only a person could have opened 13:00 there.
     const cutoff: typeof fetch = async (input, init) => {
       const response = await f.fetchImpl(input, init);
       if (init?.method !== "GET" || !new URL(String(input)).pathname.endsWith("/schedule")) return response;

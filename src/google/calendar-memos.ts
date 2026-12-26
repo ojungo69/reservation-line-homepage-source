@@ -30,11 +30,14 @@ export const calendarMemosStatement = (
     ORDER BY startAt, id
   `).bind(storeId, storeId, to, from);
 
+/** Minimo sells no longer booking, and the inbound sync refuses one. */
+export const LONGEST_MINIMO_BOOKING_MINUTES = 720;
+
 /**
  * Whether anything but its own block has a part of a plan's time. `plan` names a row with storeId, resourceId, startAt,
  * endAt and blockId. A Minimo booking that came to a partly taken time holds the free part and takes the rest once that is
  * free (minimo/inbound.ts), so its whole time counts, except for what the plan's block held before the booking came.
- * None is longer than twelve hours, and that bound keeps the index from reading every block before the plan.
+ * The bound by the longest booking keeps the index from reading every block before the plan.
  */
 export const isTimeTakenSql = (plan: string) => `(
   EXISTS (
@@ -47,7 +50,7 @@ export const isTimeTakenSql = (plan: string) => `(
     WHERE booking.store_id = ${plan}.storeId AND booking.resource_id = ${plan}.resourceId
       AND booking.source = 'minimo' AND booking.status = 'active'
       AND booking.start_at < ${plan}.endAt AND booking.end_at > ${plan}.startAt
-      AND booking.start_at > strftime('%Y-%m-%dT%H:%M:%fZ', ${plan}.startAt, '-12 hours')
+      AND booking.start_at > strftime('%Y-%m-%dT%H:%M:%fZ', ${plan}.startAt, '-${LONGEST_MINIMO_BOOKING_MINUTES} minutes')
       AND NOT EXISTS (
         SELECT 1 FROM external_blocks own
         WHERE own.id = ${plan}.blockId AND own.status = 'active' AND own.resource_id = booking.resource_id

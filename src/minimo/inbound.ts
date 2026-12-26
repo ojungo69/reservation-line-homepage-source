@@ -1,4 +1,4 @@
-import { isMinimoTitleSql, memoTimesStatement } from "../google/calendar-memos";
+import { isMinimoTitleSql, LONGEST_MINIMO_BOOKING_MINUTES, memoTimesStatement } from "../google/calendar-memos";
 import { generateSlotTimesForRange, SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
 import { classifyReservationWriteError } from "../reservations/write-error";
 import type { MinimoAccount } from "./config";
@@ -224,7 +224,7 @@ async function applyReservation(context: ImportContext, reservation: MinimoReser
 function reservationSlots(reservation: MinimoReservation) {
   const slots = reservation.startAt && reservation.endAt ? generateSlotTimesForRange(
     new Date(reservation.startAt), new Date(reservation.endAt), SLOT_LOCK_INTERVAL_MINUTES,
-    { maxDurationMs: 720 * 60_000 }
+    { maxDurationMs: LONGEST_MINIMO_BOOKING_MINUTES * 60_000 }
   ) : undefined;
   if (!slots?.length) throw new Error("minimo_invalid_reservation");
   return slots;
@@ -245,6 +245,7 @@ async function applyConfirmedReservation(
   const ended = existing?.status === "active" && Date.parse(reservation.endAt!) <= now();
   if (ended && sameInterval && existing.locks === 0) return null;
   if (existing?.status !== "active" && await coveredByManualCopy(context, reservation, resourceId, slots.length)) {
+    if (mode === "apply") await recordSyncConflict(db, context.lease, "mirror_covered", reservation.id, now());
     return null;
   }
   const conflict = !ended && await db.prepare(`SELECT id FROM slot_locks
@@ -260,7 +261,7 @@ async function applyConfirmedReservation(
 
 // A manual copy may stand in only while that one owner holds the entire interval.
 async function coveredByManualCopy(
-  { db, account, mode, lease, now }: ImportContext, reservation: MinimoReservation, resourceId: string, slotCount: number
+  { db, account }: ImportContext, reservation: MinimoReservation, resourceId: string, slotCount: number
 ): Promise<boolean> {
   const scope = [account.storeId, resourceId, reservation.startAt, reservation.endAt];
   const mirror = await db.prepare(`SELECT 1 FROM (
@@ -275,9 +276,7 @@ async function coveredByManualCopy(
     WHERE (SELECT COUNT(*) FROM slot_locks WHERE store_id = ? AND resource_id = ?
       AND slot_at >= ? AND slot_at < ? AND owner_type = manual.kind AND owner_id = manual.id) = ?
     LIMIT 1`).bind(...scope, ...scope, ...scope, slotCount).first();
-  if (!mirror) return false;
-  if (mode === "apply") await recordSyncConflict(db, lease, "mirror_covered", reservation.id, now());
-  return true;
+  return mirror !== null;
 }
 
 export async function applyInboundDay(
