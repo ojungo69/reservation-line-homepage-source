@@ -127,8 +127,11 @@ async function conflictImport(
     const keepOld = existing?.status === "active" && !moved;
     const kept = [{ resourceId, startAt: reservation.startAt!, endAt: reservation.endAt! }];
     if (keepOld) kept.push({ resourceId: existing.resource_id, startAt: existing.start_at, endAt: existing.end_at });
+    // The calendar already shows a booking that staff copied there whole, so nobody needs to hear of that overlap.
+    const isCopied = await coveredByManualCopy(context, reservation, resourceId, slots.length);
     // The audit row shares the locks' batch, so a failed write leaves neither the partial locks nor the audit.
-    const audit = await syncConflictAudit(db, lease, "slot_conflict", reservation.id, { startAt: reservation.startAt!, resourceId });
+    const audit = await syncConflictAudit(db, lease, "slot_conflict", reservation.id,
+      isCopied ? undefined : { startAt: reservation.startAt!, resourceId });
     await fencedBatch(db, lease, [
       ...(existing?.status === "active" ? releaseBlockLocks(db, blockId, kept) : []),
       ...(keepOld ? [] : [blockWrite(db, account.storeId, reservation, existing, blockId, resourceId, nowIso),
@@ -155,11 +158,17 @@ async function repairLocks(context: ImportContext, block: ImportedBlock, slots: 
 }
 
 /** A plan that the calendar import left out holds no slot, so only a look at it tells that the time was taken. */
-async function overlapsMemo({ db, account }: ImportContext, reservation: MinimoReservation, resourceId: string): Promise<boolean> {
-  const memos = await memoTimesStatement(db, { from: reservation.startAt!, to: reservation.endAt!, storeId: account.storeId })
-    .all<{ resourceId: string; minimoOrigin: number }>();
-  // One labelled as a Minimo booking is taken for this very booking, written by hand.
-  return memos.results.some((memo) => memo.resourceId === resourceId && !memo.minimoOrigin);
+async function overlapsMemo(
+  { db, account }: ImportContext, reservation: MinimoReservation, existing: ImportedBlock | null, resourceId: string
+): Promise<boolean> {
+  const [from, to] = [reservation.startAt!, reservation.endAt!];
+  const memos = await memoTimesStatement(db, { from, to, storeId: account.storeId })
+    .all<{ resourceId: string; startAt: string; endAt: string; minimoOrigin: number }>();
+  const old = existing?.status === "active" && existing.resource_id === resourceId ? existing : null;
+  // One labelled as a Minimo booking is taken for this very booking, written by hand. Over the time that the booking had
+  // before, a plan has been reported or was written later.
+  return memos.results.some((memo) => memo.resourceId === resourceId && !memo.minimoOrigin && !(old
+    && (memo.startAt >= old.start_at || from >= old.start_at) && (memo.endAt <= old.end_at || to <= old.end_at)));
 }
 
 async function writeImport(
@@ -174,7 +183,7 @@ async function writeImport(
     ...createLocks(db, account.storeId, resourceId, blockId, slots),
     googleJob(db, blockId, "upsert", nowIso)
   ];
-  if (!sameInterval && slots.length && await overlapsMemo(context, reservation, resourceId)) {
+  if (!sameInterval && slots.length && await overlapsMemo(context, reservation, existing, resourceId)) {
     statements.push(await syncConflictAudit(db, lease, "slot_conflict", reservation.id, { startAt: reservation.startAt!, resourceId }));
   }
   try {

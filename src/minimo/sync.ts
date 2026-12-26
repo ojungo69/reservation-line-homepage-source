@@ -260,11 +260,12 @@ async function settleDay(context: StoreContext, row: UncertainDay, schedule: Min
 async function carryDay(context: StoreContext, row: ScheduleState, schedule: MinimoSchedule): Promise<Record<string, string[]>> {
   const previous = readOwnership(row);
   const { owned, edit } = carryOwnership(previous, schedule, context.now());
-  // An older version held a day that it could not judge. Its rights are as unsure, so they go with the hold.
+  // An older version held a day that it could not judge, and went on closing starts there without moving the baseline. So
+  // nobody can tell what a person changed, and the rights go with the hold.
   const isHeld = row.status === "blocked";
   const rights = isHeld ? {} : owned;
   if (context.mode === "apply" && (isHeld || JSON.stringify(rights) !== JSON.stringify(previous.owned))) {
-    await saveVerified(context, schedule, rights, edit ?? (isHeld ? { closed: 0, opened: 0 } : undefined));
+    await saveVerified(context, schedule, rights, isHeld ? { closed: 0, opened: 0 } : edit ?? undefined);
   }
   return rights;
 }
@@ -388,6 +389,7 @@ async function writeAvailabilityPlan(
   // The POST sends only open slots; a reservation that changed on its own says nothing about it, as in the settlement.
   const observedAt = context.now();
   if (availabilityKey(observed, observedAt) !== availabilityKey(plan.schedule, observedAt)) throw new Error("minimo_write_unverified");
+  checkSchedule(account, observed);
   await saveVerified(context, observed, plan.owned);
   result.closed += plan.closed;
   result.reopened += plan.reopened;

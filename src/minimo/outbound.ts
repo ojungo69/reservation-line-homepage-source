@@ -41,17 +41,20 @@ export type MinimoEdit = { closed: number; opened: number };
 /**
  * Carries the rights to reopen over to the list Minimo shows now, stylist by stylist. Minimo changes the list itself,
  * and that is nobody's edit: an instant booking closes its cells, its cancellation or move opens them again, and today's
- * starts go, the earliest first, as the stylist's cutoff reaches them. The rights stay then, except to today's starts
- * before the first one still open: the cutoff may have reached those too. Once nothing of today is open, nobody can tell
- * the last cutoff from a person, and the rights to it go in silence.
+ * starts go, the earliest first, as the stylist's cutoff reaches them. The rights stay then, except to the starts that the
+ * cutoff may have reached too: those before the first one still open, up to six hours ahead. When the last open start of
+ * today goes, nobody can tell the last cutoff from a person, and the rights to today go in silence.
  * Any other difference is a person's edit. The stylist's rights to the day go, because a start that we closed looks
  * closed to that person as well (specs/036-minimo-accept-and-tell).
+ * The right to a start that is open now is spent in any case: whoever closes that one next need not be us.
+ * `changes` counts every difference that no booking explains, a cutoff's included.
  */
 export function carryOwnership(
   { snapshot, owned }: ScheduleOwnership, observed: MinimoSchedule, nowMs: number
-): { owned: Record<string, string[]>; edit: MinimoEdit | null } {
+): { owned: Record<string, string[]>; edit: MinimoEdit | null; changes: number } {
   const isToday = new Date(nowMs + 9 * 60 * 60_000).toISOString().startsWith(observed.date);
   const edit = { closed: 0, opened: 0 };
+  let changes = 0;
   const kept: Record<string, string[]> = Object.create(null);
   const dayOf = (schedule: MinimoSchedule, staffId: string): StylistDay => {
     const entry = schedule.entries.find((row) => row.staffId === staffId);
@@ -63,20 +66,23 @@ export function carryOwnership(
     const after = dayOf(observed, staffId);
     const closed = unexplained(before, after);
     const opened = unexplained(after, before);
+    const usable = rights.filter((slot) => !after.open.includes(slot));
+    changes += closed.length + opened.length;
     if (closed.length + opened.length === 0) {
-      kept[staffId] = rights;
+      kept[staffId] = usable;
       continue;
     }
     // "~" sorts after every time, so that nothing is ahead of a list with no open start.
     const first = after.open.reduce((least, slot) => slot < least ? slot : least, "~");
-    if (isToday && !opened.length && closed.every((slot) => slot < first && (first === "~" || Date.parse(slot) <= nowMs + LONGEST_CUTOFF_MS))) {
-      kept[staffId] = rights.filter((slot) => slot > first);
+    const mayBeCutOff = (slot: string) => isToday && slot < first && (first === "~" || Date.parse(slot) <= nowMs + LONGEST_CUTOFF_MS);
+    if (!opened.length && closed.every(mayBeCutOff)) {
+      kept[staffId] = usable.filter((slot) => !mayBeCutOff(slot));
     } else if (rights.length) {
       edit.closed += closed.length;
       edit.opened += opened.length;
     }
   }
-  return { owned: kept, edit: edit.closed + edit.opened ? edit : null };
+  return { owned: kept, edit: edit.closed + edit.opened ? edit : null, changes };
 }
 
 /** An unknown status, or a held booking without a readable time, may hold a slot: no list with one says who changed what. */

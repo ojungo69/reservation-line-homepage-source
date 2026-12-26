@@ -355,7 +355,7 @@ describe("a Minimo booking that comes to a taken time (specs/036-minimo-accept-a
     };
     /** The starts recorded as taken, in order. */
     const taken = () => db.sqlite.prepare("SELECT metadata_json FROM audit_logs WHERE action = 'minimo_sync_conflict' ORDER BY rowid").all()
-      .map((row) => (JSON.parse(String(row.metadata_json)) as { start_at: string }).start_at);
+      .flatMap((row) => (JSON.parse(String(row.metadata_json)) as { start_at?: string }).start_at ?? []);
     return { sqlite: db.sqlite, resourceId, apply, taken };
   }
 
@@ -401,6 +401,35 @@ describe("a Minimo booking that comes to a taken time (specs/036-minimo-accept-a
     // The import would put a plan on the store's first calendar.
     expect(await apply({ id: "second", staffId: "artist-b" })).toMatchObject({ imported: 1 });
     expect(taken()).toEqual([]);
+  });
+
+  it("does not take the whole-time copy that staff made of a moved booking for a taken time", async () => {
+    const { sqlite, resourceId, apply, taken } = await osaka();
+    await apply();
+    sqlite.prepare(`INSERT INTO external_blocks (id, store_id, resource_id, source, title_snapshot, start_at, end_at, status, google_event_id)
+      VALUES ('copy', 'osaka', ?, 'google_calendar', 'ミニモ 山田様', ?, ?, 'active', 'copy-event')`).run(resourceId, at("05:00"), at("06:30"));
+    for (let minute = 0; minute < 90; minute += 5) {
+      sqlite.prepare(`INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+        VALUES (?, 'osaka', ?, ?, 'external_block', 'copy', 'confirmed')`)
+        .run(`copy-${minute}`, resourceId, new Date(Date.parse(at("05:00")) + minute * 60_000).toISOString());
+    }
+    expect(await apply({ startAt: at("05:00"), endAt: at("06:30") })).toMatchObject({ conflicts: 1 });
+    expect(taken()).toEqual([]);
+    // It covers only a part of the next time, which may be anybody's.
+    expect(await apply({ startAt: at("05:30"), endAt: at("07:00") })).toMatchObject({ conflicts: 1 });
+    expect(taken()).toEqual([at("05:30")]);
+  });
+
+  it("looks only at the time that is new to a booking for a memo", async () => {
+    const { sqlite, apply, taken } = await osaka();
+    await apply();
+    addMemo(sqlite, "later", "osaka", at("01:30"), at("03:00"));
+    for (const [startAt, endAt] of [["01:00", "02:00"], ["01:30", "02:00"]]) {
+      expect(await apply({ startAt: at(startAt), endAt: at(endAt) })).toMatchObject({ updated: 1 });
+    }
+    expect(taken()).toEqual([]);
+    expect(await apply({ startAt: at("01:30"), endAt: at("02:30") })).toMatchObject({ updated: 1 });
+    expect(taken()).toEqual([at("01:30")]);
   });
 
   it("does not report a change to a booking that has ended", async () => {

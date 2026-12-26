@@ -42,9 +42,9 @@ export function settledDayState(
 ): { owned: Record<string, string[]>; edit: MinimoEdit | null } {
   // Only an older version's write leaves no planned rights. It wrote on a day held for review, where nothing was sure.
   if (row.pending_owned_json === null || row.pending_snapshot_json === null) return { owned: {}, edit: null };
-  const owned = JSON.parse(retainedOwnership(row.owned_json, row.pending_owned_json)) as Record<string, string[]>;
+  const verified = JSON.parse(row.owned_json) as Record<string, string[]>;
   const [landed, lost] = [row.pending_snapshot_json, row.snapshot_json].map((json) =>
-    carryOwnership({ snapshot: JSON.parse(json) as MinimoSchedule, owned }, observed, nowMs));
-  const changes = ({ edit }: typeof landed) => edit ? edit.closed + edit.opened : 0;
-  return changes(lost) < changes(landed) ? lost : landed;
+    carryOwnership({ snapshot: JSON.parse(json) as MinimoSchedule, owned: verified }, observed, nowMs));
+  const { owned, edit } = lost.changes < landed.changes ? lost : landed;
+  return { owned: JSON.parse(retainedOwnership(JSON.stringify(owned), row.pending_owned_json)) as Record<string, string[]>, edit };
 }

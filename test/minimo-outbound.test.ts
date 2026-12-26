@@ -218,8 +218,10 @@ describe("Minimo ownership carried over to the list just read (specs/036-minimo-
     ({ date, entries: [{ staffId: "artist-1", openSlots, reservations }, ...others] });
   const open = [noon, one, five, seven];
   const rights = { "artist-1": [three, six] };
-  const carry = (observed: MinimoSchedule, nowMs: number, before = list(open), owned: Record<string, string[]> = rights) =>
-    carryOwnership({ snapshot: before, owned }, observed, nowMs);
+  const carry = (observed: MinimoSchedule, nowMs: number, before = list(open), owned: Record<string, string[]> = rights) => {
+    const carried = carryOwnership({ snapshot: before, owned }, observed, nowMs);
+    return { owned: carried.owned, edit: carried.edit };
+  };
 
   it.each<[string, number, string[], string[]]>([
     ["nothing", morning, open, [three, six]],
@@ -228,6 +230,8 @@ describe("Minimo ownership carried over to the list just read (specs/036-minimo-
     ["today's first start, taken by the cutoff", morning, [one, five, seven], [three, six]],
     // The cutoff may have reached 15:00 too, so only the right after the first open start stays.
     ["today's first two starts", morning, [five, seven], [six]],
+    // At 11:30 no cutoff reaches 18:00 yet, although that is ahead of the first open start.
+    ["today's starts up to 19:00", Date.parse(at("02:30")), [seven], [six]],
     ["every start of today", morning, [], []]
   ])("keeps the rights that can still be used, and names nobody, when Minimo changed %s", (_name, nowMs, now, kept) => {
     expect(carry(list(now), nowMs)).toEqual({ owned: { "artist-1": kept }, edit: null });
@@ -256,6 +260,20 @@ describe("Minimo ownership carried over to the list just read (specs/036-minimo-
       // One booking went and another came to the same cell between two readings.
       [booked, list([noon, five, seven], [booking(one, at("04:45"), { id: "next" })])]]) {
       for (const nowMs of [morning, dayBefore]) expect(carry(after, nowMs, before)).toEqual({ owned: rights, edit: null });
+    }
+  });
+
+  it("takes no start more than six hours ahead for the cutoff's", () => {
+    for (const [nowMs, edit] of [[morning, null], [morning - 1, { closed: 1, opened: 0 }]] as const) {
+      expect(carry(list([seven]), nowMs, list([three, seven]), { "artist-1": [five] }).edit).toEqual(edit);
+    }
+  });
+
+  it("ends the right to a start that is open again, whoever closes that one next", () => {
+    // A booking over the 14:30 cell and the 15:00 one, which this system had closed, goes.
+    const booked = list(open, [booking(at("05:30"), at("06:30"))]);
+    for (const nowMs of [morning, dayBefore]) {
+      expect(carry(list([noon, one, three, five, seven]), nowMs, booked)).toEqual({ owned: { "artist-1": [six] }, edit: null });
     }
   });
 

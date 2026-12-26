@@ -149,7 +149,8 @@ describe("Minimo priority closure", () => {
     expect(await f.run([f.book()])).toMatchObject({ closed: 1, retry: [] });
     expect(f.remote.get(remoteKey)).toEqual([later]);
     expect(f.state()).toMatchObject({ status: "verified", owned_json: JSON.stringify({ "artist-kyoto": [`${day}T07:00:00.000Z`] }) });
-    expect(accepted(f.sqlite)).toEqual([{ date: day, closed: 0, opened: 1 }]);
+    // The older version's baseline does not tell what a person did.
+    expect(accepted(f.sqlite)).toEqual([{ date: day, closed: 0, opened: reason === "changed on Minimo" ? 1 : 0 }]);
   });
 
   it.each(["no acknowledgement", "unapplied"])("preserves a pending POST with %s, including on redelivery", async reason => {
