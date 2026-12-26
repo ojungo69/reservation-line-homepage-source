@@ -114,7 +114,8 @@ export function useReservationAction() {
     onSuccess: () => {
       toast.success("操作を実行しました");
     },
-    onError: (err) => showErrorToast(err),
+    // 下で読み直すので、共通の文言の「再読み込みしてください」は合わない。
+    onError: (err) => showErrorToast(err, undefined, { stale_snapshot: "予約の内容が変わったため、実行していません。今の内容を確かめてください" }),
     // onSuccess ではなく onSettled で無効化する。stale_snapshot (409) は onError に
     // 入るため、成功時だけ再取得すると「競合しました」と言われた画面が古い version を
     // 掴んだままになり、再操作もまた 409 になる。

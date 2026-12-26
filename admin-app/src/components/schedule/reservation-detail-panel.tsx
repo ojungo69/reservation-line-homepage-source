@@ -219,7 +219,8 @@ function DetailFrame({
   );
 }
 
-type ConfirmState = (typeof ACTION_CONFIG)[number] | null;
+/** version は、確認を開いた時に見ていた版。 */
+type ConfirmState = ((typeof ACTION_CONFIG)[number] & { version: number }) | null;
 
 const isCorrection = (action: ReservationAction) => action === "correct-no-show" || action === "restore-completed";
 
@@ -483,8 +484,8 @@ export function ReservationDetailPanel({
       menuWorking.current = false;
       menuChangeRef.current?.cancel();
     }
-    // A correction sends the version on screen, so one asked about the old booking closes too.
-    setConfirm((open) => (open && isCorrection(open.action) ? null : open));
+    // Every action sends the version on screen, so a confirmation asked about the old booking closes too.
+    setConfirm(null);
   }, [reservationVersion]);
   const hardConsent = reservation?.duplicateConsent?.stage === "hard";
   // The menu save raises the booking's version, so a write meanwhile would conflict.
@@ -577,8 +578,8 @@ export function ReservationDetailPanel({
         reservationId,
         action: confirm.action,
         reason: confirm.action === "reject" ? rejectReason.trim() || undefined : undefined,
-        // 訂正は backend が expectedVersion を必須にしている。
-        expectedVersion: keepOpen ? reservation?.version : undefined,
+        // 画面で見た版にだけ行う。その後に日時などが変わっていたら、サーバーが断る（訂正では必須）。
+        expectedVersion: confirm.version,
       },
       {
         onSuccess: () => {
@@ -911,7 +912,7 @@ export function ReservationDetailPanel({
                   className={v2 && cfg.variant === "default" ? V2_PRIMARY : undefined}
                   size="sm"
                   disabled={isActioning || calendarChangePending || readUnavailable}
-                  onClick={() => { setApprovalFailure(""); setConfirm(cfg); }}
+                  onClick={() => { setApprovalFailure(""); setConfirm({ ...cfg, version: reservation.version }); }}
                 >
                   {cfg.label}
                 </Button>

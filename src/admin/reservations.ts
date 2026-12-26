@@ -40,8 +40,8 @@ export type AdminReservationAction =
 export type AdminActionRequest = {
   idempotencyKey: string;
   reason?: string;
-  // 一括承認の確認スナップショット鮮度ガード (楽観ロック)。指定時のみ検証し、
-  // 現在の version と不一致なら stale_snapshot で拒否する。単件操作は従来通り省略可。
+  // 画面で見た版の鮮度ガード (楽観ロック)。指定時のみ検証し、現在の version と不一致なら
+  // stale_snapshot で拒否する。管理画面はどの操作でも送る。更新前に開いた画面は送らないので省略可。
   expectedVersion?: number;
 };
 
@@ -91,7 +91,7 @@ export type PendingReservationListItem = {
   lineFriendStatus: string;
   createdAt: string | null;
   pendingExpiresAt: string | null;
-  // 一括承認の楽観ロック (expectedVersion) 用。
+  // 画面で見た版の楽観ロック (expectedVersion) 用。
   version: number;
 };
 
@@ -1512,9 +1512,8 @@ export async function runAdminReservationAction(input: {
   }
 
   // 楽観ロック: 確認スナップショット取得後に別管理者が予約を変更 (version 加算) して
-  // いたら、確認していない内容を確定させず再確認を求める。一括承認 (最大200件の
-  // スナップショット) が主な利用者。認可・遷移チェック後に判定し、権限外の呼び出し
-  // に version の存在を漏らさない。
+  // いたら、確認していない内容を確定させず再確認を求める。認可・遷移チェック後に
+  // 判定し、権限外の呼び出しに version の存在を漏らさない。
   if (
     input.request.expectedVersion !== undefined &&
     reservation.version !== input.request.expectedVersion

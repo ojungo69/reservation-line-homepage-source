@@ -116,7 +116,7 @@ describe("PendingApprovalsCard", () => {
 
       await user.click(other.getByRole("button", { name: "承認" }));
       await user.click(screen.getByRole("button", { name: "承認する" }));
-      expect(mocks.action.mutateAsync).toHaveBeenCalledExactlyOnceWith({ reservationId: "B", action: "approve", reason: undefined });
+      expect(mocks.action.mutateAsync).toHaveBeenCalledExactlyOnceWith({ reservationId: "B", action: "approve", reason: undefined, expectedVersion: 4 });
     });
 
     it("保留中の予約を一括承認の対象外に出し、別の予約だけを送信する", async () => {
@@ -307,7 +307,7 @@ describe("PendingApprovalsCard", () => {
     expect(screen.getByRole("button", { name: "承認" })).toHaveProperty("disabled", false);
     await user.click(screen.getByRole("button", { name: "承認" }));
     await user.click(screen.getByRole("button", { name: "承認する" }));
-    expect(mocks.action.mutateAsync).toHaveBeenCalledWith({ reservationId: "reservation-1", action: "approve", reason: undefined });
+    expect(mocks.action.mutateAsync).toHaveBeenCalledWith({ reservationId: "reservation-1", action: "approve", reason: undefined, expectedVersion: 3 });
   });
 
   it("単件承認のinvalid_transitionでは対象予約と一緒に承認の確認点を残す", async () => {
@@ -323,7 +323,7 @@ describe("PendingApprovalsCard", () => {
   });
 
   it.each([
-    { name: "stale_snapshot", error: new ApiError(409, { reason: "stale_snapshot" }), message: "情報が更新されたため処理できません。再読み込みしてください" },
+    { name: "stale_snapshot", error: new ApiError(409, { reason: "stale_snapshot" }), message: "予約の内容が変わったため、承認していません。一覧で今の日時を確かめてください。" },
     { name: "通信エラー", error: new Error("Failed to fetch"), message: "通信に失敗しました" },
   ])("単件承認の$nameでは共通の失敗案内を表示する", async ({ error, message }) => {
     const user = userEvent.setup();
@@ -336,6 +336,17 @@ describe("PendingApprovalsCard", () => {
     expect(alert.textContent).toBe(message);
     expect(alert.textContent).not.toMatch(/LINEの友だち状態|承認期限|予約状態/);
     expect(alert.closest("li")?.textContent).toContain("申込 花子");
+  });
+
+  it("確認を開いた後に一覧が新しくなっても、確認で見た版を送る", async () => {
+    const user = userEvent.setup();
+    mocks.reservations = [reservation("reservation-1", "store-1", "申込 花子", 3)];
+    const { rerender } = render(<MemoryRouter><PendingApprovalsCard selectedStoreId={null} onSelect={() => {}} /></MemoryRouter>);
+    await user.click(screen.getByRole("button", { name: "承認" }));
+    mocks.reservations = [reservation("reservation-1", "store-1", "申込 花子", 9)];
+    rerender(<MemoryRouter><PendingApprovalsCard selectedStoreId={null} onSelect={() => {}} /></MemoryRouter>);
+    await user.click(screen.getByRole("button", { name: "承認する" }));
+    expect(mocks.action.mutateAsync).toHaveBeenCalledWith(expect.objectContaining({ expectedVersion: 3 }));
   });
 
   it.each(["deadline", "missing"] as const)("一括実行の待機中は%sの期限を再確認し、一覧欠落だけで送信を禁止しない", async (change) => {
@@ -433,7 +444,7 @@ describe("PendingApprovalsCard", () => {
     expect(dialog.queryByText("未確認の新着 次郎 様")).toBeNull();
     await user.click(confirm);
     if (mode === "single") {
-      expect(mocks.action.mutateAsync).toHaveBeenCalledWith({ reservationId: "reservation-1", action: "approve", reason: undefined });
+      expect(mocks.action.mutateAsync).toHaveBeenCalledWith({ reservationId: "reservation-1", action: "approve", reason: undefined, expectedVersion: 3 });
     } else {
       expect(await screen.findByText("成功 2 件 / 失敗 0 件")).toBeTruthy();
       expect(mocks.post).toHaveBeenCalledTimes(2);
@@ -587,7 +598,7 @@ describe("PendingApprovalsCard", () => {
     expect(screen.getByRole("button", { name: "却下" })).toHaveProperty("disabled", false);
     await user.click(screen.getByRole("button", { name: "却下" }));
     await user.click(screen.getByRole("button", { name: "却下する" }));
-    expect(mocks.action.mutateAsync).toHaveBeenCalledWith({ reservationId: "reservation-1", action: "reject", reason: undefined });
+    expect(mocks.action.mutateAsync).toHaveBeenCalledWith({ reservationId: "reservation-1", action: "reject", reason: undefined, expectedVersion: 1 });
   });
 
   it("全件の承認期限が過ぎていると一括承認を無効にする", async () => {
@@ -756,7 +767,7 @@ describe("PendingApprovalsCard", () => {
     await user.click(screen.getByRole("button", { name: "承認" }));
     expect(screen.getByRole("heading", { name: "予約を承認しますか?" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "承認する" }));
-    expect(mocks.action.mutateAsync).toHaveBeenCalledWith({ reservationId: "reservation-1", action: "approve", reason: undefined });
+    expect(mocks.action.mutateAsync).toHaveBeenCalledWith({ reservationId: "reservation-1", action: "approve", reason: undefined, expectedVersion: 3 });
     expect((screen.getByRole("button", { name: "処理中…" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "却下" }) as HTMLButtonElement).disabled).toBe(true);
     settleAction?.();
@@ -770,11 +781,12 @@ describe("PendingApprovalsCard", () => {
       reservationId: "reservation-1",
       action: "reject",
       reason: "予定変更のため",
+      expectedVersion: 3,
     });
   });
 
   it.each([
-    { name: "stale_snapshot", error: new ApiError(409, { reason: "stale_snapshot" }), message: "情報が更新されたため処理できません。再読み込みしてください" },
+    { name: "stale_snapshot", error: new ApiError(409, { reason: "stale_snapshot" }), message: "予約の内容が変わったため、承認していません。一覧で今の日時を確かめてください。" },
     { name: "通信エラー", error: new Error("Failed to fetch"), message: "通信に失敗しました" },
   ])("一括承認の$nameで失敗した予約と共通の失敗案内を表示する", async ({ error, message }) => {
     const user = userEvent.setup();

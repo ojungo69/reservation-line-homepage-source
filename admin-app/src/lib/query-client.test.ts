@@ -1,3 +1,4 @@
+import { onlineManager } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const showErrorToast = vi.hoisted(() => vi.fn());
@@ -41,6 +42,21 @@ describe("queryClient", () => {
 
     await expect(mutation.execute(undefined)).rejects.toBe(error);
     expect(showErrorToast).toHaveBeenCalledWith(error);
+  });
+
+  it("fails a write made offline at once, rather than keeping it for later", async () => {
+    onlineManager.setOnline(false);
+    try {
+      const mutation = queryClient.getMutationCache().build(queryClient, {
+        mutationFn: async () => {
+          throw new TypeError("Failed to fetch");
+        },
+      });
+      await expect(mutation.execute(undefined)).rejects.toThrow("Failed to fetch");
+      expect(showErrorToast).toHaveBeenCalledOnce();
+    } finally {
+      onlineManager.setOnline(true);
+    }
   });
 
   it("does not double-toast when a mutation supplies its own error handler", async () => {

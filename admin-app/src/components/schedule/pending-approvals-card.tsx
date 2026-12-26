@@ -55,10 +55,11 @@ class ApprovalUnavailableError extends Error {}
 
 function approvalErrorMessage(error: unknown): string {
   if (error instanceof ApprovalUnavailableError) return error.message;
-  if (error instanceof ApiError && typeof error.body === "object" && error.body !== null &&
-    "reason" in error.body && error.body.reason === "invalid_transition") {
-    return "承認できません。LINEの友だち状態・承認期限・予約状態を再確認してください。";
-  }
+  const reason = error instanceof ApiError && typeof error.body === "object" && error.body !== null &&
+    "reason" in error.body ? error.body.reason : undefined;
+  if (reason === "invalid_transition") return "承認できません。LINEの友だち状態・承認期限・予約状態を再確認してください。";
+  // 失敗の行は承認しようとした時の日時のまま残る。一覧はもう読み直されている。
+  if (reason === "stale_snapshot") return "予約の内容が変わったため、承認していません。一覧で今の日時を確かめてください。";
   return actionErrorMessage(error);
 }
 
@@ -204,7 +205,7 @@ export function PendingApprovalsCard({
     // 前の observer を外す)ため、先行行の解除が漏れる。mutateAsync().finally で確実に
     // 対象 id だけ解除する。エラー表示は hook の onError(showErrorToast)が担う。
     void action
-      .mutateAsync({ reservationId: id, action: act, reason })
+      .mutateAsync({ reservationId: id, action: act, reason, expectedVersion: target.version })
       .catch((error: unknown) => {
         // 一覧の欠落は処理済みを意味しない。確認済みの予約と案内を結果に保持し、
         // 再試行または明示的に閉じるまで消さない（単件の並行送信はそのまま許可）。
@@ -440,7 +441,7 @@ export function PendingApprovalsCard({
       </AlertDialog>
 
       <RejectReasonDialog
-        open={rejectTarget !== null}
+        bookingId={rejectTarget?.id ?? null}
         description={
           rejectTarget
             ? `${formatWhen(rejectTarget.startAt)} ${rejectTarget.customerDisplayName} 様の予約を却下します。顧客に通知されます。${readStatus}${rejectHeld ? ` ${MENU_CHANGE_APPROVAL_BLOCKED_REASON}` : ""}`

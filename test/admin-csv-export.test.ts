@@ -9,6 +9,7 @@ import { maskPhoneTail, type AdminReservationCsvRow } from "../src/admin/operati
 
 const sampleRow = (overrides: Partial<AdminReservationCsvRow> = {}): AdminReservationCsvRow => ({
   id: "rsv_1",
+  version: 1,
   status: "confirmed",
   source: "phone_admin",
   storeName: "京都本店",

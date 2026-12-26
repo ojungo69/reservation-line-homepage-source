@@ -807,7 +807,7 @@ export default function ReservationsPage() {
                 setApproveTarget(null);
                 // A booking whose menu save became held closes the confirmation unsent; its row says why.
                 if (target.id === heldReservationId) return;
-                rowAction.mutate({ reservationId: target.id, action: "approve" });
+                rowAction.mutate({ reservationId: target.id, action: "approve", expectedVersion: target.version });
               }}
             >
               承認する
@@ -817,7 +817,7 @@ export default function ReservationsPage() {
       </AlertDialog>
 
       <RejectReasonDialog
-        open={rejectTarget !== null}
+        bookingId={rejectTarget?.id ?? null}
         confirmDisabled={isError}
         description={
           rejectTarget
@@ -832,7 +832,7 @@ export default function ReservationsPage() {
           const target = rejectTarget;
           setRejectTarget(null);
           if (target.id === heldReservationId) return;
-          rowAction.mutate({ reservationId: target.id, action: "reject", reason: reason || undefined });
+          rowAction.mutate({ reservationId: target.id, action: "reject", reason: reason || undefined, expectedVersion: target.version });
         }}
       />
 

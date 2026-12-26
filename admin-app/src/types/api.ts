@@ -312,6 +312,7 @@ export type ReservationSearchItem = {
   lineFriendStatus: string | null;
   googleEventId: string | null;
   cancellationFeeUnpaidAt: string | null;
+  version: number;
 };
 
 export type ReservationSearchResponse = {
