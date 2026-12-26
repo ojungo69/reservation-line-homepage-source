@@ -41,6 +41,7 @@ import { LazyPanelBoundary, PanelSheetShell } from "@/components/error-boundary"
 import { PRESSABLE } from "@/components/shell-v2/pressable";
 import { useShellV2 } from "@/components/shell-v2/shell-context";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { PendingConfirmDialog } from "@/components/ui/pending-confirm-dialog";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useAuth } from "@/hooks/use-auth";
@@ -62,7 +63,7 @@ import {
 import { addDays, formatFullJstDate, formatJstDate, toJstDate } from "@/lib/timeline";
 import { cn } from "@/lib/utils";
 import { loginScope } from "@/providers/auth-context";
-import type { ExternalBlock, ReservationSearchItem } from "@/types/api";
+import type { CalendarMemo, ExternalBlock, ReservationSearchItem } from "@/types/api";
 
 const ReservationCreatePanel = lazy(() =>
   import("@/components/schedule/reservation-create-panel").then((module) => ({ default: module.ReservationCreatePanel })),
@@ -373,6 +374,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [cancelBlock, setCancelBlock] = useState<ExternalBlock | null>(null);
+  const [memo, setMemo] = useState<CalendarMemo | null>(null);
   const [layers, setLayers] = useCalendarLayers(saved?.layers);
   // The one scale the time axis is drawn and measured by (T014c).
   const [density, chooseDensity] = useCalendarDensity(saved?.density);
@@ -428,7 +430,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
 
   // Page move stays shut while a sheet of this page is open (see ShellV2).
   // A save not finished holds the page without a sheet on screen, so focus does not wait for it.
-  const focusSheetOpen = detailId !== null || createDefaults !== null || pendingOpen || searchOpen || cancelBlock !== null || calendarChange.busy;
+  const focusSheetOpen = detailId !== null || createDefaults !== null || pendingOpen || searchOpen || cancelBlock !== null || memo !== null || calendarChange.busy;
   const sheetOpen = focusSheetOpen || menuBusy;
   useEffect(() => {
     if (!shell) return;
@@ -602,6 +604,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
     setSearchOpen(false);
     setSearchTerm("");
     setCancelBlock(null);
+    setMemo(null);
   }, [calendarScope]);
 
   // 次回予約 from a customer's chart lands here with the customer in the history
@@ -776,6 +779,11 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
     opener.current = from;
     setCancelBlock(block);
   };
+  const onMemo = (next: CalendarMemo, from: HTMLElement) => {
+    if (calendarChange.busy) return;
+    opener.current = from;
+    setMemo(next);
+  };
   // The pressed day header goes away with the week, so focus moves to the heading,
   // which names the day just opened.
   const focusHeading = useRef(false);
@@ -850,6 +858,9 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
     [],
   );
   const blockHandler = isPrivileged ? stableOnBlock : undefined;
+  const onMemoRef = useRef(onMemo);
+  onMemoRef.current = onMemo;
+  const stableOnMemo = useCallback((next: CalendarMemo, from: HTMLElement) => onMemoRef.current(next, from), []);
   const headerAt = (at: Date) => (
     <DayHeaderRow minColumnsWidth={minColumnsWidth}>
       <DayHeaderCells
@@ -869,7 +880,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
       return <MonthView month={at} counts={shown} layers={layers} todayKey={todayKey} selectedKey={formatJstDate(date)} onOpenDay={openDay} />;
     }
     if (view === "list") {
-      return <DayList day={dayByKey.get(formatJstDate(at))} storeId={storeId} layers={layers} onDetails={stableOpenDetail} />;
+      return <DayList day={dayByKey.get(formatJstDate(at))} storeId={storeId} stores={stores} layers={layers} onDetails={stableOpenDetail} />;
     }
     let paneStates = nextStates;
     if (current) paneStates = states;
@@ -895,6 +906,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
           onSlot={stableCreateFromGrid}
           onReservation={stableOpenDetail}
           onBlock={blockHandler}
+          onMemo={stableOnMemo}
         />
       </CalendarGrid>
     );
@@ -1204,6 +1216,19 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
           cancelBlockMutation.mutate({ externalBlockId: cancelBlock.id }, { onSuccess: () => setCancelBlock(null) });
         }}
       />
+      {memo && (
+        <Dialog open onOpenChange={() => setMemo(null)}>
+          <DialogContent className="max-h-[85dvh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle className="leading-snug wrap-anywhere">{memo.title}</DialogTitle>
+              <DialogDescription>{spanLabel(memo.startAt, memo.endAt)}</DialogDescription>
+            </DialogHeader>
+            <p className="text-sm">
+              Google カレンダーの予定です。取り込むときに予約などと重なっていたため、メモとして表示しています。この時間の枠は押さえていません。変えるときは、Google カレンダーで直してください。
+            </p>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }
