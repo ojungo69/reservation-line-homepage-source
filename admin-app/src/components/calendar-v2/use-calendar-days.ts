@@ -3,7 +3,7 @@ import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { externalBlocksQuery } from "@/hooks/use-external-blocks";
 import { reservationsQuery } from "@/hooks/use-reservations";
 import { formatJstDate, toJstDate } from "@/lib/timeline";
-import type { ExternalBlock, Reservation } from "@/types/api";
+import type { CalendarMemo, ExternalBlock, Reservation } from "@/types/api";
 
 // The day list returns at most 200 rows and says nothing when it cut some off, so
 // a full page may be missing bookings and is treated as capped (UX-21).
@@ -14,6 +14,7 @@ const RESERVATION_ROW_CAP = 200;
 const OTHER_DAY_POLL_MS = 120_000;
 const EMPTY_RESERVATIONS: readonly Reservation[] = [];
 const EMPTY_BLOCKS: readonly ExternalBlock[] = [];
+const EMPTY_MEMOS: readonly CalendarMemo[] = [];
 const EMPTY_FAILED: readonly string[] = [];
 // The periods beside the shown one, which a swipe brings into view (INT-11-06):
 // read once ahead and kept for 2 minutes. Their observers only watch the cache,
@@ -27,6 +28,8 @@ export type DayData = Readonly<{
   dateKey: string;
   reservations: readonly Reservation[];
   blocks: readonly ExternalBlock[];
+  // Read with the blocks, and hold no time.
+  memos: readonly CalendarMemo[];
   loading: boolean;
   // A read waits instead of running: TanStack Query pauses one while offline (and a retry while the tab is hidden).
   paused: boolean;
@@ -133,6 +136,7 @@ export function useCalendarDays(dayKeys: readonly string[], { preview = false, s
     });
     const rows = bookings.data?.ok ? bookings.data.reservations : EMPTY_RESERVATIONS;
     const blockRows = others.data?.ok ? others.data.externalBlocks : EMPTY_BLOCKS;
+    const memos = (others.data?.ok && others.data.memos) || EMPTY_MEMOS;
     const loading = bookings.isPending || others.isPending;
     // Per query: a paused refetch of data already held must not read as an unreadable day next to a query still pending.
     const paused = (bookings.isPending && bookings.isPaused) || (others.isPending && others.isPaused);
@@ -151,6 +155,7 @@ export function useCalendarDays(dayKeys: readonly string[], { preview = false, s
       prev &&
       prev.reservations === rows &&
       prev.blocks === blockRows &&
+      prev.memos === memos &&
       prev.loading === loading &&
       prev.paused === paused &&
       prev.capped === capped &&
@@ -167,6 +172,7 @@ export function useCalendarDays(dayKeys: readonly string[], { preview = false, s
       dateKey,
       reservations: rows,
       blocks: blockRows,
+      memos,
       loading,
       paused,
       failed,

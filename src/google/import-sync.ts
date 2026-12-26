@@ -1021,6 +1021,11 @@ const getReservationMarker = (event: GoogleEvent) => {
   return undefined;
 };
 
+const getBlockMarker = (event: GoogleEvent) => {
+  const id = event.extendedProperties?.private?.external_block_id;
+  return isNonEmptyString(id, 128) ? id : null;
+};
+
 const fetchReservationMarker = async (db: D1Database, reservationId: string) => {
   return await db
     .prepare(
@@ -1349,6 +1354,7 @@ const upsertGoogleEvent = (input: {
   const onConflict = input.mode === "observe" ? `
           last_seen_at = excluded.last_seen_at
           WHERE google_calendar_events.store_id = excluded.store_id` : `
+          store_id = excluded.store_id,
           reservation_id = excluded.reservation_id,
           external_block_id = excluded.external_block_id,
           google_etag = excluded.google_etag,
@@ -1604,6 +1610,13 @@ const recordGoogleEventConflict = async (input: {
   // resolved_at is informational only (no TTL/idempotency reads it), so a direct
   // wall-clock read is fine here. (ponytail)
   const resolvedAt = isAutoDismissed ? new Date().toISOString() : null;
+  const conflictSnapshot = JSON.stringify(buildConflictSnapshot(input.safeSnapshot, input.event));
+  const isOverlap = input.conflictType === "external_block_slot_conflict";
+  // An overlap depends on the store's own bookings: after a calendar moves to another store, that one gets its own row.
+  const sameConflict = `calendar_id = ? AND google_event_id = ? AND conflict_type = ? AND resolution_status = ?${isOverlap ? " AND store_id = ?" : ""}`;
+  const sameConflictValues = [
+    input.job.calendar_id, googleEventId, input.conflictType, resolutionStatus, ...(isOverlap ? [input.job.store_id] : [])
+  ];
   logGoogleEvent({
     event_type: "import_conflict_detected",
     // Auto-dismissed noise must not read as a failure: a "failure" outcome would
@@ -1650,10 +1663,7 @@ const recordGoogleEventConflict = async (input: {
           WHERE NOT EXISTS (
             SELECT 1
             FROM google_calendar_conflicts
-            WHERE calendar_id = ?
-              AND google_event_id = ?
-              AND conflict_type = ?
-              AND resolution_status = ?
+            WHERE ${sameConflict}
           )
         `
       )
@@ -1669,15 +1679,44 @@ const recordGoogleEventConflict = async (input: {
         input.reservationId ?? null,
         input.externalBlockId ?? null,
         input.conflictType,
-        JSON.stringify(buildConflictSnapshot(input.safeSnapshot, input.event)),
+        conflictSnapshot,
         resolutionStatus,
         resolvedAt,
         resolvedBy,
-        input.job.calendar_id,
-        googleEventId,
-        input.conflictType,
-        resolutionStatus
-      )
+        ...sameConflictValues
+      ),
+    // An overlap is shown as a memo: the ledger names its row, and that row takes this
+    // import's title and time. Every other outcome rewrites the ledger without the name.
+    // A desk block that is read back before D1 has its event id overlaps itself, and is no memo.
+    ...(isOverlap ? [
+      input.db
+        .prepare(
+          `
+            UPDATE google_calendar_events
+            SET google_safe_snapshot_json = json_set(google_safe_snapshot_json, '$.overlap_conflict_id', (
+              SELECT id FROM google_calendar_conflicts WHERE ${sameConflict} ORDER BY created_at DESC, id LIMIT 1
+            ))
+            WHERE calendar_id = ? AND google_event_id = ?
+              AND NOT EXISTS (
+                SELECT 1 FROM external_blocks WHERE id = ? AND status = 'active' AND (google_event_id IS NULL OR google_event_id = ?)
+              )
+          `
+        )
+        .bind(...sameConflictValues, input.job.calendar_id, googleEventId, getBlockMarker(input.event), googleEventId),
+      input.db
+        .prepare(
+          `
+            UPDATE google_calendar_conflicts
+            SET google_safe_snapshot_json = ?
+            WHERE id = (
+              SELECT json_extract(google_safe_snapshot_json, '$.overlap_conflict_id')
+              FROM google_calendar_events
+              WHERE calendar_id = ? AND google_event_id = ?
+            )
+          `
+        )
+        .bind(conflictSnapshot, input.job.calendar_id, googleEventId)
+    ] : [])
   ]);
 };
 

@@ -21,6 +21,24 @@ describe("eventLines", () => {
     expect(texts({ ...booking, heightPx: 18, widthPx: 230 })).toEqual(["10:00", "山田 花子", "カット"]);
   });
 
+  it("gives a memo's title a second line before its time", () => {
+    const memo = { marker: "メモ", title: "18時の方は17時50分に来店", start: "12:55", range: "12:55–14:30", detail: "", tone: "memo" } as const;
+    const lines = (heightPx: number, widthPx: number) => eventLines({ ...memo, heightPx, widthPx }).lines.map(({ part, wrap }) => (wrap ? `${part}+` : part));
+    // The border takes 2px, so 54px of text is three rows only from 56px.
+    expect(lines(69, 140)).toEqual(["marker", "title+"]);
+    expect(lines(70, 140)).toEqual(["marker", "title+", "time"]);
+    expect(lines(70, 60)).toEqual(["marker", "title+"]);
+    expect(eventLines({ ...memo, heightPx: 48, widthPx: 140 }).lines.map((line) => line.text)).toEqual(["メモ・18時の方は17時50分に来店", "12:55–14:30"]);
+    expect(eventLines({ ...memo, heightPx: 18, widthPx: 140 }).lines.map((line) => line.text)).toEqual(["メモ", "18時の方は17時50分に来店"]);
+    // One that fits leaves the third row to the time.
+    expect(eventLines({ ...memo, title: "休憩", heightPx: 69, widthPx: 140 }).lines.map((line) => line.text)).toEqual(["メモ", "休憩", "12:55–14:30"]);
+    // Ten characters need 120px between the padding and the border.
+    const wraps = (widthPx: number) => eventLines({ ...memo, title: "十文字の題名のメモだ", heightPx: 69, widthPx }).lines[1]?.wrap;
+    expect([wraps(133), wraps(134)]).toEqual([true, false]);
+    // Half a column of the week.
+    expect(eventLines({ ...memo, heightPx: 18, widthPx: 74 }).lines.map((line) => line.text)).toEqual(["メモ", "18時の方は17時50分に来店"]);
+  });
+
   it("keeps both labels at the default one-hour height, including narrow columns", () => {
     for (const widthPx of [60, 95, 140, 260]) {
       expect(texts({ ...booking, heightPx: 48, widthPx })).toEqual(["山田 花子", "カット"]);

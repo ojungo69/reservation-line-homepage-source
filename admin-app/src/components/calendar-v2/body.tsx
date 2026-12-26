@@ -3,11 +3,11 @@ import { renderMinimoAgenda } from "@/components/schedule/minimo-agenda";
 import { ReservationListCard } from "@/components/schedule/reservation-list-card";
 import { isScheduleVisibleReservationStatus, jstWeekday, parseHHMM } from "@/lib/timeline";
 import { cn } from "@/lib/utils";
-import type { ExternalBlock, SettingsResponse } from "@/types/api";
+import type { CalendarMemo, ExternalBlock, SettingsResponse } from "@/types/api";
 import { CalendarColumnView, type CalendarItem, type ClosureBand } from "./column";
 import { activeResourceIds, type CalendarColumn } from "./columns";
 import { clipToDay, closedRanges, openSlotMinutes, SLOT_MINUTES, spansOverlap, type Span } from "./geometry";
-import { dayLabel, dayOfMonth, weekdayOf } from "./labels";
+import { dayLabel, dayOfMonth, gridTime, spanLabel, weekdayOf } from "./labels";
 import type { DayData } from "./use-calendar-days";
 import type { CalendarDirectManipulation } from "./use-direct-manipulation";
 
@@ -37,6 +37,11 @@ function columnItems(column: CalendarColumn, day: DayData | undefined): Calendar
     if (block.storeId !== column.storeId) continue;
     const span = clipToDay(block.startAt, block.endAt, column.dateKey);
     if (span) items.push({ kind: "block", span, block });
+  }
+  for (const memo of day?.memos ?? []) {
+    if (memo.storeId !== column.storeId) continue;
+    const span = clipToDay(memo.startAt, memo.endAt, column.dateKey);
+    if (span) items.push({ kind: "memo", span, memo });
   }
   return items;
 }
@@ -146,7 +151,7 @@ function dayStatus(day: DayData | undefined): string {
 export function isRangeBookable(state: ColumnState, span: Span): boolean {
   return state.rangeResources.length > 0 &&
     ![...state.closed, ...state.closures.map((closure) => closure.span)].some((band) => spansOverlap(span, band)) &&
-    state.rangeResources.some((id) => state.items.every((item) =>
+    state.rangeResources.some((id) => state.items.every((item) => item.kind === "memo" ||
       id !== (item.kind === "block" ? item.block.resourceId : item.reservation.resourceId) || !spansOverlap(item.span, span)));
 }
 
@@ -165,6 +170,7 @@ export function CalendarColumns({
   onSlot,
   onReservation,
   onBlock,
+  onMemo,
 }: Readonly<{
   states: readonly ColumnState[];
   week: boolean;
@@ -179,6 +185,7 @@ export function CalendarColumns({
   onSlot: (column: CalendarColumn, minute: number, opener: HTMLElement) => void;
   onReservation: (id: string, opener: HTMLElement) => void;
   onBlock?: (block: ExternalBlock, opener: HTMLElement) => void;
+  onMemo: (memo: CalendarMemo, opener: HTMLElement) => void;
 }>) {
   const firstToday = states.find((state) => state.column.dateKey === todayKey)?.column.key;
   return states.map((state) => {
@@ -208,6 +215,7 @@ export function CalendarColumns({
         onSlot={onSlot}
         onReservation={onReservation}
         onBlock={onBlock}
+        onMemo={onMemo}
       />
     );
   });
@@ -266,15 +274,50 @@ export function DayHeaderCells({
   });
 }
 
+/** After the bookings, as the Minimo rows: a late block response must not shift a restored booking. */
+function DayMemos({ day, storeId, stores }: Readonly<{ day: DayData; storeId: string | null; stores: StoreNames }>) {
+  const rows = day.memos
+    .filter((memo) => !storeId || memo.storeId === storeId)
+    .flatMap((memo) => {
+      const span = clipToDay(memo.startAt, memo.endAt, day.dateKey);
+      return span ? [{ memo, span }] : [];
+    })
+    .sort((a, b) => a.span.start - b.span.start);
+  if (rows.length === 0) return null;
+  return (
+    <>
+      <h2 className="mt-4 border-t border-cal-grid pt-3 text-sm font-semibold text-cal-text-secondary">メモ（{rows.length}件）</h2>
+      <p className="mt-1 text-xs text-cal-text-secondary">予約などと重なっていた Google カレンダーの予定です。枠は押さえていません。変えるときは、Google カレンダーで直してください。</p>
+      <ul aria-label="メモ" className="mt-3 space-y-2">
+        {rows.map(({ memo, span }) => (
+          <li key={memo.id} className="min-w-0 rounded-[24px] border border-cal-grid p-4 text-sm wrap-anywhere">
+            <p className="flex flex-wrap items-center gap-x-3 gap-y-1 font-medium">
+              <span aria-hidden="true" className="tabular-nums">{gridTime(span.start)}–{gridTime(span.end)}</span>
+              <span className="sr-only">{spanLabel(memo.startAt, memo.endAt)}</span>
+              <span className="rounded-md border border-cal-outline px-2 py-0.5">メモ</span>
+            </p>
+            <p className="mt-1 font-semibold">{memo.title}</p>
+            <p className="mt-1 text-xs text-cal-text-secondary">{stores.find((store) => store.id === memo.storeId)?.name}</p>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+type StoreNames = readonly Readonly<{ id: string; name: string }>[];
+
 /** The phone's first view: the day's bookings in time order, as on the current calendar. */
 export function DayList({
   day,
   storeId,
+  stores,
   layers,
   onDetails,
 }: Readonly<{
   day: DayData | undefined;
   storeId: string | null;
+  stores: StoreNames;
   layers: Layers;
   onDetails: (id: string, opener: HTMLElement) => void;
 }>) {
@@ -317,6 +360,7 @@ export function DayList({
         </ul>
       )}
       {minimo}
+      {day && layers.google && <DayMemos day={day} storeId={storeId} stores={stores} />}
     </section>
   );
 }

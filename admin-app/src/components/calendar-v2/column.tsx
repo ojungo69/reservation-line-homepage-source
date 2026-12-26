@@ -4,7 +4,7 @@ import { canChangeReservationTime } from "@/hooks/use-calendar-reschedule";
 import { displayServiceName } from "@/lib/service-pricing";
 import { CLEANING_MINUTES, formatTime, statusLabel, treatmentEndAt } from "@/lib/timeline";
 import { cn } from "@/lib/utils";
-import type { ExternalBlock, Reservation } from "@/types/api";
+import type { CalendarMemo, ExternalBlock, Reservation } from "@/types/api";
 import type { Layers } from "./body";
 import type { CalendarColumn } from "./columns";
 import { CalendarEvent, eventLines, useRootFontScale, type EventTone } from "./event";
@@ -15,7 +15,8 @@ import type { CalendarDirectManipulation, Candidate } from "./use-direct-manipul
 
 export type CalendarItem =
   | Readonly<{ kind: "reservation"; span: Span; reservation: Reservation }>
-  | Readonly<{ kind: "block"; span: Span; block: ExternalBlock }>;
+  | Readonly<{ kind: "block"; span: Span; block: ExternalBlock }>
+  | Readonly<{ kind: "memo"; span: Span; memo: CalendarMemo }>;
 
 export type ClosureBand = Readonly<{ id: string; span: Span; reason: string | null }>;
 
@@ -86,11 +87,25 @@ function present(item: CalendarItem, dayLabel: string, dateKey: string) {
       label: `${reservation.customerDisplayName}、${dayLabel}、${start}から${finish}（枠の解放 ${release}）、${detail}、${statusLabel(reservation.status)}`,
     };
   }
-  const { block } = item;
-  // A block can run past midnight (a Google event), so the block shows the part
+  // A block or a memo can run past midnight (a Google event), so it shows the part
   // drawn in this day's column, and the label says its real days and times.
   const start = gridTime(item.span.start);
   const end = gridTime(item.span.end);
+  if (item.kind === "memo") {
+    const { id, title, startAt, endAt } = item.memo;
+    return {
+      id,
+      tone: "memo" as EventTone,
+      marker: "メモ",
+      title,
+      start,
+      range: `${start}–${end}`,
+      detail: "",
+      cleaning: null,
+      label: `メモ、${title}、${spanLabel(startAt, endAt)}、枠は押さえていません`,
+    };
+  }
+  const { block } = item;
   const when = spanLabel(block.startAt, block.endAt);
   const timing = {
     id: block.id,
@@ -125,7 +140,33 @@ function present(item: CalendarItem, dayLabel: string, dateKey: string) {
 
 function isItemShown(item: CalendarItem, layers: Layers): boolean {
   if (item.kind === "reservation") return layers.pending || item.reservation.status !== "pending_approval";
-  return layers.google || item.block.source !== "google_calendar";
+  return layers.google || (item.kind === "block" && item.block.source !== "google_calendar");
+}
+
+type Drawn = Span & Readonly<{ item: CalendarItem }>;
+
+/**
+ * layoutLanes, with memos kept to the right half. They hold no time, so the left half stays
+ * with the bookings beside them, however many memos there are, and with the free slots.
+ */
+function placeItems(items: readonly Drawn[]) {
+  const runs: Drawn[][] = [];
+  let runEnd = Number.NEGATIVE_INFINITY;
+  for (const entry of [...items].sort((a, b) => a.start - b.start)) {
+    if (entry.start >= runEnd) runs.push([]);
+    runs.at(-1)?.push(entry);
+    runEnd = Math.max(runEnd, entry.end);
+  }
+  return runs.flatMap((run) => {
+    const memos = run.filter(({ item }) => item.kind === "memo");
+    if (memos.length === 0) return layoutLanes(run);
+    const beside = layoutLanes(run.filter(({ item }) => item.kind !== "memo"));
+    return [
+      ...beside.map((entry) => ({ ...entry, lanes: entry.lanes * 2 })),
+      ...layoutLanes(memos).map((entry) => ({ ...entry, lane: entry.lane + entry.lanes, lanes: entry.lanes * 2 })),
+      // Tab goes by time.
+    ].sort((a, b) => a.start - b.start);
+  });
 }
 
 type ColumnProps = Readonly<{
@@ -158,6 +199,7 @@ type ColumnProps = Readonly<{
   onSlot: (column: CalendarColumn, minute: number, opener: HTMLElement) => void;
   onReservation: (id: string, opener: HTMLElement) => void;
   onBlock?: (block: ExternalBlock, opener: HTMLElement) => void;
+  onMemo?: (memo: CalendarMemo, opener: HTMLElement) => void;
 }>;
 
 /** One day of one store on the shared time axis (UX-02, UX-03). */
@@ -185,6 +227,7 @@ export const CalendarColumnView = memo(function CalendarColumnView({
   onSlot,
   onReservation,
   onBlock,
+  onMemo,
 }: ColumnProps) {
   const { pxPerMinute } = useCalendarScale();
   const dayPx = DAY_MINUTES * pxPerMinute;
@@ -235,11 +278,11 @@ export const CalendarColumnView = memo(function CalendarColumnView({
     [items, layers],
   );
   const hiddenSpans = useMemo(
-    () => hidden ?? (layers ? items.filter((item) => !isItemShown(item, layers)).map((item) => item.span) : []),
+    () => hidden ?? (layers ? items.filter((item) => item.kind !== "memo" && !isItemShown(item, layers)).map((item) => item.span) : []),
     [hidden, items, layers],
   );
   const placed = useMemo(
-    () => layoutLanes(visibleItems.map((item) => ({ item, ...drawnSpan(item.span, minEventMinutes) }))),
+    () => placeItems(visibleItems.map((item) => ({ item, ...drawnSpan(item.span, minEventMinutes) }))),
     [visibleItems, minEventMinutes],
   );
   const candidate = propCandidate !== undefined ? propCandidate : (direct?.candidate?.column.key === column.key ? direct.candidate : null);
@@ -351,6 +394,7 @@ export const CalendarColumnView = memo(function CalendarColumnView({
         const { cleaning } = shown;
         let onSelect: ((opener: HTMLElement) => void) | undefined;
         if (item.kind === "reservation") onSelect = (opener) => onReservation(item.reservation.id, opener);
+        else if (item.kind === "memo") onSelect = onMemo && ((opener) => onMemo(item.memo, opener));
         else if (onBlock && item.block.source === "admin_block") onSelect = (opener) => onBlock(item.block, opener);
         const editable = item.kind === "reservation" && directActive && canChangeReservationTime(item.reservation.status);
         const selected = selectedId === shown.id;
