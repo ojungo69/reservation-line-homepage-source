@@ -1321,6 +1321,10 @@ const buildGoogleEventHistoryInsert = (input: {
       input.capturedAt
     );
 
+const ONLY_IF_NOT_OLDER_SQL = `WHERE google_calendar_events.google_updated_at IS NULL
+            OR excluded.google_updated_at IS NULL
+            OR julianday(excluded.google_updated_at) >= julianday(google_calendar_events.google_updated_at)`;
+
 const upsertGoogleEvent = (input: {
   db: D1Database;
   storeId: string;
@@ -1334,11 +1338,12 @@ const upsertGoogleEvent = (input: {
   externalBlockId?: string | null;
   safeSnapshot: SafeGoogleSnapshot;
   nowIso?: string;
-  mode?: "afterUnlink" | "observe";
+  mode?: "afterUnlink" | "observe" | "notOlder";
 }): GoogleEventUpsertStatements => {
   const capturedAt = input.nowIso ?? toIso(Date.now());
   const observeActive = input.mode === "observe" && input.status === "active";
   const identity = [input.calendarId, input.googleEventId, input.externalBlockId ?? null];
+  const onlyIfNotOlder = input.mode === "notOlder" ? ONLY_IF_NOT_OLDER_SQL : "";
   // A concurrent acknowledgement may already have installed a newer revision. A
   // conflicting owner also needs last_seen_at so the full walk won't sweep it.
   const onConflict = input.mode === "observe" ? `
@@ -1352,7 +1357,8 @@ const upsertGoogleEvent = (input: {
           last_imported_at = excluded.last_imported_at,
           source_type = excluded.source_type,
           status = excluded.status,
-          google_safe_snapshot_json = excluded.google_safe_snapshot_json`;
+          google_safe_snapshot_json = excluded.google_safe_snapshot_json
+          ${onlyIfNotOlder}`;
   const upsert = input.db
     .prepare(
       `
@@ -2967,6 +2973,14 @@ const acceptReservationGoogleMove = async (input: {
             AND status = ?
             AND version = ?
             AND checked_in_at IS NULL
+            -- The answer to our own write of this version may have been recorded since keepBookingTime looked.
+            AND NOT EXISTS (
+              SELECT 1
+              FROM google_calendar_events
+              WHERE calendar_id = ?
+                AND google_event_id = ?
+                AND julianday(google_updated_at) >= julianday(?)
+            )
         `
       )
       .bind(
@@ -2976,7 +2990,10 @@ const acceptReservationGoogleMove = async (input: {
         nowIso,
         input.reservation.id,
         input.reservation.status,
-        input.reservation.version
+        input.reservation.version,
+        input.job.calendar_id,
+        input.safeSnapshot.google_event_id,
+        googleUpdatedAt
       ),
     // validateReservationMoveCandidate checked both times. A lost UPDATE must stay a lost race.
     minimoSlotGuard({
@@ -3158,7 +3175,9 @@ const buildActiveReservationGoogleEventStatements = (input: {
     status: "active",
     reservationId: input.reservationId,
     safeSnapshot: input.safeSnapshot,
-    nowIso: input.nowIso
+    nowIso: input.nowIso,
+    // keepBookingTime relies on this record: an outdated page must not put an older time back into it.
+    mode: "notOlder"
   });
 };
 
@@ -3303,6 +3322,60 @@ const validateReservationMoveCandidate = async (input: {
       };
 };
 
+// Staff have moved a booking's event only when its time differs from the one last recorded for it, by our own
+// write or by an earlier import. Otherwise the booking was changed here after that record, and taking the
+// event's time would undo the change, for example when staff change a booking twice within seconds.
+// Returns true when the event is no move, after recording what it does say.
+const keepBookingTime = async (input: {
+  db: D1Database;
+  job: ImportJobRow;
+  event: GoogleEvent;
+  safeSnapshot: SafeGoogleSnapshot;
+  reservationId: string;
+  nowIso: string;
+}) => {
+  const recorded = await input.db
+    .prepare(
+      `
+        SELECT
+          json_extract(google_safe_snapshot_json, '$.start_at') AS start_at,
+          json_extract(google_safe_snapshot_json, '$.end_at') AS end_at,
+          google_updated_at,
+          EXISTS (
+            SELECT 1
+            FROM calendar_sync_jobs
+            WHERE owner_type = 'reservation'
+              AND owner_id = ?
+              AND google_action = 'upsert'
+              AND (status IN ('queued', 'retryable') OR (status = 'processing' AND locked_until >= ?))
+          ) AS has_waiting_write
+        FROM google_calendar_events
+        WHERE calendar_id = ?
+          AND google_event_id = ?
+      `
+    )
+    .bind(input.reservationId, input.nowIso, input.job.calendar_id, input.safeSnapshot.google_event_id)
+    .first<{ start_at: string | null; end_at: string | null; google_updated_at: string | null; has_waiting_write: number }>();
+  if (!recorded) {
+    return false;
+  }
+  const { googleEtag, googleUpdatedAt } = getGoogleEventMetadata(input.event);
+  // A newer version is recorded, so what this one says has already been replaced in Google.
+  if (Date.parse(googleUpdatedAt ?? "") < Date.parse(recorded.google_updated_at ?? "")) {
+    return true;
+  }
+  if (recorded.start_at !== input.safeSnapshot.start_at || recorded.end_at !== input.safeSnapshot.end_at) {
+    return false;
+  }
+  await recordUnchangedReservationGoogleEvent({
+    ...input,
+    // The change made here has its own write. Queue one unless that write is still to come.
+    activeOutbound: recorded.has_waiting_write === 1,
+    incomingGoogleEtag: googleEtag
+  });
+  return true;
+};
+
 // Handle a Google event whose reservation is no longer active (status is not
 // pending_approval/confirmed). Extracted from processReservationGoogleEvent to
 // keep that function's cognitive complexity in check (SonarCloud S3776). Every
@@ -3323,6 +3396,9 @@ const handleNonActiveReservationGoogleEvent = async (input: {
       input.safeSnapshot.end_at !== reservation.end_at
     )
   ) {
+    if (await keepBookingTime({ ...input, reservationId: reservation.id })) {
+      return;
+    }
     await rejectReservationMoveConflict({
       db: input.db,
       job: input.job,
@@ -3467,6 +3543,10 @@ const processReservationGoogleEvent = async (input: {
       activeOutbound,
       incomingGoogleEtag: incomingEtagForOutbound
     });
+    return undefined;
+  }
+
+  if (await keepBookingTime({ ...input, reservationId: reservation.id, nowIso })) {
     return undefined;
   }
 
