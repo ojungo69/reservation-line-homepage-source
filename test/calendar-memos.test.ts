@@ -18,7 +18,7 @@ describe("calendar memos (specs/034-calendar-memos)", () => {
 
   beforeEach(() => {
     d1 = createMigratedSqliteD1();
-    d1.sqlite.prepare("UPDATE stores SET google_calendar_id = NULL WHERE id <> 'kyoto'").run();
+    d1.sqlite.prepare("UPDATE stores SET google_calendar_id = CASE id WHEN 'kyoto' THEN ? END").run(CALENDAR_ID);
     // A booking from 12:00 to 13:00.
     seedLockOwnerReservation(d1.sqlite, { id: "booking-1", customerId: "customer-1", startAt: utc("12:00"), endAt: utc("13:00") });
     for (let minute = 0; minute < 60; minute += 5) hold(`12:${String(minute).padStart(2, "0")}`);
