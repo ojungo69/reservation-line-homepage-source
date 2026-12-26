@@ -500,7 +500,7 @@ export function ReservationDetailPanel({
   const leaveBlocked = [onOpenChart && chartBlocked && "カルテ", rebookShown && rebookBlocked && "次回予約"].filter(Boolean);
   const leaveReason = leaveBlocked.length > 0 ? `保存の確認が終わるまで、${leaveBlocked.join("と")}は開けません。` : null;
   // The booking as the detail read it, whole and settled: a change is checked against its version.
-  const readUnavailable = isFetching || reservationQuery.isError;
+  const readUnavailable = isFetching || reservationQuery.isPaused || reservationQuery.isError;
   const readUnsettled = readUnavailable ||
     !reservation || !Number.isSafeInteger(reservation.version) || reservation.version < 1;
   const calendarChangeUnavailable = menuHeldHere || readUnavailable || (calendarReschedule !== undefined && (
@@ -562,7 +562,7 @@ export function ReservationDetailPanel({
   };
 
   const handleAction = () => {
-    if (!confirm || !reservationId || isActioning || calendarChangePending) return;
+    if (!confirm || !reservationId || isActioning || calendarChangePending || readUnavailable) return;
     if (confirm.action === "approve" && approvalReason) return;
     setApprovalFailure("");
     // 施術メモの記録を促すのは新規の完了時だけ。訂正 (restore-completed) は
@@ -916,7 +916,7 @@ export function ReservationDetailPanel({
                   size="sm"
                   variant="outline"
                   disabled={isActioning || calendarChangeUnavailable}
-                  onKeyDown={calendarReschedule && ignoreHeldEnter}
+                  onKeyDown={ignoreHeldEnter}
                   onClick={(event) => {
                     openForm(event.currentTarget);
                     setRescheduleTarget(reservation);
@@ -930,7 +930,7 @@ export function ReservationDetailPanel({
                   size="sm"
                   variant="outline"
                   disabled={isActioning || calendarChangeUnavailable}
-                  onKeyDown={calendarReschedule && ignoreHeldEnter}
+                  onKeyDown={ignoreHeldEnter}
                   onClick={(event) => {
                     openForm(event.currentTarget);
                     setDurationTarget(reservation);
@@ -1090,7 +1090,7 @@ export function ReservationDetailPanel({
             {/* 任意の却下理由を保ちつつ、PendingConfirmDialog と同じ危険操作の見た目に揃える。 */}
             <AlertDialogAction
               onClick={(e) => { e.preventDefault(); handleAction(); }}
-              disabled={isActioning || (confirm?.action === "approve" && !!approvalReason)}
+              disabled={isActioning || readUnavailable || (confirm?.action === "approve" && !!approvalReason)}
               className={confirm?.variant === "destructive" ? "bg-destructive text-destructive-foreground hover:bg-destructive/90" : undefined}
             >
               {isActioning ? "処理中..." : confirm?.confirmLabel}

@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import type { QueryClient } from "@tanstack/react-query";
+import { onlineManager, type QueryClient } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestQueryClient as createClient, createQueryWrapper as createWrapper } from "@/test-utils/query-client";
 import { mocks } from "@/test-utils/hook-mocks";
@@ -267,6 +267,9 @@ describe("reservation queries", () => {
 
     renderHook(() => useReservationDetail("reservation-1"), { wrapper });
     await waitFor(() => expect(mocks.api.get).toHaveBeenCalledTimes(2));
+    // Not while it is open: a confirmation or a note may be under way.
+    await act(async () => { onlineManager.setOnline(false); onlineManager.setOnline(true); });
+    expect(mocks.api.get).toHaveBeenCalledTimes(2);
   });
 
   it("gates available slots until both store and date are present", () => {

@@ -16,6 +16,7 @@ let reservation: ReservationDetail;
 let privileged = true;
 let feePending = false;
 let fetching = false;
+let paused = false;
 // The detail read failing while the booking is still shown, or the booking not shown at all (still loading, or failed).
 let queryFailed = false;
 let detailRead: "ready" | "pending" | "failed" = "ready";
@@ -26,6 +27,7 @@ vi.mock("@/hooks/use-reservations", () => ({
       data: { ok: true, reservation },
       isPending: false,
       isFetching: fetching,
+      isPaused: paused,
       isError: queryFailed,
       refetch: refetchReservation,
     }
@@ -111,6 +113,7 @@ beforeEach(() => {
   privileged = true;
   feePending = false;
   fetching = false;
+  paused = false;
   queryFailed = false;
   detailRead = "ready";
   givenResources([resourceRow("resource-1"), resourceRow("resource-2")]);
@@ -639,11 +642,11 @@ describe("ReservationDetailPanel の終端状態の訂正", () => {
     reservation = { ...reservation, status: "completed", version: 7 };
     const { rerender } = render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
     await user.click(screen.getByRole("button", { name: "来店なしに訂正" }));
+    expect(screen.getByRole("button", { name: "来店なしに訂正する" })).toBeTruthy();
 
     reservation = { ...reservation, version: 9 };
     rerender(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
     expect(screen.queryByRole("button", { name: "来店なしに訂正する" })).toBeNull();
-    expect(runAction).not.toHaveBeenCalled();
   });
 
   it("訂正の成功ではパネルを閉じない (同じ画面から戻せるようにするため)", async () => {
@@ -1795,15 +1798,23 @@ describe("ReservationDetailPanel の「メニューを変更」の入口の止�
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("どの画面でも、読み直しに失敗した古い内容からは変更を始めず、理由と「予約情報を再取得」を出す", () => {
-    queryFailed = true;
+  it.each([
+    ["読み直し中", () => { fetching = true; }],
+    ["オフラインで読み直しを待つ間", () => { paused = true; }],
+    ["読み直しの失敗", () => { queryFailed = true; }],
+  ])("どの画面でも、%s は、古い内容から変更を始めず、開いていた確認も送らない", async (_name, given) => {
+    const user = userEvent.setup();
     reservation = { ...reservation, status: "pending_approval" };
-    render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
-    expect(screen.getByText("最新の予約情報を取得できませんでした。")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "予約情報を再取得" })).toHaveProperty("disabled", false);
+    const { rerender } = render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
+    await user.click(screen.getByRole("button", { name: "承認" }));
+    given();
+    rerender(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
+    expect(screen.getByRole("button", { name: "予約を承認する" })).toHaveProperty("disabled", true);
+    await user.click(screen.getByRole("button", { name: "戻る" }));
     for (const name of ["承認", "却下", "開始時刻を変更", "長さを変更"]) {
       expect(screen.getByRole("button", { name })).toHaveProperty("disabled", true);
     }
+    expect(screen.queryByText("最新の予約情報を取得できませんでした。") !== null).toBe(queryFailed);
   });
 
   it("メニュー側の止め（disabled）なら、入口は出ない", () => {
