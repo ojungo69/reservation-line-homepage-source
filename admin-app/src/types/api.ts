@@ -258,9 +258,20 @@ export type ReservationDetailResponse = {
   reservation: ReservationDetail;
 };
 
+/** A Google event that was not taken in because it overlaps something. It is shown, and holds no time. */
+export type CalendarMemo = {
+  id: string;
+  storeId: string;
+  title: string;
+  startAt: string;
+  endAt: string;
+};
+
 export type ExternalBlocksResponse = {
   ok: true;
   externalBlocks: ExternalBlock[];
+  // An older server does not send them.
+  memos?: CalendarMemo[];
   truncated: boolean;
 };
 

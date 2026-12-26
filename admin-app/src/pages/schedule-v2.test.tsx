@@ -16,7 +16,7 @@ import { LoginChangeReset } from "@/components/shell-v2/app-shell-v2";
 import { ShellV2Context, type ShellV2 } from "@/components/shell-v2/shell-context";
 import { DOCKED_QUERY } from "@/hooks/use-media-query";
 import { addDays, formatJstDate } from "@/lib/timeline";
-import type { ExternalBlock, Reservation } from "@/types/api";
+import type { CalendarMemo, ExternalBlock, Reservation } from "@/types/api";
 
 const auth = vi.hoisted(() => ({ privileged: true, email: "owner@example.invalid", menuChange: undefined as boolean | undefined, directManipulation: true }));
 const storeState = vi.hoisted(() => ({
@@ -155,6 +155,7 @@ const STORES = [
 
 let reservationsByDay: Record<string, Reservation[]>;
 let blocksByDay: Record<string, ExternalBlock[]>;
+let memosByDay: Record<string, CalendarMemo[]>;
 let failingDays: Set<string>;
 let failingBlockDays: Set<string>;
 let truncatedBlockDays: Set<string>;
@@ -194,7 +195,7 @@ function respond(url: string) {
   if (parsed.pathname === "/api/admin/external-blocks") {
     const day = parsed.searchParams.get("from") ?? "";
     if (failingBlockDays.has(day)) return Promise.reject(new Error("network"));
-    return Promise.resolve({ ok: true, externalBlocks: blocksByDay[day] ?? [], truncated: truncatedBlockDays.has(day) });
+    return Promise.resolve({ ok: true, externalBlocks: blocksByDay[day] ?? [], memos: memosByDay[day], truncated: truncatedBlockDays.has(day) });
   }
   if (parsed.pathname === "/api/admin/settings") {
     return settingsFail ? Promise.reject(new Error("network")) : Promise.resolve({ ok: true, calendarV2DirectManipulation: true, settings: settings() });
@@ -350,6 +351,7 @@ beforeEach(() => {
     ],
     "2026-11-18": [reservation("res-d", "2026-11-18", "15:00", "16:00", { customerDisplayName: "水曜 三郎" })],
   };
+  memosByDay = {};
   blocksByDay = {
     "2026-11-20": [
       block("blk-1", {}),
@@ -734,6 +736,71 @@ describe("ScheduleV2Page の予約と外部予定", () => {
     expect(screen.getByRole("alertdialog", { name: "ブロックを取消しますか?" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Googleカレンダー/ })).toBeNull();
     expect(screen.getByText("外部予定、11月20日（金）、18:00から19:00、Googleカレンダー")).toBeTruthy();
+  });
+
+  it("メモを押すと題名と時刻と扱いを出し、閉じるとメモに戻る。題名だけの変更も読み直しの後に出す", async () => {
+    const memo = { id: "memo-1", storeId: "s1", title: "時間の相談", startAt: jst("2026-11-20", "10:30"), endAt: jst("2026-11-20", "12:00") };
+    memosByDay = { "2026-11-20": [memo] };
+    auth.privileged = false;
+    const user = userEvent.setup();
+    const { client } = renderPage();
+    const button = await eventButton(/^メモ、時間の相談、11月20日（金）、10:30から12:00、枠は押さえていません$/);
+    await user.click(button);
+    const dialog = screen.getByRole("dialog", { name: "時間の相談" });
+    expect(dialog.textContent).toMatch(/店、11月20日（金）、10:30から12:00/);
+    // Enter still held down from the press must not close it, and open it again.
+    expect(fireEvent.keyDown(within(dialog).getByRole("button", { name: "閉じる" }), { key: "Enter", repeat: true })).toBe(false);
+    expect(dialog.textContent).toContain("この時間の枠は押さえていません。変えるときは、Google カレンダーで直してください。");
+    await user.click(within(dialog).getByRole("button", { name: "閉じる" }));
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    memosByDay = { "2026-11-20": [{ ...memo, title: "相談は済み" }] };
+    await act(() => client.invalidateQueries({ queryKey: ["external-blocks"] }));
+    expect(await eventButton(/^メモ、相談は済み、/)).toBeTruthy();
+    // As an older server answers.
+    memosByDay = {};
+    await act(() => client.invalidateQueries({ queryKey: ["external-blocks"] }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^メモ、/ })).toBeNull());
+  });
+
+  it("開いたメモは、読み直した内容に替わり、無くなれば閉じて、戻っても開かない", async () => {
+    const memo = { id: "memo-1", storeId: "s1", title: "時間の相談", startAt: jst("2026-11-20", "10:30"), endAt: jst("2026-11-20", "12:00") };
+    memosByDay = { "2026-11-20": [memo] };
+    const user = userEvent.setup();
+    const { client } = renderPage();
+    const read = (memos: CalendarMemo[]) => {
+      memosByDay = { "2026-11-20": memos };
+      return act(() => client.invalidateQueries({ queryKey: ["external-blocks"] }));
+    };
+    await user.click(await eventButton(/^メモ、時間の相談、/));
+    await read([{ ...memo, title: "相談は 13 時から", endAt: jst("2026-11-20", "13:00") }]);
+    expect((await screen.findByRole("dialog", { name: "相談は 13 時から" })).textContent).toContain("10:30から13:00");
+    await read([]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await read([memo]);
+    expect(await eventButton(/^メモ、時間の相談、/)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("日をまたぐメモは、押した日の内容で開く", async () => {
+    const memo = { id: "memo-1", storeId: "s1", title: "前に読んだ題名", startAt: jst("2026-11-19", "23:00"), endAt: jst("2026-11-20", "10:00") };
+    memosByDay = { "2026-11-19": [memo], "2026-11-20": [{ ...memo, title: "今の題名" }] };
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await eventButton(/^メモ、今の題名、/));
+    expect(screen.getByRole("dialog", { name: "今の題名" })).toBeTruthy();
+  });
+
+  it("メモの内容は、ログインや権限が変わると閉じる", async () => {
+    memosByDay = { "2026-11-20": [{ id: "memo-1", storeId: "s1", title: "時間の相談", startAt: jst("2026-11-20", "10:30"), endAt: jst("2026-11-20", "12:00") }] };
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await eventButton(/^メモ、時間の相談、/));
+    expect(screen.getByRole("dialog", { name: "時間の相談" })).toBeTruthy();
+    auth.privileged = false;
+    act(() => refreshPage());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "時間の相談" })).toBeNull());
   });
 
   it("スタッフには手作業のブロックも押させない", async () => {
@@ -1336,6 +1403,19 @@ describe("ScheduleV2Page の日付の追従", () => {
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("11月20日（金）");
     wake("2026-11-20T15:00:10Z");
     await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("11月21日（土）"));
+  });
+
+  // The day before is still held for a swipe, but no longer read again.
+  it("開いたメモは、午前0時を越えてその日が画面から外れると閉じる", async () => {
+    vi.setSystemTime(new Date("2026-11-20T14:59:50Z"));
+    memosByDay = { "2026-11-20": [{ id: "memo-1", storeId: "s1", title: "時間の相談", startAt: jst("2026-11-20", "10:30"), endAt: jst("2026-11-20", "12:00") }] };
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    await user.click(await eventButton(/^メモ、時間の相談、/));
+    expect(screen.getByRole("dialog", { name: "時間の相談" })).toBeTruthy();
+    wake("2026-11-20T15:00:10Z");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("手で選んだ日は、午前0時を越えても動かさない", async () => {

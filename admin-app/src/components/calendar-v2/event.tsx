@@ -1,7 +1,8 @@
 import { useSyncExternalStore, type CSSProperties, type MouseEvent, type PointerEventHandler } from "react";
+import { ignoreHeldEnter } from "@/hooks/use-confirmed-submit";
 import { cn } from "@/lib/utils";
 
-export type EventTone = "confirmed" | "pending" | "external";
+export type EventTone = "confirmed" | "pending" | "external" | "memo";
 
 // wrap: a narrow block lets the name run onto a second line rather than cut it
 // to one character.
@@ -15,10 +16,10 @@ export type EventLine = Readonly<{
 }>;
 
 // The line (leading-4) and padding (py-0.5) scale with the text; the 1px border
-// at the top and bottom of a pending booking does not.
+// at the top and bottom of a pending booking or a memo does not.
 const LINE_PX = 16;
 const PAD_PX = 4;
-const BORDER_PX = 2;
+const borderPx = (tone: EventTone) => (tone === "pending" || tone === "memo" ? 2 : 0);
 // Narrow blocks use their space for the source, name and menu before the time.
 const NARROW_PX = 72;
 const INLINE_TIME_PX = 100;
@@ -95,7 +96,7 @@ function oneRowLines(marker: string | null, title: string, start: string, detail
     if (marker === "ミニモ予約" && width >= 224) lines.push({ part: "time", text: start });
     // Leave space for the status, its gap and the pending border.
     labelWidth -= marker.length * 12 + 6;
-    const showTitle = detail ? labelWidth >= 26 : width >= INLINE_TIME_PX || (marker === "ミニモ" && labelWidth >= 14);
+    const showTitle = detail ? labelWidth >= 26 : width >= INLINE_TIME_PX || ((marker === "ミニモ" || marker === "メモ") && labelWidth >= 14);
     if (!title || !showTitle) return lines;
   } else if (width >= (detail ? INLINE_RANGE_PX : INLINE_TIME_PX)) {
     lines.push({ part: "time", text: start });
@@ -109,7 +110,11 @@ function oneRowLines(marker: string | null, title: string, start: string, detail
 // With no title the source can use both lines on a narrow lane.
 function headingLines(marker: string | null, title: string, width: number, rows: number, hasMenu: boolean): EventLine[] {
   const narrow = width < NARROW_PX;
-  const name: EventLine = { part: "title", text: title, strong: true, wrap: narrow && !marker && rows > 2 };
+  // A memo is its title, so a long one takes a second line at every width.
+  // shortcut: every character as 12px, the border as if it grew with the text. It errs to two lines, which can cost the
+  // time; measure the title if the time is missed.
+  const wrap = marker === "メモ" ? title.length * 12 > width - 14 : narrow && !marker;
+  const name: EventLine = { part: "title", text: title, strong: true, wrap: rows > 2 && wrap };
   if (!marker) return [name];
   if (!title) return [{ part: "marker", text: marker, strong: true, wrap: narrow }];
   if (rows === 2 && (!narrow || hasMenu)) {
@@ -149,8 +154,7 @@ export function eventLines({
   scale?: number;
 }>): { inline: boolean; lines: EventLine[]; textWidth: number; narrowLayout?: "pair" | "stack" } {
   const width = (widthPx ?? Infinity) / scale;
-  const border = tone === "pending" ? BORDER_PX : 0;
-  const rows = Math.floor(((heightPx - border) / scale - PAD_PX) / LINE_PX);
+  const rows = Math.floor(((heightPx - borderPx(tone)) / scale - PAD_PX) / LINE_PX);
   const marker = fitMarker(fullMarker, width, rows, Boolean(title));
   if (rows < 2) {
     return { inline: true, textWidth: width, lines: oneRowLines(marker, title, start, detail, width) };
@@ -179,7 +183,7 @@ function multiRowLines(
     lines[0] = { ...lines[0], trailingTime: width >= INLINE_RANGE_PX ? range : start };
   }
   const canFitTime = !narrow || (!marker && !detail);
-  if (canFitTime && rows > lines.length + (detail ? 1 : 0)) lines.push({ part: "time", text: narrow ? start : range });
+  if (canFitTime && rows > lines.length + (detail || lines.at(-1)?.wrap ? 1 : 0)) lines.push({ part: "time", text: narrow ? start : range });
   if (detail) lines.push({ part: "detail", text: detail });
   return lines;
 }
@@ -191,6 +195,8 @@ const TONE_CLASSES: Record<EventTone, string> = {
   // (test/admin-calendar-tokens.test.ts).
   pending: "border border-cal-outline bg-cal-pending text-cal-on-pending",
   external: "bg-cal-external text-cal-on-external",
+  // No fill: it holds no time.
+  memo: "border border-cal-outline bg-cal-surface text-cal-text",
 };
 
 function eventBoxStyle(style: CSSProperties, inline: boolean, tone: EventTone): CSSProperties {
@@ -198,7 +204,7 @@ function eventBoxStyle(style: CSSProperties, inline: boolean, tone: EventTone): 
   // The font follows the line (12:16 as in the default look), so glyphs fit the short box too.
   return {
     ...style,
-    "--event-line": `${style.height - (tone === "pending" ? BORDER_PX : 0)}px`,
+    "--event-line": `${style.height - borderPx(tone)}px`,
     fontSize: "min(0.75rem, calc(var(--event-line) * 0.75))",
   } as CSSProperties;
 }
@@ -310,6 +316,8 @@ export function CalendarEvent({
       aria-current={selected || undefined}
       onClick={(event: MouseEvent<HTMLButtonElement>) => onSelect(event.currentTarget)}
       onPointerDown={onPointerDown}
+      // Held on the button that closed it, Enter would open it again.
+      onKeyDown={ignoreHeldEnter}
       className={cn(
         className,
         "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-cal-primary",

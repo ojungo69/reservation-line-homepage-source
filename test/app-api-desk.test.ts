@@ -12,6 +12,7 @@ type Desk = {
   rules: { cleaning: number; step: number };
   hours: { storeId: string; date: string; open: Span[]; free: Span[]; closure: string | null }[];
   bookings: Record<string, unknown>[]; blocks: Record<string, unknown>[]; requests: Record<string, unknown>[];
+  memos: Record<string, unknown>[];
 };
 
 const MINUTE = 60_000;
@@ -96,6 +97,20 @@ describe("GET /desk", () => {
   ])("shows the title %j as %j", async (title, label) => {
     shop.block("google_calendar", jst("2027-01-08", "15:00"), jst("2027-01-08", "16:00"), title);
     expect((await desk()).blocks.map((block) => block.label)).toEqual([label]);
+  });
+
+  it("lists the events the Google import left out, and offers the same times as without them", async () => {
+    shop.book({ start: jst("2027-01-08", "10:00"), minutes: 60 });
+    const { memos, ...before } = await desk();
+    expect(memos).toEqual([]);
+    // As recordGoogleEventConflict leaves them (test/calendar-memos.test.ts): the ledger names the conflict row, which has the title.
+    const start = jst("2027-01-08", "10:55"), end = jst("2027-01-08", "12:00");
+    db.sqlite.prepare(`INSERT INTO google_calendar_events (id, store_id, calendar_id, google_event_id, source_type, status, google_safe_snapshot_json)
+      SELECT 'left-out', id, google_calendar_id, 'left-out', 'unknown', 'conflict', ? FROM stores WHERE id = 'kyoto'`).run(JSON.stringify({ overlap_conflict_id: "memo-1" }));
+    db.sqlite.prepare(`INSERT INTO google_calendar_conflicts (id, store_id, calendar_id, google_event_id, conflict_type, google_safe_snapshot_json, resolution_status)
+      SELECT 'memo-1', id, google_calendar_id, 'left-out', 'external_block_slot_conflict', ?, 'ignored' FROM stores WHERE id = 'kyoto'`)
+      .run(JSON.stringify({ summary: "時間の相談 090-0000-1234", start_at: start, end_at: end }));
+    expect(await desk()).toEqual({ ...before, memos: [{ id: "memo-1", storeId: "kyoto", start, end, label: "時間の相談 [電話番号]" }] });
   });
 
   it("offers nothing where it is not clear which chair would be taken", async () => {
