@@ -197,6 +197,15 @@ describe("calendar memos (specs/034-calendar-memos)", () => {
     expect((await list()).memos).toEqual([]);
   });
 
+  it("reads on past a ledger row that is not JSON, and cuts a title as a block's is cut", async () => {
+    await importEvents([event({ summary: "長".repeat(600) })]);
+    d1.sqlite.prepare(
+      `INSERT INTO google_calendar_events (id, store_id, calendar_id, google_event_id, source_type, status, google_safe_snapshot_json)
+       VALUES ('broken', 'osaka', 'calendar-b@example.invalid', 'broken', 'unknown', 'conflict', 'invalid-json')`
+    ).run();
+    expect((await list()).memos).toMatchObject([{ title: "長".repeat(512) }]);
+  });
+
   it("comes back with the next import when its old conflict row was swept", async () => {
     await importEvents([event()]);
     d1.sqlite.prepare("DELETE FROM google_calendar_conflicts").run();
