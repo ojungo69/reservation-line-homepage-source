@@ -2,6 +2,8 @@
 
 Status: the connector ships disabled. Each operator configures a read-only preview, verifies the first store and then expands to the reviewed mappings.
 
+Item 6 changed on 2026-12-27: a day that a person changed on Minimo is taken as it is and no longer waits for a review ([036](../036-minimo-accept-and-tell/spec.md)).
+
 ## Required behavior
 
 1. Isolate one to four supported store connections using independent authentication and explicit staff/resource mappings. Reject duplicate accounts, stores or resources before HTTP.

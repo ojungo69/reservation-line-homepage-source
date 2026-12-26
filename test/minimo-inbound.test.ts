@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { addForeignMinimoLock } from "./helpers/minimo";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { addForeignMinimoLock, addMemo } from "./helpers/minimo";
 import { createMigratedSqliteD1 } from "./helpers/sqlite-d1";
 import { minimoStaffPairs } from "../src/minimo/config";
 import { applyInboundDay } from "../src/minimo/inbound";
@@ -328,5 +328,86 @@ describe("Minimo imported bookings", () => {
     // The stored hash stays stable only if the tie breaks by code unit, ascending: 'e' (U+0065) sorts before U+00E9.
     const z = pair("z", "resource-0");
     for (const input of [[a, b, z], [z, b, a], [b, z, a]]) expect(minimoStaffPairs(input)).toEqual([b, a, z]);
+  });
+});
+
+describe("a Minimo booking that comes to a taken time (specs/036-minimo-accept-and-tell)", () => {
+  const at = (time: string) => `2026-09-29T${time}:00.000Z`;
+
+  async function osaka() {
+    const db = createMigratedSqliteD1();
+    onTestFinished(() => db.sqlite.close());
+    const { id: resourceId } = db.sqlite.prepare("SELECT id FROM store_resources WHERE store_id = 'osaka' AND active = 1 LIMIT 1")
+      .get() as { id: string };
+    db.sqlite.exec(`INSERT INTO store_resources (id, store_id, name, resource_type)
+      VALUES ('resource_osaka_second', 'osaka', 'Second calendar', 'staff_calendar')`);
+    const account = { storeId: "osaka", salonId: "salon-osaka", password: "synthetic", intervalMinutes: 30,
+      staff: [{ rimaUserId: "artist", resourceId, maxDurationMinutes: 90 },
+        { rimaUserId: "artist-b", resourceId: "resource_osaka_second", maxDurationMinutes: 90 }] };
+    const claim = async (nowMs: number) =>
+      (await claimStoreLease(db as unknown as D1Database, "osaka", account.staff.map((staff) => staff.resourceId), nowMs))!;
+    const first = await claim(now);
+    const apply = async (over: Partial<typeof booking> = {}, nowMs = now) => {
+      const reservation = { ...booking, ...over };
+      const lease = nowMs === now ? first : await claim(nowMs);
+      return applyInboundDay(db as unknown as D1Database, account,
+        { date: "2026-09-29", entries: [{ staffId: reservation.staffId, openSlots: [], reservations: [reservation] }] }, lease, "apply", () => nowMs);
+    };
+    /** The starts recorded as taken, in order. */
+    const taken = () => db.sqlite.prepare("SELECT metadata_json FROM audit_logs WHERE action = 'minimo_sync_conflict' ORDER BY rowid").all()
+      .map((row) => (JSON.parse(String(row.metadata_json)) as { start_at: string }).start_at);
+    return { sqlite: db.sqlite, resourceId, apply, taken };
+  }
+
+  it("records each taken time once, with its start", async () => {
+    const { sqlite, resourceId, apply, taken } = await osaka();
+    addForeignMinimoLock(sqlite, "lock-1", "osaka", resourceId, at("01:30"));
+    addForeignMinimoLock(sqlite, "lock-2", "osaka", resourceId, at("04:00"));
+    for (let run = 0; run < 2; run += 1) expect(await apply()).toMatchObject({ conflicts: 1 });
+    expect(taken()).toEqual([booking.startAt]);
+    // Moved, and again onto somebody's time: that is news.
+    for (let run = 0; run < 2; run += 1) {
+      expect(await apply({ startAt: at("03:00"), endAt: at("04:30") })).toMatchObject({ conflicts: 1 });
+    }
+    expect(taken()).toEqual([booking.startAt, at("03:00")]);
+  });
+
+  it("records a booking over a memo, whose time no lock shows, together with its import", async () => {
+    const { sqlite, apply, taken } = await osaka();
+    addMemo(sqlite, "memo", "osaka", at("02:00"), at("03:00"));
+    sqlite.exec(`CREATE TRIGGER audit_down BEFORE INSERT ON audit_logs WHEN NEW.action = 'minimo_sync_conflict'
+      BEGIN SELECT RAISE(ABORT, 'audit_down'); END`);
+    await expect(apply()).rejects.toThrow("audit_down");
+    expect(sqlite.prepare("SELECT 1 FROM external_blocks WHERE source = 'minimo'").all()).toEqual([]);
+    sqlite.exec("DROP TRIGGER audit_down");
+    expect(await apply()).toMatchObject({ imported: 1, conflicts: 0 });
+    expect(await apply()).toMatchObject({ imported: 0, updated: 0, conflicts: 0 });
+    expect(taken()).toEqual([booking.startAt]);
+    // To free time, back over the memo at another start, and to its end.
+    for (const [startAt, endAt] of [["05:00", "06:30"], ["02:30", "04:00"], ["03:00", "04:30"]]) {
+      expect(await apply({ startAt: at(startAt), endAt: at(endAt) })).toMatchObject({ updated: 1 });
+    }
+    expect(taken()).toEqual([booking.startAt, at("02:30")]);
+  });
+
+  it("does not take a plan written after the booking, a hand-made copy of it or another stylist's plan for a taken time", async () => {
+    const { sqlite, apply, taken } = await osaka();
+    addMemo(sqlite, "copy", "osaka", at("01:00"), at("02:30"), "ミニモ 山田様");
+    expect(await apply()).toMatchObject({ imported: 1 });
+    addMemo(sqlite, "later", "osaka", at("02:00"), at("03:00"));
+    // The booking's locks are taken again, although it did not move.
+    sqlite.exec("DELETE FROM slot_locks WHERE owner_type = 'external_block' AND slot_at = '2026-09-29T01:00:00.000Z'");
+    expect(await apply()).toMatchObject({ updated: 1 });
+    // The import would put a plan on the store's first calendar.
+    expect(await apply({ id: "second", staffId: "artist-b" })).toMatchObject({ imported: 1 });
+    expect(taken()).toEqual([]);
+  });
+
+  it("does not report a change to a booking that has ended", async () => {
+    const { sqlite, apply, taken } = await osaka();
+    expect(await apply()).toMatchObject({ imported: 1 });
+    addMemo(sqlite, "memo", "osaka", at("03:00"), at("03:30"));
+    expect(await apply({ startAt: at("02:00"), endAt: at("03:30") }, Date.parse(at("04:00")))).toMatchObject({ updated: 1 });
+    expect(taken()).toEqual([]);
   });
 });

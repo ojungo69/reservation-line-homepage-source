@@ -1,8 +1,8 @@
-import { availabilityKey } from "./outbound";
+import { availabilityKey, carryOwnership, type MinimoEdit } from "./outbound";
 import type { MinimoSchedule } from "./schedule";
 
 export type StoredDay = { snapshot_json: string; owned_json: string; pending_snapshot_json: string | null; pending_owned_json: string | null };
-export type SettledDay = [status: "verified" | "blocked", snapshot: string, owned: string];
+type RecoveredDay = [status: "verified" | "blocked", snapshot: string, owned: string];
 
 // Matching slots cannot prove that our POST closed a slot. Keep only previously verified rights.
 function retainedOwnership(verified: string, planned: string): string {
@@ -17,7 +17,7 @@ function retainedOwnership(verified: string, planned: string): string {
 
 export function recoveredDayState(
   row: StoredDay, observed: MinimoSchedule, nowMs: number, discardOwnership = false
-): SettledDay | null {
+): RecoveredDay | null {
   if (discardOwnership) return ["verified", JSON.stringify(observed), "{}"];
   // Open slots per staff decide whether a pending write landed; reservations can change on their own.
   const observedKey = availabilityKey(observed, nowMs);
@@ -33,12 +33,18 @@ export function recoveredDayState(
 
 /**
  * The same decision without an operator, except that a write that never landed keeps only the rights shared with the
- * plan too. A close-only write never releases its day, not even when Minimo shows the reviewed baseline, and a day that
- * matches neither the plan nor the schedule before it is held for review.
+ * plan too: a start that our write reopened and someone closed again looks like one, so its right goes. A day that is
+ * neither the plan nor the schedule before it is taken as it is. Nobody knows whether the write arrived, so what someone
+ * else changed is judged from the nearer of the two.
  */
-export function settledDayState(row: StoredDay, observed: MinimoSchedule, nowMs: number): SettledDay {
-  const planned = row.pending_owned_json;
-  if (planned === null || !recoveredDayState(row, observed, nowMs)) return ["blocked", row.snapshot_json, row.owned_json];
-  // A start that our write reopened and someone closed again looks like a write that never landed, so its right goes too.
-  return ["verified", JSON.stringify(observed), retainedOwnership(row.owned_json, planned)];
+export function settledDayState(
+  row: StoredDay, observed: MinimoSchedule, nowMs: number
+): { owned: Record<string, string[]>; edit: MinimoEdit | null } {
+  // Only an older version's write leaves no planned rights. It wrote on a day held for review, where nothing was sure.
+  if (row.pending_owned_json === null || row.pending_snapshot_json === null) return { owned: {}, edit: null };
+  const owned = JSON.parse(retainedOwnership(row.owned_json, row.pending_owned_json)) as Record<string, string[]>;
+  const [landed, lost] = [row.pending_snapshot_json, row.snapshot_json].map((json) =>
+    carryOwnership({ snapshot: JSON.parse(json) as MinimoSchedule, owned }, observed, nowMs));
+  const changes = ({ edit }: typeof landed) => edit ? edit.closed + edit.opened : 0;
+  return changes(lost) < changes(landed) ? lost : landed;
 }

@@ -377,18 +377,17 @@ describe("Minimo four-store synchronization", () => {
     f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
     await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
     const appliedAt = f.db.sqlite.prepare("SELECT last_success_at FROM minimo_sync_state").get();
-    f.db.sqlite.exec("UPDATE minimo_schedule_state SET status = 'blocked'; UPDATE store_settings SET booking_window_days = 30");
+    // Today's saved rights cannot be read, which only today reports.
+    f.db.sqlite.exec("UPDATE minimo_schedule_state SET owned_json = '[]'; UPDATE store_settings SET booking_window_days = 30");
     f.advance(31 * 60_000);
     const partial = await runMinimoSync({ ...f, db: slowDatabase(f) });
-    expect(partial.stores[0]).toMatchObject({ outcome: "partial", error: "minimo_write_review_required" });
-    expect(partial.stores[0].availabilityReview).toMatchObject({ days: 1, matchingDays: 1 });
+    expect(partial.stores[0]).toMatchObject({ outcome: "partial", error: "minimo_invalid_state" });
     f.advance(5 * 60_000);
     const resumed = await runMinimoSync({ ...f, db: f.db as unknown as D1Database });
-    expect(resumed.stores[0]).toMatchObject({ outcome: "attention", error: "minimo_write_review_required" });
-    expect(resumed.stores[0]).not.toHaveProperty("availabilityReview");
+    expect(resumed.stores[0]).toMatchObject({ outcome: "attention", error: "minimo_invalid_state" });
     expect(f.db.sqlite.prepare("SELECT last_success_at FROM minimo_sync_state").get()).toEqual(appliedAt);
     expect(f.db.sqlite.prepare("SELECT last_error FROM minimo_sync_state").get())
-      .toEqual({ last_error: "minimo_write_review_required" });
+      .toEqual({ last_error: "minimo_invalid_state" });
     f.db.sqlite.close();
   });
 
@@ -491,39 +490,7 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
-  it("counts only fresh availability comparisons without clearing a hold or exposing the schedule", async () => {
-    const f = fixture("apply");
-    const db = f.db as unknown as D1Database;
-    const remoteKey = "salon-kyoto:2026-09-29";
-    const first = await runMinimoSync({ ...f, db });
-    expect(first.stores[0]).not.toHaveProperty("availabilityReview");
-    const saved = f.remote.get(remoteKey)!;
-    const writes = kyotoPosts(f);
-    f.remote.set(remoteKey, []);
-    f.advance(31 * 60_000);
-    const changed = await runMinimoSync({ ...f, db });
-    expect(changed.stores[0]).toMatchObject({ error: "minimo_remote_changed", reopened: 0 });
-    expect(changed.stores[0].availabilityReview).toEqual({
-      days: 1, matchingDays: 0, staffChangedDays: 0, emptyDays: 1,
-      addedSlots: 0, removedSlots: 1, pastRemovedSlots: 0, ownedOpenSlots: 0
-    });
-    for (const store of allStores(changed).slice(1)) expect(store).not.toHaveProperty("availabilityReview");
-
-    f.remote.set(remoteKey, saved);
-    f.advance(31 * 60_000);
-    const matched = await runMinimoSync({ ...f, db });
-    expect(matched.stores[0]).toMatchObject({ error: "minimo_write_review_required", reopened: 0 });
-    expect(matched.stores[0].availabilityReview).toEqual({
-      days: 1, matchingDays: 1, staffChangedDays: 0, emptyDays: 0,
-      addedSlots: 0, removedSlots: 0, pastRemovedSlots: 0, ownedOpenSlots: 0
-    });
-    expect(kyotoPosts(f)).toBe(writes);
-    expect(f.db.sqlite.prepare("SELECT status FROM minimo_schedule_state WHERE store_id = 'kyoto' AND date = '2026-09-29'").get())
-      .toEqual({ status: "blocked" });
-    f.db.sqlite.close();
-  });
-
-  it("combines days within a run without issuing extra schedule reads or writes", async () => {
+  it("takes the days that a person changed as they are, without extra schedule reads or writes", async () => {
     const f = fixture("apply");
     f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
     const db = f.db as unknown as D1Database;
@@ -533,25 +500,24 @@ describe("Minimo four-store synchronization", () => {
       .run(f.accounts[0].staff[0].resourceId);
     await runMinimoSync({ ...f, db });
     expect(kyotoPosts(f)).toBe(2);
-    const compare = async () => {
+    const sweep = async () => {
       f.advance(31 * 60_000);
       const start = f.requests.length;
-      const result = await runMinimoSync({ ...f, db });
-      const reads = f.requests.slice(start).filter(req => req.method === "GET" && req.path.endsWith("/schedule")).length;
-      return { store: result.stores[0], reads };
+      expect((await runMinimoSync({ ...f, db })).stores[0]).toMatchObject({ outcome: "complete", error: undefined });
+      return f.requests.slice(start).filter(req => req.method === "GET" && req.path.endsWith("/schedule")).length;
     };
-    const unchanged = await compare();
-    expect(unchanged.store).not.toHaveProperty("availabilityReview");
-    expect(unchanged.reads).toBeGreaterThan(0);
+    const reads = await sweep();
+    // Both days are closed for the rest: today that may be the last cutoff, tomorrow it is a person.
     f.remote.set("salon-kyoto:2026-09-29", []);
     f.remote.set("salon-kyoto:2026-09-30", []);
-    const changed = await compare();
-    expect(changed.reads).toBe(unchanged.reads);
-    expect(changed.store.availabilityReview).toMatchObject({ days: 2, matchingDays: 0, emptyDays: 2, removedSlots: 2 });
-    f.remote.set("salon-kyoto:2026-09-29", ["2026-09-29 16:00:00"]);
-    const partialMatch = await compare();
-    expect(partialMatch.reads).toBe(unchanged.reads);
-    expect(partialMatch.store.availabilityReview).toMatchObject({ days: 2, matchingDays: 1, emptyDays: 1, removedSlots: 1 });
+    for (let run = 0; run < 2; run += 1) expect(await sweep()).toBe(reads);
+    expect(f.db.sqlite.prepare("SELECT target_id, metadata_json FROM audit_logs WHERE action = 'minimo_sync_accept'").all()).toEqual([
+      { target_id: "kyoto", metadata_json: JSON.stringify({ date: "2026-09-30", closed: 1, opened: 0 }) }
+    ]);
+    // Neither day opens again by itself.
+    f.db.sqlite.exec("UPDATE external_blocks SET status = 'cancelled' WHERE source = 'admin_block'");
+    await sweep();
+    expect([f.remote.get("salon-kyoto:2026-09-29"), f.remote.get("salon-kyoto:2026-09-30")]).toEqual([[], []]);
     expect(kyotoPosts(f)).toBe(2);
     f.db.sqlite.close();
   });
@@ -584,7 +550,7 @@ describe("Minimo four-store synchronization", () => {
     f.db.sqlite.close();
   });
 
-  it("keeps closing new local bookings on a day a Minimo edit blocked, without reopening its owned closure", async () => {
+  it("goes on closing and reopening on a day that a person changed, but not what it had closed before", async () => {
     const f = fixture("apply");
     f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
     const db = f.db as unknown as D1Database;
@@ -593,51 +559,40 @@ describe("Minimo four-store synchronization", () => {
     const block = (id: string, start: string, end: string) => f.db.sqlite.prepare(`INSERT INTO external_blocks
       (id, store_id, resource_id, source, start_at, end_at, status) VALUES (?, 'kyoto', ?, 'admin_block', ?, ?, 'active')`)
       .run(id, f.accounts[0].staff[0].resourceId, `${day}T${start}:00.000Z`, `${day}T${end}:00.000Z`);
-    const dayState = () => f.db.sqlite.prepare("SELECT status, snapshot_json, owned_json FROM minimo_schedule_state WHERE date = ?").get(day);
-    await runMinimoSync({ ...f, db });
+    const cancel = (id: string) => f.db.sqlite.prepare("UPDATE external_blocks SET status = 'cancelled' WHERE id = ?").run(id);
+    const sweep = async () => (await runMinimoSync({ ...f, db })).stores[0];
+    await sweep();
     // The first run closed and owns 13:00, which the local block at 14:00-15:00 JST overlaps.
     expect(f.remote.get(remoteKey)).toEqual([`${day} 16:00:00`]);
-    const verified = dayState() as { snapshot_json: string; owned_json: string };
     // A stylist opens 18:00 on Minimo, a local booking takes 16:00 and the block behind the owned 13:00 is cancelled.
     f.remote.set(remoteKey, [`${day} 16:00:00`, `${day} 18:00:00`]);
-    f.db.sqlite.exec("UPDATE external_blocks SET status = 'cancelled' WHERE id = 'local-kyoto'");
+    cancel("local-kyoto");
     block("later-kyoto", "07:00", "08:00");
     f.advance(31 * 60_000);
-    expect((await runMinimoSync({ ...f, db })).stores[0])
-      .toMatchObject({ closed: 1, reopened: 0, error: "minimo_remote_changed",
-        availabilityReview: { days: 1, addedSlots: 1, removedSlots: 0 } });
+    expect(await sweep()).toMatchObject({ outcome: "complete", closed: 1, reopened: 0, error: undefined });
     expect(f.remote.get(remoteKey)).toEqual([`${day} 18:00:00`]);
-    expect(dayState()).toEqual({ status: "blocked", snapshot_json: verified.snapshot_json, owned_json: verified.owned_json });
-    // Later runs keep closing on the blocked day, still reopen nothing and keep the reviewed baseline.
-    block("last-kyoto", "09:00", "10:00");
+    expect(f.db.sqlite.prepare("SELECT status, owned_json FROM minimo_schedule_state WHERE date = ?").get(day))
+      .toEqual({ status: "verified", owned_json: JSON.stringify({ "artist-kyoto": [`${day}T07:00:00.000Z`] }) });
+    // What it closed after the change opens again.
+    cancel("later-kyoto");
     f.advance(31 * 60_000);
-    expect((await runMinimoSync({ ...f, db })).stores[0])
-      .toMatchObject({ closed: 1, reopened: 0, error: "minimo_write_review_required",
-        availabilityReview: { days: 1, addedSlots: 1, removedSlots: 1 } });
-    expect(f.remote.get(remoteKey)).toEqual([]);
-    expect(dayState()).toEqual({ status: "blocked", snapshot_json: verified.snapshot_json, owned_json: verified.owned_json });
+    expect(await sweep()).toMatchObject({ outcome: "complete", closed: 0, reopened: 1, error: undefined });
+    expect(f.remote.get(remoteKey)).toEqual([`${day} 16:00:00`, `${day} 18:00:00`]);
     f.db.sqlite.close();
   });
 
-  it.each(["post", "read-back"])("omits an initial match when the close-only %s leaves a pending write", async failure => {
+  it("takes nothing as a person's change in preview", async () => {
     const f = fixture("apply");
     f.env.MINIMO_ACCOUNTS_JSON = JSON.stringify([f.accounts[0]]);
     const db = f.db as unknown as D1Database;
     await runMinimoSync({ ...f, db });
-    f.db.sqlite.exec("UPDATE minimo_schedule_state SET status = 'blocked' WHERE store_id = 'kyoto'");
-    // The initial availability still matches, but a new local booking requires closing 16:00.
-    f.db.sqlite.prepare(`INSERT INTO external_blocks
-      (id, store_id, resource_id, source, start_at, end_at, status)
-      VALUES ('late', 'kyoto', ?, 'admin_block', '2026-09-29T07:00:00.000Z', '2026-09-29T08:00:00.000Z', 'active')`)
-      .run(f.accounts[0].staff[0].resourceId);
-    if (failure === "post") f.uncertain();
-    else f.answerPosts("200-not-applied");
+    const before = f.db.sqlite.prepare("SELECT * FROM minimo_schedule_state").all();
+    f.remote.set("salon-kyoto:2026-09-29", ["2026-09-29 16:00:00", "2026-09-29 18:00:00"]);
     f.advance(31 * 60_000);
-    const result = await runMinimoSync({ ...f, db });
-    expect(kyotoPosts(f)).toBe(2);
-    expect(f.db.sqlite.prepare("SELECT status FROM minimo_schedule_state WHERE store_id = 'kyoto' AND date = '2026-09-29'").get())
-      .toEqual({ status: "pending" });
-    expect(result.stores[0]).not.toHaveProperty("availabilityReview");
+    f.env.MINIMO_SYNC_MODE = "preview";
+    expect((await runMinimoSync({ ...f, db })).stores[0]).toMatchObject({ outcome: "complete" });
+    expect(f.db.sqlite.prepare("SELECT * FROM minimo_schedule_state").all()).toEqual(before);
+    expect(f.db.sqlite.prepare("SELECT 1 FROM audit_logs WHERE action = 'minimo_sync_accept'").all()).toEqual([]);
     f.db.sqlite.close();
   });
 

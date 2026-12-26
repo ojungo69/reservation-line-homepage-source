@@ -139,14 +139,13 @@ describe("Minimo operator recovery", () => {
     f.db.sqlite.close();
   });
 
-  it.each(["verified", "blocked"])("adopts a %s day's write that landed although its read-back differed", async (kind) => {
+  it.each(["verified", "changed"])("adopts a %s day's write that landed although its read-back differed", async (kind) => {
     const { f, input } = await fixture();
-    const before = f.db.sqlite.prepare("SELECT snapshot_json, owned_json FROM minimo_schedule_state").get() as Record<string, string>;
     if (kind === "verified") {
       // The owned 13:00 reopens once nothing local occupies it.
       f.db.sqlite.exec("UPDATE external_blocks SET status = 'cancelled' WHERE source = 'admin_block'");
     } else {
-      // A stylist opens 18:00 and a local booking takes 16:00: the blocked day closes 16:00 only.
+      // A stylist opens 18:00, which ends the right to 13:00, and a local booking takes 16:00.
       f.remote.set("salon-kyoto:2026-09-29", ["2026-09-29 16:00:00", "2026-09-29 18:00:00"]);
       f.db.sqlite.prepare(`INSERT INTO external_blocks (id, store_id, resource_id, source, start_at, end_at, status)
         VALUES ('later-kyoto', 'kyoto', ?, 'admin_block', '2026-09-29T07:00:00.000Z', '2026-09-29T08:00:00.000Z', 'active')`)
@@ -172,10 +171,8 @@ describe("Minimo operator recovery", () => {
     const day = (await status(input)).stores[0].days[0];
     expect(await recoverAdminMinimoSync({ ...input, request: { action: "reconcile", storeId: "kyoto", date: day.date,
       expectedToken: day.token, confirm: true } })).toMatchObject({ ok: true });
-    const row = f.db.sqlite.prepare("SELECT status, snapshot_json, owned_json FROM minimo_schedule_state").get();
-    // The planned ownership applies to a verified day; a blocked day keeps its reviewed baseline for a later reconcile.
-    expect(row).toEqual(kind === "verified" ? expect.objectContaining({ status: "verified", owned_json: "{}" })
-      : { status: "blocked", ...before });
+    // Minimo cannot show who closed 16:00, so it is not ours to reopen.
+    expect(f.db.sqlite.prepare("SELECT status, owned_json FROM minimo_schedule_state").get()).toEqual({ status: "verified", owned_json: "{}" });
     f.db.sqlite.close();
   });
 

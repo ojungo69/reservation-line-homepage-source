@@ -1,15 +1,16 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { WorkerBindings } from "./bindings";
+import { readMinimoEvents } from "./minimo/events";
 import { readMinimoHealth } from "./minimo/health";
 import { readAppPushHealth } from "./notifications/apns";
 import { readOperationsHealth } from "./operations-health-query";
 
 // Named entrypoints are reached through explicit Service bindings, not the
-// default Worker fetch/route. The only output is fixed states, store IDs, held dates, one count and two times.
+// default Worker fetch/route. The only output is fixed states, store IDs, dates, times and counts.
 export class OperationsHealth extends WorkerEntrypoint<WorkerBindings> {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
-    if (request.method !== "GET" || !["/job-health", "/minimo-health", "/app-push-health"].includes(url.pathname) || url.search) {
+    if (request.method !== "GET" || !["/job-health", "/minimo-health", "/minimo-events", "/app-push-health"].includes(url.pathname) || url.search) {
       return new Response(null, { status: 404 });
     }
     const headers = { "Cache-Control": "no-store" };
@@ -18,6 +19,13 @@ export class OperationsHealth extends WorkerEntrypoint<WorkerBindings> {
         return Response.json(await readMinimoHealth(this.env), { headers });
       } catch {
         return Response.json({ status: "unknown", stores: [] }, { status: 503, headers });
+      }
+    }
+    if (url.pathname === "/minimo-events") {
+      try {
+        return Response.json({ events: await readMinimoEvents(this.env.DB) }, { headers });
+      } catch {
+        return Response.json({ status: "unknown" }, { status: 503, headers });
       }
     }
     if (url.pathname === "/app-push-health") {
