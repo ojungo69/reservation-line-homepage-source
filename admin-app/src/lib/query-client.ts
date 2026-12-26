@@ -9,6 +9,9 @@ export const queryClient = new QueryClient({
       retry: retryUnlessNotFound,
       refetchOnWindowFocus: false,
     },
+    // A write made offline fails at once, and says so. By default it would wait unseen, go out
+    // whenever the network is back, and be lost when the page is closed before that.
+    mutations: { networkMode: "always" },
   },
   mutationCache: new MutationCache({
     onError: (err, _vars, _ctx, mutation) => {
