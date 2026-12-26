@@ -985,6 +985,11 @@ describe("ScheduleV2Page の作成の入口", () => {
     expect(formatJstDate(captured.create?.defaultDate as Date)).toBe("2026-11-20");
     act(() => (captured.create?.onClose as () => void)());
     await waitFor(() => expect(document.activeElement).toBe(create));
+    // Focus comes back to the button that opened a sheet: the Enter that closed it, still held, must not open it again.
+    for (const opener of [create, ...[/^ページ移動/, "予約を探す", /^承認待ち/].map((name) => screen.getByRole("button", { name }))]) {
+      expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(opener, { key: "Enter" })).toBe(true);
+    }
   });
 
   // The body's strip keeps room below for it, so the grid's last hour scrolls clear of it.
@@ -995,7 +1000,9 @@ describe("ScheduleV2Page の作成の入口", () => {
     docked = false;
     const user = userEvent.setup();
     renderPage();
-    await user.click(await screen.findByRole("button", { name: "予約を追加" }));
+    const plus = await screen.findByRole("button", { name: "予約を追加" });
+    expect(fireEvent.keyDown(plus, { key: "Enter", repeat: true })).toBe(false);
+    await user.click(plus);
     expect(captured.create).toMatchObject({ defaultStoreId: "s1", defaultResourceId: null, defaultMinutes: null });
     expect(bodyStrip()?.classList.contains(PLUS_ROOM)).toBe(true);
   });

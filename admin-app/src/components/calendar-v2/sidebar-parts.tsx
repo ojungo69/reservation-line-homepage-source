@@ -1,6 +1,7 @@
 import { Fragment, type ReactNode } from "react";
 import { Plus } from "lucide-react";
 import { PRESSABLE } from "@/components/shell-v2/pressable";
+import { ignoreHeldEnter } from "@/hooks/use-confirmed-submit";
 import { cn } from "@/lib/utils";
 import type { Layers } from "./body";
 import type { Density } from "./density";
@@ -15,6 +16,7 @@ export function CreateReservationButton({ onCreate, disabled = false, describedB
         type="button"
         disabled={disabled}
         aria-describedby={describedBy}
+        onKeyDown={ignoreHeldEnter}
         onClick={(event) => onCreate(event.currentTarget)}
         className={cn(
           "inline-flex min-h-14 items-center gap-3 rounded-full bg-cal-surface pl-4 pr-6 text-sm font-medium text-cal-text shadow-md ring-1 ring-cal-grid hover:bg-cal-detail",
