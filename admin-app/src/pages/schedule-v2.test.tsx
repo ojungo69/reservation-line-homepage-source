@@ -1405,6 +1405,19 @@ describe("ScheduleV2Page の日付の追従", () => {
     await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("11月21日（土）"));
   });
 
+  // The day before is still held for a swipe, but no longer read again.
+  it("開いたメモは、午前0時を越えてその日が画面から外れると閉じる", async () => {
+    vi.setSystemTime(new Date("2026-11-20T14:59:50Z"));
+    memosByDay = { "2026-11-20": [{ id: "memo-1", storeId: "s1", title: "時間の相談", startAt: jst("2026-11-20", "10:30"), endAt: jst("2026-11-20", "12:00") }] };
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "日" }));
+    await user.click(await eventButton(/^メモ、時間の相談、/));
+    expect(screen.getByRole("dialog", { name: "時間の相談" })).toBeTruthy();
+    wake("2026-11-20T15:00:10Z");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("手で選んだ日は、午前0時を越えても動かさない", async () => {
     vi.setSystemTime(new Date("2026-11-20T14:59:50Z"));
     const user = userEvent.setup();

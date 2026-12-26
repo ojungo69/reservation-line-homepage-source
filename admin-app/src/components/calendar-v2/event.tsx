@@ -111,6 +111,8 @@ function oneRowLines(marker: string | null, title: string, start: string, detail
 function headingLines(marker: string | null, title: string, width: number, rows: number, hasMenu: boolean): EventLine[] {
   const narrow = width < NARROW_PX;
   // A memo is its title, so a long one takes a second line at every width.
+  // shortcut: every character as 12px, the border as if it grew with the text. It errs to two lines, which can cost the
+  // time; measure the title if the time is missed.
   const wrap = marker === "メモ" ? title.length * 12 > width - 14 : narrow && !marker;
   const name: EventLine = { part: "title", text: title, strong: true, wrap: rows > 2 && wrap };
   if (!marker) return [name];

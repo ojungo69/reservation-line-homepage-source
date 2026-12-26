@@ -377,7 +377,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   const [openMemo, setOpenMemo] = useState<Readonly<{ id: string; dateKey: string }> | null>(null);
   // As the last read of its day has it. One that is gone, or whose day is no longer shown, closes and does not open
   // again by itself.
-  const memo = openMemo ? dayByKey.get(openMemo.dateKey)?.memos.find((one) => one.id === openMemo.id) : undefined;
+  const memo = days.find((day) => day.dateKey === openMemo?.dateKey)?.memos.find((one) => one.id === openMemo?.id);
   if (openMemo && !memo) setOpenMemo(null);
   const [layers, setLayers] = useCalendarLayers(saved?.layers);
   // The one scale the time axis is drawn and measured by (T014c).

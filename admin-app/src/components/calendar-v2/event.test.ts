@@ -32,6 +32,9 @@ describe("eventLines", () => {
     expect(eventLines({ ...memo, heightPx: 18, widthPx: 140 }).lines.map((line) => line.text)).toEqual(["メモ", "18時の方は17時50分に来店"]);
     // One that fits leaves the third row to the time.
     expect(eventLines({ ...memo, title: "休憩", heightPx: 69, widthPx: 140 }).lines.map((line) => line.text)).toEqual(["メモ", "休憩", "12:55–14:30"]);
+    // Ten characters need 120px between the padding and the border.
+    const wraps = (widthPx: number) => eventLines({ ...memo, title: "十文字の題名のメモだ", heightPx: 69, widthPx }).lines[1]?.wrap;
+    expect([wraps(133), wraps(134)]).toEqual([true, false]);
     // Half a column of the week.
     expect(eventLines({ ...memo, heightPx: 18, widthPx: 74 }).lines.map((line) => line.text)).toEqual(["メモ", "18時の方は17時50分に来店"]);
   });
