@@ -1343,6 +1343,7 @@ const upsertGoogleEvent = (input: {
   const capturedAt = input.nowIso ?? toIso(Date.now());
   const observeActive = input.mode === "observe" && input.status === "active";
   const identity = [input.calendarId, input.googleEventId, input.externalBlockId ?? null];
+  const onlyIfNotOlder = input.mode === "notOlder" ? ONLY_IF_NOT_OLDER_SQL : "";
   // A concurrent acknowledgement may already have installed a newer revision. A
   // conflicting owner also needs last_seen_at so the full walk won't sweep it.
   const onConflict = input.mode === "observe" ? `
@@ -1357,7 +1358,7 @@ const upsertGoogleEvent = (input: {
           source_type = excluded.source_type,
           status = excluded.status,
           google_safe_snapshot_json = excluded.google_safe_snapshot_json
-          ${input.mode === "notOlder" ? ONLY_IF_NOT_OLDER_SQL : ""}`;
+          ${onlyIfNotOlder}`;
   const upsert = input.db
     .prepare(
       `
