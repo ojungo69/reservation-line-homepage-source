@@ -35,7 +35,7 @@ describe("ReservationCard", () => {
     );
     expect(screen.getByText("田中 美咲")).toBeTruthy();
     expect(screen.getByText("カット")).toBeTruthy();
-    expect(screen.getByText("10:00–10:30")).toBeTruthy();
+    expect(screen.getByText("10:00–10:25")).toBeTruthy();
   });
 
   it("compact (slotPx=24) の30分予約 (48px) は時刻行を出さない — 途中で切れる行を作らない", () => {
@@ -44,7 +44,7 @@ describe("ReservationCard", () => {
     );
     expect(screen.getByText("田中 美咲")).toBeTruthy();
     expect(screen.getByText("カット")).toBeTruthy();
-    expect(screen.queryByText("10:00–10:30")).toBeNull();
+    expect(screen.queryByText("10:00–10:25")).toBeNull();
   });
 
   it("compact の15分予約 (24px) は顧客名・メニュー・状態を1行で表示する", () => {
@@ -54,11 +54,11 @@ describe("ReservationCard", () => {
     expect(screen.getByText("田中 美咲")).toBeTruthy();
     expect(screen.getByText("カット").parentElement).toBe(screen.getByText("田中 美咲").parentElement);
     expect(screen.getByText("確定")).toBeTruthy();
-    expect(screen.queryByText("10:00–10:15")).toBeNull();
+    expect(screen.queryByText("10:00–10:10")).toBeNull();
     // 視覚行を落としても、隠した情報の到達手段は読み上げ名に残す
     // (PR#350「title= 依存はタッチだと情報が読めない」と同じ理由)。
     expect(screen.getByRole("button").getAttribute("aria-label")).toBe(
-      "確定 田中 美咲 カット 10:00–10:15",
+      "確定 田中 美咲 カット 10:00–10:10",
     );
     // スロット未満の高さでも氏名行が clip されない下限。text-xs 1 行 16px +
     // py 4px + border 2px = 22px (実ブラウザ実測で確認。20px だと clip する)。
@@ -92,7 +92,7 @@ describe("ReservationCard", () => {
     expect(menu.parentElement).toBe(name.parentElement);
     expect(name.classList.contains("truncate")).toBe(true);
     expect(menu.classList.contains("truncate")).toBe(true);
-    const label = `確定 ${customer} カット / カラー 10:00–10:15`;
+    const label = `確定 ${customer} カット / カラー 10:00–10:10`;
     expect(screen.getByRole("button", { name: label }).title).toBe(label);
   });
 
@@ -103,7 +103,7 @@ describe("ReservationCard", () => {
     expect(screen.getByText("田中 美咲")).toBeTruthy();
     expect(screen.getByText("カット")).toBeTruthy();
     // 総施術時間 (60分=96px) 基準なら時刻行が出てしまうが、clip 済み 48px では出さない。
-    expect(screen.queryByText("10:00–11:00")).toBeNull();
+    expect(screen.queryByText("10:00–10:55")).toBeNull();
   });
 
   it("クリックで onClick に予約 id が渡り、承認待ちは警告マーカーを出す", async () => {
@@ -121,7 +121,7 @@ describe("ReservationCard", () => {
     expect(screen.getByText("料未")).toBeTruthy();
     expect(screen.getByText("田中 美咲").parentElement).not.toBe(screen.getByText("承認待ち").parentElement);
     expect(screen.getByText("承認待ち").parentElement).toBe(screen.getByText("カット").parentElement);
-    expect(screen.getByRole("button").getAttribute("aria-label")).toBe("承認待ち 田中 美咲 カット 10:00–10:30 キャンセル料未納");
+    expect(screen.getByRole("button").getAttribute("aria-label")).toBe("承認待ち 田中 美咲 カット 10:00–10:25 キャンセル料未納");
     await user.click(screen.getByRole("button"));
     expect(onClick).toHaveBeenCalledWith("rsv-1");
   });

@@ -21,7 +21,8 @@ describe("ReservationListCard", () => {
     render(<ReservationListCard reservation={reservation} onDetails={onDetails} />);
 
     const card = screen.getByRole("article");
-    expect(card.textContent).toContain("23:45–翌日 00:30");
+    // 保存された終わりは 00:30。片付けの 5 分を除いた、施術の終わりを出す。
+    expect(card.textContent).toContain("23:45–翌日 00:25");
     expect(card.textContent).toContain("山田 花子");
     expect(card.textContent).toContain("カット / カラー");
     expect(card.textContent).toContain("渋谷店");

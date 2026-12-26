@@ -221,7 +221,7 @@ describe("ReservationsPage search feedback", () => {
     client.clear();
   });
 
-  it("同じ条件の再取得中も検索中と伝え、完了後に案内を消す", async () => {
+  it("同じ条件の読み直しでは、案内を出さずに前の結果を残し、届いたら入れ替える", async () => {
     let completeSearch!: (result: ReservationSearchResponse) => void;
     vi.spyOn(api, "get")
       .mockResolvedValueOnce(response)
@@ -230,11 +230,14 @@ describe("ReservationsPage search feedback", () => {
     await screen.findByText("架空 花子");
 
     void client.invalidateQueries({ queryKey: ["reservations", "search"] });
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
 
-    await screen.findByRole("status");
-    expect(screen.getByRole("status").textContent).toBe("検索中です…");
-    completeSearch(response);
-    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+    // 開いたままの一覧は 30 秒ごとに読み直すので、そのたびに案内を出すと、表が動き、読み上げも続く。
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByText("架空 花子")).toBeTruthy();
+    if (!response.ok) throw new Error("fixture");
+    completeSearch({ ...response, reservations: [] });
+    await waitFor(() => expect(screen.queryByText("架空 花子")).toBeNull());
     client.clear();
   });
 

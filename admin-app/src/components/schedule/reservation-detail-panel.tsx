@@ -28,7 +28,7 @@ import { ignoreHeldEnter } from "@/hooks/use-confirmed-submit";
 import { ReservationRescheduleDialog } from "./reservation-reschedule-dialog";
 import { ReservationDurationDialog } from "./reservation-duration-dialog";
 import { ReservationMenuDialog } from "./reservation-menu-dialog";
-import { statusLabel, statusColor, formatTime, formatDateDisplay, formatFullJstDate, isRebookableStatus } from "@/lib/timeline";
+import { statusLabel, statusColor, formatTime, formatDateDisplay, formatFullJstDate, isRebookableStatus, treatmentEndAt } from "@/lib/timeline";
 import { lineFriendStatusLabel } from "@/lib/line-friend-label";
 import { useAuth } from "@/hooks/use-auth";
 import { useSettings, useSettingsSelect } from "@/hooks/use-settings";
@@ -220,6 +220,8 @@ function DetailFrame({
 }
 
 type ConfirmState = (typeof ACTION_CONFIG)[number] | null;
+
+const isCorrection = (action: ReservationAction) => action === "correct-no-show" || action === "restore-completed";
 
 // 全予約承認制: 承認/却下は staff も操作できる (backend が自店舗 scope を強制する)
 // ため、これらは role による表示ゲートを持たない。例外は privilegedOnly を立てた
@@ -450,7 +452,7 @@ export function ReservationDetailPanel({
   const onNewCalendar = calendarReschedule !== undefined;
   useEffect(() => {
     if (formOpen) {
-      returnFocus.current = onNewCalendar || menuOpen;
+      returnFocus.current = true;
       return;
     }
     if (!returnFocus.current || isFetching) return;
@@ -461,7 +463,7 @@ export function ReservationDetailPanel({
     // Someone who moved on inside the detail during a slow refetch keeps their place.
     if (focused && focused !== detail && detail?.contains(focused)) return;
     (opener?.isConnected && !opener.disabled ? opener : detail)?.focus();
-  }, [formOpen, menuOpen, isFetching, onNewCalendar]);
+  }, [formOpen, isFetching]);
   // A new form starts a new choice: the last result's notice goes, so an error that kept one
   // form open is never shown in another. Any error notice while a form is open is that form's.
   const openForm = (opener: HTMLButtonElement) => {
@@ -481,6 +483,8 @@ export function ReservationDetailPanel({
       menuWorking.current = false;
       menuChangeRef.current?.cancel();
     }
+    // A correction sends the version on screen, so one asked about the old booking closes too.
+    setConfirm((open) => (open && isCorrection(open.action) ? null : open));
   }, [reservationVersion]);
   const hardConsent = reservation?.duplicateConsent?.stage === "hard";
   // The menu save raises the booking's version, so a write meanwhile would conflict.
@@ -496,9 +500,10 @@ export function ReservationDetailPanel({
   const leaveBlocked = [onOpenChart && chartBlocked && "カルテ", rebookShown && rebookBlocked && "次回予約"].filter(Boolean);
   const leaveReason = leaveBlocked.length > 0 ? `保存の確認が終わるまで、${leaveBlocked.join("と")}は開けません。` : null;
   // The booking as the detail read it, whole and settled: a change is checked against its version.
-  const readUnsettled = isFetching || reservationQuery.isError ||
+  const readUnavailable = isFetching || reservationQuery.isPaused || reservationQuery.isError;
+  const readUnsettled = readUnavailable ||
     !reservation || !Number.isSafeInteger(reservation.version) || reservation.version < 1;
-  const calendarChangeUnavailable = menuHeldHere || (calendarReschedule !== undefined && (
+  const calendarChangeUnavailable = menuHeldHere || readUnavailable || (calendarReschedule !== undefined && (
     calendarReschedule.disabled || calendarChangePending || readUnsettled
   ));
   // The menu change has its own switch (menuChange.disabled); the time change's stop flag is not part of it.
@@ -557,7 +562,7 @@ export function ReservationDetailPanel({
   };
 
   const handleAction = () => {
-    if (!confirm || !reservationId || isActioning || calendarChangePending) return;
+    if (!confirm || !reservationId || isActioning || calendarChangePending || readUnavailable) return;
     if (confirm.action === "approve" && approvalReason) return;
     setApprovalFailure("");
     // 施術メモの記録を促すのは新規の完了時だけ。訂正 (restore-completed) は
@@ -566,7 +571,7 @@ export function ReservationDetailPanel({
     // 訂正後はパネルを閉じない。no_show はスケジュール表示から外れるため、
     // 閉じると「同じ画面から戻す」導線が消える。再取得後に fromStatuses が
     // 切り替わる。staff は訂正結果を確認でき、owner+ には復元ボタンも出る。
-    const keepOpen = confirm.action === "correct-no-show" || confirm.action === "restore-completed";
+    const keepOpen = isCorrection(confirm.action);
     runAction(
       {
         reservationId,
@@ -648,6 +653,20 @@ export function ReservationDetailPanel({
     return visit.treatmentNotes;
   }} onResume={(latest) => { setNotesBaseline(latest); setNotesConflict(false); }} />;
 
+  // 読めていない間は確認も送れない。訳と読み直しは、詳細を覆う確認の中にも出す（書いた却下理由を残したまま直せるように）。
+  const readNotice = (reservationQuery.isError || reservationQuery.isPaused) && (
+    <div className="space-y-2">
+      <p role="alert" className="text-sm">{reservationQuery.isPaused
+        ? "オフラインのため、最新の予約情報を読み込めません。通信が回復すると読み込みます。"
+        : "最新の予約情報を取得できませんでした。"}</p>
+      {!reservationQuery.isPaused && (
+        <Button size="sm" variant="outline" onClick={() => { void reservationQuery.refetch(); }} disabled={isFetching}>
+          予約情報を再取得
+        </Button>
+      )}
+    </div>
+  );
+
   return (
     <>
       {menuChangeState && <MenuChangeAnnouncement change={menuChangeState} reservationId={reservationId} />}
@@ -707,7 +726,7 @@ export function ReservationDetailPanel({
             <Section title="予約情報">
               <Row label="メニュー" value={displayServiceName(reservation.serviceName)} />
               {showResourceRow && <Row label="リソース" value={reservation.resourceName} />}
-              <Row label="日時" value={`${formatDateDisplay(new Date(reservation.startAt))} ${formatTime(reservation.startAt)}–${formatTime(reservation.endAt)}`} />
+              <Row label="日時" value={`${formatDateDisplay(new Date(reservation.startAt))} ${formatTime(reservation.startAt)}–${formatTime(treatmentEndAt(reservation))}（枠の解放 ${formatTime(reservation.endAt)}）`} />
               <Row label="店舗" value={reservation.storeName} />
               {reservationOriginLabel(reservation.reservationOrigin) && (
                 <Row label="予約経路" value={reservationOriginLabel(reservation.reservationOrigin)!} />
@@ -717,14 +736,7 @@ export function ReservationDetailPanel({
               <CalendarRescheduleFeedback change={calendarReschedule.change} disabled={calendarReschedule.disabled} />
             )}
             {menuChangeState && <MenuChangeFeedback change={menuChangeState} reservationId={reservation.id} hideNotice={menuOpen} />}
-            {(calendarReschedule || menuChange) && reservationQuery.isError && (
-              <div className="space-y-2">
-                <p role="alert" className="text-sm">最新の予約情報を取得できませんでした。</p>
-                <Button size="sm" variant="outline" onClick={() => { void reservationQuery.refetch(); }} disabled={isFetching}>
-                  予約情報を再取得
-                </Button>
-              </div>
-            )}
+            {readNotice}
 
             <Separator />
 
@@ -898,7 +910,7 @@ export function ReservationDetailPanel({
                   variant={cfg.variant}
                   className={v2 && cfg.variant === "default" ? V2_PRIMARY : undefined}
                   size="sm"
-                  disabled={isActioning || calendarChangePending}
+                  disabled={isActioning || calendarChangePending || readUnavailable}
                   onClick={() => { setApprovalFailure(""); setConfirm(cfg); }}
                 >
                   {cfg.label}
@@ -911,7 +923,7 @@ export function ReservationDetailPanel({
                   size="sm"
                   variant="outline"
                   disabled={isActioning || calendarChangeUnavailable}
-                  onKeyDown={calendarReschedule && ignoreHeldEnter}
+                  onKeyDown={ignoreHeldEnter}
                   onClick={(event) => {
                     openForm(event.currentTarget);
                     setRescheduleTarget(reservation);
@@ -925,7 +937,7 @@ export function ReservationDetailPanel({
                   size="sm"
                   variant="outline"
                   disabled={isActioning || calendarChangeUnavailable}
-                  onKeyDown={calendarReschedule && ignoreHeldEnter}
+                  onKeyDown={ignoreHeldEnter}
                   onClick={(event) => {
                     openForm(event.currentTarget);
                     setDurationTarget(reservation);
@@ -1062,6 +1074,7 @@ export function ReservationDetailPanel({
             </AlertDialogDescription>
           </AlertDialogHeader>
           {approvalFailure && <p role="alert" className="text-sm text-destructive">{approvalFailure}</p>}
+          {readNotice}
           {confirm?.action === "reject" && (
             <div className="space-y-1.5">
               <Label htmlFor="detail-reject-reason">却下理由（任意・お客様に通知されます）</Label>
@@ -1085,7 +1098,7 @@ export function ReservationDetailPanel({
             {/* 任意の却下理由を保ちつつ、PendingConfirmDialog と同じ危険操作の見た目に揃える。 */}
             <AlertDialogAction
               onClick={(e) => { e.preventDefault(); handleAction(); }}
-              disabled={isActioning || (confirm?.action === "approve" && !!approvalReason)}
+              disabled={isActioning || readUnavailable || (confirm?.action === "approve" && !!approvalReason)}
               className={confirm?.variant === "destructive" ? "bg-destructive text-destructive-foreground hover:bg-destructive/90" : undefined}
             >
               {isActioning ? "処理中..." : confirm?.confirmLabel}

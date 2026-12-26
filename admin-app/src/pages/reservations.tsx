@@ -61,12 +61,15 @@ import {
   type ReservationSearchFilter,
 } from "@/hooks/use-reservation-search";
 import { useReservationAction } from "@/hooks/use-reservations";
+import { useCalendarDate } from "@/components/calendar-v2/use-calendar-days";
 import type { ReservationSearchItem, ReservationSearchResponse, Service } from "@/types/api";
 import {
   statusLabel,
   statusColor,
+  formatJstDate,
   formatTime,
   formatDateDisplay,
+  treatmentEndAt,
 } from "@/lib/timeline";
 import { errorMessage } from "@/lib/error-messages";
 import { ApiError } from "@/lib/api-client";
@@ -173,13 +176,12 @@ export default function ReservationsPage() {
   const location = useLocation();
   const navigationScope = `${user.email}:${user.role}:${user.storeId ?? ""}`;
   const [restored] = useState(() => readReservationSearchState(location.state, navigationScope));
-  const [defaultRange] = useState(() => reservationPresetRange("upcoming"));
   const [viewMode, setViewMode] = useState<ReservationViewMode>(() =>
     location.state?.reservationView === "pending" ? "pending" : restored?.viewMode ?? "upcoming",
   );
   const searchCopy = reservationSearchCopy(viewMode);
-  const [from, setFrom] = useState(restored?.from ?? defaultRange.from);
-  const [to, setTo] = useState(restored?.to ?? defaultRange.to);
+  const [from, setFrom] = useState(() => restored?.from ?? reservationPresetRange("upcoming").from);
+  const [to, setTo] = useState(() => restored?.to ?? reservationPresetRange("upcoming").to);
   const { selectedStoreId: storeId, selectStore: setStoreId, isStoreFixed } = useStores();
   // 店舗スタッフと、店舗を選んでいるオーナーでは、表示する店舗が 1 つに決まる。
   const showStore = storeId === null;
@@ -260,6 +262,14 @@ export default function ReservationsPage() {
       setSortDir(mode === "history" ? "desc" : "asc");
     }
   };
+  // 「今日」などの期間は、開いたまま日が変わったら、新しい日から数える。
+  const today = formatJstDate(useCalendarDate().now);
+  useEffect(() => {
+    if (viewMode === "pending" || viewMode === "custom") return;
+    const range = reservationPresetRange(viewMode);
+    setFrom(range.from);
+    setTo(range.to);
+  }, [today, viewMode]);
   const resetFilters = () => {
     setKeyword("");
     setDebouncedKeyword("");
@@ -288,12 +298,15 @@ export default function ReservationsPage() {
     };
   }, [from, to, viewMode, dateValidationMessage, storeId, serviceId, statusFilter, debouncedKeyword]);
 
-  const { data: searchData, isPending, isError, error, isPlaceholderData, isFetching } = useReservationSearch(filter);
+  const { data: searchData, isPending, isError, error, isPlaceholderData, isFetching, refetch } = useReservationSearch(filter);
   // placeholder は前の条件の結果なので、件数や承認操作も含めて新しい結果として表示しない。
   // 無効な条件では query が止まっても placeholder が残るため、filter も確認する。
-  const data = filter && !isDebouncing && !isPlaceholderData && !isError ? searchData : undefined;
-  const isSearching = viewMode !== "pending" && !!filter && (isDebouncing || isPending || isPlaceholderData || isFetching);
+  // 開いたままの読み直しが失敗したときは、前の結果を残して、失敗を上に出す（承認・却下は止める）。
+  const data = filter && !isDebouncing && !isPlaceholderData ? searchData : undefined;
+  const isSearching = viewMode !== "pending" && !!filter && (isDebouncing || isPending || isPlaceholderData);
   const queryErrorMessage = reservationQueryErrorMessage(error);
+  const isActionBlocked = (id: string) => isError || pendingReservationIds.has(id) || id === heldReservationId;
+  const readStatus = isError ? "予約の一覧を確認できないため、再取得が完了するまで操作できません。" : "";
 
   const reservations = useMemo(() => {
     if (!data?.ok) return [];
@@ -337,12 +350,11 @@ export default function ReservationsPage() {
     }
   };
 
-  // 空状態ヒント用。from/to は常に既定値を持つため「既定値からの変更」で判定する。
+  // 空状態ヒント用。期間は常に入っているため「既定の今後30日からの変更」で判定する。
   // keyword は表示中の結果を生んだ debouncedKeyword と比較する (入力直後の300ms窓で
   // 結果とヒントが食い違わないように)
   const hasActiveFilters =
-    from !== defaultRange.from ||
-    to !== defaultRange.to ||
+    viewMode !== "upcoming" ||
     storeId !== user.storeId ||
     serviceId !== ALL_SENTINEL ||
     statusFilter !== ALL_SENTINEL ||
@@ -559,9 +571,12 @@ export default function ReservationsPage() {
         ))}
 
       {filter && isError && (
-        <p role="alert" className="text-sm text-destructive">
-          {queryErrorMessage}
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p role="alert" className="text-sm text-destructive">
+            {data?.ok ? "予約の更新に失敗しました。前回取得した一覧を表示しています。" : queryErrorMessage}
+          </p>
+          <Button variant="outline" size="sm" disabled={isFetching} onClick={() => void refetch()}>予約を再読み込み</Button>
+        </div>
       )}
 
       {data?.ok && isNarrow && (
@@ -612,7 +627,7 @@ export default function ReservationsPage() {
                 <>
                   <Button
                     size="sm"
-                    disabled={pendingReservationIds.has(r.id) || r.id === heldReservationId}
+                    disabled={isActionBlocked(r.id)}
                     aria-describedby={r.id === heldReservationId ? heldReasonId : undefined}
                     onClick={() => setApproveTarget(r)}
                   >
@@ -621,7 +636,7 @@ export default function ReservationsPage() {
                   <Button
                     size="sm"
                     variant="destructive"
-                    disabled={pendingReservationIds.has(r.id) || r.id === heldReservationId}
+                    disabled={isActionBlocked(r.id)}
                     aria-describedby={r.id === heldReservationId ? heldReasonId : undefined}
                     onClick={() => setRejectTarget(r)}
                   >
@@ -699,7 +714,7 @@ export default function ReservationsPage() {
                 >
                   <TableCell className="whitespace-nowrap text-sm">
                     {formatDateDisplay(new Date(r.startAt))}{" "}
-                    {formatTime(r.startAt)}–{formatTime(r.endAt)}
+                    {formatTime(r.startAt)}–{formatTime(treatmentEndAt(r))}
                   </TableCell>
                   <TableCell className="text-sm">
                     <button
@@ -732,7 +747,7 @@ export default function ReservationsPage() {
                       <div className="flex w-fit items-center gap-1.5" data-row-actions="">
                         <Button
                           size="sm"
-                          disabled={pendingReservationIds.has(r.id) || r.id === heldReservationId}
+                          disabled={isActionBlocked(r.id)}
                           aria-describedby={r.id === heldReservationId ? heldReasonId : undefined}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -744,7 +759,7 @@ export default function ReservationsPage() {
                         <Button
                           size="sm"
                           variant="destructive"
-                          disabled={pendingReservationIds.has(r.id) || r.id === heldReservationId}
+                          disabled={isActionBlocked(r.id)}
                           aria-describedby={r.id === heldReservationId ? heldReasonId : undefined}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -775,15 +790,16 @@ export default function ReservationsPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>予約を承認しますか?</AlertDialogTitle>
-            <AlertDialogDescription>
+            <AlertDialogDescription aria-live="polite">
               {approveTarget
-                ? `${formatDateDisplay(new Date(approveTarget.startAt))} ${formatTime(approveTarget.startAt)} ${approveTarget.customerDisplayName} 様の予約を承認して確定します。顧客に通知されます。`
+                ? `${formatDateDisplay(new Date(approveTarget.startAt))} ${formatTime(approveTarget.startAt)} ${approveTarget.customerDisplayName} 様の予約を承認して確定します。顧客に通知されます。${readStatus}`
                 : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>キャンセル</AlertDialogCancel>
             <AlertDialogAction
+              disabled={isError}
               onClick={(e) => {
                 e.preventDefault();
                 if (!approveTarget) return;
@@ -802,9 +818,10 @@ export default function ReservationsPage() {
 
       <RejectReasonDialog
         open={rejectTarget !== null}
+        confirmDisabled={isError}
         description={
           rejectTarget
-            ? `${formatDateDisplay(new Date(rejectTarget.startAt))} ${formatTime(rejectTarget.startAt)} ${rejectTarget.customerDisplayName} 様の予約を却下します。顧客に通知されます。`
+            ? `${formatDateDisplay(new Date(rejectTarget.startAt))} ${formatTime(rejectTarget.startAt)} ${rejectTarget.customerDisplayName} 様の予約を却下します。顧客に通知されます。${readStatus}`
             : ""
         }
         onOpenChange={(open) => {

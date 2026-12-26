@@ -3,7 +3,8 @@ import type { CalendarRescheduleIntent, Reservation } from "@/types/api";
 import { canChangeReservationTime } from "@/hooks/use-calendar-reschedule";
 import { isRangeBookable, type ColumnState } from "./body";
 import type { CalendarColumn } from "./columns";
-import { CLEANING_MINUTES, DAY_MINUTES, type Span } from "./geometry";
+import { CLEANING_MINUTES } from "@/lib/timeline";
+import { DAY_MINUTES, type Span } from "./geometry";
 
 const STEP_MINUTES = 5;
 const MINUTE_MS = 60_000;

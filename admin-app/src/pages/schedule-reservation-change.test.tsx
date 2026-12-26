@@ -851,7 +851,7 @@ it("新しい予定表の開始時刻変更は、詳細で取得した版で pre
   await changeStartTime();
 
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
-  expect(await within(detail).findByText(/11:35–12:35/)).toBeTruthy();
+  expect(await within(detail).findByText(/11:35–12:30/)).toBeTruthy();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
   expect(JSON.parse(String(posts()[0][1]?.body))).toEqual({
     contractVersion: "calendar-interactions-v1", expectedVersion: 7,
@@ -915,7 +915,7 @@ it("新しい予定表では、占有5分の旧予約も開始を動かさず施
   await confirmChange();
 
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
-  expect(await within(detail).findByText(/11:00–11:10/)).toBeTruthy();
+  expect(await within(detail).findByText(/11:00–11:05/)).toBeTruthy();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
   const request = { contractVersion: "calendar-interactions-v1", expectedVersion: 7, intent: { kind: "resize", treatmentMinutes: 5 } };
   expect(JSON.parse(String(posts()[0][1]?.body))).toEqual(request);
@@ -941,7 +941,7 @@ it("commit の応答を失ったら手動照合を待ち、同じ本体で保存
 
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
   expect(await within(detail).findByText("保存できたか確認できていません")).toBeTruthy();
-  expect(within(detail).getByText(/11:00–12:00/)).toBeTruthy();
+  expect(within(detail).getByText(/11:00–11:55/)).toBeTruthy();
   expect(within(detail).getByRole<HTMLButtonElement>("button", { name: "長さを変更" }).disabled).toBe(true);
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
 
@@ -949,8 +949,8 @@ it("commit の応答を失ったら手動照合を待ち、同じ本体で保存
   expect(await within(detail).findByText("保存済みです")).toBeTruthy();
   // The replay applied version 8 and the booking is at 9 now.
   expect(within(detail).getByText("保存した後に、この予約は別の操作で変更されています。表示しているのは最新の予約です。")).toBeTruthy();
-  expect(within(detail).getByText(/12:00–13:00/)).toBeTruthy();
-  expect(within(detail).queryByText(/11:35–12:35/)).toBeNull();
+  expect(within(detail).getByText(/12:00–12:55/)).toBeTruthy();
+  expect(within(detail).queryByText(/11:35–12:30/)).toBeNull();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, `${COMMIT}?mode=check`]);
   expect(posts()[2][1]?.body).toBe(posts()[1][1]?.body);
 });
@@ -967,7 +967,7 @@ it("照合で未適用が確定したら、未保存の案内を出して最新�
 
   const detail = screen.getByRole("dialog", { name: "予約詳細" });
   expect(await within(detail).findByText("保存されていません。この変更はこの後も保存されません。")).toBeTruthy();
-  expect(await within(detail).findByText(/11:00–12:15/)).toBeTruthy();
+  expect(await within(detail).findByText(/11:00–12:10/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "確認する" })).toBeNull();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, `${COMMIT}?mode=check`]);
   expect(posts()[2][1]?.body).toBe(posts()[1][1]?.body);
@@ -1040,7 +1040,7 @@ it("最初の commit 送信から24時間に達したら、照合を終えて最
   fireEvent(document, new Event("visibilitychange"));
   expect(screen.queryByRole("button", { name: "確認する" })).toBeNull();
   const detail = screen.getByRole("dialog", { name: "予約詳細" });
-  expect(await within(detail).findByText(/11:35–12:35/)).toBeTruthy();
+  expect(await within(detail).findByText(/11:35–12:30/)).toBeTruthy();
   expect(screen.queryByText("保存済みです")).toBeNull();
   expect(screen.queryByText("予約を変更しました")).toBeNull();
   expect(posts()).toHaveLength(3);
@@ -1056,10 +1056,10 @@ it("詳細を閉じて開き直すと、照合を引き継がず最新の予約�
   fireEvent.click(within(detail).getByRole("button", { name: "閉じる" }));
 
   const reopen = await screen.findByRole("button", { name: "詳細" });
-  expect(await screen.findByText("11:35–12:35")).toBeTruthy();
+  expect(await screen.findByText("11:35–12:30")).toBeTruthy();
   fireEvent.click(reopen);
   const reopened = await screen.findByRole("dialog", { name: "予約詳細" });
-  expect(await within(reopened).findByText(/11:35–12:35/)).toBeTruthy();
+  expect(await within(reopened).findByText(/11:35–12:30/)).toBeTruthy();
   expect(within(reopened).queryByRole("button", { name: "確認する" })).toBeNull();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
 });
@@ -1080,13 +1080,13 @@ it("認証主体が変わると照合を破棄して詳細を閉じ、前の主�
   reservation = { ...initialReservation, version: 10, endAt: "2026-11-23T03:30:00.000Z" };
   await act(async () => { await client.invalidateQueries({ queryKey: ["auth", "me"] }); });
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "予約詳細" })).toBeNull());
-  expect(await screen.findByText("11:00–12:30")).toBeTruthy();
+  expect(await screen.findByText("11:00–12:25")).toBeTruthy();
 
   await act(async () => { respondToCheck?.(Response.json({ ...commitMove, replayed: true })); });
   expect(screen.queryByRole("button", { name: "確認する" })).toBeNull();
   expect(screen.queryByText("保存済みです")).toBeNull();
   expect(screen.queryByText("予約を変更しました")).toBeNull();
-  expect(screen.getByText("11:00–12:30")).toBeTruthy();
+  expect(screen.getByText("11:00–12:25")).toBeTruthy();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, `${COMMIT}?mode=check`]);
 });
 
@@ -1122,7 +1122,7 @@ it("画面を読み込み直した場合は、元の端末でも照合を引き�
   renderSchedule();
   fireEvent.click(await screen.findByRole("button", { name: "詳細" }));
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
-  expect(await within(detail).findByText(/11:35–12:35/)).toBeTruthy();
+  expect(await within(detail).findByText(/11:35–12:30/)).toBeTruthy();
   expect(within(detail).queryByRole("button", { name: "確認する" })).toBeNull();
   expect(posts()).toHaveLength(2);
 });
@@ -1138,7 +1138,7 @@ it("commit が version_conflict を返したら、競合を知らせて最新の
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
   expect(await within(detail).findByText(/他の操作で予約が更新されました/)).toBeTruthy();
   expect(announcedAlert()).toMatch(/他の操作で予約が更新されました/);
-  expect(await within(detail).findByText(/11:00–12:20/)).toBeTruthy();
+  expect(await within(detail).findByText(/11:00–12:15/)).toBeTruthy();
   expect(within(detail).queryByRole("button", { name: "確認する" })).toBeNull();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
 });
@@ -1176,7 +1176,7 @@ it("送信後に切り替えがオフになっても、同じ詳細と手動照�
   fireEvent.click(await screen.findByRole("button", { name: "確認する" }));
 
   const detail = screen.getByRole("dialog", { name: "予約詳細" });
-  expect(await within(detail).findByText(/11:35–12:35/)).toBeTruthy();
+  expect(await within(detail).findByText(/11:35–12:30/)).toBeTruthy();
   expect(within(detail).getByText("保存できたか確認できていません")).toBeTruthy();
   expect(within(detail).getByRole<HTMLButtonElement>("button", { name: "長さを変更" }).disabled).toBe(true);
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, `${COMMIT}?mode=check`]);
@@ -1204,7 +1204,7 @@ it.each(["preview", "commit"] as const)("新しい %s の経路がない場合�
   expect(await screen.findByText("現在、予約の日時を変更できません。")).toBeTruthy();
   const detail = screen.getByRole("dialog", { name: "予約詳細" });
   const startTimeButton = within(detail).getByRole<HTMLButtonElement>("button", { name: "開始時刻を変更" });
-  expect(within(detail).getByText(/11:00–12:00/)).toBeTruthy();
+  expect(within(detail).getByText(/11:00–11:55/)).toBeTruthy();
   expect(startTimeButton.disabled).toBe(true);
   if (phase === "commit") {
     expect(within(detail).getByText("保存できたか確認できていません")).toBeTruthy();
@@ -1220,7 +1220,7 @@ it.each(["preview", "commit"] as const)("新しい %s の経路がない場合�
   expect(meReads()).toBeGreaterThan(meBefore);
   expect(screen.getByRole("dialog", { name: "予約詳細" })).toBe(detail);
   expect(within(detail).getByText("現在、予約の日時を変更できません。")).toBeTruthy();
-  expect(within(detail).getByText(/11:00–12:00/)).toBeTruthy();
+  expect(within(detail).getByText(/11:00–11:55/)).toBeTruthy();
   expect(startTimeButton.disabled).toBe(true);
   expect(posts().map(([url]) => url)).toEqual(phase === "preview" ? [PREVIEW] : [PREVIEW, COMMIT]);
 });
@@ -1253,7 +1253,7 @@ it("続けて別の変更を保存すると、取得した版と新しい冪等�
   await confirmChange();
 
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
-  expect(await within(detail).findByText(/11:35–12:45/)).toBeTruthy();
+  expect(await within(detail).findByText(/11:35–12:40/)).toBeTruthy();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW, COMMIT]);
   const first = JSON.parse(String(posts()[1][1]?.body));
   const second = JSON.parse(String(posts()[3][1]?.body));
@@ -1699,7 +1699,7 @@ it.each([
   expect(within(detail).queryByText(/^Googleカレンダー/)).toBeNull();
   expect(within(detail).queryByRole("button", { name: "確認する" })).toBeNull();
   expect(screen.queryByRole("alert", { hidden: true })).toBeNull();
-  expect(await within(detail).findByText(/11:35–12:35/)).toBeTruthy();
+  expect(await within(detail).findByText(/11:35–12:30/)).toBeTruthy();
 });
 
 it.each([
@@ -2205,7 +2205,7 @@ it("フォームで保存した変更は、詳細を閉じて開き直しても�
 
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
   expect(await within(detail).findByText("変更を戻しました")).toBeTruthy();
-  expect(await within(detail).findByText(/11:00–12:00/)).toBeTruthy();
+  expect(await within(detail).findByText(/11:00–11:55/)).toBeTruthy();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW, COMMIT]);
   expect(postedBody(3)).toEqual({
     ...preview, previewFingerprint: UNDO_FINGERPRINT, idempotencyKey: expect.stringMatching(calendarKeyPattern(UNDO_FINGERPRINT)),
@@ -2321,7 +2321,7 @@ it("後から別の変更の保存を確かめると、戻す対象はその変�
   fireEvent.change(screen.getByRole("spinbutton", { name: "新しい施術時間（分）" }), { target: { value: "65" } });
   fireEvent.click(screen.getByRole("button", { name: "この長さに変更" }));
   await confirmChange();
-  expect(await within(await screen.findByRole("dialog", { name: "予約詳細" })).findByText(/11:35–12:45/)).toBeTruthy();
+  expect(await within(await screen.findByRole("dialog", { name: "予約詳細" })).findByText(/11:35–12:40/)).toBeTruthy();
 
   await undoFromDetail();
   expect(postedBody(4)).toEqual({ contractVersion: "calendar-interactions-v1", expectedVersion: 9, intent: undoOf("operation-2") });
@@ -2458,7 +2458,7 @@ it.each([
   renderSchedule();
   await changeStartTime();
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
-  expect(await within(detail).findByText(/11:35–12:35/)).toBeTruthy();
+  expect(await within(detail).findByText(/11:35–12:30/)).toBeTruthy();
   const reads = detailReads();
   await pressUndoInDetail();
   if (stage === "commit") {
@@ -2471,7 +2471,7 @@ it.each([
   expect(within(detail).queryByRole("button", { name: "変更を戻す" })).toBeNull();
   expect(within(detail).queryByRole("button", { name: "確認する" })).toBeNull();
   await waitFor(() => expect(detailReads()).toBeGreaterThan(reads));
-  expect(within(detail).getByText(/11:35–12:35/)).toBeTruthy();
+  expect(within(detail).getByText(/11:35–12:30/)).toBeTruthy();
   expect(posts().map(([url]) => url)).toEqual(stage === "preview" ? [PREVIEW, COMMIT, PREVIEW] : [PREVIEW, COMMIT, PREVIEW, COMMIT]);
 
   // The reason stays with the detail, opened again.
@@ -2531,7 +2531,7 @@ it.each(["閉じた", "24時間が過ぎた"])("戻す保存の結果が分か�
     fireEvent(document, new Event("visibilitychange"));
   }
   const shown = await screen.findByRole("dialog", { name: "予約詳細" });
-  expect(await within(shown).findByText(/11:35–12:35/)).toBeTruthy();
+  expect(await within(shown).findByText(/11:35–12:30/)).toBeTruthy();
   expect(within(shown).queryByRole("button", { name: "確認する" })).toBeNull();
   expect(within(shown).queryByRole("button", { name: "変更を戻す" })).toBeNull();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT, PREVIEW, COMMIT]);
@@ -2572,7 +2572,7 @@ it("占有5分の旧予約の長さを変えた後も、preview の値のとお�
   expect(within(confirm).getByText("開始日時は変わらないため、お客様へのLINE通知はありません。")).toBeTruthy();
   fireEvent.click(within(confirm).getByRole("button", { name: "変更を戻す" }));
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
-  expect(await within(detail).findByText(/11:00–11:05/)).toBeTruthy();
+  expect(await within(detail).findByText(/11:00–11:00/)).toBeTruthy();
   // Only the Undo is sent: the server restores the saved five minutes, no 0-minute length is entered (contract §8).
   expect(postedBody(3)).toEqual({
     contractVersion: "calendar-interactions-v1", expectedVersion: 8, intent: undoOf("operation-1"),
@@ -2627,7 +2627,7 @@ it.each([
   await changeStartTime();
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
   expect(await within(detail).findByText("予約を変更しました")).toBeTruthy();
-  expect(await within(detail).findByText(/11:35–12:35/)).toBeTruthy();
+  expect(await within(detail).findByText(/11:35–12:30/)).toBeTruthy();
   expect(within(detail).queryByRole("button", { name: "変更を戻す" })).toBeNull();
   expect(within(detail).queryByText(VERSION_MOVED)).toBeNull();
 });
@@ -2643,7 +2643,7 @@ it("ログインが変わったら、戻す候補を引き継がない（API-24�
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "予約詳細" })).toBeNull());
   fireEvent.click(await screen.findByRole("button", { name: "詳細" }));
   const detail = await screen.findByRole("dialog", { name: "予約詳細" });
-  expect(await within(detail).findByText(/11:35–12:35/)).toBeTruthy();
+  expect(await within(detail).findByText(/11:35–12:30/)).toBeTruthy();
   expect(within(detail).queryByRole("button", { name: "変更を戻す" })).toBeNull();
   expect(posts().map(([url]) => url)).toEqual([PREVIEW, COMMIT]);
 });

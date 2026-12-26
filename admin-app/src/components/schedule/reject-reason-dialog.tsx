@@ -41,7 +41,7 @@ export function RejectReasonDialog({
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>予約を却下しますか?</AlertDialogTitle>
-          <AlertDialogDescription>{description}</AlertDialogDescription>
+          <AlertDialogDescription aria-live="polite">{description}</AlertDialogDescription>
         </AlertDialogHeader>
         <div className="space-y-1.5">
           <Label htmlFor="reject-reason">却下理由（任意・お客様に通知されます）</Label>

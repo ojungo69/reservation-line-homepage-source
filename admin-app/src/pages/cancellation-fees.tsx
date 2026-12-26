@@ -23,7 +23,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useUnpaidCancellationFees } from "@/hooks/use-cancellation-fees";
 import { useReservationCancellationFee } from "@/hooks/use-reservations";
-import { formatFullJstDate, formatTime, statusColor, statusLabel } from "@/lib/timeline";
+import { formatFullJstDate, formatTime, statusColor, statusLabel, treatmentEndAt } from "@/lib/timeline";
 import { displayServiceName } from "@/lib/service-pricing";
 import type { UnpaidCancellationFeesResponse } from "@/types/api";
 
@@ -104,7 +104,7 @@ export default function CancellationFeesPage() {
                 <TableRow key={r.id}>
                   <TableCell className="whitespace-nowrap text-sm">
                     {formatJstDay(r.startAt)} {formatTime(r.startAt)}–
-                    {formatTime(r.endAt)}
+                    {formatTime(treatmentEndAt(r))}
                   </TableCell>
                   <TableCell className="text-sm">{r.customerDisplayName}</TableCell>
                   <TableCell className="text-sm">{displayServiceName(r.serviceNames)}</TableCell>

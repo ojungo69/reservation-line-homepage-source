@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import type { QueryClient } from "@tanstack/react-query";
+import { onlineManager, type QueryClient } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestQueryClient as createClient, createQueryWrapper as createWrapper } from "@/test-utils/query-client";
 import { mocks } from "@/test-utils/hook-mocks";
@@ -248,6 +248,7 @@ describe("reservation queries", () => {
     await waitFor(() => expect(result.current.data).toBe(response));
     expect(mocks.api.get).toHaveBeenCalledWith(
       "/api/admin/reservations/reservation-1",
+      { signal: expect.any(AbortSignal) },
     );
     expect(
       client.getQueryCache().find({
@@ -255,6 +256,29 @@ describe("reservation queries", () => {
         exact: true,
       }),
     ).toBeDefined();
+  });
+
+  it("reads the detail again each time it is opened, so it is not older than the list", async () => {
+    mocks.api.get.mockResolvedValue({ ok: true, reservation: { id: "reservation-1" } });
+    const wrapper = createWrapper(createClient());
+    const first = renderHook(() => useReservationDetail("reservation-1"), { wrapper });
+    await waitFor(() => expect(first.result.current.data).toBeDefined());
+    first.unmount();
+
+    renderHook(() => useReservationDetail("reservation-1"), { wrapper });
+    await waitFor(() => expect(mocks.api.get).toHaveBeenCalledTimes(2));
+    // Not while it is open: a confirmation or a note may be under way.
+    await act(async () => { onlineManager.setOnline(false); onlineManager.setOnline(true); });
+    expect(mocks.api.get).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads a detail that could not be read again when the connection is back", async () => {
+    mocks.api.get.mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ ok: true, reservation: { id: "reservation-1" } });
+    const { result } = renderHook(() => useReservationDetail("reservation-1"), { wrapper: createWrapper(createClient()) });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    await act(async () => { onlineManager.setOnline(false); onlineManager.setOnline(true); });
+    await waitFor(() => expect(result.current.data).toBeDefined());
+    expect(mocks.api.get).toHaveBeenCalledTimes(2);
   });
 
   it("gates available slots until both store and date are present", () => {

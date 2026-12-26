@@ -2,13 +2,13 @@ import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState, type Keyboa
 import { GripHorizontal, MoveVertical, X } from "lucide-react";
 import { canChangeReservationTime } from "@/hooks/use-calendar-reschedule";
 import { displayServiceName } from "@/lib/service-pricing";
-import { formatTime, statusLabel } from "@/lib/timeline";
+import { CLEANING_MINUTES, formatTime, statusLabel, treatmentEndAt } from "@/lib/timeline";
 import { cn } from "@/lib/utils";
 import type { CalendarMemo, ExternalBlock, Reservation } from "@/types/api";
 import type { Layers } from "./body";
 import type { CalendarColumn } from "./columns";
 import { CalendarEvent, eventLines, useRootFontScale, type EventTone } from "./event";
-import { CLEANING_MINUTES, DAY_MINUTES, MIN_EVENT_PX, SLOT_MINUTES, clipToDay, drawnSpan, layoutLanes, type Span } from "./geometry";
+import { DAY_MINUTES, MIN_EVENT_PX, SLOT_MINUTES, clipToDay, drawnSpan, layoutLanes, type Span } from "./geometry";
 import { useCalendarScale } from "./density";
 import { gridTime, spanLabel } from "./labels";
 import type { CalendarDirectManipulation, Candidate } from "./use-direct-manipulation";
@@ -64,17 +64,16 @@ function moveSlotFocus(event: KeyboardEvent<HTMLButtonElement>) {
 function present(item: CalendarItem, dayLabel: string, dateKey: string) {
   if (item.kind === "reservation") {
     const { reservation } = item;
-    // The stored end includes the cleaning: the label gives the treatment's end,
-    // and the cleaning is drawn as its own band (DESIGN.md §5). An old booking
-    // stored with 5 minutes in all has no treatment part (contracts/
+    // The label gives the treatment's end, and the cleaning is drawn as its own band (DESIGN.md §5).
+    // An old booking stored with 5 minutes in all has no treatment part (contracts/
     // reservation-interactions.md), so no floor here, unlike the edit dialog.
-    const treatmentEnd = new Date(Math.max(Date.parse(reservation.startAt), Date.parse(reservation.endAt) - CLEANING_MINUTES * 60_000));
+    const treatmentEnd = treatmentEndAt(reservation);
     const start = formatTime(reservation.startAt);
-    const finish = formatTime(treatmentEnd.toISOString());
+    const finish = formatTime(treatmentEnd);
     const release = formatTime(reservation.endAt);
     const detail = displayServiceName(reservation.serviceName);
-    const cleaning = treatmentEnd.getTime() < Date.parse(reservation.endAt)
-      ? clipToDay(treatmentEnd.toISOString(), reservation.endAt, dateKey)
+    const cleaning = Date.parse(treatmentEnd) < Date.parse(reservation.endAt)
+      ? clipToDay(treatmentEnd, reservation.endAt, dateKey)
       : null;
     return {
       id: reservation.id,
