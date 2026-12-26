@@ -1,4 +1,4 @@
-import { statusColor, statusLabel, formatTime } from "@/lib/timeline";
+import { statusColor, statusLabel, formatTime, treatmentEndAt } from "@/lib/timeline";
 import { displayServiceName } from "@/lib/service-pricing";
 import type { Reservation } from "@/types/api";
 
@@ -25,7 +25,7 @@ export function ReservationCard({ reservation, style, slotPx, onClick }: Readonl
   const service = displayServiceName(reservation.serviceName);
   const oneLine = heightPx < 36;
   const showTime = heightPx >= 51;
-  const time = `${formatTime(reservation.startAt)}–${formatTime(reservation.endAt)}`;
+  const time = `${formatTime(reservation.startAt)}–${formatTime(treatmentEndAt(reservation))}`;
   const label = [statusLabel(reservation.status), reservation.customerDisplayName, service, time,
     feeUnpaid && "キャンセル料未納"].filter(Boolean).join(" ");
 

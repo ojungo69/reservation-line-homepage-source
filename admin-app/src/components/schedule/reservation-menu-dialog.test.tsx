@@ -367,7 +367,7 @@ describe("ReservationMenuDialog: the confirmation", () => {
     expect(menus).toContain("カラー");
     expect(tableRow("施術時間").textContent).toMatch(/90分.*150分/);
     expect(tableRow("予約の長さ").textContent).toMatch(/95分.*155分/);
-    expect(tableRow("終了").textContent).toMatch(/11:35.*12:35/);
+    expect(tableRow("枠の解放").textContent).toMatch(/11:35.*12:35/);
   });
 
   // The row names are short words: breaking one in the middle (「予約の長/さ」) on a narrow screen reads badly.

@@ -35,6 +35,11 @@ export function useReservationSearch(filter: ReservationSearchFilter | null) {
       ),
     enabled: !!filter,
     staleTime: 30_000,
+    // 開いたままの一覧にも、ほかの人の変更とお客様の予約を出す（予定表と同じ間隔）。
+    // 一度も読めていない検索は繰り返さない。失敗の案内が 30 秒ごとに消えて、また出るため。
+    refetchInterval: (query) => (query.state.data ? 30_000 : false),
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: "always",
     placeholderData: (prev) => prev,
   });
 }

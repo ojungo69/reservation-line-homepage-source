@@ -22,7 +22,6 @@ const reservationState = vi.hoisted(() => ({
   isNarrow: false,
   navigate: vi.fn(),
   mutate: vi.fn(),
-  rejectReason: "",
   locationState: null as unknown,
   rows: null as unknown[] | null,
   // What each closed select is asked to show in place of the picked option's own text.
@@ -182,28 +181,6 @@ vi.mock("@/components/schedule/reservation-detail-panel", () => ({
   },
 }));
 
-vi.mock("@/components/schedule/reject-reason-dialog", () => ({
-  RejectReasonDialog: ({
-    open,
-    onConfirm,
-  }: {
-    open: boolean;
-    onConfirm: (reason: string) => void;
-  }) => open ? (
-    <div>
-      <h2>予約を却下しますか?</h2>
-      <label htmlFor="reject-reason">却下理由（任意・お客様に通知されます）</label>
-      <textarea
-        id="reject-reason"
-        onChange={(event) => { reservationState.rejectReason = event.target.value; }}
-      />
-      <button type="button" onClick={() => onConfirm(reservationState.rejectReason.trim())}>
-        却下する
-      </button>
-    </div>
-  ) : null,
-}));
-
 afterEach(() => {
   authState.storeId = null;
   authState.selectedStoreId = undefined;
@@ -212,7 +189,6 @@ afterEach(() => {
   reservationState.isNarrow = false;
   reservationState.navigate.mockClear();
   reservationState.mutate.mockClear();
-  reservationState.rejectReason = "";
   reservationState.locationState = null;
   reservationState.rows = null;
   reservationState.selectValues = [];
@@ -313,12 +289,51 @@ describe("ReservationsPage user flows", () => {
   });
 
   it("同一ログインの履歴stateから条件を復元し、検索語をURLへ入れず保存する", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-16T05:00:00Z"));
     reservationState.locationState = { reservationSearch: { scope: "undefined:owner:", value: { from: "2026-10-18", to: "2026-11-16", keyword: "山田", serviceId: "__all__", statusFilter: "__all__", sortKey: "startAt", sortDir: "desc", viewMode: "history" } } };
     render(<ReservationsPage />);
     expect(screen.getByLabelText("顧客名・カナ・電話番号")).toHaveProperty("value", "山田");
     expect(useReservationSearch).toHaveBeenLastCalledWith(expect.objectContaining({ from: "2026-10-18", to: "2026-11-16", keyword: "山田" }));
     fireEvent.click(screen.getByRole("button", { name: "今日" }));
     expect(reservationState.navigate).toHaveBeenLastCalledWith(".", expect.objectContaining({ replace: true, state: expect.objectContaining({ reservationSearch: expect.objectContaining({ value: expect.objectContaining({ keyword: "山田" }) }) }) }));
+  });
+
+  it("「今日」は、前の日の履歴から戻っても、開いたまま日が変わっても、その日を出す", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-16T14:59:30Z"));
+    reservationState.locationState = { reservationSearch: { scope: "undefined:owner:", value: { from: "2026-11-15", to: "2026-11-15", keyword: "", serviceId: "__all__", statusFilter: "__all__", sortKey: "startAt", sortDir: "asc", viewMode: "today" } } };
+    render(<ReservationsPage />);
+    expect(useReservationSearch).toHaveBeenLastCalledWith(expect.objectContaining({ from: "2026-11-16", to: "2026-11-16" }));
+    expect(useReservationSearch).not.toHaveBeenCalledWith(expect.objectContaining({ from: "2026-11-15" }));
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(useReservationSearch).toHaveBeenLastCalledWith(expect.objectContaining({ from: "2026-11-17", to: "2026-11-17" }));
+  });
+
+  it.each(["承認", "却下"])("読み直しに失敗しても、前の結果を残して失敗を伝え、承認と却下を止める（開いていた%sの確認も）", (opened) => {
+    const search = vi.mocked(useReservationSearch).getMockImplementation()!;
+    const refetch = vi.fn();
+    const failed = (isFetching: boolean) => vi.mocked(useReservationSearch).mockImplementation((filter) => ({ ...search(filter), isError: true, isFetching, error: new Error("offline"), refetch }) as unknown as ReturnType<typeof useReservationSearch>);
+    const { rerender } = render(<ReservationsPage />);
+    fireEvent.click(screen.getByRole("button", { name: opened }));
+    failed(false);
+    try {
+      rerender(<ReservationsPage />);
+      expect(screen.getByRole("button", { name: `${opened}する` })).toHaveProperty("disabled", true);
+      expect(screen.getByRole("alertdialog").textContent).toContain("予約の一覧を確認できないため、再取得が完了するまで操作できません。");
+      fireEvent.click(screen.getByRole("button", { name: "キャンセル" }));
+      expect(screen.getByRole("alert").textContent).toBe("予約の更新に失敗しました。前回取得した一覧を表示しています。");
+      expect(screen.getByText("佐藤 太郎")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "承認" })).toHaveProperty("disabled", true);
+      expect(screen.getByRole("button", { name: "却下" })).toHaveProperty("disabled", true);
+      fireEvent.click(screen.getByRole("button", { name: "予約を再読み込み" }));
+      expect(refetch).toHaveBeenCalledTimes(1);
+      failed(true);
+      rerender(<ReservationsPage />);
+      expect(screen.getByRole("button", { name: "予約を再読み込み" })).toHaveProperty("disabled", true);
+    } finally {
+      vi.mocked(useReservationSearch).mockImplementation(search);
+    }
   });
 
   it("狭い一覧領域では画面全体の幅に関わらずカードを使う", () => {

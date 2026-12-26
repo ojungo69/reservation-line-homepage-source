@@ -177,7 +177,7 @@ function ConfirmationTable({ before, after }: Readonly<{ before: MenuChangeSnaps
     ["メニュー", names(before), names(after)],
     ["施術時間", `${before.treatmentMinutes}分`, `${after.treatmentMinutes}分`],
     ["予約の長さ", `${before.occupancyMinutes}分`, `${after.occupancyMinutes}分`],
-    ["終了", formatTime(before.endAt), formatTime(after.endAt)],
+    ["枠の解放", formatTime(before.endAt), formatTime(after.endAt)],
   ];
   return (
     <table className="w-full text-sm">

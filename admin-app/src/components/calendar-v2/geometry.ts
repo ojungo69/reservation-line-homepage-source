@@ -1,6 +1,7 @@
 import { addDays, jstWeekday, parseHHMM } from "@/lib/timeline";
 import type { BusinessHour } from "@/types/api";
 
+
 // The approved prototype's grid: 48px per hour over the whole day (DESIGN.md §5). This is the
 // compact density's scale; what is drawn reads the chosen density's (density.tsx).
 export const HOUR_PX = 48;
@@ -9,8 +10,6 @@ export const PX_PER_MINUTE = HOUR_PX / 60;
 // exact height on staging, so it is this one number.
 export const WIDE_HOUR_PX = HOUR_PX * 2;
 export const DAY_MINUTES = 24 * 60;
-// A stored reservation includes five minutes of cleanup.
-export const CLEANING_MINUTES = 5;
 // A 5-minute booking stays visible and tappable, but is not stretched to the 44px
 // touch size: its height stays close to its length (DESIGN.md §4).
 export const MIN_EVENT_PX = 18;

@@ -64,9 +64,10 @@ export function readReservationSearchState(raw: unknown, scope: string): Reserva
     (v.sortDir !== "asc" && v.sortDir !== "desc") ||
     (v.viewMode !== "today" && v.viewMode !== "upcoming" && v.viewMode !== "history" && v.viewMode !== "pending" && v.viewMode !== "custom")
   ) return null;
+  // 「今日」などの期間は、保存した日ではなく、戻ってきた日から数える。
+  const range = v.viewMode === "pending" || v.viewMode === "custom" ? { from: v.from, to: v.to } : reservationPresetRange(v.viewMode);
   return {
-    from: v.from,
-    to: v.to,
+    ...range,
     serviceId: v.serviceId,
     statusFilter: v.statusFilter,
     keyword: v.keyword,

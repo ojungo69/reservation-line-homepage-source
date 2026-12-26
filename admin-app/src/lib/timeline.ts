@@ -35,6 +35,14 @@ export function jstWeekday(date: Date): number {
   return toJstDate(date).getUTCDay();
 }
 
+// A booking's stored end includes the cleaning after the treatment.
+export const CLEANING_MINUTES = 5;
+
+/** The end of the treatment, which every screen gives as the booking's end. An old booking of 5 minutes in all has no treatment part. */
+export function treatmentEndAt({ startAt, endAt }: { startAt: string; endAt: string }): string {
+  return new Date(Math.max(Date.parse(startAt), Date.parse(endAt) - CLEANING_MINUTES * 60_000)).toISOString();
+}
+
 export function formatTime(iso: string): string {
   const jst = toJstDate(iso);
   const h = String(jst.getUTCHours()).padStart(2, "0");
