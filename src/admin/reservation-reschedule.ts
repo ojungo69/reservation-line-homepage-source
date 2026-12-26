@@ -20,7 +20,8 @@ import { actingDevice, adminWriteGuard, adminWriteSnapshot, adminWriteWasRevoked
 
 export type AdminRescheduleReservationRequest = {
   idempotencyKey: string;
-  startAt: string;
+  // Left out for a change of length: the booking keeps the start it has now, not the one a screen shows.
+  startAt?: string;
   treatmentMinutes?: number;
 };
 
@@ -156,7 +157,7 @@ export const fetchAuthorizedRescheduleReservation = async (
 
 const createRequestHash = async (input: {
   reservationId: string;
-  normalizedStartAt: string;
+  normalizedStartAt: string | undefined;
   durationMinutes: number | undefined;
 }) => {
   // 開始移動モード(durationMinutes 未指定)は旧来の { reservationId, startAt } 形を維持する。
@@ -307,7 +308,7 @@ const mapBatchError = (error: unknown): AdminRescheduleReservationFailure => {
 type RescheduleRequestValidation =
   | {
       ok: true;
-      startAt: Date;
+      startAt: Date | undefined;
       durationOverrideMinutes: number | undefined;
     }
   | AdminRescheduleReservationFailure;
@@ -325,7 +326,7 @@ const validateRescheduleRequest = (input: {
   if (
     !isNonEmptyString(input.reservationId, 128) ||
     !isNonEmptyString(input.request.idempotencyKey, 256) ||
-    !isNonEmptyString(input.request.startAt, 64)
+    (input.request.startAt === undefined && input.request.treatmentMinutes === undefined)
   ) {
     return {
       ok: false,
@@ -337,12 +338,15 @@ const validateRescheduleRequest = (input: {
   // times. 5 is the floor for the same reason — see reservation-create.ts. The
   // "start must be in the future" guard is applied later (only when the start actually
   // moves), so a duration-only change on an already-started reservation is not rejected here.
-  const startAt = parseStartAt(input.request.startAt, SLOT_LOCK_INTERVAL_MINUTES);
-  if (!startAt) {
-    return {
-      ok: false,
-      reason: "invalid_time"
-    };
+  let startAt: Date | undefined;
+  if (input.request.startAt !== undefined) {
+    startAt = parseStartAt(input.request.startAt, SLOT_LOCK_INTERVAL_MINUTES);
+    if (!startAt) {
+      return {
+        ok: false,
+        reason: "invalid_time"
+      };
+    }
   }
 
   // 施術時間変更モード: treatmentMinutes が来たら占有 = 施術 + バッファ。
@@ -854,7 +858,6 @@ export async function rescheduleAdminReservation(input: {
   if (!requestValidation.ok) {
     return requestValidation;
   }
-  const startAt = requestValidation.startAt;
   const durationOverride = requestValidation.durationOverrideMinutes;
 
   const target = await fetchAuthorizedRescheduleReservation(input.db, input.admin, input.reservationId);
@@ -862,21 +865,10 @@ export async function rescheduleAdminReservation(input: {
   const { reservation } = target;
   if (!isReschedulableReservation(reservation)) return { ok: false, reason: "invalid_transition" };
 
-  const effectiveDuration = durationOverride ?? reservation.duration_minutes;
-  const time = validateRescheduleTime(reservation, startAt, effectiveDuration, nowMs);
-  if (!time.ok) return time;
-  const { endAt, startUnchanged } = time;
-
-  // Staff rescheduling intentionally omits serviceIds so it remains a manual
-  // recovery path outside the customer-facing men's booking window.
-  const businessTimeError = await ensureBusinessTime(input.db, reservation.store_id, reservation.timezone, startAt, endAt);
-  if (businessTimeError) {
-    return businessTimeError;
-  }
-
+  // A repeat is answered from the request alone, before the checks below: the booking may have moved since.
   const requestHash = await createRequestHash({
     reservationId: input.reservationId,
-    normalizedStartAt: toIso(startAt),
+    normalizedStartAt: requestValidation.startAt && toIso(requestValidation.startAt),
     durationMinutes: durationOverride
   });
   const nowIso = toIso(new Date(nowMs));
@@ -888,6 +880,20 @@ export async function rescheduleAdminReservation(input: {
   });
   if (idempotencyResult) {
     return idempotencyResult;
+  }
+
+  const startAt = requestValidation.startAt ?? new Date(reservation.start_at);
+
+  const effectiveDuration = durationOverride ?? reservation.duration_minutes;
+  const time = validateRescheduleTime(reservation, startAt, effectiveDuration, nowMs);
+  if (!time.ok) return time;
+  const { endAt, startUnchanged } = time;
+
+  // Staff rescheduling intentionally omits serviceIds so it remains a manual
+  // recovery path outside the customer-facing men's booking window.
+  const businessTimeError = await ensureBusinessTime(input.db, reservation.store_id, reservation.timezone, startAt, endAt);
+  if (businessTimeError) {
+    return businessTimeError;
   }
 
   const idempotencyId = crypto.randomUUID();

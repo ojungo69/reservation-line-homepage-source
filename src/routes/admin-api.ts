@@ -449,7 +449,8 @@ const parseAdminRescheduleReservationRequest = (
 
   const idempotencyKey = getString(body, "idempotencyKey", 256);
   const startAt = getString(body, "startAt", 64);
-  if (!idempotencyKey || !startAt) {
+  // startAt を省けるのは、長さだけを変えるときだけ（開始は、今の予約の時刻のまま）。
+  if (!idempotencyKey || (!startAt && (body.startAt !== undefined || body.treatmentMinutes === undefined))) {
     return undefined;
   }
 

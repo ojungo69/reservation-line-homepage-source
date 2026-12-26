@@ -736,7 +736,8 @@ describe("admin reservation reschedule API", () => {
           idempotencyKey: "admin-reschedule-legacy-1",
           startAt: "2026-06-01T03:00:00.000Z"
         },
-        now: () => Date.parse("2026-05-12T00:00:00.000Z")
+        // After the requested 03:00: a repeat is answered although its time has passed.
+        now: () => Date.parse("2026-06-01T04:00:00.000Z")
       });
 
       expect(result).toMatchObject({ ok: true, replayed: true });
@@ -1371,6 +1372,112 @@ describe("admin reservation reschedule API", () => {
         notificationCount: 0,
         calendarJobCount: 1
       });
+    } finally {
+      db.sqlite.close();
+    }
+  });
+
+  it("changes only the length, from the start the booking has now, when no start is sent", async () => {
+    const db = createMigratedSqliteD1();
+    const access = createAdminRescheduleAccessFixture();
+    vi.stubGlobal("fetch", createAccessJwksFetchMock(TEAM_DOMAIN, access.jwk));
+
+    try {
+      insertAdminUser(db);
+      insertConfirmedReservation(db); // start 01:00
+      // Someone moves the booking to 03:00 while another screen still shows 01:00.
+      const moved = await postReschedule(db, access.token, RESERVATION_ID, {
+        idempotencyKey: "admin-reschedule-elsewhere-1",
+        startAt: "2026-06-01T03:00:00.000Z"
+      });
+      expect(moved.status).toBe(200);
+
+      const response = await postReschedule(db, access.token, RESERVATION_ID, {
+        idempotencyKey: "admin-reschedule-length-only-1",
+        treatmentMinutes: 70
+      });
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        ok: true,
+        startAt: "2026-06-01T03:00:00.000Z",
+        endAt: "2026-06-01T04:15:00.000Z" // 03:00 + (70 + 5 buffer)
+      });
+      // Only the move is worth a notice.
+      expect(db.sqlite.prepare(
+        "SELECT COUNT(*) AS count FROM notification_jobs WHERE reservation_id = ? AND template_key = 'reservation_time_changed'"
+      ).get(RESERVATION_ID)).toEqual({ count: 1 });
+    } finally {
+      db.sqlite.close();
+    }
+  });
+
+  it("does not write the earlier start back when the booking moves during a length-only change", async () => {
+    const db = createMigratedSqliteD1();
+    const access = createAdminRescheduleAccessFixture();
+    vi.stubGlobal("fetch", createAccessJwksFetchMock(TEAM_DOMAIN, access.jwk));
+
+    try {
+      insertAdminUser(db);
+      insertConfirmedReservation(db); // start 01:00
+      const batch = db.batch.bind(db);
+      vi.spyOn(db, "batch").mockImplementationOnce(async (statements) => {
+        db.sqlite
+          .prepare("UPDATE reservations SET start_at = '2026-06-01T03:00:00.000Z', end_at = '2026-06-01T04:00:00.000Z', version = version + 1 WHERE id = ?")
+          .run(RESERVATION_ID);
+        return batch(statements);
+      });
+
+      const response = await postReschedule(db, access.token, RESERVATION_ID, {
+        idempotencyKey: "admin-reschedule-length-race-1",
+        treatmentMinutes: 70
+      });
+      expect(response.status).toBe(500);
+      expect(db.sqlite.prepare("SELECT start_at FROM reservations WHERE id = ?").get(RESERVATION_ID))
+        .toEqual({ start_at: "2026-06-01T03:00:00.000Z" });
+    } finally {
+      db.sqlite.close();
+    }
+  });
+
+  it("repeats a length-only change that succeeded, even after the booking has moved", async () => {
+    const db = createMigratedSqliteD1();
+    const access = createAdminRescheduleAccessFixture();
+    vi.stubGlobal("fetch", createAccessJwksFetchMock(TEAM_DOMAIN, access.jwk));
+
+    try {
+      insertAdminUser(db);
+      insertConfirmedReservation(db); // start 01:00
+      const lengthOnly = { idempotencyKey: "admin-reschedule-length-replay-1", treatmentMinutes: 70 };
+      expect((await postReschedule(db, access.token, RESERVATION_ID, lengthOnly)).status).toBe(200);
+      // Shortened and moved elsewhere to 19:30, half an hour before closing: 70 minutes would no longer fit.
+      const moved = await postReschedule(db, access.token, RESERVATION_ID, {
+        idempotencyKey: "admin-reschedule-elsewhere-2",
+        startAt: "2026-06-01T10:30:00.000Z",
+        treatmentMinutes: 25
+      });
+      expect(moved.status).toBe(200);
+
+      const response = await postReschedule(db, access.token, RESERVATION_ID, lengthOnly);
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({ ok: true, startAt: "2026-06-01T10:30:00.000Z" });
+    } finally {
+      db.sqlite.close();
+    }
+  });
+
+  it.each([
+    { name: "neither a start nor a length", body: {} },
+    { name: "a start that is not text", body: { startAt: 1, treatmentMinutes: 70 } }
+  ])("refuses $name", async ({ body }) => {
+    const db = createMigratedSqliteD1();
+    const access = createAdminRescheduleAccessFixture();
+    vi.stubGlobal("fetch", createAccessJwksFetchMock(TEAM_DOMAIN, access.jwk));
+
+    try {
+      insertAdminUser(db);
+      insertConfirmedReservation(db);
+      const response = await postReschedule(db, access.token, RESERVATION_ID, { idempotencyKey: "admin-reschedule-refused-1", ...body });
+      expect(response.status).toBe(400);
     } finally {
       db.sqlite.close();
     }

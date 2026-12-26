@@ -144,8 +144,8 @@ function DurationForm({
     keyStatesRef.current.set(reservation.id, keyState);
     reschedule(
       {
+        // 開始は送らない。画面を開いている間に予約が動いていたら、古い時刻へ戻してしまう。
         reservationId: reservation.id,
-        startAt: reservation.startAt,
         treatmentMinutes: minutes,
         idempotencyKey: keyState.key,
       },

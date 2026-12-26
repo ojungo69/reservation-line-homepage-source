@@ -266,7 +266,7 @@ export function useRescheduleReservation() {
       treatmentMinutes,
     }: {
       reservationId: string;
-      startAt: string;
+      startAt?: string;
       idempotencyKey: string;
       treatmentMinutes?: number;
     }) =>
