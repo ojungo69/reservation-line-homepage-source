@@ -36,6 +36,7 @@
   hours: { storeId, date, open: Span[], free: Span[], closure: string | null }[],
   bookings: Booking[], requests: Booking[],                      // requests は日付に関係なく全部、answerBy の早い順
   blocks: { id, storeId, start, end, source: "minimo" | "google" | "desk", label }[],
+  memos: { id, storeId, start, end, label }[],                   // 重なりのため取り込まなかった Google の予定。時間は押さえない（034。前の版の答えには無い）
   alerts: { kind, text }[] }
 
 Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show" | "rejected" | "cancelled" | "expired",

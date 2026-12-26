@@ -1,5 +1,6 @@
 import { normalizeBusinessHours, SLOT_STEP_MINUTES } from "../admin/operations";
 import { jstDayKey, jstDayRange } from "../admin/shared";
+import { calendarMemosStatement, toCalendarMemos } from "../google/calendar-memos";
 import { normalizeForPii, redactEmailsAndPhones } from "../pii-normalize";
 import { applyPhotoComboDuration, RESERVATION_INTERVAL_MINUTES, SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
 import { answer, refuse, type AppRequest } from "./auth";
@@ -116,14 +117,15 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
       SELECT sl.resource_id, sl.slot_at FROM store_resources sr
       JOIN slot_locks sl ON sl.store_id = sr.store_id AND sl.resource_id = sr.id AND sl.slot_at >= ? AND sl.slot_at < ?
       WHERE sr.active = 1
-    `).bind(today, to)
+    `).bind(today, to),
+    calendarMemosStatement(db, { from, to })
   ])]);
-  const [stores, resources, services, weekHours, closures, booked, pending, menuRows, blocks, locks] = results.map(({ results: rows }) => rows ?? []) as [
+  const [stores, resources, services, weekHours, closures, booked, pending, menuRows, blocks, locks, memos] = results.map(({ results: rows }) => rows ?? []) as [
     { id: string; name: string }[], { id: string; store_id: string }[], { id: string; store_id: string; name: string; duration_minutes: number }[],
     { store_id: string; weekday: number; opens_at: string; closes_at: string }[], { store_id: string; starts_at: string; ends_at: string; reason: string | null }[],
     BookingRow[], BookingRow[], MenuRow[],
     { id: string; store_id: string; resource_id: string; source: string; title_snapshot: string | null; start_at: string; end_at: string }[],
-    { resource_id: string; slot_at: string }[]
+    { resource_id: string; slot_at: string }[], unknown[]
   ];
   // A day that silently lacks a booking looks free. Say so instead.
   if ([booked, pending, blocks].some((rows) => rows.length > ROW_LIMIT)) return refuse(c, 500, "incomplete");
@@ -177,6 +179,8 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
       source: BLOCK_SOURCES[block.source] ?? "desk",
       label: blockLabel(block)
     })),
+    // They hold no time, so `free` above does not know them.
+    memos: toCalendarMemos(memos).map((memo) => ({ id: memo.id, storeId: memo.storeId, start: memo.startAt, end: memo.endAt, label: masked(memo.title) })),
     requests: pending.map(booking).sort((a, b) => Date.parse(a.answerBy ?? a.start) - Date.parse(b.answerBy ?? b.start) || a.start.localeCompare(b.start)),
     alerts: delivery === "none" ? [{ kind: "line", text: "今月の LINE は使い切りました。来月 1 日まで、お客様に知らせは届きません" }] : []
   });

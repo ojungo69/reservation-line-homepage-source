@@ -1,4 +1,5 @@
 import type { AdminUser } from "./access";
+import { calendarMemosStatement, toCalendarMemos, type CalendarMemo } from "../google/calendar-memos";
 import { addMinimoLabels, type LabelEnvironment } from "./minimo-labels";
 import type { MinimoLabel } from "../minimo/calendar-label";
 import { OWN_STORE_MEMBERSHIP_ARMS, staffCanAccessCustomer } from "./customers";
@@ -1571,10 +1572,11 @@ export async function getAdminCustomerDetail(input: {
 
 // Period and status filters for the external block list, validated before the store shortcut.
 const buildExternalBlockFilters = (input: { from?: string; to?: string; status?: string }):
-  | { ok: true; conditions: string[]; params: string[] }
+  | { ok: true; conditions: string[]; params: string[]; period?: { from: string; to: string } }
   | { ok: false; reason: "invalid_date" | "invalid_range" | "invalid_request" } => {
   const conditions: string[] = [];
   const params: string[] = [];
+  let period: { from: string; to: string } | undefined;
   if (input.from !== undefined || input.to !== undefined) {
     const fromRange = input.from ? jstDayRangeFromKey(input.from) : null;
     const toRange = input.to ? jstDayRangeFromKey(input.to) : null;
@@ -1583,13 +1585,14 @@ const buildExternalBlockFilters = (input: { from?: string; to?: string; status?:
     // Overlap includes blocks that began before the viewed day; filter before applying the cap.
     conditions.push("external_blocks.start_at < ?", "external_blocks.end_at > ?");
     params.push(toRange.endAt, fromRange.startAt);
+    period = { from: fromRange.startAt, to: toRange.endAt };
   }
   if (input.status !== undefined) {
     if (input.status !== "active" && input.status !== "cancelled") return { ok: false, reason: "invalid_request" };
     conditions.push("external_blocks.status = ?");
     params.push(input.status);
   }
-  return { ok: true, conditions, params };
+  return { ok: true, conditions, params, period };
 };
 
 export async function listAdminExternalBlocks(input: {
@@ -1605,7 +1608,7 @@ export async function listAdminExternalBlocks(input: {
   // Validate filters first so every role gets the same 400 for a bad query; a staff member
   // without a store then sees nothing (fail closed) instead of an unscoped list.
   if (input.admin.role === "staff" && !input.admin.store_id) {
-    return { ok: true as const, externalBlocks: [] as AdminExternalBlockListItem[], truncated: false };
+    return { ok: true as const, externalBlocks: [] as AdminExternalBlockListItem[], memos: [] as CalendarMemo[], truncated: false };
   }
   const storeFilter = input.admin.role === "staff" ? input.admin.store_id : null;
   const conditions = storeFilter ? ["external_blocks.store_id = ?", ...filters.conditions] : filters.conditions;
@@ -1637,7 +1640,8 @@ export async function listAdminExternalBlocks(input: {
     `
   );
 
-  const result = await (params.length ? stmt.bind(...params) : stmt).all<{
+  const [result, memoRows] = await Promise.all([
+    (params.length ? stmt.bind(...params) : stmt).all<{
       id: string;
       store_id: string;
       store_name: string;
@@ -1651,7 +1655,12 @@ export async function listAdminExternalBlocks(input: {
       google_event_id: string | null;
       created_by: string | null;
       updated_at: string;
-    }>();
+    }>(),
+    // The calendar's read of a period. A memo holds no time, so it is not one of the blocks.
+    filters.period && input.status === "active"
+      ? calendarMemosStatement(input.db, { ...filters.period, storeId: storeFilter }).all()
+      : undefined
+  ]);
 
   const externalBlocks = (result.results ?? []).slice(0, 200).map((block): AdminExternalBlockListItem => ({
       id: block.id,
@@ -1671,7 +1680,7 @@ export async function listAdminExternalBlocks(input: {
   if (input.env && input.status === "active" && input.from && input.from === input.to) {
     await addMinimoLabels(input.db, input.admin, input.env, externalBlocks);
   }
-  return { ok: true as const, truncated: (result.results ?? []).length > 200, externalBlocks };
+  return { ok: true as const, truncated: (result.results ?? []).length > 200, externalBlocks, memos: toCalendarMemos(memoRows?.results) };
 }
 
 export async function getAdminSettingsSnapshot(input: {
