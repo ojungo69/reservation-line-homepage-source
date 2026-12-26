@@ -8,7 +8,7 @@ import type { CalendarMemo, ExternalBlock, Reservation } from "@/types/api";
 import type { Layers } from "./body";
 import type { CalendarColumn } from "./columns";
 import { CalendarEvent, eventLines, useRootFontScale, type EventTone } from "./event";
-import { CLEANING_MINUTES, DAY_MINUTES, MIN_EVENT_PX, SLOT_MINUTES, clipToDay, drawnSpan, layoutLanes, spansOverlap, type Span } from "./geometry";
+import { CLEANING_MINUTES, DAY_MINUTES, MIN_EVENT_PX, SLOT_MINUTES, clipToDay, drawnSpan, layoutLanes, type Span } from "./geometry";
 import { useCalendarScale } from "./density";
 import { gridTime, spanLabel } from "./labels";
 import type { CalendarDirectManipulation, Candidate } from "./use-direct-manipulation";
@@ -144,16 +144,28 @@ function isItemShown(item: CalendarItem, layers: Layers): boolean {
   return layers.google || (item.kind === "block" && item.block.source !== "google_calendar");
 }
 
+type Drawn = Span & Readonly<{ item: CalendarItem }>;
+
 /**
- * The times where only memos are drawn. layoutLanes gives each of these a lane, which
- * stays empty: a memo holds no time, so the free slot stays in reach beside it.
+ * layoutLanes, with memos kept to the right half. They hold no time, so the left half stays
+ * with the bookings beside them, however many memos there are, and with the free slots.
  */
-function freeBesideMemos(memos: readonly Span[], others: readonly Span[]): Span[] {
-  const edges = [...new Set([...memos, ...others].flatMap(({ start, end }) => [start, end]))].sort((a, b) => a - b);
-  return edges.slice(1).flatMap((end, index) => {
-    const part = { start: edges[index], end };
-    const covers = (span: Span) => spansOverlap(span, part);
-    return memos.some(covers) && !others.some(covers) ? [part] : [];
+function placeItems(items: readonly Drawn[]) {
+  const runs: Drawn[][] = [];
+  let runEnd = Number.NEGATIVE_INFINITY;
+  for (const entry of [...items].sort((a, b) => a.start - b.start)) {
+    if (entry.start >= runEnd) runs.push([]);
+    runs.at(-1)?.push(entry);
+    runEnd = Math.max(runEnd, entry.end);
+  }
+  return runs.flatMap((run) => {
+    const memos = run.filter(({ item }) => item.kind === "memo");
+    if (memos.length === 0) return layoutLanes(run);
+    const beside = layoutLanes(run.filter(({ item }) => item.kind !== "memo"));
+    return [
+      ...beside.map((entry) => ({ ...entry, lanes: entry.lanes * 2 })),
+      ...layoutLanes(memos).map((entry) => ({ ...entry, lane: entry.lane + entry.lanes, lanes: entry.lanes * 2 })),
+    ];
   });
 }
 
@@ -269,11 +281,10 @@ export const CalendarColumnView = memo(function CalendarColumnView({
     () => hidden ?? (layers ? items.filter((item) => item.kind !== "memo" && !isItemShown(item, layers)).map((item) => item.span) : []),
     [hidden, items, layers],
   );
-  const placed = useMemo(() => {
-    const drawn = visibleItems.map((item) => ({ item, ...drawnSpan(item.span, minEventMinutes) }));
-    const free = freeBesideMemos(drawn.filter(({ item }) => item.kind === "memo"), drawn.filter(({ item }) => item.kind !== "memo"));
-    return layoutLanes<CalendarItem | null>([...drawn, ...free.map((part) => ({ item: null, ...part }))]);
-  }, [visibleItems, minEventMinutes]);
+  const placed = useMemo(
+    () => placeItems(visibleItems.map((item) => ({ item, ...drawnSpan(item.span, minEventMinutes) }))),
+    [visibleItems, minEventMinutes],
+  );
   const candidate = propCandidate !== undefined ? propCandidate : (direct?.candidate?.column.key === column.key ? direct.candidate : null);
   return (
     <div ref={columnRef} data-calendar-column={column.key} className="relative min-w-0 flex-1 border-l border-cal-grid contrast-more:border-cal-outline" style={{ height: dayPx }}>
@@ -364,7 +375,6 @@ export const CalendarColumnView = memo(function CalendarColumnView({
         );
       })}
       {placed.map(({ item, start, end, lane, lanes, span }) => {
-        if (!item) return null;
         const top = start * pxPerMinute;
         const height = (end - start) * pxPerMinute;
         const shown = present(item, dayLabel, column.dateKey);

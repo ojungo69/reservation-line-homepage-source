@@ -95,7 +95,7 @@ function oneRowLines(marker: string | null, title: string, start: string, detail
     if (marker === "ミニモ予約" && width >= 224) lines.push({ part: "time", text: start });
     // Leave space for the status, its gap and the pending border.
     labelWidth -= marker.length * 12 + 6;
-    const showTitle = detail ? labelWidth >= 26 : width >= INLINE_TIME_PX || (marker === "ミニモ" && labelWidth >= 14);
+    const showTitle = detail ? labelWidth >= 26 : width >= INLINE_TIME_PX || ((marker === "ミニモ" || marker === "メモ") && labelWidth >= 14);
     if (!title || !showTitle) return lines;
   } else if (width >= (detail ? INLINE_RANGE_PX : INLINE_TIME_PX)) {
     lines.push({ part: "time", text: start });

@@ -46,32 +46,45 @@ it("draws a memo as one, in words, and hands it over when pressed", () => {
   expect(onMemo).toHaveBeenCalledExactlyOnceWith(one, button);
 });
 
-// FR-002: a memo holds no time, so every slot it covers keeps a part that can be pressed.
+const boxesOf = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>("[data-event-tone]")].map((box) => {
+  const percent = (value: string) => Number(/calc\(([\d.]+)%/.exec(value)?.[1]);
+  const left = percent(box.style.left);
+  return { tone: box.dataset.eventTone, top: Number.parseFloat(box.style.top), height: Number.parseFloat(box.style.height), left, right: left + percent(box.style.width) };
+});
+
+// FR-002: a memo holds no time, so the left half stays with the bookings and the free slots.
 it.each([
   ["alone", [], [["10:00", "12:00"]]],
   ["after a booking", [["12:00", "13:00"]], [["12:55", "15:00"]]],
-  ["before and after a booking", [["12:00", "13:00"]], [["11:00", "14:00"]]],
-  ["two at once", [], [["10:00", "12:00"], ["11:00", "13:00"]]],
-  ["two at once after a booking", [["12:00", "13:00"]], [["12:30", "15:00"], ["12:45", "16:00"]]],
+  ["from before a booking until after it", [["12:00", "13:00"]], [["11:00", "14:00"]]],
+  ["three at once", [], [["10:00", "12:00"], ["11:00", "13:00"], ["11:30", "12:30"]]],
+  ["two at once after two bookings at once", [["12:00", "13:00"], ["12:30", "13:30"]], [["12:40", "15:00"], ["12:45", "16:00"]]],
   ["five minutes long", [], [["10:00", "10:05"]]],
-] as const)("leaves a free part beside memos (%s)", (_name, bookings, memos) => {
-  const container = show(day({
+] as const)("keeps memos to the right half (%s)", (_name, bookings, memos) => {
+  const boxes = boxesOf(show(day({
     reservations: bookings.map(([start, end], index) => booking(`b${index}`, start, end)),
     memos: memos.map(([start, end], index) => memo(`m${index}`, start, end)),
-  }));
-  const boxes = [...container.querySelectorAll<HTMLElement>("[data-event-tone]")].map((box) => {
-    const left = Number(/calc\(([\d.]+)%/.exec(box.style.left)?.[1]);
-    return { tone: box.dataset.eventTone, top: Number.parseFloat(box.style.top), height: Number.parseFloat(box.style.height), left, right: left + Number(/calc\(([\d.]+)%/.exec(box.style.width)?.[1]) };
-  });
+  })));
   expect(boxes).toHaveLength(bookings.length + memos.length);
-  const across = (y: number) => boxes.filter((box) => box.top < y && box.top + box.height > y).sort((a, b) => a.left - b.left);
-  for (const box of boxes) {
-    for (const y of [box.top + 1, box.top + box.height / 2, box.top + box.height - 1]) {
-      const row = across(y);
-      row.slice(1).forEach((next, index) => expect(next.left).toBeGreaterThanOrEqual(row[index].right - 0.01));
-      if (row.every(({ tone }) => tone === "memo")) expect(row.reduce((sum, { left, right }) => sum + right - left, 0)).toBeLessThan(99);
+  for (const { tone, left, right } of boxes) expect(tone === "memo" ? left >= 50 && right <= 100.01 : right <= 50).toBe(true);
+  boxes.forEach((box, index) => {
+    for (const other of boxes.slice(index + 1)) {
+      const together = box.top < other.top + other.height && other.top < box.top + box.height;
+      if (together) expect(box.right <= other.left + 0.01 || other.right <= box.left + 0.01).toBe(true);
     }
-  }
+  });
+});
+
+it("leaves bookings that no memo touches as wide as before", () => {
+  const boxes = boxesOf(show(day({ reservations: [booking("b1", "12:00", "13:00"), booking("b2", "16:00", "17:00")], memos: [memo("m1", "12:55", "15:00")] })));
+  expect(boxes.map(({ tone, left, right }) => [tone, left, right])).toEqual([["confirmed", 0, 50], ["memo", 50, 100], ["confirmed", 0, 100]]);
+});
+
+it("does not cover what a hidden booking says", () => {
+  const pending = { ...booking("b1", "12:00", "13:00"), status: "pending_approval" };
+  const container = show(day({ reservations: [pending], memos: [memo("m1", "12:00", "15:00")] }), { layers: { pending: false, google: true } });
+  expect(container.querySelector("[data-hidden-item]")?.textContent).toBe("非表示の予定");
+  expect(boxesOf(container).map(({ left }) => left)).toEqual([50]);
 });
 
 it("is left out with the Google layer, with no mark on the time and no word on the slots", () => {
@@ -112,7 +125,7 @@ it("lists the day's memos under the bookings, for the store and the layer that a
   expect(screen.getByRole("heading", { name: "メモ（3件）" })).toBeTruthy();
   expect(rows().map((row) => /題名 ([a-z]+)/.exec(row ?? "")?.[1])).toEqual(["early", "late", "night"]);
   expect(rows()[2]).toContain("12月1日（火）、23:00から12月2日（水）01:00");
-  expect(screen.getByText(/枠は押さえていません/)).toBeTruthy();
+  expect(screen.getByText(/枠は押さえていません。変えるときは、Google カレンダーで直してください。/)).toBeTruthy();
   const first = screen.getByText("試験 花子");
   expect(first.compareDocumentPosition(screen.getByRole("list", { name: "メモ" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   rerender(list({ storeId: null }));

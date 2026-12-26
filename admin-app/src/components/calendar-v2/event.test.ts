@@ -30,6 +30,8 @@ describe("eventLines", () => {
     expect(lines(70, 60)).toEqual(["marker", "title+"]);
     expect(eventLines({ ...memo, heightPx: 48, widthPx: 140 }).lines.map((line) => line.text)).toEqual(["メモ・18時の方は17時50分に来店", "12:55–14:30"]);
     expect(eventLines({ ...memo, heightPx: 18, widthPx: 140 }).lines.map((line) => line.text)).toEqual(["メモ", "18時の方は17時50分に来店"]);
+    // Half a column of the week.
+    expect(eventLines({ ...memo, heightPx: 18, widthPx: 74 }).lines.map((line) => line.text)).toEqual(["メモ", "18時の方は17時50分に来店"]);
   });
 
   it("keeps both labels at the default one-hour height, including narrow columns", () => {

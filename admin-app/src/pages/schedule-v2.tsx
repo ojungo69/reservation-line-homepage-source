@@ -374,7 +374,10 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [cancelBlock, setCancelBlock] = useState<ExternalBlock | null>(null);
-  const [memo, setMemo] = useState<CalendarMemo | null>(null);
+  const [memoId, setMemoId] = useState<string | null>(null);
+  // As the last read has it: one that is gone meanwhile closes, and does not open again by itself.
+  const memo = days.flatMap((day) => day.memos).find((one) => one.id === memoId);
+  if (memoId !== null && !memo) setMemoId(null);
   const [layers, setLayers] = useCalendarLayers(saved?.layers);
   // The one scale the time axis is drawn and measured by (T014c).
   const [density, chooseDensity] = useCalendarDensity(saved?.density);
@@ -430,7 +433,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
 
   // Page move stays shut while a sheet of this page is open (see ShellV2).
   // A save not finished holds the page without a sheet on screen, so focus does not wait for it.
-  const focusSheetOpen = detailId !== null || createDefaults !== null || pendingOpen || searchOpen || cancelBlock !== null || memo !== null || calendarChange.busy;
+  const focusSheetOpen = detailId !== null || createDefaults !== null || pendingOpen || searchOpen || cancelBlock !== null || memo !== undefined || calendarChange.busy;
   const sheetOpen = focusSheetOpen || menuBusy;
   useEffect(() => {
     if (!shell) return;
@@ -604,7 +607,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
     setSearchOpen(false);
     setSearchTerm("");
     setCancelBlock(null);
-    setMemo(null);
+    setMemoId(null);
   }, [calendarScope]);
 
   // 次回予約 from a customer's chart lands here with the customer in the history
@@ -782,7 +785,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
   const onMemo = (next: CalendarMemo, from: HTMLElement) => {
     if (calendarChange.busy) return;
     opener.current = from;
-    setMemo(next);
+    setMemoId(next.id);
   };
   // The pressed day header goes away with the week, so focus moves to the heading,
   // which names the day just opened.
@@ -1217,7 +1220,7 @@ function ScheduleV2Calendar({ onCommitSessionChange, dropReturn = false }: Reado
         }}
       />
       {memo && (
-        <Dialog open onOpenChange={() => setMemo(null)}>
+        <Dialog open onOpenChange={() => setMemoId(null)}>
           <DialogContent className="max-h-[85dvh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle className="leading-snug wrap-anywhere">{memo.title}</DialogTitle>

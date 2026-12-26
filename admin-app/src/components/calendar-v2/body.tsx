@@ -287,7 +287,7 @@ function DayMemos({ day, storeId, stores }: Readonly<{ day: DayData; storeId: st
   return (
     <>
       <h2 className="mt-4 border-t border-cal-grid pt-3 text-sm font-semibold text-cal-text-secondary">メモ（{rows.length}件）</h2>
-      <p className="mt-1 text-xs text-cal-text-secondary">予約などと重なっていた Google カレンダーの予定です。枠は押さえていません。</p>
+      <p className="mt-1 text-xs text-cal-text-secondary">予約などと重なっていた Google カレンダーの予定です。枠は押さえていません。変えるときは、Google カレンダーで直してください。</p>
       <ul aria-label="メモ" className="mt-3 space-y-2">
         {rows.map(({ memo, span }) => (
           <li key={memo.id} className="min-w-0 rounded-[24px] border border-cal-grid p-4 text-sm wrap-anywhere">

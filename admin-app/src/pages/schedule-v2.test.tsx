@@ -762,6 +762,25 @@ describe("ScheduleV2Page の予約と外部予定", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: /^メモ、/ })).toBeNull());
   });
 
+  it("開いたメモは、読み直した内容に替わり、無くなれば閉じて、戻っても開かない", async () => {
+    const memo = { id: "memo-1", storeId: "s1", title: "時間の相談", startAt: jst("2026-11-20", "10:30"), endAt: jst("2026-11-20", "12:00") };
+    memosByDay = { "2026-11-20": [memo] };
+    const user = userEvent.setup();
+    const { client } = renderPage();
+    const read = (memos: CalendarMemo[]) => {
+      memosByDay = { "2026-11-20": memos };
+      return act(() => client.invalidateQueries({ queryKey: ["external-blocks"] }));
+    };
+    await user.click(await eventButton(/^メモ、時間の相談、/));
+    await read([{ ...memo, title: "相談は 13 時から", endAt: jst("2026-11-20", "13:00") }]);
+    expect((await screen.findByRole("dialog", { name: "相談は 13 時から" })).textContent).toContain("10:30から13:00");
+    await read([]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await read([memo]);
+    expect(await eventButton(/^メモ、時間の相談、/)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("メモの内容は、ログインや権限が変わると閉じる", async () => {
     memosByDay = { "2026-11-20": [{ id: "memo-1", storeId: "s1", title: "時間の相談", startAt: jst("2026-11-20", "10:30"), endAt: jst("2026-11-20", "12:00") }] };
     const user = userEvent.setup();
