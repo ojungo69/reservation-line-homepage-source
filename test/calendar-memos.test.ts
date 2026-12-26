@@ -149,9 +149,12 @@ describe("calendar memos (specs/034-calendar-memos)", () => {
       d1.sqlite.prepare("UPDATE external_blocks SET google_event_id = 'event-1' WHERE id = 'desk-block'").run());
     await importEvents([event(marked)], { db: saved });
     expect((await list()).memos).toEqual([]);
-    d1.sqlite.prepare("UPDATE external_blocks SET google_event_id = 'the-original' WHERE id = 'desk-block'").run();
-    await importEvents([event({ ...marked, etag: "etag-2" })]);
-    expect((await list()).memos).toHaveLength(1);
+    for (const original of ["google_event_id = 'the-original'", "status = 'cancelled', google_event_id = NULL"]) {
+      d1.sqlite.exec("UPDATE google_calendar_events SET status = 'deleted'");
+      d1.sqlite.exec(`UPDATE external_blocks SET ${original} WHERE id = 'desk-block'`);
+      await importEvents([event({ ...marked, etag: "etag-2" })]);
+      expect((await list()).memos).toHaveLength(1);
+    }
   });
 
   it("shows each store's own to its staff, and nothing to staff without a store", async () => {
@@ -174,7 +177,10 @@ describe("calendar memos (specs/034-calendar-memos)", () => {
       `INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
        SELECT 'osaka-lock', 'osaka', resource_id, ?, 'external_block', id, 'confirmed' FROM external_blocks WHERE id = 'osaka-block'`
     ).run(utc("12:55"));
+    const kept = rows("google_calendar_conflicts");
     await importEvents([event({ summary: "新しい店舗" })], { store: "osaka" });
+    // The old store's row stays as it was.
+    expect(rows("google_calendar_conflicts")).toEqual(expect.arrayContaining(kept));
     expect((await list()).memos).toMatchObject([{ storeId: "osaka", title: "新しい店舗" }]);
     // The nightly walk of that store ends it too.
     d1.sqlite.prepare("UPDATE google_calendar_events SET last_seen_at = '2026-01-01 00:00:00'").run();

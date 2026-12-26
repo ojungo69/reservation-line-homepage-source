@@ -1611,8 +1611,12 @@ const recordGoogleEventConflict = async (input: {
   // wall-clock read is fine here. (ponytail)
   const resolvedAt = isAutoDismissed ? new Date().toISOString() : null;
   const conflictSnapshot = JSON.stringify(buildConflictSnapshot(input.safeSnapshot, input.event));
-  const sameConflict = "calendar_id = ? AND google_event_id = ? AND conflict_type = ? AND resolution_status = ?";
-  const sameConflictValues = [input.job.calendar_id, googleEventId, input.conflictType, resolutionStatus];
+  const isOverlap = input.conflictType === "external_block_slot_conflict";
+  // An overlap depends on the store's own bookings: after a calendar moves to another store, that one gets its own row.
+  const sameConflict = `calendar_id = ? AND google_event_id = ? AND conflict_type = ? AND resolution_status = ?${isOverlap ? " AND store_id = ?" : ""}`;
+  const sameConflictValues = [
+    input.job.calendar_id, googleEventId, input.conflictType, resolutionStatus, ...(isOverlap ? [input.job.store_id] : [])
+  ];
   logGoogleEvent({
     event_type: "import_conflict_detected",
     // Auto-dismissed noise must not read as a failure: a "failure" outcome would
@@ -1684,7 +1688,7 @@ const recordGoogleEventConflict = async (input: {
     // An overlap is shown as a memo: the ledger names its row, and that row takes this
     // import's title and time. Every other outcome rewrites the ledger without the name.
     // A desk block that is read back before D1 has its event id overlaps itself, and is no memo.
-    ...(input.conflictType === "external_block_slot_conflict" ? [
+    ...(isOverlap ? [
       input.db
         .prepare(
           `
@@ -1693,7 +1697,9 @@ const recordGoogleEventConflict = async (input: {
               SELECT id FROM google_calendar_conflicts WHERE ${sameConflict} ORDER BY created_at DESC, id LIMIT 1
             ))
             WHERE calendar_id = ? AND google_event_id = ?
-              AND NOT EXISTS (SELECT 1 FROM external_blocks WHERE id = ? AND (google_event_id IS NULL OR google_event_id = ?))
+              AND NOT EXISTS (
+                SELECT 1 FROM external_blocks WHERE id = ? AND status = 'active' AND (google_event_id IS NULL OR google_event_id = ?)
+              )
           `
         )
         .bind(...sameConflictValues, input.job.calendar_id, googleEventId, getBlockMarker(input.event), googleEventId),
