@@ -323,7 +323,7 @@ describe("PendingApprovalsCard", () => {
   });
 
   it.each([
-    { name: "stale_snapshot", error: new ApiError(409, { reason: "stale_snapshot" }), message: "情報が更新されたため処理できません。再読み込みしてください" },
+    { name: "stale_snapshot", error: new ApiError(409, { reason: "stale_snapshot" }), message: "予約の内容が変わったため、承認していません。一覧で今の日時を確かめてください。" },
     { name: "通信エラー", error: new Error("Failed to fetch"), message: "通信に失敗しました" },
   ])("単件承認の$nameでは共通の失敗案内を表示する", async ({ error, message }) => {
     const user = userEvent.setup();
@@ -336,6 +336,17 @@ describe("PendingApprovalsCard", () => {
     expect(alert.textContent).toBe(message);
     expect(alert.textContent).not.toMatch(/LINEの友だち状態|承認期限|予約状態/);
     expect(alert.closest("li")?.textContent).toContain("申込 花子");
+  });
+
+  it("確認を開いた後に一覧が新しくなっても、確認で見た版を送る", async () => {
+    const user = userEvent.setup();
+    mocks.reservations = [reservation("reservation-1", "store-1", "申込 花子", 3)];
+    const { rerender } = render(<MemoryRouter><PendingApprovalsCard selectedStoreId={null} onSelect={() => {}} /></MemoryRouter>);
+    await user.click(screen.getByRole("button", { name: "承認" }));
+    mocks.reservations = [reservation("reservation-1", "store-1", "申込 花子", 9)];
+    rerender(<MemoryRouter><PendingApprovalsCard selectedStoreId={null} onSelect={() => {}} /></MemoryRouter>);
+    await user.click(screen.getByRole("button", { name: "承認する" }));
+    expect(mocks.action.mutateAsync).toHaveBeenCalledWith(expect.objectContaining({ expectedVersion: 3 }));
   });
 
   it.each(["deadline", "missing"] as const)("一括実行の待機中は%sの期限を再確認し、一覧欠落だけで送信を禁止しない", async (change) => {
@@ -775,7 +786,7 @@ describe("PendingApprovalsCard", () => {
   });
 
   it.each([
-    { name: "stale_snapshot", error: new ApiError(409, { reason: "stale_snapshot" }), message: "情報が更新されたため処理できません。再読み込みしてください" },
+    { name: "stale_snapshot", error: new ApiError(409, { reason: "stale_snapshot" }), message: "予約の内容が変わったため、承認していません。一覧で今の日時を確かめてください。" },
     { name: "通信エラー", error: new Error("Failed to fetch"), message: "通信に失敗しました" },
   ])("一括承認の$nameで失敗した予約と共通の失敗案内を表示する", async ({ error, message }) => {
     const user = userEvent.setup();

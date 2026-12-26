@@ -819,7 +819,7 @@ const runReservationActionRoute = async (
     return c.json({ ok: false, reason: "invalid_request" }, 400);
   }
 
-  // 一括承認の楽観ロック (任意)。型不正を黙って無視するとクライアントはガード済みと
+  // 画面で見た版の楽観ロック (任意)。型不正を黙って無視するとクライアントはガード済みと
   // 誤認するため 400 で明示的に弾く。値の範囲検証は validateAdminActionInput が行う。
   const expectedVersion = (parsed.body as Record<string, unknown>).expectedVersion;
   if (expectedVersion !== undefined && typeof expectedVersion !== "number") {

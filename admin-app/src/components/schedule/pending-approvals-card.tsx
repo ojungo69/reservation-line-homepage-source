@@ -55,10 +55,11 @@ class ApprovalUnavailableError extends Error {}
 
 function approvalErrorMessage(error: unknown): string {
   if (error instanceof ApprovalUnavailableError) return error.message;
-  if (error instanceof ApiError && typeof error.body === "object" && error.body !== null &&
-    "reason" in error.body && error.body.reason === "invalid_transition") {
-    return "承認できません。LINEの友だち状態・承認期限・予約状態を再確認してください。";
-  }
+  const reason = error instanceof ApiError && typeof error.body === "object" && error.body !== null &&
+    "reason" in error.body ? error.body.reason : undefined;
+  if (reason === "invalid_transition") return "承認できません。LINEの友だち状態・承認期限・予約状態を再確認してください。";
+  // 失敗の行は承認しようとした時の日時のまま残る。一覧はもう読み直されている。
+  if (reason === "stale_snapshot") return "予約の内容が変わったため、承認していません。一覧で今の日時を確かめてください。";
   return actionErrorMessage(error);
 }
 

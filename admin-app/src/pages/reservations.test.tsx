@@ -337,6 +337,23 @@ describe("ReservationsPage user flows", () => {
     }
   });
 
+  it("確認を開いた後に一覧が新しくなっても、確認で見た版を送る", () => {
+    const search = vi.mocked(useReservationSearch).getMockImplementation()!;
+    const { rerender } = render(<ReservationsPage />);
+    fireEvent.click(screen.getByRole("button", { name: "承認" }));
+    vi.mocked(useReservationSearch).mockImplementation((filter) => {
+      const result = search(filter);
+      return { ...result, data: { ...result.data!, reservations: result.data!.reservations.map((r) => ({ ...r, version: 9 })) } } as typeof result;
+    });
+    try {
+      rerender(<ReservationsPage />);
+      fireEvent.click(screen.getByRole("button", { name: "承認する" }));
+      expect(reservationState.mutate).toHaveBeenCalledWith(expect.objectContaining({ expectedVersion: 7 }));
+    } finally {
+      vi.mocked(useReservationSearch).mockImplementation(search);
+    }
+  });
+
   it("狭い一覧領域では画面全体の幅に関わらずカードを使う", () => {
     let onResize: ResizeObserverCallback = () => {};
     vi.stubGlobal("ResizeObserver", class { constructor(callback: ResizeObserverCallback) { onResize = callback; } observe() {} disconnect() {} });
