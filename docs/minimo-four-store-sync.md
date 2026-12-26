@@ -93,7 +93,7 @@ Only starts still ahead are compared, here as in the check for remote edits, the
 
 - Open slots equal to the plan mean that the write landed. The day returns to verified and keeps only the reopening rights shared by the earlier verified state and the plan, because Minimo does not show who closed a slot.
 - Open slots equal to the schedule before the write mean that it did not land. A manual edit that restored exactly those slots looks the same, so the day returns to verified with only those shared rights too. A start that the write was reopening then stays closed until someone opens it in Minimo.
-- Any other open slots mean that something else changed too. The day is taken [as it is](#changes-made-on-minimo), with those shared rights at most. What changed is judged from the plan or from the schedule before the write, whichever leaves less for a person to have changed.
+- Any other open slots mean that something else changed too. The day is taken [as it is](#changes-made-on-minimo), with those shared rights at most. What changed is judged from the plan, unless the schedule before the write is nearer to the open slots and leaves no more for a person to have changed.
 
 A close-only write that an older version made on a `blocked` day ends without rights.
 

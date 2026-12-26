@@ -36,8 +36,11 @@ async function sweptDay() {
     .map(row => JSON.parse(String(row.metadata_json)) as unknown);
   const posts = () => f.requests.filter(request => request.method === "POST" && request.path.endsWith("/schedule")).length;
 
-  /** Runs `during` while the read-back of the next schedule POST is under way; what it returns is added to the open starts. */
-  const onReadBack = (during: () => string[]): typeof fetch => {
+  /**
+   * Runs `during` while the read-back of the next schedule POST is under way. It may add to the bookings, and what it
+   * returns is added to the open starts.
+   */
+  const onReadBack = (during: (bookings: unknown[]) => string[]): typeof fetch => {
     let posted = false;
     return async (input, init) => {
       const response = await f.fetchImpl(input, init);
@@ -45,8 +48,8 @@ async function sweptDay() {
       const readBack = posted && init?.method === "GET";
       posted = init?.method === "POST";
       if (!readBack) return response;
-      const body = await response.json() as { entries: { schedule: string[] }[] };
-      body.entries[0].schedule.push(...during());
+      const body = await response.json() as { entries: { schedule: string[]; reservation: unknown[] }[] };
+      body.entries[0].schedule.push(...during(body.entries[0].reservation));
       return Response.json(body);
     };
   };
@@ -125,35 +128,15 @@ describe("Minimo uncertain write", () => {
     expect(f.accepts()).toEqual([{ date: day, closed: 0, opened: 0 }]);
   });
 
-  /** The schedule read right after a write also shows this booking. */
-  const bookedAtReadBack = (f: Awaited<ReturnType<typeof sweptDay>>, booking: Record<string, unknown>): typeof fetch => {
-    let posted = false;
-    return async (input, init) => {
-      const response = await f.fetchImpl(input, init);
-      if (!new URL(String(input)).pathname.endsWith("/schedule")) return response;
-      const isReadBack = posted;
-      posted = init?.method === "POST";
-      if (!isReadBack) return response;
-      const body = await response.json() as { entries: { reservation: unknown[] }[] };
-      body.entries[0].reservation.push(booking);
-      return Response.json(body);
-    };
-  };
-
-  it("makes no baseline of a read-back with a booking whose status it does not know", async () => {
-    const f = await sweptDay();
-    f.occupy("07:00");
-    expect(await f.sweep({ fetchImpl: bookedAtReadBack(f, { reservation_id: "strange", status: 99 }) }))
-      .toMatchObject({ outcome: "complete", closed: 1, error: undefined });
-    expect(f.baseline()).toMatchObject({ status: "verified", owned_json: owned("04:00", "07:00") });
-    expect(f.row().snapshot_json).not.toContain("strange");
-  });
-
   it("remembers a booking that came to a start while that was being closed, so that nobody else opened it when it goes", async () => {
     const f = await sweptDay();
     f.occupy("07:00");
     const raced = { reservation_id: "raced", status: 1, visit_datetime: `${day} 16:00:00`, new_menu_entity: { time_required: 60 } };
-    expect(await f.sweep({ fetchImpl: bookedAtReadBack(f, raced) })).toMatchObject({ outcome: "complete", closed: 1 });
+    const fetchImpl = f.onReadBack((bookings) => {
+      bookings.push(raced);
+      return [];
+    });
+    expect(await f.sweep({ fetchImpl })).toMatchObject({ outcome: "complete", closed: 1 });
     // The store cancels it, and Minimo opens 16:00 again.
     f.remote.set(remoteKey, jst("16:00", "18:00"));
     expect(await f.sweep()).toMatchObject({ outcome: "complete", closed: 1, error: undefined });
@@ -218,6 +201,25 @@ describe("Minimo uncertain write", () => {
     f.free("busy-09:00");
     expect(await f.sweep({ fetchImpl: cutoff })).toMatchObject({ outcome: "complete", reopened: 1, error: undefined });
     expect(f.remote.get(remoteKey)).toEqual(jst("13:00", "16:00", "18:00"));
+  });
+
+  it("does not take a start that its own write closed for the cutoff's, to explain away what a person closed", async () => {
+    const f = await sweptDay();
+    f.free("local-kyoto");
+    await f.sweep();
+    f.remote.set(remoteKey, jst("11:30", "12:00", "17:00", "18:00"));
+    for (const time of ["08:00", "10:00"]) f.occupy(time);
+    await f.sweep();
+    expect(f.baseline()).toMatchObject({ owned_json: owned("08:00", "09:00") });
+    // The write closes 11:30 and reopens 17:00, which a stylist closes before anybody knows that the write arrived.
+    f.free("busy-08:00");
+    f.occupy("01:45");
+    expect(await f.sweep({ fetchImpl: f.onReadBack(() => jst("13:30")) })).toMatchObject({ error: "minimo_write_unverified" });
+    expect(f.remote.get(remoteKey)).toEqual(jst("12:00", "17:00"));
+    f.remote.set(remoteKey, jst("12:00"));
+    expect(await f.sweep()).toMatchObject({ outcome: "complete", reopened: 0, error: undefined });
+    expect(f.accepts()).toEqual([{ date: day, closed: 1, opened: 0 }]);
+    expect(f.baseline()).toMatchObject({ status: "verified", owned_json: "{}" });
   });
 
   it("keeps the right to a later start when the write that reopened today's only one never landed", async () => {

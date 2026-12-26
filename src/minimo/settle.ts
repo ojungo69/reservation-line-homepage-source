@@ -34,8 +34,9 @@ export function recoveredDayState(
 /**
  * The same decision without an operator, except that a write that never landed keeps only the rights shared with the
  * plan too: a start that our write reopened and someone closed again looks like one, so its right goes. A day that is
- * neither the plan nor the schedule before it is taken as it is. Nobody knows whether the write arrived, so it is judged
- * from the one of the two that leaves less for a person to have changed.
+ * neither the plan nor the schedule before it is taken as it is. Nobody knows whether the write arrived. It is judged from
+ * the plan, unless the schedule before the write is nearer and leaves no more for a person to have changed: a doubt must
+ * end rights, not keep them.
  */
 export function settledDayState(
   row: StoredDay, observed: MinimoSchedule, nowMs: number
@@ -46,7 +47,6 @@ export function settledDayState(
   const [landed, lost] = [row.pending_snapshot_json, row.snapshot_json].map((json) =>
     carryOwnership({ snapshot: JSON.parse(json) as MinimoSchedule, owned: verified }, observed, nowMs));
   const editSize = ({ edit }: typeof landed) => edit ? edit.closed + edit.opened : 0;
-  // The second count is for a lost reopening: from the plan it looks like a cutoff, which is no person's change either.
-  const { owned, edit } = (editSize(lost) - editSize(landed) || lost.changes - landed.changes) < 0 ? lost : landed;
+  const { owned, edit } = lost.changes < landed.changes && editSize(lost) <= editSize(landed) ? lost : landed;
   return { owned: JSON.parse(retainedOwnership(JSON.stringify(owned), row.pending_owned_json)) as Record<string, string[]>, edit };
 }
