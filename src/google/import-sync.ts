@@ -1021,6 +1021,11 @@ const getReservationMarker = (event: GoogleEvent) => {
   return undefined;
 };
 
+const getBlockMarker = (event: GoogleEvent) => {
+  const id = event.extendedProperties?.private?.external_block_id;
+  return isNonEmptyString(id, 128) ? id : null;
+};
+
 const fetchReservationMarker = async (db: D1Database, reservationId: string) => {
   return await db
     .prepare(
@@ -1606,8 +1611,8 @@ const recordGoogleEventConflict = async (input: {
   // wall-clock read is fine here. (ponytail)
   const resolvedAt = isAutoDismissed ? new Date().toISOString() : null;
   const conflictSnapshot = JSON.stringify(buildConflictSnapshot(input.safeSnapshot, input.event));
-  const sameConflict = "store_id = ? AND calendar_id = ? AND google_event_id = ? AND conflict_type = ? AND resolution_status = ?";
-  const sameConflictValues = [input.job.store_id, input.job.calendar_id, googleEventId, input.conflictType, resolutionStatus];
+  const sameConflict = "calendar_id = ? AND google_event_id = ? AND conflict_type = ? AND resolution_status = ?";
+  const sameConflictValues = [input.job.calendar_id, googleEventId, input.conflictType, resolutionStatus];
   logGoogleEvent({
     event_type: "import_conflict_detected",
     // Auto-dismissed noise must not read as a failure: a "failure" outcome would
@@ -1676,13 +1681,10 @@ const recordGoogleEventConflict = async (input: {
         resolvedBy,
         ...sameConflictValues
       ),
-    // An overlap is shown as a memo: its row takes this import's title and time, and the
-    // ledger names that row. Every other outcome rewrites the ledger without the name.
-    // Our own block, read back before D1 has its event id, overlaps itself: that is no memo.
-    ...(input.conflictType === "external_block_slot_conflict" && !input.event.extendedProperties?.private?.external_block_id ? [
-      input.db
-        .prepare(`UPDATE google_calendar_conflicts SET google_safe_snapshot_json = ? WHERE ${sameConflict}`)
-        .bind(conflictSnapshot, ...sameConflictValues),
+    // An overlap is shown as a memo: the ledger names its row, and that row takes this
+    // import's title and time. Every other outcome rewrites the ledger without the name.
+    // A desk block that is read back before D1 has its event id overlaps itself, and is no memo.
+    ...(input.conflictType === "external_block_slot_conflict" ? [
       input.db
         .prepare(
           `
@@ -1691,9 +1693,23 @@ const recordGoogleEventConflict = async (input: {
               SELECT id FROM google_calendar_conflicts WHERE ${sameConflict} ORDER BY created_at DESC, id LIMIT 1
             ))
             WHERE calendar_id = ? AND google_event_id = ?
+              AND NOT EXISTS (SELECT 1 FROM external_blocks WHERE id = ? AND (google_event_id IS NULL OR google_event_id = ?))
           `
         )
-        .bind(...sameConflictValues, input.job.calendar_id, googleEventId)
+        .bind(...sameConflictValues, input.job.calendar_id, googleEventId, getBlockMarker(input.event), googleEventId),
+      input.db
+        .prepare(
+          `
+            UPDATE google_calendar_conflicts
+            SET google_safe_snapshot_json = ?
+            WHERE id = (
+              SELECT json_extract(google_safe_snapshot_json, '$.overlap_conflict_id')
+              FROM google_calendar_events
+              WHERE calendar_id = ? AND google_event_id = ?
+            )
+          `
+        )
+        .bind(conflictSnapshot, input.job.calendar_id, googleEventId)
     ] : [])
   ]);
 };

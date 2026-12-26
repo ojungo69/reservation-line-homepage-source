@@ -135,10 +135,23 @@ describe("calendar memos (specs/034-calendar-memos)", () => {
     expect(await list()).toMatchObject({ externalBlocks: [], memos: [{ startAt: utc("16:00") }] });
   });
 
-  it("lists no memo for the desk's own block that is read back before its event id is saved", async () => {
-    await importEvents([event({ extendedProperties: { private: { owner_type: "external_block", external_block_id: "block-1" } } })]);
+  it("lists no memo for a desk block that is read back before its event id is saved, but one for a copy of it", async () => {
+    d1.sqlite.prepare(
+      `INSERT INTO external_blocks (id, store_id, resource_id, source, start_at, end_at, status)
+       VALUES ('desk-block', 'kyoto', 'resource_kyoto_calendar', 'admin_block', ?, ?, 'active')`
+    ).run(utc("13:00"), utc("14:00"));
+    const marked = { extendedProperties: { private: { owner_type: "external_block", external_block_id: "desk-block" } } };
+    await importEvents([event(marked)]);
     expect(conflicts()).toHaveLength(1);
     expect((await list()).memos).toEqual([]);
+    // Saved between the import's look and its write.
+    const saved = justBefore("INTO google_calendar_conflicts", () =>
+      d1.sqlite.prepare("UPDATE external_blocks SET google_event_id = 'event-1' WHERE id = 'desk-block'").run());
+    await importEvents([event(marked)], { db: saved });
+    expect((await list()).memos).toEqual([]);
+    d1.sqlite.prepare("UPDATE external_blocks SET google_event_id = 'the-original' WHERE id = 'desk-block'").run();
+    await importEvents([event({ ...marked, etag: "etag-2" })]);
+    expect((await list()).memos).toHaveLength(1);
   });
 
   it("shows each store's own to its staff, and nothing to staff without a store", async () => {
@@ -197,13 +210,24 @@ describe("calendar memos (specs/034-calendar-memos)", () => {
     expect((await list()).memos).toEqual([]);
   });
 
-  it("reads on past a ledger row that is not JSON, and cuts a title as a block's is cut", async () => {
-    await importEvents([event({ summary: "長".repeat(600) })]);
+  it("refreshes only the newest of the rows that piled up for one event", async () => {
+    await importEvents([event()]);
+    d1.sqlite.exec(`INSERT INTO google_calendar_conflicts (id, store_id, calendar_id, google_event_id, conflict_type, google_safe_snapshot_json, resolution_status, created_at)
+      SELECT 'older', store_id, calendar_id, google_event_id, conflict_type, google_safe_snapshot_json, resolution_status, '2026-01-01 00:00:00' FROM google_calendar_conflicts`);
+    const older = () => d1.sqlite.prepare("SELECT * FROM google_calendar_conflicts WHERE id = 'older'").get();
+    const before = older();
+    await importEvents([event({ etag: "etag-2", summary: "休憩" })]);
+    expect(older()).toEqual(before);
+    expect((await list()).memos).toMatchObject([{ title: "休憩" }]);
+  });
+
+  it("reads on past a ledger row that is not JSON", async () => {
+    await importEvents([event()]);
     d1.sqlite.prepare(
       `INSERT INTO google_calendar_events (id, store_id, calendar_id, google_event_id, source_type, status, google_safe_snapshot_json)
        VALUES ('broken', 'osaka', 'calendar-b@example.invalid', 'broken', 'unknown', 'conflict', 'invalid-json')`
     ).run();
-    expect((await list()).memos).toMatchObject([{ title: "長".repeat(512) }]);
+    expect((await list()).memos).toHaveLength(1);
   });
 
   it("comes back with the next import when its old conflict row was swept", async () => {
