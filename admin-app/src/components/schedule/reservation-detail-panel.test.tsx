@@ -232,7 +232,8 @@ describe("ReservationDetailPanel", () => {
     expect(dialog.getByRole("button", { name: "戻る" })).toBeTruthy();
     expect(dialog.queryByRole("button", { name: "実行" })).toBeNull();
     await user.click(confirmButton);
-    expect(runAction).toHaveBeenCalledWith(expect.objectContaining({ action }), expect.anything());
+    // どの操作も、画面で見た版にだけ行う。
+    expect(runAction).toHaveBeenCalledWith(expect.objectContaining({ action, expectedVersion: 1 }), expect.anything());
   });
 
   it.each(["blocked", "not_friend", "unknown", null])("表示用LINE状態%sの詳細でも予約自身の承認を禁止しない", async (status) => {
@@ -252,7 +253,7 @@ describe("ReservationDetailPanel", () => {
     await user.click(screen.getByRole("button", { name: "却下" }));
     await user.type(screen.getByLabelText("却下理由（任意・お客様に通知されます）"), "別日時をご案内します");
     await user.click(screen.getByRole("button", { name: "予約を却下する" }));
-    expect(runAction).toHaveBeenCalledWith(expect.objectContaining({ action: "reject", reason: "別日時をご案内します" }), expect.anything());
+    expect(runAction).toHaveBeenCalledWith(expect.objectContaining({ action: "reject", reason: "別日時をご案内します", expectedVersion: 1 }), expect.anything());
   });
 
   it("キャンセル料の未納・入金済み状態を更新する", async () => {
@@ -637,16 +638,36 @@ describe("ReservationDetailPanel の終端状態の訂正", () => {
     );
   });
 
-  it("訂正の確認中に新しい版を読んだら、見ていない版を送らないように確認を閉じる", async () => {
+  it.each([
+    ["completed", "来店なしに訂正", "来店なしに訂正する"],
+    ["pending_approval", "承認", "予約を承認する"],
+  ])("%s の確認中に新しい版を読んだら、見ていない版を送らないように確認を閉じる", async (status, label, send) => {
     const user = userEvent.setup();
-    reservation = { ...reservation, status: "completed", version: 7 };
+    reservation = { ...reservation, status, version: 7 };
     const { rerender } = render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
-    await user.click(screen.getByRole("button", { name: "来店なしに訂正" }));
-    expect(screen.getByRole("button", { name: "来店なしに訂正する" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: label }));
+    expect(screen.getByRole("button", { name: send })).toBeTruthy();
 
     reservation = { ...reservation, version: 9 };
     rerender(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
-    expect(screen.queryByRole("button", { name: "来店なしに訂正する" })).toBeNull();
+    expect(screen.queryByRole("button", { name: send })).toBeNull();
+  });
+
+  it("却下の確認が閉じても、書いた理由は残る", async () => {
+    const user = userEvent.setup();
+    reservation = { ...reservation, status: "pending_approval", version: 7 };
+    const { rerender } = render(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
+    await user.click(screen.getByRole("button", { name: "却下" }));
+    await user.type(screen.getByLabelText("却下理由（任意・お客様に通知されます）"), "別日時をご案内します");
+
+    reservation = { ...reservation, version: 9 };
+    rerender(<ReservationDetailPanel reservationId="reservation-1" onClose={() => {}} />);
+    await user.click(screen.getByRole("button", { name: "却下" }));
+    await user.click(screen.getByRole("button", { name: "予約を却下する" }));
+    expect(runAction).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "reject", reason: "別日時をご案内します", expectedVersion: 9 }),
+      expect.anything(),
+    );
   });
 
   it("訂正の成功ではパネルを閉じない (同じ画面から戻せるようにするため)", async () => {

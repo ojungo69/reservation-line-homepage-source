@@ -53,6 +53,7 @@ const response: ReservationSearchResponse = {
     startAt: "2026-10-15T01:00:00.000Z",
     endAt: "2026-10-15T02:00:00.000Z",
     status: "pending_approval",
+    version: 1,
     source: "line",
     phoneTailMasked: "1234",
     lineFriendStatus: null,

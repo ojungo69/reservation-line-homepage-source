@@ -116,7 +116,7 @@ describe("PendingApprovalsCard", () => {
 
       await user.click(other.getByRole("button", { name: "承認" }));
       await user.click(screen.getByRole("button", { name: "承認する" }));
-      expect(mocks.action.mutateAsync).toHaveBeenCalledExactlyOnceWith({ reservationId: "B", action: "approve", reason: undefined });
+      expect(mocks.action.mutateAsync).toHaveBeenCalledExactlyOnceWith({ reservationId: "B", action: "approve", reason: undefined, expectedVersion: 4 });
     });
 
     it("保留中の予約を一括承認の対象外に出し、別の予約だけを送信する", async () => {
@@ -307,7 +307,7 @@ describe("PendingApprovalsCard", () => {
     expect(screen.getByRole("button", { name: "承認" })).toHaveProperty("disabled", false);
     await user.click(screen.getByRole("button", { name: "承認" }));
     await user.click(screen.getByRole("button", { name: "承認する" }));
-    expect(mocks.action.mutateAsync).toHaveBeenCalledWith({ reservationId: "reservation-1", action: "approve", reason: undefined });
+    expect(mocks.action.mutateAsync).toHaveBeenCalledWith({ reservationId: "reservation-1", action: "approve", reason: undefined, expectedVersion: 3 });
   });
 
   it("単件承認のinvalid_transitionでは対象予約と一緒に承認の確認点を残す", async () => {
@@ -433,7 +433,7 @@ describe("PendingApprovalsCard", () => {
     expect(dialog.queryByText("未確認の新着 次郎 様")).toBeNull();
     await user.click(confirm);
     if (mode === "single") {
-      expect(mocks.action.mutateAsync).toHaveBeenCalledWith({ reservationId: "reservation-1", action: "approve", reason: undefined });
+      expect(mocks.action.mutateAsync).toHaveBeenCalledWith({ reservationId: "reservation-1", action: "approve", reason: undefined, expectedVersion: 3 });
     } else {
       expect(await screen.findByText("成功 2 件 / 失敗 0 件")).toBeTruthy();
       expect(mocks.post).toHaveBeenCalledTimes(2);
@@ -587,7 +587,7 @@ describe("PendingApprovalsCard", () => {
     expect(screen.getByRole("button", { name: "却下" })).toHaveProperty("disabled", false);
     await user.click(screen.getByRole("button", { name: "却下" }));
     await user.click(screen.getByRole("button", { name: "却下する" }));
-    expect(mocks.action.mutateAsync).toHaveBeenCalledWith({ reservationId: "reservation-1", action: "reject", reason: undefined });
+    expect(mocks.action.mutateAsync).toHaveBeenCalledWith({ reservationId: "reservation-1", action: "reject", reason: undefined, expectedVersion: 1 });
   });
 
   it("全件の承認期限が過ぎていると一括承認を無効にする", async () => {
@@ -756,7 +756,7 @@ describe("PendingApprovalsCard", () => {
     await user.click(screen.getByRole("button", { name: "承認" }));
     expect(screen.getByRole("heading", { name: "予約を承認しますか?" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "承認する" }));
-    expect(mocks.action.mutateAsync).toHaveBeenCalledWith({ reservationId: "reservation-1", action: "approve", reason: undefined });
+    expect(mocks.action.mutateAsync).toHaveBeenCalledWith({ reservationId: "reservation-1", action: "approve", reason: undefined, expectedVersion: 3 });
     expect((screen.getByRole("button", { name: "処理中…" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "却下" }) as HTMLButtonElement).disabled).toBe(true);
     settleAction?.();
@@ -770,6 +770,7 @@ describe("PendingApprovalsCard", () => {
       reservationId: "reservation-1",
       action: "reject",
       reason: "予定変更のため",
+      expectedVersion: 3,
     });
   });
 

@@ -341,10 +341,11 @@ describe("GET /api/admin/reservations/search", () => {
     }
   });
 
-  it("includes customerId on each search result (admin UI links rows to the customer panel)", async () => {
+  it("includes customerId (admin UI links rows to the customer panel) and version (approvals send it back) on each search result", async () => {
     const db = createMigratedSqliteD1();
     try {
       seedFixtures(db);
+      db.sqlite.prepare("UPDATE reservations SET version = 4 WHERE id = 'rsv_b_pending'").run();
       const access = createAccessJwtFixture();
       vi.stubGlobal("fetch", createFetchMock(access.jwk));
       const response = await ownerRequest(
@@ -354,11 +355,11 @@ describe("GET /api/admin/reservations/search", () => {
       );
       expect(response.status).toBe(200);
       const payload = (await response.json()) as {
-        reservations: Array<{ id: string; customerId: string }>;
+        reservations: Array<{ id: string; customerId: string; version: number }>;
       };
-      const byId = new Map(payload.reservations.map((r) => [r.id, r.customerId]));
-      expect(byId.get("rsv_a_confirmed")).toBe("cust_a");
-      expect(byId.get("rsv_b_pending")).toBe("cust_b");
+      const byId = new Map(payload.reservations.map((r) => [r.id, r]));
+      expect(byId.get("rsv_a_confirmed")).toMatchObject({ customerId: "cust_a", version: 1 });
+      expect(byId.get("rsv_b_pending")).toMatchObject({ customerId: "cust_b", version: 4 });
     } finally {
       db.sqlite.close();
     }

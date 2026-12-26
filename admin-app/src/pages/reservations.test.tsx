@@ -31,6 +31,7 @@ const reservationState = vi.hoisted(() => ({
 const reservations = [
   {
     id: "reservation-1",
+    version: 7,
     status: "pending_approval",
     source: "line",
     storeName: "渋谷店",
@@ -357,6 +358,7 @@ describe("ReservationsPage user flows", () => {
 
     expect(reservationState.mutate).toHaveBeenCalledWith({
       reservationId: "reservation-1",
+      expectedVersion: 7,
       action: "approve",
     });
     expect(screen.queryByRole("heading", { name: "予約を承認しますか?" })).toBeNull();
@@ -376,6 +378,7 @@ describe("ReservationsPage user flows", () => {
 
     expect(reservationState.mutate).toHaveBeenCalledWith({
       reservationId: "reservation-1",
+      expectedVersion: 7,
       action: "reject",
       reason: "同時間帯に別のご予約が重なったため",
     });

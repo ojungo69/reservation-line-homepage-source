@@ -51,6 +51,7 @@ const STORES = [{ id: "s1", name: "本店" }, { id: "s2", name: "駅前店" }];
 const jst = (day: string, time: string) => new Date(`${day}T${time}:00+09:00`).toISOString();
 
 const item = (id: string, name: string, day: string, status = "confirmed", storeName = "本店"): ReservationSearchItem => ({
+  version: 1,
   id, status, source: "admin", storeName, serviceName: "カット", startAt: jst(day, "10:30"), endAt: jst(day, "11:30"),
   customerId: `c-${id}`, customerDisplayName: name, customerDisplayNameKana: null, phoneTailMasked: "1234",
   lineFriendStatus: null, googleEventId: null, cancellationFeeUnpaidAt: null,

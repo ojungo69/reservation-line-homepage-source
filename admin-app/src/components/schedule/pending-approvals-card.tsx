@@ -204,7 +204,7 @@ export function PendingApprovalsCard({
     // 前の observer を外す)ため、先行行の解除が漏れる。mutateAsync().finally で確実に
     // 対象 id だけ解除する。エラー表示は hook の onError(showErrorToast)が担う。
     void action
-      .mutateAsync({ reservationId: id, action: act, reason })
+      .mutateAsync({ reservationId: id, action: act, reason, expectedVersion: target.version })
       .catch((error: unknown) => {
         // 一覧の欠落は処理済みを意味しない。確認済みの予約と案内を結果に保持し、
         // 再試行または明示的に閉じるまで消さない（単件の並行送信はそのまま許可）。

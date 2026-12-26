@@ -83,6 +83,8 @@ export type AdminReservationCsvRow = {
   // Surfaced for the admin reservations table badge. NOT emitted to the CSV
   // export (reservationCsvLine writes an explicit fixed column list).
   cancellationFeeUnpaidAt: string | null;
+  // Sent back as expectedVersion, so an approval applies to what was on screen. NOT emitted to the CSV export.
+  version: number;
 };
 
 export const VALID_RESERVATION_STATUSES: ReadonlySet<string> = new Set([
@@ -685,7 +687,8 @@ const mapReservationCsvRow = (row: ReservationRow, isStaff: boolean): AdminReser
   // Both /reservations/search (JSON) and /reservations/export.csv flow through
   // here, so this is the single redaction point for the period surface.
   googleEventId: isStaff ? null : row.google_event_id,
-  cancellationFeeUnpaidAt: row.cancellation_fee_unpaid_at
+  cancellationFeeUnpaidAt: row.cancellation_fee_unpaid_at,
+  version: row.version
 });
 
 const reservationSelect = `
