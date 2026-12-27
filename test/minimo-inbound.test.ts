@@ -405,9 +405,10 @@ describe("a Minimo booking that comes to a taken time (specs/036-minimo-accept-a
     expect(taken()).toEqual([]);
   });
 
-  it("does not take the whole-time copy that staff made of a moved booking for a taken time", async () => {
-    const { sqlite, resourceId, apply, taken } = await osaka();
+  it("does not take the whole-time copy that staff made of a moved booking for a taken time or a closed day", async () => {
+    const { sqlite, resourceId, apply, taken, closed } = await osaka();
     await apply();
+    sqlite.exec(noTuesdays);
     sqlite.prepare(`INSERT INTO external_blocks (id, store_id, resource_id, source, title_snapshot, start_at, end_at, status, google_event_id)
       VALUES ('copy', 'osaka', ?, 'google_calendar', 'ミニモ 山田様', ?, ?, 'active', 'copy-event')`).run(resourceId, at("05:00"), at("06:30"));
     for (let minute = 0; minute < 90; minute += 5) {
@@ -420,6 +421,7 @@ describe("a Minimo booking that comes to a taken time (specs/036-minimo-accept-a
     // It covers only a part of the next time, which may be anybody's.
     expect(await apply({ startAt: at("05:30"), endAt: at("07:00") })).toMatchObject({ conflicts: 1 });
     expect(taken()).toEqual([at("05:30")]);
+    expect(closed()).toEqual([]);
   });
 
   it("looks only at the time that is new to a booking for a memo", async () => {
@@ -542,10 +544,13 @@ describe("a Minimo booking that comes to a taken time (specs/036-minimo-accept-a
   });
 
   it("does not report a change to a booking that has ended", async () => {
-    const { sqlite, apply, taken } = await osaka();
+    const { sqlite, apply, taken, closed } = await osaka();
     expect(await apply()).toMatchObject({ imported: 1 });
+    sqlite.exec(noTuesdays);
     addMemo(sqlite, "memo", "osaka", at("03:00"), at("03:30"));
-    expect(await apply({ startAt: at("02:00"), endAt: at("03:30") }, Date.parse(at("04:00")))).toMatchObject({ updated: 1 });
-    expect(taken()).toEqual([]);
+    for (const [endAt, seenAt] of [["03:00", "04:00"], ["03:30", "05:00"]]) {
+      expect(await apply({ startAt: at("02:00"), endAt: at(endAt) }, Date.parse(at(seenAt)))).toMatchObject({ updated: 1 });
+    }
+    expect([taken(), closed()]).toEqual([[], []]);
   });
 });
