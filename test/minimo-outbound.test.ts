@@ -56,7 +56,8 @@ describe("priority Minimo closures", () => {
 
   it("limits closures to the selected booking and retains ownership until the regular sweep", () => {
     const unrelated = { ...target, reservationId: "other", startAt: at("03:15"), endAt: at("03:30") };
-    const day = { hours: [], intervals: [target, unrelated, { ...unrelated, reservationId: undefined, resourceId: null }] };
+    const memo = { ...unrelated, reservationId: undefined };
+    const day = { hours: [], intervals: [target, unrelated, memo, { ...memo, resourceId: null }] };
     const plan = planOutboundDay(account, schedule, day, previousOwned, now, ids);
     expect(plan).toMatchObject({
       closed: 1, reopened: 0, owned: { "artist-1": [at("01:00"), at("04:00")] },

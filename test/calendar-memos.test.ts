@@ -66,6 +66,7 @@ describe("calendar memos (specs/034-calendar-memos, specs/035-calendar-moves)", 
         if (!id) return Response.json({ items, nextSyncToken: `sync-${jobs}` });
         asked.push(id);
         const answer = google[id];
+        if (answer instanceof Error) throw answer;
         return typeof answer === "number" ? new Response(null, { status: answer }) : Response.json(answer);
       }) as unknown as typeof fetch,
       now: () => now
@@ -165,6 +166,12 @@ describe("calendar memos (specs/034-calendar-memos, specs/035-calendar-moves)", 
     await importEvents([event({ etag: "etag-3", start: at(old[0]), end: at(old[1]) })]);
     expect(await list()).toMatchObject({ memos: [], externalBlocks: [{ id, startAt: utc(old[0]), endAt: utc(old[1]) }] });
     expect(held()).toEqual(steps(...old));
+  });
+
+  it("lists an event whose time was taken between the check and the write", async () => {
+    const db = justBefore("INSERT INTO external_blocks", () => hold("16:00"));
+    await importEvents([event({ start: at("16:00"), end: at("17:00") })], { db });
+    expect(await list()).toMatchObject({ externalBlocks: [], memos: [{ startAt: utc("16:00") }] });
   });
 
   it("frees the old time too when the new one is taken between the check and the write", async () => {
@@ -358,9 +365,11 @@ describe("calendar memos (specs/034-calendar-memos, specs/035-calendar-moves)", 
   it("goes on with the next memo when one cannot be taken in, but not when Google does not answer", async () => {
     await importEvents([event({ start: at("12:00"), end: at("12:30") }), event({ id: "event-2", start: at("12:30"), end: at("13:30") })], ordinary);
     cancelBooking();
-    google["event-1"] = 503;
-    await importEvents([], ordinary);
-    expect(asked).toEqual(["event-1"]);
+    for (const answer of [503, new DOMException("synthetic", "TimeoutError")]) {
+      google["event-1"] = answer;
+      await importEvents([], ordinary);
+    }
+    expect(asked).toEqual(["event-1", "event-1"]);
     expect(held()).toEqual([]);
     google["event-1"] = event({ start: at("12:00"), end: at("12:30") });
     await importEvents([], { ...ordinary, db: justBefore("INSERT INTO external_blocks", () => { throw new Error("D1_ERROR: boom"); }) });
@@ -391,6 +400,59 @@ describe("calendar memos (specs/034-calendar-memos, specs/035-calendar-moves)", 
     await importEvents([event({ etag: "etag-3", start: at("16:00"), end: at("17:00") })]);
     expect(d1.sqlite.prepare(`SELECT DISTINCT b.resource_id AS block, l.resource_id AS lock
       FROM external_blocks b JOIN slot_locks l ON l.owner_id = b.id`).all()).toEqual([{ block: "a-new-first", lock: "a-new-first" }]);
+  });
+
+  it("lists no memo for a desk block that is read back before its event id is saved, but one for a copy of it", async () => {
+    d1.sqlite.prepare(
+      `INSERT INTO external_blocks (id, store_id, resource_id, source, start_at, end_at, status)
+       VALUES ('desk-block', 'kyoto', 'resource_kyoto_calendar', 'admin_block', ?, ?, 'active')`
+    ).run(utc("13:00"), utc("14:00"));
+    const marked = { extendedProperties: { private: { owner_type: "external_block", external_block_id: "desk-block" } } };
+    await importEvents([event(marked)]);
+    expect(conflicts()).toHaveLength(1);
+    expect((await list()).memos).toEqual([]);
+    // Saved between the import's look and its write.
+    const saved = justBefore("INTO google_calendar_conflicts", () =>
+      d1.sqlite.prepare("UPDATE external_blocks SET google_event_id = 'event-1' WHERE id = 'desk-block'").run());
+    await importEvents([event(marked)], { db: saved });
+    expect((await list()).memos).toEqual([]);
+    for (const original of ["google_event_id = 'the-original'", "status = 'cancelled', google_event_id = NULL"]) {
+      d1.sqlite.exec("UPDATE google_calendar_events SET status = 'deleted'");
+      d1.sqlite.exec(`UPDATE external_blocks SET ${original} WHERE id = 'desk-block'`);
+      await importEvents([event({ ...marked, etag: "etag-2" })]);
+      expect((await list()).memos).toHaveLength(1);
+    }
+  });
+
+  it("shows each store's own to its staff, and nothing to staff without a store", async () => {
+    await importEvents([event()]);
+    expect((await list(admin("staff", "kyoto"))).memos).toHaveLength(1);
+    expect((await list(admin("staff", "osaka"))).memos).toEqual([]);
+    expect((await list(admin("staff"))).memos).toEqual([]);
+  });
+
+  it("goes by the store that has the calendar now", async () => {
+    await importEvents([event()]);
+    d1.sqlite.exec(`UPDATE stores SET google_calendar_id = 'calendar-b@example.invalid' WHERE id = 'kyoto';
+      UPDATE stores SET google_calendar_id = '${CALENDAR_ID}' WHERE id = 'osaka'`);
+    expect((await list()).memos).toEqual([]);
+    d1.sqlite.prepare(
+      `INSERT INTO external_blocks (id, store_id, resource_id, source, start_at, end_at, status)
+       SELECT 'osaka-block', 'osaka', id, 'admin_block', ?, ?, 'active' FROM store_resources WHERE store_id = 'osaka' LIMIT 1`
+    ).run(utc("12:00"), utc("13:00"));
+    d1.sqlite.prepare(
+      `INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+       SELECT 'osaka-lock', 'osaka', resource_id, ?, 'external_block', id, 'confirmed' FROM external_blocks WHERE id = 'osaka-block'`
+    ).run(utc("12:55"));
+    const kept = rows("google_calendar_conflicts");
+    await importEvents([event({ summary: "新しい店舗" })], { store: "osaka" });
+    // The old store's row stays as it was.
+    expect(rows("google_calendar_conflicts")).toEqual(expect.arrayContaining(kept));
+    expect((await list()).memos).toMatchObject([{ storeId: "osaka", title: "新しい店舗" }]);
+    // The nightly walk of that store ends it too.
+    d1.sqlite.prepare("UPDATE google_calendar_events SET last_seen_at = '2026-01-01 00:00:00'").run();
+    await importEvents([], { store: "osaka" });
+    expect((await list()).memos).toEqual([]);
   });
 
   it("starts a new row, and leaves the settled one as it was, when staff settle an older version's warning during an import", async () => {

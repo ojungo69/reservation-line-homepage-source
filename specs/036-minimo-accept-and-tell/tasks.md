@@ -11,5 +11,5 @@
 - [x] T007 `src/minimo/events.ts`、`src/operations-health.ts`
 - [x] T008 `docs/minimo-four-store-sync.md`、014・023・028・031 の仕様の変わる所に、この仕様への案内を足す
 - [x] T009 レビュー、全部の試験
-- [x] T010 決着の読み方と、読み返しにある状態の分からない予約（FR-005、FR-008）。少ない枠数で、届いた・届かなかった、締切、予約、人の変更の組み合わせを総当たりで確かめる
-- [x] T011 休業日に入った予約（FR-014）: 試験、`src/minimo/inbound.ts`、`events.ts`、`docs/minimo-four-store-sync.md`
+- [x] T010 決着の読み方と、読み返しにある状態の分からない予約（FR-005、FR-008）。少ない枠数で、届いた・届かなかった、締切、予約、人の変更の組み合わせを総当たりで確かめる（使い捨ての確かめで、リポジトリには残していない。数は #237 の本文）
+- [x] T011 休業日に入った予約（FR-014）: 試験（手書きの写しと、終わった予約を含む）、`src/minimo/inbound.ts`、`events.ts`、`docs/minimo-four-store-sync.md`
