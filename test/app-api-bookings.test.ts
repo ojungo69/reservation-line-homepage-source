@@ -3,6 +3,12 @@ import { createAppFixture } from "./helpers/app-device";
 import { createShop, jst } from "./helpers/app-shop";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
+const off = vi.hoisted(() => new Set<string>());
+vi.mock("../src/runtime-config", async (original) => {
+  const real = await original<typeof import("../src/runtime-config")>();
+  return { ...real, isAppApiEnabled: (...[env, group]: Parameters<typeof real.isAppApiEnabled>) => !off.has(group) && real.isAppApiEnabled(env, group) };
+});
+
 // 2027-01-07 is a Thursday; noon in Japan.
 const NOW = Date.parse("2027-01-07T03:00:00.000Z");
 let db: SqliteD1Database;
@@ -13,6 +19,7 @@ const get = async (path: string) => (await phone.send("GET", path)).json as Reco
 const search = async (text: unknown) => (await phone.send("POST", "/customers/search", { text })).json as unknown as { customers: { id: string }[] };
 
 beforeEach(() => {
+  off.clear();
   vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
   db = createMigratedSqliteD1();
   shop = createShop(db);
@@ -69,6 +76,15 @@ describe("GET /bookings/:id", () => {
     expect((await get("/bookings/it")).can).toEqual(can);
   });
 
+  it.each([
+    ["answer", {}, { move: "line", cancel: "line" }], ["change", { approve: "line", reject: "line" }, {}]
+  ])("offers nothing of the group %s while it is switched off", async (group, ask, next) => {
+    off.add(group);
+    shop.book({ id: "ask", status: "pending_approval", start: jst("2027-01-22", "10:00"), minutes: 60, line: "hana-line" });
+    shop.book({ id: "next", start: jst("2027-01-20", "15:00"), minutes: 15, line: "hana-line" });
+    expect([(await get("/bookings/ask")).can, (await get("/bookings/next")).can]).toEqual([ask, next]);
+  });
+
   it.each([[179, "line"], [180, "unlikely"], [199, "unlikely"], [200, "none"]])("with %i of 200 LINE messages used, promises: %s", async (used, tell) => {
     shop.quota(used);
     shop.book({ id: "it", start: jst("2027-01-08", "10:00"), minutes: 60, line: "hana-line" });
@@ -90,7 +106,8 @@ describe("GET /bookings/:id", () => {
 
   it("lets go of a request whose deadline has passed", async () => {
     shop.book({ id: "late", status: "pending_approval", start: jst("2027-01-22", "10:00"), minutes: 60, expires: "2027-01-07T02:00:00.000Z", line: "hana-line" });
-    expect(await get("/bookings/late")).toMatchObject({ booking: { status: "expired" }, can: {} });
+    const { booking, can } = await get("/bookings/late");
+    expect([booking, can]).toEqual([expect.objectContaining({ status: "expired" }), {}]);
     expect(await phone.send("GET", "/bookings/none")).toMatchObject({ status: 404, json: { error: "gone" } });
   });
 });

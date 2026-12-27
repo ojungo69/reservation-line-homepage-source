@@ -24,7 +24,7 @@ it("has these routes and no other, each in its group, and only those that read a
     asked.length = 0;
     const answer = await phone.send(method, path.replaceAll(/:\w+/g, "x"), method === "GET" ? undefined : {});
     const isOff = answer.status === 404 && answer.json.error === "off";
-    routes[`${method} ${path}`] = `${asked.join()} ${isOff ? "off" : "open"}`;
+    routes[`${method} ${path}`] = `${asked[0]} ${isOff ? "off" : "open"}`;
   }
   expect(routes).toEqual({
     "POST /pair": "read open",

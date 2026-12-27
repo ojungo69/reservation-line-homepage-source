@@ -7,4 +7,4 @@
 - [x] T005 `src/app-api/bookings.ts`・`tell.ts` と `test/app-api-bookings.test.ts`
 - [x] T006 `src/app-api/writes.ts` と `test/app-api-writes.test.ts`、`test/app-api.worker.test.ts`。期限切れの掃除を `src/reservations/expiration-sweep.ts` に移す
 - [x] T007 全部の試験と、認証と書き込みの独立した審査。経路の一覧と組を固定する試験（`test/app-api-routes.test.ts`）
-- [x] T008 本番に、読む組（`read`）を入れる。どの環境でどの経路が開くかを固定する試験（`test/app-api-routes.test.ts`）
+- [x] T008 本番に、読む組（`read`）を入れる。どの環境でどの経路が開くかを固定する試験（`test/app-api-routes.test.ts`）。切ってある組の操作は `can` に入れず、予定の `alerts` で「いまは見るだけ」「通知はまだ来ない」と伝える
