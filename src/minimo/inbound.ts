@@ -1,7 +1,7 @@
 import { isMinimoTitleSql, memoTimesStatement } from "../google/calendar-memos";
 import { generateSlotTimesForRange, SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
 import { classifyReservationWriteError } from "../reservations/write-error";
-import { JST_OFFSET_MS } from "../time-utils";
+import { JST_OFFSET_MS, toIso } from "../time-utils";
 import type { MinimoAccount } from "./config";
 import { cancelRestore } from "./calendar-restore";
 import type { MinimoReservationIndex } from "./reservations";
@@ -159,6 +159,9 @@ async function repairLocks(context: ImportContext, block: ImportedBlock, slots: 
 }
 
 type Interval = { startAt: string; endAt: string };
+const DAY_MS = 86_400_000;
+/** Midnight in Japan, before a time. */
+const startOfDay = (time: number) => Math.floor((time + JST_OFFSET_MS) / DAY_MS) * DAY_MS - JST_OFFSET_MS;
 
 /**
  * What a booking comes to without meeting a slot of another owner: a plan that the calendar import left out, or a day on
@@ -172,8 +175,7 @@ async function overlapWithoutSlots(
     memoTimesStatement(db, { from, to, storeId }),
     db.prepare("SELECT starts_at AS startAt, ends_at AS endAt FROM store_closures WHERE store_id = ? AND starts_at < ? AND ends_at > ?")
       .bind(storeId, to, from),
-    db.prepare("SELECT 1 FROM store_business_hours WHERE store_id = ? AND weekday = ? AND active = 1 LIMIT 1")
-      .bind(storeId, new Date(Date.parse(from) + JST_OFFSET_MS).getUTCDay())
+    db.prepare("SELECT DISTINCT weekday FROM store_business_hours WHERE store_id = ? AND active = 1").bind(storeId)
   ]);
   const old = existing?.status === "active" && existing.resource_id === resourceId ? existing : null;
   // Over the time that the booking had before, a plan or a closure has been reported or was made later.
@@ -183,9 +185,12 @@ async function overlapWithoutSlots(
   const isTaken = (memos.results as (Interval & { resourceId: string; minimoOrigin: number })[])
     .some((memo) => memo.resourceId === resourceId && !memo.minimoOrigin && isNew(memo));
   if (isTaken) return "slot_conflict";
-  // A weekday without business hours is closed as a whole.
-  const closed = hours.results.length > 0 ? closures.results as Interval[] : [{ startAt: from, endAt: to }];
-  return closed.some(isNew) ? "store_closed" : null;
+  const open = new Set((hours.results as { weekday: number }[]).map(({ weekday }) => weekday));
+  // The day of its start and that of its end, because a booking can go on past midnight.
+  const closedDays = [Date.parse(from), Date.parse(to) - 1].map(startOfDay)
+    .filter((start) => !open.has(new Date(start + JST_OFFSET_MS).getUTCDay()))
+    .map((start) => ({ startAt: toIso(new Date(start)), endAt: toIso(new Date(start + DAY_MS)) }));
+  return [...closures.results as Interval[], ...closedDays].some(isNew) ? "store_closed" : null;
 }
 
 async function writeImport(

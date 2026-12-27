@@ -23,7 +23,7 @@ export async function readMinimoEvents(db: D1Database, nowMs = Date.now()): Prom
     const { reason, start_at: startAt, date, closed, opened } = JSON.parse(metadata) as {
       reason: string; start_at: string; date: string; closed: number; opened: number;
     };
-    return action === "minimo_sync_accept"
-      ? { id, storeId, kind: "accepted", date, closed, opened } : { id, storeId, kind: reason === "store_closed" ? "closed" : "taken", startAt };
+    if (action === "minimo_sync_accept") return { id, storeId, kind: "accepted", date, closed, opened };
+    return { id, storeId, kind: reason === "store_closed" ? "closed" : "taken", startAt };
   });
 }
