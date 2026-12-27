@@ -95,7 +95,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 
 | 経路 | 組 | `key` のほかの本文 |
 |---|---|---|
-| `POST /blocks` | `hold` | `storeId`、`start`、`end`、`label`（1〜120 字、1 行） |
+| `POST /blocks` | `hold` | `storeId`、`start`、`end`、`label`（1 行。1〜120 字、UTF-16 の単位で数える） |
 | `POST /blocks/:id/cancel` | `hold` | — |
 
 - 時刻は 5 分きざみ。始まりは `GET /desk` の `from` から `to` までの日。過ぎた時刻と、営業時間の外でもよい。長さは 2 日まで。

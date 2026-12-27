@@ -40,18 +40,23 @@ const succeed = async (request: AppRequest, id: string): Promise<Response> => {
 };
 
 /** A write was forbidden: because the device was stopped meanwhile, or because of the person? */
-export const refuseWriter = async ({ c, db, deviceId }: AppRequest): Promise<Response> => {
+export const refuseWriter = async ({ c, db, deviceId }: AppRequest, extra?: Parameters<typeof refuse>[3]): Promise<Response> => {
   const device = await db.prepare("SELECT stopped_at FROM app_devices WHERE id = ?").bind(deviceId).first<{ stopped_at: string | null }>();
-  return !device || device.stopped_at ? refuse(c, 401, "stopped") : refuse(c, 403, "forbidden");
+  return !device || device.stopped_at ? refuse(c, 401, "stopped") : refuse(c, 403, "forbidden", extra);
 };
 
 /** Tells the app why, with the booking as it is now when there is one. */
 const fail = async (request: AppRequest, reason: string, id?: string): Promise<Response> => {
-  const { c } = request;
-  if (reason === "forbidden") return refuseWriter(request);
+  const found = id ? await readBooking(request, id) : null, extra = found ? { booking: found.booking } : undefined;
+  if (reason === "forbidden") return refuseWriter(request, extra);
   const [status, error] = REFUSALS[reason] ?? [400, "invalid"];
-  const found = id ? await readBooking(request, id) : null;
-  return refuse(c, status, error, found ? { booking: found.booking } : undefined);
+  return refuse(request.c, status, error, extra);
+};
+
+/** The chair that a booking or a hold takes; only clear in a shop with one. */
+export const onlyChair = async ({ db }: AppRequest, storeId: string): Promise<string | undefined> => {
+  const { results } = await db.prepare("SELECT id FROM store_resources WHERE store_id = ? AND active = 1 LIMIT 2").bind(storeId).all<{ id: string }>();
+  return results.length === 1 ? results[0].id : undefined;
 };
 
 /** The booking or the hold this number has already produced or changed. */
@@ -198,11 +203,11 @@ export const createBooking = async (request: AppRequest): Promise<Response> => {
   const number = numberFor("create", key), again = await settledBy(request, number);
   if (again) return answerAgain(again);
 
-  const { results: chairs } = await db.prepare("SELECT id FROM store_resources WHERE store_id = ? AND active = 1 LIMIT 2").bind(storeId).all<{ id: string }>();
-  if (chairs.length !== 1) return refuse(c, 400, "invalid");
+  const resourceId = await onlyChair(request, storeId);
+  if (!resourceId) return refuse(c, 400, "invalid");
   const result = await createAdminReservation({
     db, admin, lineChannelId: c.env.LINE_CHANNEL_ID,
-    request: { idempotencyKey: number, source: "phone_admin", origin: "walk_in", storeId, serviceIds, resourceId: chairs[0].id, startAt: start, customerId }
+    request: { idempotencyKey: number, source: "phone_admin", origin: "walk_in", storeId, serviceIds, resourceId, startAt: start, customerId }
   });
   if (!result.ok) {
     const late = await settledBy(request, number);

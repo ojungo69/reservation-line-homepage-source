@@ -79,7 +79,7 @@ describe("holding time under a name", () => {
   });
 
   it.each([
-    ["no label", { label: undefined }], ["an empty label", { label: "  " }], ["a long label", { label: "あ".repeat(121) }], ["a label of two lines", { label: "山田\n全身" }],
+    ["no label", { label: undefined }], ["an empty label", { label: "  " }], ["a long label", { label: "あ".repeat(121) }], ["a label nobody can see", { label: "\u200B\u2060 \uFEFF" }], ["a label of two lines", { label: "山田\n全身" }],
     ["no number", { key: "1" }], ["no shop", { storeId: undefined }], ["a shop that is not there", { storeId: "nowhere" }],
     ["a time without its zone", { start: "2027-01-08T15:00:00" }], ["a start between two steps", { start: jst("2027-01-08", "15:02") }], ["an end between two steps", { end: jst("2027-01-08", "15:47") }],
     ["an end before the start", { end: START }], ["three days", { end: new Date(Date.parse(START) + 3 * DAY).toISOString() }],
@@ -107,6 +107,30 @@ describe("holding time under a name", () => {
     expect(await hold(current)).toEqual({ status: 409, json: { ok: false, error: "taken" } });
     expect(records(current)).toBe(before);
     expect(await hold(current, { start: END, end: jst("2027-01-08", "15:50") })).toMatchObject({ status: name === "another hold" ? 200 : 409 });
+  });
+
+  it("does not go over a visit that is over, though it has given its locks back", async () => {
+    const at = (clock: string) => jst("2027-01-05", clock);
+    current.shop.book({ status: "completed", start: at("15:00"), minutes: 55, locks: false });
+    // Nobody came: that time was free after all.
+    current.shop.book({ status: "no_show", start: at("17:00"), minutes: 55, locks: false });
+    const before = records(current);
+    for (const [start, end] of [["14:30", "15:05"], ["15:15", "15:30"], ["15:55", "16:30"]]) {
+      expect(await hold(current, { start: at(start), end: at(end) })).toEqual({ status: 409, json: { ok: false, error: "taken" } });
+    }
+    expect(records(current)).toBe(before);
+    for (const [start, end] of [["14:30", "15:00"], ["16:00", "16:30"], ["17:00", "17:30"]]) expect(await hold(current, { start: at(start), end: at(end) })).toMatchObject({ status: 200 });
+    // Today's visit ended early. What is left of it is shown as free, and can be taken.
+    current.shop.book({ status: "completed", start: jst("2027-01-07", "11:30"), minutes: 55, locks: false });
+    expect(await hold(current, { start: jst("2027-01-07", "12:00"), end: jst("2027-01-07", "12:30") })).toMatchObject({ status: 200 });
+  });
+
+  it("answers a resend after midnight, when the plan no longer shows the day", async () => {
+    const key = randomUUID(), body = { key, start: jst("2026-12-24", "10:00"), end: jst("2026-12-24", "10:30") }, first = await hold(current, body);
+    expect(first.status).toBe(200);
+    vi.setSystemTime(NOW + DAY);
+    expect(await hold(current, body)).toEqual(first);
+    expect(await hold(current, { ...body, key: randomUUID() })).toMatchObject({ status: 400 });
   });
 
   it("answers a corrected resend with what the number has already made", async () => {

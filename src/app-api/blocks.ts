@@ -5,13 +5,15 @@ import { isAdminMutationRateLimited } from "../admin/settings-route-helpers";
 import { getString, scheduleQueueKicks } from "../routes/shared";
 import { answer, refuse, type AppRequest } from "./auth";
 import { readBlock, shownRange } from "./desk";
-import { KEY, numberFor, refuseWriter, settledBy } from "./writes";
+import { KEY, numberFor, onlyChair, refuseWriter, settledBy } from "./writes";
 
 // A hold takes time under a few words, for what has no registered customer: a surname heard on the phone, cleaning,
 // an errand. Nobody is told. It is the "no bookings" block of the web, and one can take away what the other has made.
 
 const LABEL_LIMIT = 120;
 const CONTROL = /[\p{Cc}\p{Zl}\p{Zp}]/u;
+/** Takes up no room on the screen. */
+const UNSEEN = /[\p{Cf}\s]/gu;
 
 /** Unlike a booking, a hold may lie outside the opening hours, so a time that is refused is a malformed one. */
 const REFUSALS: Record<string, readonly [ContentfulStatusCode, string]> = {
@@ -32,19 +34,18 @@ export const createHold = async (request: AppRequest): Promise<Response> => {
   const { c, db, admin, body, nowMs } = request;
   const key = getString(body, "key", 36), storeId = getString(body, "storeId", 64), label = getString(body, "label", 200)?.trim();
   const start = getString(body, "start", 40), end = getString(body, "end", 40), startMs = start ? parseStrictIsoOffsetInstantMs(start) : null;
-  if (!key || !KEY.test(key) || !storeId || !label || label.length > LABEL_LIMIT || CONTROL.test(label)) return refuse(c, 400, "invalid");
-  // Things are written down while they go on, or afterwards. What the plan does not show could not be found again.
-  const { from, to } = shownRange(nowMs), earliestMs = Date.parse(from);
-  if (!start || !end || startMs === null || startMs < earliestMs || startMs >= Date.parse(to) || parseStrictIsoOffsetInstantMs(end) === null) return refuse(c, 400, "invalid");
+  if (!key || !KEY.test(key) || !storeId || !label?.replace(UNSEEN, "") || label.length > LABEL_LIMIT || CONTROL.test(label)) return refuse(c, 400, "invalid");
+  if (!start || !end || startMs === null || parseStrictIsoOffsetInstantMs(end) === null) return refuse(c, 400, "invalid");
   if (await isAdminMutationRateLimited(c, db, admin.id)) return refuse(c, 429, "wait");
 
   // The number has its hold, whatever was corrected before sending it again. The app compares it with what it asked for.
   const number = numberFor("hold", key), again = await settledBy(request, number);
   if (again) return succeed(request, again);
-  const { results: chairs } = await db.prepare("SELECT id FROM store_resources WHERE store_id = ? AND active = 1 LIMIT 2").bind(storeId).all<{ id: string }>();
-  if (chairs.length !== 1) return refuse(c, 400, "invalid");
+  // Things are written down while they go on, or afterwards. What the plan does not show could not be found again.
+  const { from, to } = shownRange(nowMs), earliestMs = Date.parse(from), resourceId = await onlyChair(request, storeId);
+  if (!resourceId || startMs < earliestMs || startMs >= Date.parse(to)) return refuse(c, 400, "invalid");
   const result = await createAdminExternalBlock({
-    db, admin, earliestMs, request: { idempotencyKey: number, storeId, resourceId: chairs[0].id, startAt: start, endAt: end, title: label }
+    db, admin, earliestMs, request: { idempotencyKey: number, storeId, resourceId, startAt: start, endAt: end, title: label }
   });
   // The same number may have succeeded in an overlapping request.
   const id = result.ok ? result.externalBlockId : await settledBy(request, number);

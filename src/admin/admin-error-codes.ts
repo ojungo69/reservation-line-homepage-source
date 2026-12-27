@@ -44,6 +44,7 @@ export const ADMIN_API_FAILURE_CODES = [
   "already_merged",
   "already_resolved",
   "checked_in_locked",
+  "closure_linked",
   "customer_blocked",
   "customer_not_found",
   "customer_time_conflict",
