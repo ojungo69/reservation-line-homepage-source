@@ -263,6 +263,15 @@ describe("Minimo ownership carried over to the list just read (specs/036-minimo-
     }
   });
 
+  it.each(["ignored", "held"] as const)("takes nothing for a person's that a booking read as %s without a time may have done", (status) => {
+    const before = list([noon, five, seven], [booking(one, one, { status, startAt: null, endAt: null })]);
+    // It went, and its start opened. Or it can be read now, and closes the one where it stands.
+    expect(carry(list(open), dayBefore, before)).toEqual({ owned: rights, edit: null });
+    expect(carry(list([noon, five], [booking(seven, at("10:30"))]), dayBefore, before)).toEqual({ owned: rights, edit: null });
+    // Under a booking that can be read, only a person opens a start.
+    expect(carry(list(open, [booking(one, at("04:45"))]), dayBefore, before).edit).toEqual({ closed: 0, opened: 1 });
+  });
+
   it("takes no start more than six hours ahead for the cutoff's", () => {
     for (const [nowMs, edit] of [[morning, null], [morning - 1, { closed: 1, opened: 0 }]] as const) {
       expect(carry(list([seven]), nowMs, list([three, seven]), { "artist-1": [five] }).edit).toEqual(edit);

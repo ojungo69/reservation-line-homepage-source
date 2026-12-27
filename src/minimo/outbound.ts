@@ -14,11 +14,14 @@ export type AvailabilityInputs = {
 };
 export type ScheduleOwnership = { snapshot: MinimoSchedule; owned: Record<string, string[]> };
 
-/** The starts still ahead. Minimo takes a start off its list once it has begun, which is nobody's edit. An unreadable time stays in. */
+/** Minimo takes such a start off its list, which is nobody's edit. An unreadable time has not begun. */
+const hasBegun = (slot: string, nowMs: number) => Date.parse(slot) <= nowMs;
+
+/** The starts still ahead. */
 export function availabilityKey(schedule: MinimoSchedule, nowMs: number): string {
   return JSON.stringify(schedule.entries.map((entry) => ({
     staffId: entry.staffId,
-    openSlots: entry.openSlots.filter((slot) => !(Date.parse(slot) <= nowMs)).sort((a, b) => a.localeCompare(b))
+    openSlots: entry.openSlots.filter((slot) => !hasBegun(slot, nowMs)).sort((a, b) => a.localeCompare(b))
   })).sort((a, b) => compareMinimoIds(a.staffId, b.staffId)));
 }
 
@@ -28,12 +31,19 @@ const LONGEST_CUTOFF_MS = 6 * 60 * 60_000;
 
 type StylistDay = { open: string[]; bookings: MinimoReservation[] };
 
+/** A booking with an unknown status, or a held one without a readable time, may hold any cell. */
+const isUnreadable = ({ status, startAt, endAt }: MinimoReservation) =>
+  status === "ignored" || (status === "held" && (!startAt || !endAt));
+
 const covers = (booking: MinimoReservation, slot: string) => booking.status === "confirmed"
   && Date.parse(slot) < Date.parse(booking.endAt ?? "") && Date.parse(slot) + CELL_MS > Date.parse(booking.startAt ?? "");
 
-/** The starts open in `one` list and not in the `other`, unless a booking that the other alone has in that cell explains it. */
+/**
+ * The starts open in `one` list and not in the `other`, unless a booking that the other alone has in that cell explains it,
+ * or may explain it: the list read back right after a write is kept even with an unreadable booking in it.
+ */
 const unexplained = (one: StylistDay, other: StylistDay) => one.open.filter((slot) => !other.open.includes(slot)
-  && !other.bookings.some((booking) => covers(booking, slot)
+  && !other.bookings.some((booking) => (isUnreadable(booking) || covers(booking, slot))
     && !one.bookings.some((same) => same.id === booking.id && covers(same, slot))));
 
 export type MinimoEdit = { closed: number; opened: number };
@@ -58,8 +68,7 @@ export function carryOwnership(
   const kept: Record<string, string[]> = Object.create(null);
   const dayOf = (schedule: MinimoSchedule, staffId: string): StylistDay => {
     const entry = schedule.entries.find((row) => row.staffId === staffId);
-    // A start that has begun leaves the list as well.
-    return { open: entry?.openSlots.filter((slot) => !(Date.parse(slot) <= nowMs)) ?? [], bookings: entry?.reservations ?? [] };
+    return { open: entry?.openSlots.filter((slot) => !hasBegun(slot, nowMs)) ?? [], bookings: entry?.reservations ?? [] };
   };
   for (const [staffId, rights] of Object.entries(owned)) {
     if (!rights.length) continue;
@@ -93,8 +102,7 @@ export function checkSchedule(account: MinimoAccount, schedule: MinimoSchedule):
     if (!entry) {
       throw new Error("minimo_staff_missing");
     }
-    if (entry.reservations.some((reservation) => reservation.status === "ignored"
-      || (reservation.status === "held" && (!reservation.startAt || !reservation.endAt)))) {
+    if (entry.reservations.some(isUnreadable)) {
       throw new Error("minimo_unknown_reservation_status");
     }
     if (entry.reservations.some((reservation) => (reservation.status === "confirmed" || reservation.status === "held")

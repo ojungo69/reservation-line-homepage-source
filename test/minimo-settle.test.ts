@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished } from "vitest";
+import { settledDayState } from "../src/minimo/settle";
 import { runMinimoSync } from "../src/minimo/sync";
 import { createMinimoFixture } from "./helpers/minimo";
 
@@ -128,6 +129,21 @@ describe("Minimo uncertain write", () => {
     expect(f.accepts()).toEqual([{ date: day, closed: 0, opened: 0 }]);
   });
 
+  it("takes no start for a person's that a booking with an unknown status may have held", async () => {
+    const f = await sweptDay();
+    f.occupy("07:00");
+    const fetchImpl = f.onReadBack((bookings) => {
+      bookings.push({ reservation_id: "strange", status: 99 });
+      return [];
+    });
+    expect(await f.sweep({ fetchImpl })).toMatchObject({ outcome: "complete", closed: 1 });
+    // The booking goes before anybody could read it, and Minimo opens 16:00 again.
+    f.remote.set(remoteKey, jst("16:00", "18:00"));
+    expect(await f.sweep()).toMatchObject({ outcome: "complete", closed: 1, error: undefined });
+    expect(f.accepts()).toEqual([]);
+    expect(f.baseline()).toMatchObject({ status: "verified", owned_json: owned("04:00", "07:00") });
+  });
+
   it("remembers a booking that came to a start while that was being closed, so that nobody else opened it when it goes", async () => {
     const f = await sweptDay();
     f.occupy("07:00");
@@ -203,7 +219,7 @@ describe("Minimo uncertain write", () => {
     expect(f.remote.get(remoteKey)).toEqual(jst("13:00", "16:00", "18:00"));
   });
 
-  it("does not take a start that its own write closed for the cutoff's, to explain away what a person closed", async () => {
+  it("takes no change for a person's that the cutoff and a lost write explain, and never opens that start again", async () => {
     const f = await sweptDay();
     f.free("local-kyoto");
     await f.sweep();
@@ -211,15 +227,54 @@ describe("Minimo uncertain write", () => {
     for (const time of ["08:00", "10:00"]) f.occupy(time);
     await f.sweep();
     expect(f.baseline()).toMatchObject({ owned_json: owned("08:00", "09:00") });
-    // The write closes 11:30 and reopens 17:00, which a stylist closes before anybody knows that the write arrived.
+    // The write closes 11:30 and reopens 17:00. Then 12:00 alone is open: either a person closed 17:00 within minutes, or the
+    // write never arrived and the cutoff took 11:30.
     f.free("busy-08:00");
     f.occupy("01:45");
     expect(await f.sweep({ fetchImpl: f.onReadBack(() => jst("13:30")) })).toMatchObject({ error: "minimo_write_unverified" });
     expect(f.remote.get(remoteKey)).toEqual(jst("12:00", "17:00"));
     f.remote.set(remoteKey, jst("12:00"));
     expect(await f.sweep()).toMatchObject({ outcome: "complete", reopened: 0, error: undefined });
-    expect(f.accepts()).toEqual([{ date: day, closed: 1, opened: 0 }]);
-    expect(f.baseline()).toMatchObject({ status: "verified", owned_json: "{}" });
+    expect(f.accepts()).toEqual([]);
+    expect(f.baseline()).toMatchObject({ status: "verified", owned_json: owned("09:00") });
+    expect(await f.sweep()).toMatchObject({ outcome: "complete", reopened: 0, error: undefined });
+    expect(f.remote.get(remoteKey)).toEqual(jst("12:00"));
+  });
+
+  it("takes no change for a person's when the cutoff took one of the starts that a lost write was closing", async () => {
+    const f = await sweptDay();
+    f.free("local-kyoto");
+    await f.sweep();
+    f.remote.set(remoteKey, jst("11:30", "12:00", "15:00", "18:00"));
+    f.occupy("09:00");
+    await f.sweep();
+    expect(f.baseline()).toMatchObject({ owned_json: owned("09:00") });
+    f.occupy("03:00");
+    f.answerPosts("200-not-applied");
+    expect(await f.sweep()).toMatchObject({ error: "minimo_write_unverified" });
+    f.answerPosts("204");
+    f.remote.set(remoteKey, jst("12:00", "15:00"));
+    expect(await f.sweep()).toMatchObject({ outcome: "complete", closed: 1, error: undefined });
+    expect(f.accepts()).toEqual([]);
+    expect(f.remote.get(remoteKey)).toEqual(jst("15:00"));
+    expect(f.baseline()).toMatchObject({ status: "verified", owned_json: owned("03:00", "09:00") });
+  });
+
+  it("ends the rights of every stylist whose starts a person may have changed, and of nobody else", () => {
+    const at = (time: string) => `${day}T${time}:00.000Z`;
+    const list = (starts: Record<string, string[]>) => ({ date: day, entries: Object.entries(starts)
+      .map(([staffId, times]) => ({ staffId, openSlots: times.map(at), reservations: [] })) });
+    const rights = (starts: Record<string, string[]>) => Object.fromEntries(Object.entries(starts).map(([id, times]) => [id, times.map(at)]));
+    // The write reopens a's 07:00 and closes b's 07:00. Then a person closes one of the two, or the write was lost: the list
+    // looks the same, and only c is out of it.
+    const row = {
+      snapshot_json: JSON.stringify(list({ a: ["03:00"], b: ["03:00", "07:00"], c: ["03:00"] })),
+      owned_json: JSON.stringify(rights({ a: ["07:00", "09:00"], b: ["09:00"], c: ["09:00"] })),
+      pending_snapshot_json: JSON.stringify(list({ a: ["03:00", "07:00"], b: ["03:00"], c: ["03:00"] })),
+      pending_owned_json: JSON.stringify(rights({ a: ["09:00"], b: ["07:00", "09:00"], c: ["09:00"] }))
+    };
+    expect(settledDayState(row, list({ a: ["03:00"], b: ["03:00"], c: ["03:00"] }), Date.parse(at("00:00"))))
+      .toEqual({ owned: rights({ c: ["09:00"] }), edit: { closed: 1, opened: 0 } });
   });
 
   it("keeps the right to a later start when the write that reopened today's only one never landed", async () => {

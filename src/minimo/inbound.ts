@@ -1,4 +1,4 @@
-import { isMinimoTitleSql, LONGEST_MINIMO_BOOKING_MINUTES, memoTimesStatement } from "../google/calendar-memos";
+import { isMinimoTitleSql, memoTimesStatement } from "../google/calendar-memos";
 import { generateSlotTimesForRange, SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
 import { classifyReservationWriteError } from "../reservations/write-error";
 import type { MinimoAccount } from "./config";
@@ -224,7 +224,7 @@ async function applyReservation(context: ImportContext, reservation: MinimoReser
 function reservationSlots(reservation: MinimoReservation) {
   const slots = reservation.startAt && reservation.endAt ? generateSlotTimesForRange(
     new Date(reservation.startAt), new Date(reservation.endAt), SLOT_LOCK_INTERVAL_MINUTES,
-    { maxDurationMs: LONGEST_MINIMO_BOOKING_MINUTES * 60_000 }
+    { maxDurationMs: 720 * 60_000 }
   ) : undefined;
   if (!slots?.length) throw new Error("minimo_invalid_reservation");
   return slots;
@@ -244,10 +244,7 @@ async function applyConfirmedReservation(
   // fenced batch that releases its locks and takes none. The poller never newly imports an ended booking.
   const ended = existing?.status === "active" && Date.parse(reservation.endAt!) <= now();
   if (ended && sameInterval && existing.locks === 0) return null;
-  if (existing?.status !== "active" && await coveredByManualCopy(context, reservation, resourceId, slots.length)) {
-    if (mode === "apply") await recordSyncConflict(db, context.lease, "mirror_covered", reservation.id, now());
-    return null;
-  }
+  if (existing?.status !== "active" && await leftToManualCopy(context, reservation, resourceId, slots.length)) return null;
   const conflict = !ended && await db.prepare(`SELECT id FROM slot_locks
     WHERE store_id = ? AND resource_id = ? AND slot_at >= ? AND slot_at < ?
       AND NOT (owner_type = 'external_block' AND owner_id = ?) LIMIT 1`)
@@ -258,6 +255,15 @@ async function applyConfirmedReservation(
   return writeImport(context, reservation, existing, resourceId, ended ? [] : slots, nowIso, sameInterval);
 }
 
+
+/** For a first import only: a booking that moves onto such a copy is a conflict, which `conflictImport` records. */
+async function leftToManualCopy(
+  context: ImportContext, reservation: MinimoReservation, resourceId: string, slotCount: number
+): Promise<boolean> {
+  if (!await coveredByManualCopy(context, reservation, resourceId, slotCount)) return false;
+  if (context.mode === "apply") await recordSyncConflict(context.db, context.lease, "mirror_covered", reservation.id, context.now());
+  return true;
+}
 
 // A manual copy may stand in only while that one owner holds the entire interval.
 async function coveredByManualCopy(
