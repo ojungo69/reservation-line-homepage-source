@@ -96,6 +96,22 @@ describe("holding time under a name", () => {
     expect(await hold(current)).toEqual({ status: 400, json: { ok: false, error: "invalid" } });
   });
 
+  it("does not hold time on a chair that was replaced in the middle of it", async () => {
+    let calls = 0, shop = open((call) => { calls = call + 1; }), swapped = 0;
+    await hold(shop);
+    for (let at = 1; at < calls; at++) {
+      shop = open((call, when) => {
+        if (call !== at || when !== "before" || count(shop, "external_blocks") > 0) return;
+        shop.db.sqlite.exec("UPDATE store_resources SET active = 0 WHERE store_id = 'kyoto'; INSERT INTO store_resources (id, store_id, name) VALUES ('new', 'kyoto', 'New')");
+        swapped++;
+      });
+      const key = randomUUID();
+      if ((await hold(shop, { key })).status !== 200) expect(await hold(shop, { key })).toMatchObject({ status: 200 });
+      if (count(shop, "store_resources WHERE id = 'new'") > 0) expect([at, count(shop, "external_blocks WHERE resource_id != 'new'"), count(shop, "slot_locks WHERE resource_id != 'new'")]).toEqual([at, 0, 0]);
+    }
+    expect(swapped).toBeGreaterThan(3);
+  });
+
   it.each([
     ["a booking", (shop: Shop) => shop.shop.book({ start: jst("2027-01-08", "15:40"), minutes: 60 })],
     ["another hold", (shop: Shop) => hold(shop, { start: jst("2027-01-08", "14:30"), end: jst("2027-01-08", "15:05") })],

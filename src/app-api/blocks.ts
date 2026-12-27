@@ -18,7 +18,9 @@ const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}\s\u2800]/gu;
 /** Unlike a booking, a hold may lie outside the opening hours, so a time that is refused is a malformed one. */
 const REFUSALS: Record<string, readonly [ContentfulStatusCode, string]> = {
   slot_unavailable: [409, "taken"], invalid_transition: [409, "done"], closure_linked: [409, "closure"],
-  idempotency_in_progress: [503, "running"], not_found: [404, "gone"], write_failed: [500, "failed"]
+  idempotency_in_progress: [503, "running"], not_found: [404, "gone"], write_failed: [500, "failed"],
+  // The chair was replaced in the middle of it. Sent again, the same number takes the new one.
+  resource_not_available: [503, "running"]
 };
 
 /** The signal is safe to repeat; a first request cut off after its commit never sent it. */
@@ -27,7 +29,7 @@ const succeed = async (request: AppRequest, id: string): Promise<Response> => {
   return answer(request.c, { block: await readBlock(request, id) });
 };
 
-const fail = async (request: AppRequest, reason: string): Promise<Response> =>
+const fail = (request: AppRequest, reason: string): Response | Promise<Response> =>
   (reason === "forbidden" ? refuseWriter(request) : refuse(request.c, ...REFUSALS[reason] ?? [400, "invalid"]));
 
 export const createHold = async (request: AppRequest): Promise<Response> => {
@@ -48,8 +50,9 @@ export const createHold = async (request: AppRequest): Promise<Response> => {
     db, admin, earliestMs, request: { idempotencyKey: number, storeId, resourceId, startAt: start, endAt: end, title: label }
   });
   // The same number may have succeeded in an overlapping request.
-  const id = result.ok ? result.externalBlockId : await settledBy(request, number);
-  return id ? succeed(request, id) : fail(request, result.ok ? "write_failed" : result.reason);
+  if (result.ok) return succeed(request, result.externalBlockId);
+  const late = await settledBy(request, number);
+  return late ? succeed(request, late) : fail(request, result.reason);
 };
 
 export const cancelHold = async (request: AppRequest): Promise<Response> => {

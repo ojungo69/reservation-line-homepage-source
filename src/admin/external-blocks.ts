@@ -216,6 +216,13 @@ const mapBatchError = (error: unknown): AdminExternalBlockFailure => {
       reason: "slot_unavailable"
     };
   }
+  if (message.includes("lock_owner_missing")) {
+    // Expected: the chair was switched off after it was looked up, so there was no block for the locks to belong to.
+    return {
+      ok: false,
+      reason: "resource_not_available"
+    };
+  }
   // An idempotency_keys UNIQUE collision is handled by resolveExternalBlockBatchFailure (a
   // TTL-aware re-resolve), not here: a concurrent in-flight request replays
   // cached/idempotency_in_progress, while a post-TTL expired row falls through to this
@@ -357,18 +364,21 @@ export async function createAdminExternalBlock(input: {
             status,
             created_by,
             updated_at
-          ) VALUES (?, ?, ?, 'admin_block', ?, ?, ?, 'active', ?, ?)
+          )
+          SELECT ?, store_id, id, 'admin_block', ?, ?, ?, 'active', ?, ?
+          FROM store_resources WHERE id = ? AND store_id = ? AND active = 1
         `
       )
       .bind(
         externalBlockId,
-        context.storeId,
-        context.resourceId,
         titleSnapshot,
         toIso(startAt),
         toIso(endAt),
         input.admin.id,
-        nowIso
+        nowIso,
+        // Read again here: without the row, the locks below have no owner and nothing is written.
+        context.resourceId,
+        context.storeId
       ),
     // A Minimo booking that came in over something else has no locks yet, so the ones below would not meet it.
     minimoSlotGuard({ db: input.db, storeId: context.storeId, resourceId: context.resourceId, startAt: toIso(startAt), endAt: toIso(endAt) }),
