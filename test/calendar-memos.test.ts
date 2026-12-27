@@ -61,9 +61,11 @@ describe("calendar memos (specs/034-calendar-memos, specs/035-calendar-moves)", 
         GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: "unused", LINE_OPERATIONS_USER_IDS: "", GOOGLE_DRIFT_ALERT_LIVE: "false"
       },
       accessTokenProvider: async () => "token",
-      fetcher: (async (url: string) => {
+      fetcher: (async (url: string, init?: RequestInit) => {
         const id = /\/events\/([^/?]+)$/.exec(url)?.[1];
         if (!id) return Response.json({ items, nextSyncToken: `sync-${jobs}` });
+        // A request for one plan must not hold the import up.
+        expect(init?.signal).toBeInstanceOf(AbortSignal);
         asked.push(id);
         const answer = google[id];
         if (answer instanceof Error) throw answer;

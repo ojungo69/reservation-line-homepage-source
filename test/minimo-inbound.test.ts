@@ -548,7 +548,9 @@ describe("a Minimo booking that comes to a taken time (specs/036-minimo-accept-a
     expect(await apply()).toMatchObject({ imported: 1 });
     sqlite.exec(noTuesdays);
     addMemo(sqlite, "memo", "osaka", at("03:00"), at("03:30"));
-    expect(await apply({ startAt: at("02:00"), endAt: at("03:30") }, Date.parse(at("04:00")))).toMatchObject({ updated: 1 });
+    for (const [endAt, seenAt] of [["03:00", "04:00"], ["03:30", "05:00"]]) {
+      expect(await apply({ startAt: at("02:00"), endAt: at(endAt) }, Date.parse(at(seenAt)))).toMatchObject({ updated: 1 });
+    }
     expect([taken(), closed()]).toEqual([[], []]);
   });
 });
