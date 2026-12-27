@@ -113,6 +113,14 @@ describe("GET /bookings/:id", () => {
 });
 
 describe("customers", () => {
+  it("looks up the LINE account of a customer by the customer", async () => {
+    const prepare = vi.spyOn(db, "prepare");
+    await search("");
+    const sql = prepare.mock.calls.map(([text]) => text).find((text) => text.includes("li.official_friend_status")) ?? "";
+    const plan = db.sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((step) => String(step.detail));
+    expect(plan.filter((detail) => detail.startsWith("SEARCH li "))).toEqual([expect.stringContaining("idx_line_identities_customer")]);
+  });
+
   beforeEach(() => {
     db.sqlite.exec(`
       UPDATE customers SET display_name = '佐藤　花', display_name_kana = 'サトウ ハナ' WHERE id = 'hana';

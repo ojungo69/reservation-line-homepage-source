@@ -42,8 +42,8 @@ const operationsFor = (row: BookingDetailRow, delivery: Tell, nowMs: number): Pa
   return {};
 };
 
-/** The routes refuse an operation whose group is switched off, so it is not offered either. */
-const GROUP_OF: Record<Operation, AppApiGroup> = { approve: "answer", reject: "answer", move: "change", cancel: "change" };
+/** The group of each operation on a booking. While it is switched off, the route refuses it and `can` leaves it out. */
+export const GROUP_OF: Record<Operation, AppApiGroup> = { approve: "answer", reject: "answer", move: "change", cancel: "change" };
 
 export const readBooking = async ({ c, db, nowMs }: Pick<AppRequest, "c" | "db" | "nowMs">, id: string) => {
   const [[found, menus, clashes], delivery] = await Promise.all([

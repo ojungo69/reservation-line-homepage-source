@@ -134,11 +134,11 @@ describe("GET /desk", () => {
     expect(await alerts()).toEqual([{ kind: "line", text: expect.stringContaining("使い切りました") }]);
   });
 
-  it.each([["push", "notices", "まだこのアプリには来ません"], ["answer", "read_only", "いまは見るだけです"]])("says so while the group %s is switched off", async (group, kind, words) => {
+  it.each([["answer", "返事と入力"], ["change", "日時の変更とキャンセル"], ["push", "申込みの通知"]])("says so while the group %s is switched off", async (group, words) => {
     groups.delete(group);
     const { json } = await phone.send("GET", "/desk");
     groups.add(group);
-    expect(json.alerts).toEqual([{ kind, text: expect.stringContaining(words) }]);
+    expect(json.alerts).toEqual([{ kind: group, text: expect.stringContaining(words) }]);
   });
 
   it("fails rather than leaving a booking out", async () => {

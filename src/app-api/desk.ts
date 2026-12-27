@@ -93,10 +93,11 @@ const masked = (text: string) => {
 export const blockLabel = (block: { source: string; title_snapshot: string | null }) =>
   (block.source === "minimo" ? BLOCK_LABELS.minimo : masked(block.title_snapshot?.trim() ?? "") || BLOCK_LABELS[block.source] || "予約を受けない時間");
 
-/** Whoever does not know what is still switched off fills in a form that is then refused, or waits for a notice that never comes. */
-const switchedOff = (env: AppRequest["c"]["env"]) => {
-  if (!isAppApiEnabled(env, "answer")) return [{ kind: "read_only", text: "いまは見るだけです。返事・入力・変更は Web でしてください。申込みの通知も、まだこのアプリには来ません" }];
-  return isAppApiEnabled(env, "push") ? [] : [{ kind: "notices", text: "申込みの通知は、まだこのアプリには来ません。今までの通知とメールを見てください" }];
+/** Whoever does not know what is still switched off looks for a button that is not there, or waits for a notice that never comes. */
+const SWITCHED_OFF = {
+  answer: "返事と入力は、まだ Web でしてください",
+  change: "日時の変更とキャンセルは、まだ Web でしてください",
+  push: "申込みの通知は、まだこのアプリには来ません"
 };
 
 export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> => {
@@ -191,7 +192,7 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
     requests: pending.map(booking).sort((a, b) => Date.parse(a.answerBy ?? a.start) - Date.parse(b.answerBy ?? b.start) || a.start.localeCompare(b.start)),
     alerts: [
       ...(delivery === "none" ? [{ kind: "line", text: "今月の LINE は使い切りました。来月 1 日まで、お客様に知らせは届きません" }] : []),
-      ...switchedOff(c.env)
+      ...(["answer", "change", "push"] as const).filter((group) => !isAppApiEnabled(c.env, group)).map((group) => ({ kind: group, text: SWITCHED_OFF[group] }))
     ]
   });
 };
