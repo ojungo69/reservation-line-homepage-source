@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdminUser } from "../src/admin/access";
 import { listAdminExternalBlocks } from "../src/admin/operations";
 import { processDueGoogleCalendarImportJobs } from "../src/google/import-sync";
@@ -133,6 +133,9 @@ describe("calendar memos (specs/034-calendar-memos, specs/035-calendar-moves)", 
     expect((await list()).memos).toEqual([{ ...first, title: "休憩", startAt: utc("12:30"), endAt: utc("13:30") }]);
     // The burst alert reads created_at, so a refresh must not make an old row look new.
     expect(conflicts()).toEqual([{ id: first.id, created_at: "2026-05-30 00:00:00", resolution_status: "ignored" }]);
+    // Settling the row by hand does not take the event out of Google.
+    d1.sqlite.exec("UPDATE google_calendar_conflicts SET resolution_status = 'manual_resolved'");
+    expect((await list()).memos).toHaveLength(1);
   });
 
   const wholeDay = { start: at("00:00"), end: { dateTime: "2026-06-02T00:00:00+09:00" } };
@@ -367,10 +370,13 @@ describe("calendar memos (specs/034-calendar-memos, specs/035-calendar-moves)", 
   it("goes on with the next memo when one cannot be taken in, but not when Google does not answer", async () => {
     await importEvents([event({ start: at("12:00"), end: at("12:30") }), event({ id: "event-2", start: at("12:30"), end: at("13:30") })], ordinary);
     cancelBooking();
+    const limit = vi.spyOn(AbortSignal, "timeout");
     for (const answer of [503, new DOMException("synthetic", "TimeoutError")]) {
       google["event-1"] = answer;
       await importEvents([], ordinary);
     }
+    expect(limit).toHaveBeenLastCalledWith(5_000);
+    limit.mockRestore();
     expect(asked).toEqual(["event-1", "event-1"]);
     expect(held()).toEqual([]);
     google["event-1"] = event({ start: at("12:00"), end: at("12:30") });
@@ -417,6 +423,7 @@ describe("calendar memos (specs/034-calendar-memos, specs/035-calendar-moves)", 
     const saved = justBefore("INTO google_calendar_conflicts", () =>
       d1.sqlite.prepare("UPDATE external_blocks SET google_event_id = 'event-1' WHERE id = 'desk-block'").run());
     await importEvents([event(marked)], { db: saved });
+    expect(rows("external_blocks")).toMatchObject([{ google_event_id: "event-1" }]);
     expect((await list()).memos).toEqual([]);
     for (const original of ["google_event_id = 'the-original'", "status = 'cancelled', google_event_id = NULL"]) {
       d1.sqlite.exec("UPDATE google_calendar_events SET status = 'deleted'");
@@ -435,7 +442,7 @@ describe("calendar memos (specs/034-calendar-memos, specs/035-calendar-moves)", 
 
   it("goes by the store that has the calendar now", async () => {
     await importEvents([event()]);
-    d1.sqlite.exec(`UPDATE stores SET google_calendar_id = 'calendar-b@example.invalid' WHERE id = 'kyoto';
+    d1.sqlite.exec(`UPDATE stores SET google_calendar_id = '${OSAKA_CALENDAR_ID}' WHERE id = 'kyoto';
       UPDATE stores SET google_calendar_id = '${CALENDAR_ID}' WHERE id = 'osaka'`);
     expect((await list()).memos).toEqual([]);
     d1.sqlite.prepare(

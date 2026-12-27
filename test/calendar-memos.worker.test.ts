@@ -108,7 +108,7 @@ it("gives up the time a plan left, reads the memo as busy time, and takes it in 
   expect(await memos()).toEqual([]);
 });
 
-it("lets two stores hold one event of Google, each only once, and no other block that of a Minimo booking, on D1", async () => {
+it("lets two stores hold one event of Google, each only once, and no Minimo booking the event that they hold, on D1", async () => {
   const hold = (id: string, store: string, source = "google_calendar") => env.DB.prepare(
     `INSERT INTO external_blocks (id, store_id, resource_id, source, start_at, end_at, status, google_event_id, minimo_reservation_id, minimo_staff_id)
      SELECT ?1, ?2, id, ?3, ?4, ?5, 'cancelled', 'shared-event', CASE ?3 WHEN 'minimo' THEN ?1 END, CASE ?3 WHEN 'minimo' THEN 'staff' END
