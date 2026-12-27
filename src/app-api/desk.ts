@@ -97,7 +97,7 @@ export const blockLabel = (block: { source: string; title_snapshot: string | nul
 const SWITCHED_OFF = {
   answer: "返事と入力は、まだ Web でしてください",
   change: "日時の変更とキャンセルは、まだ Web でしてください",
-  push: "申込みの通知は、まだこのアプリには来ません"
+  push: "申込みの通知は、まだ Web とメールだけに来ます"
 };
 
 export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> => {

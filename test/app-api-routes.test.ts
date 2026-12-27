@@ -40,7 +40,7 @@ it("has these routes and no other, each in its group, and only those that read a
     "POST /bookings/:id/move": "change off",
     "POST /bookings/:id/cancel": "change off"
   });
-  expect((await phone.send("GET", "/desk")).status).toBe(200);
+  expect(await phone.send("GET", "/desk")).toMatchObject({ status: 200, json: { alerts: [{ kind: "answer" }, { kind: "change" }, { kind: "push" }] } });
 });
 
 // Also written out: the app must be able to ask for permission and the key must be in place before the first notice.
