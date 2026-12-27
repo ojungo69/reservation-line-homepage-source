@@ -517,17 +517,28 @@ describe("a Minimo booking that comes to a taken time (specs/036-minimo-accept-a
     expect(closed()).toEqual([]);
   });
 
-  it("reports one start once, also when the day turns out to be closed after the other booking is gone", async () => {
+  it("still reports a taken time that a booking on a closed day grows into", async () => {
+    const { sqlite, resourceId, apply, taken, closed } = await osaka();
+    sqlite.exec(noTuesdays);
+    expect(await apply({ endAt: at("02:00") })).toMatchObject({ imported: 1 });
+    addForeignMinimoLock(sqlite, "lock", "osaka", resourceId, at("02:15"));
+    for (let run = 0; run < 2; run += 1) expect(await apply()).toMatchObject({ conflicts: 1 });
+    expect(closed()).toEqual([booking.startAt]);
+    expect(taken()).toEqual([booking.startAt]);
+  });
+
+  it("reports one start once for each kind, when the day is closed and the other booking is gone", async () => {
     const { sqlite, apply, taken, closed } = await osaka();
     expect(await apply()).toMatchObject({ imported: 1 });
     sqlite.exec(noTuesdays);
     // The new stylist's time is taken, so the block waits where it was.
     addForeignMinimoLock(sqlite, "lock", "osaka", "resource_osaka_second", at("01:30"));
     expect(await apply({ staffId: "artist-b" })).toMatchObject({ conflicts: 1 });
+    expect([taken(), closed()]).toEqual([[booking.startAt], []]);
     sqlite.exec("DELETE FROM slot_locks WHERE id = 'lock'");
     expect(await apply({ staffId: "artist-b" })).toMatchObject({ updated: 1 });
-    expect(taken()).toEqual([booking.startAt]);
-    expect(closed()).toEqual([]);
+    expect(await apply({ staffId: "artist-b" })).toMatchObject({ updated: 0 });
+    expect([taken(), closed()]).toEqual([[booking.startAt], [booking.startAt]]);
   });
 
   it("does not report a change to a booking that has ended", async () => {
