@@ -268,7 +268,7 @@ describe("Minimo ownership carried over to the list just read (specs/036-minimo-
     // It went, and its start opened. Or it can be read now, and closes the one where it stands.
     expect(carry(list(open), dayBefore, before)).toEqual({ owned: rights, edit: null });
     expect(carry(list([noon, five], [booking(seven, at("10:30"))]), dayBefore, before)).toEqual({ owned: rights, edit: null });
-    // Under a booking that can be read, only a person opens a start.
+    // It can be read now and still stands there, so only a person can have opened the start.
     expect(carry(list(open, [booking(one, at("04:45"))]), dayBefore, before).edit).toEqual({ closed: 0, opened: 1 });
   });
 

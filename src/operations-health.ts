@@ -14,7 +14,7 @@ export class OperationsHealth extends WorkerEntrypoint<WorkerBindings> {
       return new Response(null, { status: 404 });
     }
     const headers = { "Cache-Control": "no-store" };
-    const answer = async (read: () => Promise<unknown>, unread: object = { status: "unknown" }) => {
+    const answer = async (read: () => Promise<unknown>, unread: object) => {
       try {
         return Response.json(await read(), { headers });
       } catch {
@@ -22,8 +22,8 @@ export class OperationsHealth extends WorkerEntrypoint<WorkerBindings> {
       }
     };
     if (url.pathname === "/minimo-health") return answer(() => readMinimoHealth(this.env), { status: "unknown", stores: [] });
-    if (url.pathname === "/minimo-events") return answer(async () => ({ events: await readMinimoEvents(this.env.DB) }));
-    if (url.pathname === "/app-push-health") return answer(() => readAppPushHealth(this.env));
+    if (url.pathname === "/minimo-events") return answer(async () => ({ events: await readMinimoEvents(this.env.DB) }), { status: "unknown" });
+    if (url.pathname === "/app-push-health") return answer(() => readAppPushHealth(this.env), { status: "unknown" });
     try {
       const states = await readOperationsHealth(this.env.DB, this.env);
       const sources = [

@@ -40,7 +40,8 @@ const covers = (booking: MinimoReservation, slot: string) => booking.status === 
 
 /**
  * The starts open in `one` list and not in the `other`, unless a booking that the other alone has in that cell explains it,
- * or may explain it: the list read back right after a write is kept even with an unreadable booking in it.
+ * or may explain it: the list read back right after a write, and one that an operator accepts, are kept even with an
+ * unreadable booking in them.
  */
 const unexplained = (one: StylistDay, other: StylistDay) => one.open.filter((slot) => !other.open.includes(slot)
   && !other.bookings.some((booking) => (isUnreadable(booking) || covers(booking, slot))
