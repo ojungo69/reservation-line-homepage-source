@@ -1,4 +1,4 @@
-import { isMinimoTitleSql } from "../google/calendar-memos";
+import { isMinimoTitleSql, memoTimesStatement } from "../google/calendar-memos";
 import { generateSlotTimesForRange, SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
 import { classifyReservationWriteError } from "../reservations/write-error";
 import type { MinimoAccount } from "./config";
@@ -127,8 +127,11 @@ async function conflictImport(
     const keepOld = existing?.status === "active" && !moved;
     const kept = [{ resourceId, startAt: reservation.startAt!, endAt: reservation.endAt! }];
     if (keepOld) kept.push({ resourceId: existing.resource_id, startAt: existing.start_at, endAt: existing.end_at });
+    // The calendar already shows a booking that staff copied there whole, so nobody needs to hear of that overlap.
+    const isCopied = await coveredByManualCopy(context, reservation, resourceId, slots.length);
     // The audit row shares the locks' batch, so a failed write leaves neither the partial locks nor the audit.
-    const audit = await syncConflictAudit(db, lease, "slot_conflict", reservation.id);
+    const audit = await syncConflictAudit(db, lease, "slot_conflict", reservation.id,
+      isCopied ? undefined : { startAt: reservation.startAt!, resourceId });
     await fencedBatch(db, lease, [
       ...(existing?.status === "active" ? releaseBlockLocks(db, blockId, kept) : []),
       ...(keepOld ? [] : [blockWrite(db, account.storeId, reservation, existing, blockId, resourceId, nowIso),
@@ -154,6 +157,20 @@ async function repairLocks(context: ImportContext, block: ImportedBlock, slots: 
   ];
 }
 
+/** A plan that the calendar import left out holds no slot, so only a look at it tells that the time was taken. */
+async function overlapsMemo(
+  { db, account }: ImportContext, reservation: MinimoReservation, existing: ImportedBlock | null, resourceId: string
+): Promise<boolean> {
+  const [from, to] = [reservation.startAt!, reservation.endAt!];
+  const memos = await memoTimesStatement(db, { from, to, storeId: account.storeId })
+    .all<{ resourceId: string; startAt: string; endAt: string; minimoOrigin: number }>();
+  const old = existing?.status === "active" && existing.resource_id === resourceId ? existing : null;
+  // One labelled as a Minimo booking is taken for this very booking, written by hand. Over the time that the booking had
+  // before, a plan has been reported or was written later.
+  return memos.results.some((memo) => memo.resourceId === resourceId && !memo.minimoOrigin && !(old
+    && (memo.startAt >= old.start_at || from >= old.start_at) && (memo.endAt <= old.end_at || to <= old.end_at)));
+}
+
 async function writeImport(
   context: ImportContext, reservation: MinimoReservation, existing: ImportedBlock | null,
   resourceId: string, slots: string[], nowIso: string, sameInterval: boolean
@@ -166,6 +183,9 @@ async function writeImport(
     ...createLocks(db, account.storeId, resourceId, blockId, slots),
     googleJob(db, blockId, "upsert", nowIso)
   ];
+  if (!sameInterval && slots.length && await overlapsMemo(context, reservation, existing, resourceId)) {
+    statements.push(await syncConflictAudit(db, lease, "slot_conflict", reservation.id, { startAt: reservation.startAt!, resourceId }));
+  }
   try {
     await fencedBatch(db, lease, statements, now());
   } catch (error) {
@@ -224,9 +244,7 @@ async function applyConfirmedReservation(
   // fenced batch that releases its locks and takes none. The poller never newly imports an ended booking.
   const ended = existing?.status === "active" && Date.parse(reservation.endAt!) <= now();
   if (ended && sameInterval && existing.locks === 0) return null;
-  if (existing?.status !== "active" && await coveredByManualCopy(context, reservation, resourceId, slots.length)) {
-    return null;
-  }
+  if (existing?.status !== "active" && await leftToManualCopy(context, reservation, resourceId, slots.length)) return null;
   const conflict = !ended && await db.prepare(`SELECT id FROM slot_locks
     WHERE store_id = ? AND resource_id = ? AND slot_at >= ? AND slot_at < ?
       AND NOT (owner_type = 'external_block' AND owner_id = ?) LIMIT 1`)
@@ -238,9 +256,18 @@ async function applyConfirmedReservation(
 }
 
 
+/** For a first import only: a booking that moves onto such a copy is a conflict, which `conflictImport` records. */
+async function leftToManualCopy(
+  context: ImportContext, reservation: MinimoReservation, resourceId: string, slotCount: number
+): Promise<boolean> {
+  if (!await coveredByManualCopy(context, reservation, resourceId, slotCount)) return false;
+  if (context.mode === "apply") await recordSyncConflict(context.db, context.lease, "mirror_covered", reservation.id, context.now());
+  return true;
+}
+
 // A manual copy may stand in only while that one owner holds the entire interval.
 async function coveredByManualCopy(
-  { db, account, mode, lease, now }: ImportContext, reservation: MinimoReservation, resourceId: string, slotCount: number
+  { db, account }: ImportContext, reservation: MinimoReservation, resourceId: string, slotCount: number
 ): Promise<boolean> {
   const scope = [account.storeId, resourceId, reservation.startAt, reservation.endAt];
   const mirror = await db.prepare(`SELECT 1 FROM (
@@ -255,9 +282,7 @@ async function coveredByManualCopy(
     WHERE (SELECT COUNT(*) FROM slot_locks WHERE store_id = ? AND resource_id = ?
       AND slot_at >= ? AND slot_at < ? AND owner_type = manual.kind AND owner_id = manual.id) = ?
     LIMIT 1`).bind(...scope, ...scope, ...scope, slotCount).first();
-  if (!mirror) return false;
-  if (mode === "apply") await recordSyncConflict(db, lease, "mirror_covered", reservation.id, now());
-  return true;
+  return mirror !== null;
 }
 
 export async function applyInboundDay(

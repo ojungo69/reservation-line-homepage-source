@@ -83,6 +83,7 @@ describe("private operations health", () => {
   it.each([
     ["POST", "/job-health"], ["GET", "/job-health?sql=select"], ["GET", "/"],
     ["POST", "/minimo-health"], ["GET", "/minimo-health?sql=select"], ["GET", "/minimo-health/"],
+    ["POST", "/minimo-events"], ["GET", "/minimo-events?sql=select"], ["GET", "/minimo-events/"],
     ["POST", "/app-push-health"], ["GET", "/app-push-health?sql=select"], ["GET", "/app-push-health/"]
   ])("refuses %s %s before querying D1", async (method, path) => {
     const prepare = vi.fn(() => { throw new Error("must not query D1"); });
@@ -285,7 +286,7 @@ describe("private Minimo health", () => {
     expect((await read()).stores[0].state).toBe(state);
   });
 
-  it("follows real sweeps over a held day for three hours, then notices that they stopped", async () => {
+  it("follows real sweeps for three hours, from a day that an older version held, then notices that they stopped", async () => {
     const f = minimoFixture();
     const sqlite = (f.db as unknown as { sqlite: DatabaseSync }).sqlite;
     const kyoto = async () => (await readMinimoHealth(f.env, f.now())).stores[0].state;
@@ -296,14 +297,13 @@ describe("private Minimo health", () => {
       f.advance(31 * 60_000);
       await runMinimoSync(f);
     }
-    expect(sqlite.prepare("SELECT last_error FROM minimo_sync_state WHERE store_id = 'kyoto'").get())
-      .toEqual({ last_error: "minimo_write_review_required" });
+    expect(sqlite.prepare("SELECT last_error FROM minimo_sync_state WHERE store_id = 'kyoto'").get()).toEqual({ last_error: null });
     expect(await kyoto()).toBe("ok");
     f.advance(2 * HOUR + 1);
     expect(await kyoto()).toBe("late");
   });
 
-  it.each([["fails in every sweep", "late"], ["is fine", "ok"]])("reads a store whose first day %s before a held day as %s", async (first, state) => {
+  it.each([["fails in every sweep", "late"], ["is fine", "ok"]])("reads a store whose first day %s, and which releases a day that an older version held, as %s", async (first, state) => {
     const f = minimoFixture();
     const sqlite = (f.db as unknown as { sqlite: DatabaseSync }).sqlite;
     sqlite.exec("UPDATE store_settings SET booking_window_days = 2");
@@ -322,7 +322,7 @@ describe("private Minimo health", () => {
       f.advance(31 * 60_000);
     }
     const { stores } = await readMinimoHealth(f.env, f.now());
-    expect(stores[0]).toEqual({ storeId: "kyoto", state, held: ["2026-09-30"] });
+    expect(stores[0]).toEqual({ storeId: "kyoto", state, held: [] });
   });
 
   it("waits two sweep intervals for a slow store, but not for its import", async () => {
@@ -343,6 +343,22 @@ describe("private Minimo health", () => {
     // A held day stays held while a new booking is closed on it.
     day("kyoto", "2026-10-04", "pending", ago(0));
     expect((await read()).stores[0].held).toEqual(["2026-10-01", "2026-10-03", "2026-10-04"]);
+  });
+
+  it("serves the events, and answers unknown when they cannot be read", async () => {
+    const { env, db } = minimoFixture();
+    const { sqlite } = db as unknown as { sqlite: DatabaseSync };
+    sqlite.exec(`INSERT INTO audit_logs (id, actor_type, action, target_type, target_id, metadata_json)
+      VALUES ('0123456789abcdef-more', 'system', 'minimo_sync_accept', 'store', 'kyoto', '{"date":"2026-10-01","closed":2,"opened":0}')`);
+    const get = async () => {
+      const response = await new OperationsHealth({} as ExecutionContext, env).fetch(new Request("https://ops.internal/minimo-events"));
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      return [response.status, await response.json()];
+    };
+    expect(await get()).toEqual([200, { events: [
+      { id: "0123456789abcdef", storeId: "kyoto", kind: "accepted", date: "2026-10-01", closed: 2, opened: 0 }] }]);
+    sqlite.exec("ALTER TABLE audit_logs RENAME TO gone");
+    expect(await get()).toEqual([503, { status: "unknown" }]);
   });
 
   it.each(["off", "preview"])("is off without reading D1 in %s mode", async (mode) => {

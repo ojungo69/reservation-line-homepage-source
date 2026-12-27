@@ -2,7 +2,7 @@ import { parseDateJstToUtcIso } from "../date-parse";
 import { memoTimesStatement } from "../google/calendar-memos";
 import { compareMinimoIds, type MinimoAccount } from "./config";
 import { GOOGLE_MINIMO_COPY_SQL } from "./inbound";
-import type { MinimoSchedule } from "./schedule";
+import type { MinimoReservation, MinimoSchedule } from "./schedule";
 
 type BusyInterval = {
   resourceId: string | null; startAt: string; endAt: string;
@@ -14,55 +14,104 @@ export type AvailabilityInputs = {
 };
 export type ScheduleOwnership = { snapshot: MinimoSchedule; owned: Record<string, string[]> };
 
-/** The starts still ahead. Minimo takes a start off its list once it has begun, which is nobody's edit. An unreadable time stays in. */
+/** Minimo takes such a start off its list, which is nobody's edit. An unreadable time has not begun. */
+const hasBegun = (slot: string, nowMs: number) => Date.parse(slot) <= nowMs;
+
+/** The starts still ahead. */
 export function availabilityKey(schedule: MinimoSchedule, nowMs: number): string {
   return JSON.stringify(schedule.entries.map((entry) => ({
     staffId: entry.staffId,
-    openSlots: entry.openSlots.filter((slot) => !(Date.parse(slot) <= nowMs)).sort((a, b) => a.localeCompare(b))
+    openSlots: entry.openSlots.filter((slot) => !hasBegun(slot, nowMs)).sort((a, b) => a.localeCompare(b))
   })).sort((a, b) => compareMinimoIds(a.staffId, b.staffId)));
 }
 
-export type AvailabilityReview = {
-  days: number; matchingDays: number; staffChangedDays: number; emptyDays: number;
-  addedSlots: number; removedSlots: number; pastRemovedSlots: number; ownedOpenSlots: number;
-};
+// Minimo's calendar has half-hour cells, and its stylists can stop same-day bookings up to six hours ahead.
+const CELL_MS = 30 * 60_000;
+const LONGEST_CUTOFF_MS = 6 * 60 * 60_000;
 
-// Compare the first read with the retained baseline. Only counts leave this function.
-// Equality covers all staff, just as it does for ownership. Slot counts cover mapped staff only.
-export function reviewAvailability(
-  staff: MinimoAccount["staff"], previous: ScheduleOwnership, observed: MinimoSchedule, nowMs: number,
-  totals?: AvailabilityReview
-): AvailabilityReview {
-  const review = totals ? { ...totals } : {
-    days: 0, matchingDays: 0, staffChangedDays: 0, emptyDays: 0,
-    addedSlots: 0, removedSlots: 0, pastRemovedSlots: 0, ownedOpenSlots: 0
+type StylistDay = { open: string[]; bookings: MinimoReservation[] };
+
+/** A booking with an unknown status, or a held one without a readable time, may hold any cell. */
+const isUnreadable = ({ status, startAt, endAt }: MinimoReservation) =>
+  status === "ignored" || (status === "held" && (!startAt || !endAt));
+
+const covers = (booking: MinimoReservation, slot: string) => booking.status === "confirmed"
+  && Date.parse(slot) < Date.parse(booking.endAt ?? "") && Date.parse(slot) + CELL_MS > Date.parse(booking.startAt ?? "");
+
+/**
+ * The starts open in `one` list and not in the `other`, unless a booking that the other alone has in that cell explains it,
+ * or may explain it: the list read back right after a write, and one that an operator accepts, are kept even with an
+ * unreadable booking in them.
+ */
+const unexplained = (one: StylistDay, other: StylistDay) => one.open.filter((slot) => !other.open.includes(slot)
+  && !other.bookings.some((booking) => (isUnreadable(booking) || covers(booking, slot))
+    && !one.bookings.some((same) => same.id === booking.id && covers(same, slot))));
+
+export type MinimoEdit = { closed: number; opened: number };
+
+/**
+ * Carries the rights to reopen over to the list Minimo shows now, stylist by stylist. Minimo changes the list itself,
+ * and that is nobody's edit: an instant booking closes its cells, its cancellation or move opens them again, and today's
+ * starts go, the earliest first, as the stylist's cutoff reaches them. The rights stay then, except to the starts that the
+ * cutoff may have reached too: those before the first one still open, up to six hours ahead. When the last open start of
+ * today goes, nobody can tell the last cutoff from a person, and the rights to today go in silence.
+ * Any other difference is a person's edit. The stylist's rights to the day go, because a start that we closed looks
+ * closed to that person as well (specs/036-minimo-accept-and-tell).
+ * The right to a start that is open now is spent in any case: whoever closes that one next need not be us.
+ * `changes` counts all that no booking explains, a cutoff's starts included.
+ */
+export function carryOwnership(
+  { snapshot, owned }: ScheduleOwnership, observed: MinimoSchedule, nowMs: number
+): { owned: Record<string, string[]>; edit: MinimoEdit | null; changes: number } {
+  const isToday = new Date(nowMs + 9 * 60 * 60_000).toISOString().startsWith(observed.date);
+  const edit = { closed: 0, opened: 0 };
+  let changes = 0;
+  const kept: Record<string, string[]> = Object.create(null);
+  const dayOf = (schedule: MinimoSchedule, staffId: string): StylistDay => {
+    const entry = schedule.entries.find((row) => row.staffId === staffId);
+    return { open: entry?.openSlots.filter((slot) => !hasBegun(slot, nowMs)) ?? [], bookings: entry?.reservations ?? [] };
   };
-  review.days += 1;
-  if (availabilityKey(previous.snapshot, nowMs) === availabilityKey(observed, nowMs)) {
-    review.matchingDays += 1;
-    return review;
+  for (const [staffId, rights] of Object.entries(owned)) {
+    if (!rights.length) continue;
+    const before = dayOf(snapshot, staffId);
+    const after = dayOf(observed, staffId);
+    const closed = unexplained(before, after);
+    const opened = unexplained(after, before);
+    const usable = rights.filter((slot) => !after.open.includes(slot));
+    if (closed.length + opened.length === 0) {
+      kept[staffId] = usable;
+      continue;
+    }
+    changes += closed.length + opened.length;
+    // "~" sorts after every time, so that nothing is ahead of a list with no open start.
+    const first = after.open.reduce((least, slot) => slot < least ? slot : least, "~");
+    const mayBeCutOff = (slot: string) => isToday && slot < first && (first === "~" || Date.parse(slot) <= nowMs + LONGEST_CUTOFF_MS);
+    if (!opened.length && closed.every(mayBeCutOff)) {
+      kept[staffId] = usable.filter((slot) => !mayBeCutOff(slot));
+    } else {
+      edit.closed += closed.length;
+      edit.opened += opened.length;
+    }
   }
-  const before = new Map(previous.snapshot.entries.map(entry => [entry.staffId, entry.openSlots]));
-  const after = new Map(observed.entries.map(entry => [entry.staffId, entry.openSlots]));
-  if (before.size !== after.size || observed.entries.some(entry => !before.has(entry.staffId))) {
-    review.staffChangedDays += 1;
+  return { owned: kept, edit: edit.closed + edit.opened ? edit : null, changes };
+}
+
+/** An unknown status, or a held booking without a readable time, may hold a slot: no list with one says who changed what. */
+export function checkSchedule(account: MinimoAccount, schedule: MinimoSchedule): void {
+  for (const mapping of account.staff) {
+    const entry = schedule.entries.find((row) => row.staffId === mapping.rimaUserId);
+    if (!entry) {
+      throw new Error("minimo_staff_missing");
+    }
+    if (entry.reservations.some(isUnreadable)) {
+      throw new Error("minimo_unknown_reservation_status");
+    }
+    if (entry.reservations.some((reservation) => (reservation.status === "confirmed" || reservation.status === "held")
+      && reservation.startAt && reservation.endAt
+      && Date.parse(reservation.endAt) - Date.parse(reservation.startAt) > mapping.maxDurationMinutes * 60_000)) {
+      throw new Error("minimo_duration_exceeds_mapping");
+    }
   }
-  let previouslyOpen = 0;
-  let currentlyOpen = 0;
-  for (const { rimaUserId: id } of staff) {
-    const prior = new Set(before.get(id));
-    const current = new Set(after.get(id));
-    const removed = [...prior].filter(slot => !current.has(slot));
-    const owned = Object.hasOwn(previous.owned, id) ? previous.owned[id] : [];
-    previouslyOpen += prior.size;
-    currentlyOpen += current.size;
-    review.addedSlots += [...current].filter(slot => !prior.has(slot)).length;
-    review.removedSlots += removed.length;
-    review.pastRemovedSlots += removed.filter(slot => Date.parse(slot) <= nowMs).length;
-    review.ownedOpenSlots += owned.filter(slot => current.has(slot)).length;
-  }
-  if (previouslyOpen > 0 && currentlyOpen === 0) review.emptyDays += 1;
-  return review;
 }
 
 export function scheduleKey(schedule: MinimoSchedule): string {
@@ -77,40 +126,15 @@ function overlaps(start: number, end: number, interval: BusyInterval): boolean {
   return start < Date.parse(interval.endAt) && end > Date.parse(interval.startAt);
 }
 
-/**
- * A remote edit since the verified baseline makes ownership uncertain, so that day (and a day already blocked
- * for review) plans close-only: it still closes locally busy open slots of mapped staff, reopens nothing and
- * owns nothing new. Its earlier ownership waits for operator reconcile.
- */
+/** `previousOwned` holds the rights carried over to this very schedule (carryOwnership). */
 export function planOutboundDay(
   account: MinimoAccount,
   schedule: MinimoSchedule,
   inputs: AvailabilityInputs,
-  previous: ScheduleOwnership | null,
+  previousOwned: Record<string, string[]>,
   nowMs: number,
-  blocked = false,
   priorityIds?: ReadonlySet<string>
-): { schedule: MinimoSchedule; owned: Record<string, string[]>; closed: number; reopened: number; changed: boolean;
-  diverged: boolean } {
-  const diverged = !blocked && previous !== null && Object.values(previous.owned).some((slots) => slots.length > 0)
-    && availabilityKey(previous.snapshot, nowMs) !== availabilityKey(schedule, nowMs);
-  const closeOnly = blocked || diverged;
-  for (const mapping of account.staff) {
-    const entry = schedule.entries.find((row) => row.staffId === mapping.rimaUserId);
-    if (!entry) {
-      throw new Error("minimo_staff_missing");
-    }
-    // An unknown status, or a held one without a readable time, may still hold a slot, so stop before reopening it.
-    if (entry.reservations.some((reservation) => reservation.status === "ignored"
-      || (reservation.status === "held" && (!reservation.startAt || !reservation.endAt)))) {
-      throw new Error("minimo_unknown_reservation_status");
-    }
-    if (entry.reservations.some((reservation) => (reservation.status === "confirmed" || reservation.status === "held")
-      && reservation.startAt && reservation.endAt
-      && Date.parse(reservation.endAt) - Date.parse(reservation.startAt) > mapping.maxDurationMinutes * 60_000)) {
-      throw new Error("minimo_duration_exceeds_mapping");
-    }
-  }
+): { schedule: MinimoSchedule; owned: Record<string, string[]>; closed: number; reopened: number; changed: boolean } {
   const midnight = Date.parse(parseDateJstToUtcIso(schedule.date) ?? "");
   if (!Number.isFinite(midnight)) throw new Error("minimo_invalid_date");
   const hours = inputs.hours.map((row) => ({
@@ -120,7 +144,6 @@ export function planOutboundDay(
   const intervals = priorityIds ? inputs.intervals.filter(row =>
     row.resourceId !== null && row.reservationId !== undefined && priorityIds.has(row.reservationId)) : inputs.intervals;
   const owned: Record<string, string[]> = Object.create(null);
-  const previousOwned: Record<string, string[]> = closeOnly ? {} : previous?.owned ?? {};
   let closed = 0;
   let reopened = 0;
   const entries = schedule.entries.map((entry) => {
@@ -159,10 +182,10 @@ export function planOutboundDay(
       closed += Number(current.has(slot));
       return [];
     });
-    if (retained.length && !closeOnly) owned[entry.staffId] = retained;
+    if (retained.length) owned[entry.staffId] = retained;
     return { ...entry, openSlots };
   });
-  return { schedule: { date: schedule.date, entries }, owned, closed, reopened, changed: closed + reopened > 0, diverged };
+  return { schedule: { date: schedule.date, entries }, owned, closed, reopened, changed: closed + reopened > 0 };
 }
 
 export async function loadAvailabilityInputs(

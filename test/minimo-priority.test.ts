@@ -11,6 +11,11 @@ const later = `${day} 18:00:00`;
 // The batch that reads a day has this many statements: bookings, blocks, memos, closures and hours.
 const DAY_READ = 5;
 
+/** The days taken as a person left them. */
+const accepted = (sqlite: ReturnType<typeof createMinimoFixture>["db"]["sqlite"]) =>
+  sqlite.prepare("SELECT metadata_json FROM audit_logs WHERE action = 'minimo_sync_accept' ORDER BY rowid").all()
+    .map(row => JSON.parse(String(row.metadata_json)) as unknown);
+
 async function afterSweep(twoOpenSlots = false) {
   const f = createMinimoFixture("apply");
   const sqlite = f.db.sqlite;
@@ -134,17 +139,18 @@ describe("Minimo priority closure", () => {
     expect(f.remote.get(remoteKey)).toEqual([open]);
   });
 
-  it.each(["blocked", "diverged"])("keeps the previous baseline and no new ownership on a %s day", async reason => {
+  it.each(["held by an older version", "changed on Minimo"])("takes a day that was %s as it is, and owns only what it closes", async reason => {
     const f = await afterSweep();
-    const before = f.state();
-    if (reason === "blocked") {
+    if (reason === "held by an older version") {
       f.sqlite.prepare("UPDATE minimo_schedule_state SET status='blocked' WHERE store_id='kyoto' AND date=?").run(day);
     }
     f.remote.set(remoteKey, [open, later]);
     f.sqlite.exec("UPDATE external_blocks SET status='cancelled' WHERE id='local-kyoto'");
     expect(await f.run([f.book()])).toMatchObject({ closed: 1, retry: [] });
     expect(f.remote.get(remoteKey)).toEqual([later]);
-    expect(f.state()).toEqual({ ...before, status: "blocked" });
+    expect(f.state()).toMatchObject({ status: "verified", owned_json: JSON.stringify({ "artist-kyoto": [`${day}T07:00:00.000Z`] }) });
+    // The older version's baseline does not tell what a person did.
+    expect(accepted(f.sqlite)).toEqual([{ date: day, closed: 0, opened: reason === "changed on Minimo" ? 1 : 0 }]);
   });
 
   it.each(["no acknowledgement", "unapplied"])("preserves a pending POST with %s, including on redelivery", async reason => {
@@ -208,9 +214,8 @@ describe("Minimo priority closure", () => {
     expect(f.remote.get(remoteKey)).toEqual([]);
   });
 
-  it("blocks a day that someone changed after an uncertain close, still closes the booked start and records no booking", async () => {
+  it("takes a day that someone changed after an uncertain close as it is, and still closes the booked start", async () => {
     const f = await afterSweep(true);
-    const before = f.state();
     const id = f.book();
     f.answerPosts("200-not-applied");
     expect(await f.run([id])).toMatchObject({ closed: 0, retry: [id] });
@@ -221,10 +226,8 @@ describe("Minimo priority closure", () => {
     f.advance(180_000);
     expect(await f.run([id])).toMatchObject({ closed: 1, retry: [], deferred: 0 });
     expect(f.remote.get(remoteKey)).toEqual([`${day} 11:30:00`, later]);
-    expect(f.state()).toEqual({ ...before, status: "blocked" });
-    expect(f.sqlite.prepare(`SELECT actor_type, actor_id, target_type, target_id, metadata_json FROM audit_logs
-      WHERE action='minimo_sync_settle'`).all()).toEqual([{ actor_type: "system", actor_id: "minimo_sync", target_type: "store",
-      target_id: "kyoto", metadata_json: JSON.stringify({ date: day, status: "blocked" }) }]);
+    expect(f.state()).toMatchObject({ status: "verified", owned_json: JSON.stringify({ "artist-kyoto": [`${day}T07:00:00.000Z`] }) });
+    expect(accepted(f.sqlite)).toEqual([{ date: day, closed: 0, opened: 1 }]);
   });
 
   it("saves a confirmed close and retries the booking when it moves during the read-back", async () => {
