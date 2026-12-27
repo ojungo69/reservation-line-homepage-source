@@ -12,8 +12,8 @@ import { KEY, numberFor, onlyChair, refuseWriter, settledBy } from "./writes";
 
 const LABEL_LIMIT = 120;
 const CONTROL = /[\p{Cc}\p{Zl}\p{Zp}]/u;
-/** Takes up no room on the screen. */
-const UNSEEN = /[\p{Cf}\s]/gu;
+/** What draws nothing: a title of only these is a line without a name. */
+const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}\s\u2800]/gu;
 
 /** Unlike a booking, a hold may lie outside the opening hours, so a time that is refused is a malformed one. */
 const REFUSALS: Record<string, readonly [ContentfulStatusCode, string]> = {

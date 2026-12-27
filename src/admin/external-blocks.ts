@@ -372,12 +372,13 @@ export async function createAdminExternalBlock(input: {
       ),
     // A Minimo booking that came in over something else has no locks yet, so the ones below would not meet it.
     minimoSlotGuard({ db: input.db, storeId: context.storeId, resourceId: context.resourceId, startAt: toIso(startAt), endAt: toIso(endAt) }),
-    // Nor would they meet a visit that is over: it has given its locks back. Only a start in the past can go over one.
+    // Nor would they meet a visit that is over: it has given its locks back. Only a start in the past can go over one,
+    // and no visit lasts a day, so the history before that is not read.
     ...(startAt.getTime() < nowMs ? [input.db.prepare(`
       INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
       SELECT ?, store_id, resource_id, NULL, 'reservation', id, 'confirmed' FROM reservations
-      WHERE store_id = ? AND resource_id = ? AND status = 'completed' AND start_at < ? AND end_at > ? LIMIT 1
-    `).bind(crypto.randomUUID(), context.storeId, context.resourceId, toIso(endAt), toIso(startAt))] : [])
+      WHERE store_id = ? AND resource_id = ? AND status = 'completed' AND start_at > ? AND start_at < ? AND end_at > ? LIMIT 1
+    `).bind(crypto.randomUUID(), context.storeId, context.resourceId, toIso(new Date(startAt.getTime() - 24 * 60 * 60_000)), toIso(endAt), toIso(startAt))] : [])
   ];
 
   for (const slotAt of slotTimes) {

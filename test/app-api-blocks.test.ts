@@ -79,7 +79,7 @@ describe("holding time under a name", () => {
   });
 
   it.each([
-    ["no label", { label: undefined }], ["an empty label", { label: "  " }], ["a long label", { label: "あ".repeat(121) }], ["a label nobody can see", { label: "\u200B\u2060 \uFEFF" }], ["a label of two lines", { label: "山田\n全身" }],
+    ["no label", { label: undefined }], ["an empty label", { label: "  " }], ["a long label", { label: "あ".repeat(121) }], ["a label nobody can see", { label: "\u200B\u2060 \uFEFF\uFE0F\u3164\u2800" }], ["a label of two lines", { label: "山田\n全身" }],
     ["no number", { key: "1" }], ["no shop", { storeId: undefined }], ["a shop that is not there", { storeId: "nowhere" }],
     ["a time without its zone", { start: "2027-01-08T15:00:00" }], ["a start between two steps", { start: jst("2027-01-08", "15:02") }], ["an end between two steps", { end: jst("2027-01-08", "15:47") }],
     ["an end before the start", { end: START }], ["three days", { end: new Date(Date.parse(START) + 3 * DAY).toISOString() }],

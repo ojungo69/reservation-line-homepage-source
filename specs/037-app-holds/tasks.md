@@ -8,4 +8,4 @@
 - [x] T004 `src/admin/external-blocks.ts`
 - [x] T005 `src/app-api/`、`src/runtime-config.ts`
 - [x] T006 契約（030 の `app-api.md`）、`docs/admin-authz-matrix.md`
-- [ ] T007 本物の D1（workerd）での試験、全部の試験、見直し
+- [x] T007 本物の D1（workerd）での試験、全部の試験、見直し
