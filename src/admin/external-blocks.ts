@@ -1,4 +1,4 @@
-import { adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
+import { actingDevice, adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
 import type { AdminUser } from "./access";
 import {
   IDEMPOTENCY_TTL_MS,
@@ -6,7 +6,7 @@ import {
   sha256Hex,
   startedIdempotencyStatement,
 } from "./settings-common";
-import { generateSlotTimesForRange } from "../reservations/slot-times";
+import { generateSlotTimesForRange, minimoSlotGuard } from "../reservations/slot-times";
 import { captureBatchWriteFailure } from "../sentry-helpers";
 import { isNonEmptyString, parseStartAt, toIso } from "./reservation-time-utils";
 
@@ -41,6 +41,7 @@ type AdminExternalBlockFailure = {
     | "forbidden"
     | "not_found"
     | "invalid_transition"
+    | "closure_linked"
     | "idempotency_conflict"
     | "idempotency_in_progress"
     | "store_not_found"
@@ -68,6 +69,8 @@ type ExternalBlockRow = {
 };
 
 const SLOT_INTERVAL_MINUTES = 5;
+
+const LINKED_CLOSURE = "EXISTS (SELECT 1 FROM store_closures WHERE store_closures.external_block_id = external_blocks.id)";
 
 // Cap external block duration at 2 days. Each 5-minute slot becomes 2 D1 batch statements
 // (slot_locks + slot_lock_history). D1 enforces both a statement-count ceiling AND a ~1MB
@@ -213,6 +216,13 @@ const mapBatchError = (error: unknown): AdminExternalBlockFailure => {
       reason: "slot_unavailable"
     };
   }
+  if (message.includes("lock_owner_missing")) {
+    // Expected: the chair was switched off after it was looked up, so there was no block for the locks to belong to.
+    return {
+      ok: false,
+      reason: "resource_not_available"
+    };
+  }
   // An idempotency_keys UNIQUE collision is handled by resolveExternalBlockBatchFailure (a
   // TTL-aware re-resolve), not here: a concurrent in-flight request replays
   // cached/idempotency_in_progress, while a post-TTL expired row falls through to this
@@ -251,6 +261,8 @@ export async function createAdminExternalBlock(input: {
   db: D1Database;
   admin: AdminUser;
   request: AdminCreateExternalBlockRequest;
+  /** The earliest start it takes; now, unless said otherwise. */
+  earliestMs?: number;
   now?: () => number;
 }): Promise<AdminExternalBlockResult> {
   if (input.admin.role === "staff") {
@@ -276,7 +288,7 @@ export async function createAdminExternalBlock(input: {
 
   const startAt = parseStartAt(input.request.startAt, SLOT_INTERVAL_MINUTES);
   const endAt = parseStartAt(input.request.endAt, SLOT_INTERVAL_MINUTES);
-  if (!startAt || !endAt || startAt.getTime() < now()) {
+  if (!startAt || !endAt || startAt.getTime() < (input.earliestMs ?? now())) {
     return {
       ok: false,
       reason: "invalid_time"
@@ -352,19 +364,31 @@ export async function createAdminExternalBlock(input: {
             status,
             created_by,
             updated_at
-          ) VALUES (?, ?, ?, 'admin_block', ?, ?, ?, 'active', ?, ?)
+          )
+          SELECT ?, store_id, id, 'admin_block', ?, ?, ?, 'active', ?, ?
+          FROM store_resources WHERE id = ? AND store_id = ? AND active = 1
         `
       )
       .bind(
         externalBlockId,
-        context.storeId,
-        context.resourceId,
         titleSnapshot,
         toIso(startAt),
         toIso(endAt),
         input.admin.id,
-        nowIso
-      )
+        nowIso,
+        // Read again here: without the row, the locks below have no owner and nothing is written.
+        context.resourceId,
+        context.storeId
+      ),
+    // A Minimo booking that came in over something else has no locks yet, so the ones below would not meet it.
+    minimoSlotGuard({ db: input.db, storeId: context.storeId, resourceId: context.resourceId, startAt: toIso(startAt), endAt: toIso(endAt) }),
+    // Nor would they meet a visit that is over: it has given its locks back. Only a start in the past can go over one,
+    // and no visit lasts a day, so the history before that is not read.
+    ...(startAt.getTime() < nowMs ? [input.db.prepare(`
+      INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+      SELECT ?, store_id, resource_id, NULL, 'reservation', id, 'confirmed' FROM reservations
+      WHERE store_id = ? AND resource_id = ? AND status = 'completed' AND start_at > ? AND start_at < ? AND end_at > ? LIMIT 1
+    `).bind(crypto.randomUUID(), context.storeId, context.resourceId, toIso(new Date(startAt.getTime() - 24 * 60 * 60_000)), toIso(endAt), toIso(startAt))] : [])
   ];
 
   for (const slotAt of slotTimes) {
@@ -453,7 +477,8 @@ export async function createAdminExternalBlock(input: {
           storeId: context.storeId,
           resourceId: context.resourceId,
           startAt: toIso(startAt),
-          endAt: toIso(endAt)
+          endAt: toIso(endAt),
+          ...actingDevice(input.admin)
         })
       ),
     input.db
@@ -485,6 +510,8 @@ export async function cancelAdminExternalBlock(input: {
   admin: AdminUser;
   externalBlockId: string;
   request: AdminCancelExternalBlockRequest;
+  /** Refuse the copy of an all-day closure: the closure goes with it (a trigger), and the day opens again. */
+  keepsClosure?: boolean;
   now?: () => number;
 }): Promise<AdminExternalBlockResult> {
   if (input.admin.role === "staff") {
@@ -522,14 +549,14 @@ export async function cancelAdminExternalBlock(input: {
   const block = await input.db
     .prepare(
       `
-        SELECT id, store_id, resource_id, source, status, start_at, end_at
+        SELECT id, store_id, resource_id, source, status, start_at, end_at, ${LINKED_CLOSURE} AS closes_the_day
         FROM external_blocks
         WHERE id = ?
         LIMIT 1
       `
     )
     .bind(input.externalBlockId)
-    .first<ExternalBlockRow & { source: string }>();
+    .first<ExternalBlockRow & { source: string; closes_the_day: number }>();
 
   if (!block) {
     return {
@@ -541,6 +568,12 @@ export async function cancelAdminExternalBlock(input: {
     return {
       ok: false,
       reason: "invalid_transition"
+    };
+  }
+  if (input.keepsClosure && block.closes_the_day) {
+    return {
+      ok: false,
+      reason: "closure_linked"
     };
   }
 
@@ -573,6 +606,7 @@ export async function cancelAdminExternalBlock(input: {
           WHERE id = ?
             AND source = 'admin_block'
             AND status = 'active'
+            ${input.keepsClosure ? `AND NOT ${LINKED_CLOSURE}` : ""}
         `
       )
       .bind(nowIso, block.id),
@@ -678,7 +712,8 @@ export async function cancelAdminExternalBlock(input: {
         JSON.stringify({
           reason: input.request.reason?.trim() ?? null,
           storeId: block.store_id,
-          resourceId: block.resource_id
+          resourceId: block.resource_id,
+          ...actingDevice(input.admin)
         }),
         idempotencyId,
         block.id

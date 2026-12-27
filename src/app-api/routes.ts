@@ -3,6 +3,7 @@ import { expireReservationsBeforeSideEffects } from "../reservations/expiration-
 import type { AppApiGroup } from "../runtime-config";
 import type { AppEnvironment } from "../routes/types";
 import { authenticateDevice, type AppContext, type AppRequest } from "./auth";
+import { cancelHold, createHold } from "./blocks";
 import { GROUP_OF, readBookingDetail, readCustomer, searchCustomers } from "./bookings";
 import { readDesk } from "./desk";
 import { pairDevice, updateDevice } from "./devices";
@@ -32,3 +33,5 @@ appApiRoutes.post("/bookings/:id/approve", signed(GROUP_OF.approve, approveBooki
 appApiRoutes.post("/bookings/:id/reject", signed(GROUP_OF.reject, rejectBooking));
 appApiRoutes.post("/bookings/:id/move", signed(GROUP_OF.move, moveBooking));
 appApiRoutes.post("/bookings/:id/cancel", signed(GROUP_OF.cancel, cancelBooking));
+appApiRoutes.post("/blocks", signed("hold", createHold));
+appApiRoutes.post("/blocks/:id/cancel", signed("hold", cancelHold));

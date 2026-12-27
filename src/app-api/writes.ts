@@ -12,15 +12,17 @@ import { getString, getStringArray, scheduleQueueKicks, triggerReservationWorkfl
 import { isWorkflowEnabled } from "../runtime-config";
 import { answer, refuse, type AppRequest } from "./auth";
 import { isAnswerable, readBooking, type Operation } from "./bookings";
-import type { BookingRow } from "./desk";
+import { readBlock, type BookingRow } from "./desk";
 
 // Every write carries one number per press of a button. When no answer comes back the app sends the same thing again,
 // so a number that already did its work must say so, whatever has happened to the booking since.
 
-const KEY = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+export const KEY = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+const OPERATIONS = ["approve", "reject", "move", "cancel", "create", "hold", "unhold"] as const satisfies readonly (Operation | "create" | "hold" | "unhold")[];
 
 /** The number as it is stored. With the operation in it, a number cannot report another operation's success. */
-const numberFor = (operation: Operation | "create", key: string) => `app:${operation}:${key}`;
+export const numberFor = (operation: (typeof OPERATIONS)[number], key: string) => `app:${operation}:${key}`;
 const REASON_LIMIT = 300;
 
 const REFUSALS: Record<string, readonly [ContentfulStatusCode, string]> = {
@@ -29,7 +31,7 @@ const REFUSALS: Record<string, readonly [ContentfulStatusCode, string]> = {
   slot_unavailable: [409, "taken"], customer_time_conflict: [409, "double"], customer_blocked: [409, "blocked"],
   line_not_reachable: [409, "no_line"], line_check_unavailable: [503, "line_unsure"], idempotency_in_progress: [503, "running"], operation_not_applied: [409, "changed"],
   outside_business_hours: [400, "closed"], store_closed: [400, "closed"], invalid_time: [400, "closed"],
-  not_found: [404, "gone"], forbidden: [403, "forbidden"], write_failed: [500, "failed"], missing_database: [500, "failed"]
+  not_found: [404, "gone"], write_failed: [500, "failed"], missing_database: [500, "failed"]
 };
 
 const succeed = async (request: AppRequest, id: string): Promise<Response> => {
@@ -37,20 +39,28 @@ const succeed = async (request: AppRequest, id: string): Promise<Response> => {
   return found ? answer(request.c, { booking: found.booking, tell: found.tell }) : refuse(request.c, 404, "gone");
 };
 
-/** Tells the app why, with the booking as it is now when there is one. */
-const fail = async (request: AppRequest, reason: string, id?: string): Promise<Response> => {
-  const { c, db, deviceId } = request;
-  const [status, error] = REFUSALS[reason] ?? [400, "invalid"];
-  if (error === "forbidden") {
-    const device = await db.prepare("SELECT stopped_at FROM app_devices WHERE id = ?").bind(deviceId).first<{ stopped_at: string | null }>();
-    if (!device || device.stopped_at) return refuse(c, 401, "stopped");
-  }
-  const found = id ? await readBooking(request, id) : null;
-  return refuse(c, status, error, found ? { booking: found.booking } : undefined);
+/** A write was forbidden: because the device was stopped meanwhile, or because of the person? */
+export const refuseWriter = async ({ c, db, deviceId }: AppRequest, extra?: Parameters<typeof refuse>[3]): Promise<Response> => {
+  const device = await db.prepare("SELECT stopped_at FROM app_devices WHERE id = ?").bind(deviceId).first<{ stopped_at: string | null }>();
+  return !device || device.stopped_at ? refuse(c, 401, "stopped") : refuse(c, 403, "forbidden", extra);
 };
 
-/** The booking this number has already produced or changed. */
-const settledBy = async ({ db, admin }: AppRequest, number: string): Promise<string | undefined> => {
+/** Tells the app why, with the booking as it is now when there is one. */
+const fail = async (request: AppRequest, reason: string, id?: string): Promise<Response> => {
+  const found = id ? await readBooking(request, id) : null, extra = found ? { booking: found.booking } : undefined;
+  if (reason === "forbidden") return refuseWriter(request, extra);
+  const [status, error] = REFUSALS[reason] ?? [400, "invalid"];
+  return refuse(request.c, status, error, extra);
+};
+
+/** The chair that a booking or a hold takes; only clear in a shop with one. */
+export const onlyChair = async ({ db }: AppRequest, storeId: string): Promise<string | undefined> => {
+  const { results } = await db.prepare("SELECT id FROM store_resources WHERE store_id = ? AND active = 1 LIMIT 2").bind(storeId).all<{ id: string }>();
+  return results.length === 1 ? results[0].id : undefined;
+};
+
+/** The booking or the hold this number has already produced or changed. */
+export const settledBy = async ({ db, admin }: AppRequest, number: string): Promise<string | undefined> => {
   const row = await db.prepare(`
     SELECT target_id FROM idempotency_keys WHERE scope = 'admin_action' AND idempotency_key = ?1 AND status = 'succeeded'
     UNION ALL
@@ -59,8 +69,6 @@ const settledBy = async ({ db, admin }: AppRequest, number: string): Promise<str
   `).bind(number, admin.id).first<{ target_id: string }>();
   return row?.target_id;
 };
-
-const OPERATIONS = ["approve", "reject", "move", "cancel", "create"] as const;
 
 /**
  * What became of a number whose answer never arrived. The booking alone cannot tell: someone else may have changed it
@@ -71,6 +79,7 @@ export const readSent = async (request: AppRequest): Promise<Response> => {
   if (!operation || !KEY.test(key)) return refuse(c, 400, "invalid");
   const id = await settledBy(request, numberFor(operation, key));
   if (!id) return answer(c, { done: false });
+  if (operation === "hold" || operation === "unhold") return answer(c, { done: true, block: await readBlock(request, id) });
   const found = await readBooking(request, id);
   return found ? answer(c, { done: true, booking: found.booking, tell: found.tell }) : refuse(c, 404, "gone");
 };
@@ -194,11 +203,11 @@ export const createBooking = async (request: AppRequest): Promise<Response> => {
   const number = numberFor("create", key), again = await settledBy(request, number);
   if (again) return answerAgain(again);
 
-  const { results: chairs } = await db.prepare("SELECT id FROM store_resources WHERE store_id = ? AND active = 1 LIMIT 2").bind(storeId).all<{ id: string }>();
-  if (chairs.length !== 1) return refuse(c, 400, "invalid");
+  const resourceId = await onlyChair(request, storeId);
+  if (!resourceId) return refuse(c, 400, "invalid");
   const result = await createAdminReservation({
     db, admin, lineChannelId: c.env.LINE_CHANNEL_ID,
-    request: { idempotencyKey: number, source: "phone_admin", origin: "walk_in", storeId, serviceIds, resourceId: chairs[0].id, startAt: start, customerId }
+    request: { idempotencyKey: number, source: "phone_admin", origin: "walk_in", storeId, serviceIds, resourceId, startAt: start, customerId }
   });
   if (!result.ok) {
     const late = await settledBy(request, number);

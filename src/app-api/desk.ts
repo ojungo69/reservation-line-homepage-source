@@ -11,6 +11,8 @@ import { readDelivery } from "./tell";
 // hundred bookings), so the app never mixes answers of different ages and never waits while a menu is changed.
 const PAST_DAYS = 14;
 const FUTURE_DAYS = 76;
+/** From the start of the first day the plan shows to the end of the last. */
+export const shownRange = (nowMs: number) => ({ from: jstDayRange(nowMs, -PAST_DAYS).startAt, to: jstDayRange(nowMs, FUTURE_DAYS).endAt });
 const ROW_LIMIT = 1000;
 const MINUTE = 60_000;
 
@@ -93,6 +95,20 @@ const masked = (text: string) => {
 export const blockLabel = (block: { source: string; title_snapshot: string | null }) =>
   (block.source === "minimo" ? BLOCK_LABELS.minimo : masked(block.title_snapshot?.trim() ?? "") || BLOCK_LABELS[block.source] || "予約を受けない時間");
 
+type BlockRow = { id: string; store_id: string; source: string; title_snapshot: string | null; start_at: string; end_at: string };
+
+const toBlock = (block: BlockRow) => ({
+  id: block.id, storeId: block.store_id, start: block.start_at, end: block.end_at,
+  source: BLOCK_SOURCES[block.source] ?? "desk",
+  label: blockLabel(block)
+});
+
+/** One block as the plan shows it, or null once it is gone. */
+export const readBlock = async ({ db }: AppRequest, id: string) => {
+  const row = await db.prepare("SELECT id, store_id, source, title_snapshot, start_at, end_at FROM external_blocks WHERE id = ? AND status = 'active'").bind(id).first<BlockRow>();
+  return row && toBlock(row);
+};
+
 /** Whoever does not know what is still switched off looks for a button that is not there, or waits for a notice that never comes. */
 const SWITCHED_OFF = {
   answer: "返事と入力は、まだ Web でしてください",
@@ -101,7 +117,7 @@ const SWITCHED_OFF = {
 };
 
 export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> => {
-  const from = jstDayRange(nowMs, -PAST_DAYS).startAt, to = jstDayRange(nowMs, FUTURE_DAYS).endAt, today = jstDayRange(nowMs).startAt;
+  const { from, to } = shownRange(nowMs), today = jstDayRange(nowMs).startAt;
   const shown = "r.status IN ('pending_approval', 'confirmed', 'completed', 'no_show')";
   const inRange = `(r.start_at >= ? AND r.start_at < ? AND ${shown})`;
   const [delivery, results] = await Promise.all([readDelivery(db, c.env), db.batch([
@@ -132,7 +148,7 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
     { id: string; name: string }[], { id: string; store_id: string }[], { id: string; store_id: string; name: string; duration_minutes: number }[],
     { store_id: string; weekday: number; opens_at: string; closes_at: string }[], { store_id: string; starts_at: string; ends_at: string; reason: string | null }[],
     BookingRow[], BookingRow[], MenuRow[],
-    { id: string; store_id: string; resource_id: string; source: string; title_snapshot: string | null; start_at: string; end_at: string }[],
+    (BlockRow & { resource_id: string })[],
     { resource_id: string; slot_at: string }[], CalendarMemo[]
   ];
   // A day that silently lacks a booking looks free. Say so instead.
@@ -182,11 +198,9 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
       .sort((a, b) => (uses.get(b.id) ?? 0) - (uses.get(a.id) ?? 0)),
     rules: { cleaning: RESERVATION_INTERVAL_MINUTES, step: SLOT_STEP_MINUTES },
     hours, bookings,
-    blocks: blocks.map((block) => ({
-      id: block.id, storeId: block.store_id, start: block.start_at, end: block.end_at,
-      source: BLOCK_SOURCES[block.source] ?? "desk",
-      label: blockLabel(block)
-    })),
+    blocks: blocks.map(toBlock),
+    // Not one of the alerts: they are lines on the screen, and nobody misses this while Google still takes such events.
+    holds: isAppApiEnabled(c.env, "hold"),
     // They hold no time, so `free` above does not know them.
     memos: memos.map((memo) => ({ id: memo.id, storeId: memo.storeId, start: memo.startAt, end: memo.endAt, label: masked(memo.title) })),
     requests: pending.map(booking).sort((a, b) => Date.parse(a.answerBy ?? a.start) - Date.parse(b.answerBy ?? b.start) || a.start.localeCompare(b.start)),

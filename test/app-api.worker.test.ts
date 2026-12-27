@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { Hono } from "hono";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AppContext, AppRequest } from "../src/app-api/auth";
+import { cancelHold, createHold } from "../src/app-api/blocks";
 import { readBookingDetail, readCustomer, searchCustomers } from "../src/app-api/bookings";
 import { readDesk } from "../src/app-api/desk";
 import { DEVICE_PROOF_HEADER, readDeviceProof } from "../src/app-api/proof";
@@ -89,6 +90,20 @@ describe("the app API on D1", () => {
 
     expect(await call(cancelBooking, id, { key: crypto.randomUUID(), version: 2 })).toMatchObject({ status: 200, json: { booking: { status: "cancelled" } } });
     expect((await env.DB.prepare("SELECT DISTINCT json_extract(metadata_json, '$.deviceId') AS device FROM audit_logs WHERE target_id = ?").bind(id).all()).results).toEqual([{ device: "phone" }]);
+  });
+
+  it("holds time under a name and lets go of it", async () => {
+    // Two days are the longest hold: 576 locks, each with a line of history, in one batch.
+    const press = { key: crypto.randomUUID(), storeId: "kyoto", start: tenOn(20), end: tenOn(22), label: "改装" };
+    const made = await call(createHold, "", press), { id } = made.json.block as { id: string };
+    expect(made).toMatchObject({ status: 200, json: { block: { start: press.start, end: press.end, source: "desk", label: "改装" } } });
+    expect((await call(createHold, "", press)).json).toEqual(made.json);
+    expect((await call(readSent, `hold/${press.key}`)).json).toEqual({ ...made.json, done: true });
+    expect(await call(createHold, "", { ...press, key: crypto.randomUUID(), start: tenOn(21) })).toMatchObject({ status: 409, json: { error: "taken" } });
+    expect((await call(readDesk)).json).toMatchObject({ blocks: [{ id }] });
+    expect(await call(cancelHold, id, { key: crypto.randomUUID() })).toEqual({ status: 200, json: { ok: true, block: null } });
+    expect((await call(readDesk)).json).toMatchObject({ blocks: [] });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM slot_locks WHERE owner_id = ?").bind(id).first())).toEqual({ n: 0 });
   });
 
   it("answers requests, and nothing once the device is stopped", async () => {

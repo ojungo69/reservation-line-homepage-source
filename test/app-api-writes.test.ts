@@ -252,6 +252,20 @@ it("refuses a move for good, even while the first request with that number is st
   expect([row(shop, "set"), messages(shop)]).toEqual([{ status: "confirmed", version: 1, start_at: jst("2027-01-09", "10:00") }, 0]);
 });
 
+// Whoever may no longer use the app at all has their devices stopped by the database. This one is only somebody else by now.
+it("shows how the booking stands when the person changed in the middle of a change", async () => {
+  let calls = 0, shop = open((call) => { calls = call + 1; });
+  const press = () => send(shop, "/bookings/set/cancel", { key: randomUUID(), version: 1 }), answers: unknown[] = [];
+  await press();
+  for (let at = 1; at < calls; at++) {
+    shop = open((call, when) => { if (call === at && when === "before") shop.db.sqlite.exec("UPDATE admin_users SET staff_member_id = (SELECT id FROM staff_members LIMIT 1)"); });
+    const { status, json } = await press();
+    if (status === 403) answers.push([json.error, (json.booking as { status: string } | undefined)?.status]);
+  }
+  expect(answers.length).toBeGreaterThan(0);
+  expect(answers).toEqual(answers.map(() => ["forbidden", "confirmed"]));
+});
+
 // The network, the Worker or the database can give up at any point. Whatever was reached, sending the same thing again
 // must settle it, and it must have happened once.
 describe.each(presses)("%s, cut off", (name, path, body, id, { status }) => {
