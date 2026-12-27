@@ -514,6 +514,7 @@ const ADMIN_EXTERNAL_BLOCK_FAILURE_STATUS = {
   forbidden: 403,
   not_found: 404,
   invalid_transition: 409,
+  closure_linked: 409,
   idempotency_conflict: 409,
   idempotency_in_progress: 409,
   store_not_found: 400,

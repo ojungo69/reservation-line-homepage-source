@@ -47,6 +47,7 @@ export const ADMIN_PATH_TEMPLATES: readonly PathTemplate[] = [
   { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/move$/,    template: "/api/admin/app/v1/bookings/:id/move" },
   { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/cancel$/,  template: "/api/admin/app/v1/bookings/:id/cancel" },
   { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+$/,          template: "/api/admin/app/v1/bookings/:id" },
+  { pattern: /^\/api\/admin\/app\/v1\/blocks\/[^/]+\/cancel$/,    template: "/api/admin/app/v1/blocks/:id/cancel" },
   { pattern: /^\/api\/admin\/app\/v1\/sent\/[^/]+\/[^/]+$/,       template: "/api/admin/app/v1/sent/:id/:id" },
   { pattern: /^\/api\/admin\/app\/v1\/customers\/search$/,        template: "/api/admin/app/v1/customers/search" },
   { pattern: /^\/api\/admin\/app\/v1\/customers\/[^/]+$/,         template: "/api/admin/app/v1/customers/:id" },

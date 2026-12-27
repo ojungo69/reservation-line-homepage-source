@@ -37,6 +37,7 @@
   bookings: Booking[], requests: Booking[],                      // requests は日付に関係なく全部、answerBy の早い順
   blocks: { id, storeId, start, end, source: "minimo" | "google" | "desk", label }[],
   memos: { id, storeId, start, end, label }[],                   // 重なりのため取り込まなかった Google の予定。時間は押さえない（034。前の版の答えには無い）
+  holds: boolean,                                                // 組 `hold` が開いているか（037。前の版の答えには無い）
   alerts: { kind: "line" | "answer" | "change" | "push", text }[] }   // line は月の送信を使い切ったとき。ほかは、その組を切ってある間
 
 Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show" | "rejected" | "cancelled" | "expired",
@@ -66,7 +67,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 
 `tell` の決め方は、どの環境でも同じ。本番のほかでは送信そのものを止めているので、`line` と答えても届かない。
 
-答えが届かなかった操作は、`GET /sent/:operation/:key`（組 `read`。`operation` は `approve`・`reject`・`move`・`cancel`・`create`）で、済んだかを聞ける。`{ ok, done: false }` か `{ ok, done: true, booking, tell }`。何も変えない。予約の姿だけでは、ほかの人が後から変えたのか、よく似た別の予約なのかが分からないので、番号で答える。要求がまだ動いている間は `false` になりうるので、最後に送ってから 30 秒より後に聞く。番号は 24 時間残る。
+答えが届かなかった操作は、`GET /sent/:operation/:key`（組 `read`。`operation` は `approve`・`reject`・`move`・`cancel`・`create`・`hold`・`unhold`）で、済んだかを聞ける。`{ ok, done: false }` か `{ ok, done: true, booking, tell }`。何も変えない。予約の姿だけでは、ほかの人が後から変えたのか、よく似た別の予約なのかが分からないので、番号で答える。要求がまだ動いている間は `false` になりうるので、最後に送ってから 30 秒より後に聞く。番号は 24 時間残る。
 
 | 経路 | 組 | ほかの本文 |
 |---|---|---|
@@ -87,6 +88,28 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 | 400 `closed` | 営業時間の外、休業、過ぎた時刻、返事の期限の後の承認 |
 | 400 `invalid`、403 `forbidden`、404 `gone` | 形の誤り、できない操作、無い予約 |
 | 503 `running`、500 | 結果はまだ分からない。同じ番号で送り直す |
+
+### 名前だけの予定（037）
+
+お客様の登録が無い時間を、題だけで押さえる。お客様には何も知らせない。成功は `{ ok, block }` で、`block` は `GET /desk` の `blocks` の 1 件と同じ形。その番号で作ったものが、もう消えていれば `null`。`sent` の答えは `{ ok, done: true, block }`。
+
+| 経路 | 組 | `key` のほかの本文 |
+|---|---|---|
+| `POST /blocks` | `hold` | `storeId`、`start`、`end`、`label`（1〜120 字、1 行） |
+| `POST /blocks/:id/cancel` | `hold` | — |
+
+- 時刻は 5 分きざみ。始まりは `GET /desk` の `from` から `to` までの日。過ぎた時刻と、営業時間の外でもよい。長さは 2 日まで。
+- 消せるのは `source` が `desk` のものだけ。
+
+| 番号と `error` | 意味 |
+|---|---|
+| 409 `taken` | 時間の一部が埋まっている |
+| 409 `done` | もう消えている |
+| 409 `closure` | 終日の休業の写し。休業は、管理画面で変える |
+| 400 `invalid` | 形の誤り、枠が 1 つに決まらない店、`desk` でないものを消そうとした |
+| 404 `gone`、503 `running`、500 | 上の表と同じ |
+
+### 断りの細かい決まり
 
 承認の `overlap` は、先に送った同じ番号の要求が LINE の答えを待っている数秒の間に、外の予定が新しく入ったときは、その後で先の要求が通ることがある（通れば、次の `GET /desk` に出る）。期限は、要求が届いた時刻で見る。ただし、返事の期限が施術の開始より前のときは、LINE の答えの後にもう一度見るので、待っている間に過ぎると 409 `done` になる。
 

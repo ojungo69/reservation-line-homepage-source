@@ -7,7 +7,7 @@ import { isAppApiEnabled } from "../src/runtime-config";
 const asked = vi.hoisted((): string[] => []);
 vi.mock("../src/runtime-config", async (original) => {
   const real = await original<typeof import("../src/runtime-config")>();
-  return { ...real, isAppApiEnabled: (env: { ENVIRONMENT?: string }, group: "read" | "answer" | "change") => { asked.push(group); return real.isAppApiEnabled(env, group); } };
+  return { ...real, isAppApiEnabled: (env: { ENVIRONMENT?: string }, group: Parameters<typeof real.isAppApiEnabled>[1]) => { asked.push(group); return real.isAppApiEnabled(env, group); } };
 });
 
 let db: SqliteD1Database;
@@ -38,7 +38,9 @@ it("has these routes and no other, each in its group, and only those that read a
     "POST /bookings/:id/approve": "answer off",
     "POST /bookings/:id/reject": "answer off",
     "POST /bookings/:id/move": "change off",
-    "POST /bookings/:id/cancel": "change off"
+    "POST /bookings/:id/cancel": "change off",
+    "POST /blocks": "hold off",
+    "POST /blocks/:id/cancel": "hold off"
   });
   expect(await phone.send("GET", "/desk")).toMatchObject({ status: 200, json: { alerts: [{ kind: "answer" }, { kind: "change" }, { kind: "push" }] } });
 });

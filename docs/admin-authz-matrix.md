@@ -250,6 +250,8 @@ Web の管理 API とは別の、短い一覧。端末ごとの Access Service T
 | `POST /api/admin/app/v1/bookings/:id/reject` | ❌ | ❌ | ✅ 承認待ちだけ。`version` 必須 | `authenticateDevice`（組 `answer`）、`runAdminReservationAction` |
 | `POST /api/admin/app/v1/bookings/:id/move` | ❌ | ❌ | ✅ 確定した、これからの予約だけ。`version` 必須 | `authenticateDevice`（組 `change`）、`commitAdminRescheduleReservation` |
 | `POST /api/admin/app/v1/bookings/:id/cancel` | ❌ | ❌ | ✅ 確定した、これからの予約だけ。`version` 必須 | `authenticateDevice`（組 `change`）、`runAdminReservationAction` |
+| `POST /api/admin/app/v1/blocks` | ❌ | ❌ | ✅ 店舗、時刻、題だけの「予約を受けない時間」。予定に出る範囲なら、過ぎた時刻も | `authenticateDevice`（組 `hold`）、`createAdminExternalBlock` |
+| `POST /api/admin/app/v1/blocks/:id/cancel` | ❌ | ❌ | ✅ `admin_block` だけ。終日の休業の写しは消せない | `authenticateDevice`（組 `hold`）、`cancelAdminExternalBlock` |
 
 ### HTML routes
 
