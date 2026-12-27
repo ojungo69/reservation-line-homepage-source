@@ -1,6 +1,7 @@
 import { isMinimoTitleSql, memoTimesStatement } from "../google/calendar-memos";
 import { generateSlotTimesForRange, SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
 import { classifyReservationWriteError } from "../reservations/write-error";
+import { JST_OFFSET_MS } from "../time-utils";
 import type { MinimoAccount } from "./config";
 import { cancelRestore } from "./calendar-restore";
 import type { MinimoReservationIndex } from "./reservations";
@@ -157,18 +158,34 @@ async function repairLocks(context: ImportContext, block: ImportedBlock, slots: 
   ];
 }
 
-/** A plan that the calendar import left out holds no slot, so only a look at it tells that the time was taken. */
-async function overlapsMemo(
+type Interval = { startAt: string; endAt: string };
+
+/**
+ * What a booking comes to without meeting a slot of another owner: a plan that the calendar import left out, or a day on
+ * which the store is closed. Neither holds slots, so only a look at them tells.
+ */
+async function overlapWithoutSlots(
   { db, account }: ImportContext, reservation: MinimoReservation, existing: ImportedBlock | null, resourceId: string
-): Promise<boolean> {
-  const [from, to] = [reservation.startAt!, reservation.endAt!];
-  const memos = await memoTimesStatement(db, { from, to, storeId: account.storeId })
-    .all<{ resourceId: string; startAt: string; endAt: string; minimoOrigin: number }>();
+): Promise<"slot_conflict" | "store_closed" | null> {
+  const [from, to, storeId] = [reservation.startAt!, reservation.endAt!, account.storeId];
+  const [memos, closures, hours] = await db.batch([
+    memoTimesStatement(db, { from, to, storeId }),
+    db.prepare("SELECT starts_at AS startAt, ends_at AS endAt FROM store_closures WHERE store_id = ? AND starts_at < ? AND ends_at > ?")
+      .bind(storeId, to, from),
+    db.prepare("SELECT 1 FROM store_business_hours WHERE store_id = ? AND weekday = ? AND active = 1 LIMIT 1")
+      .bind(storeId, new Date(Date.parse(from) + JST_OFFSET_MS).getUTCDay())
+  ]);
   const old = existing?.status === "active" && existing.resource_id === resourceId ? existing : null;
-  // One labelled as a Minimo booking is taken for this very booking, written by hand. Over the time that the booking had
-  // before, a plan has been reported or was written later.
-  return memos.results.some((memo) => memo.resourceId === resourceId && !memo.minimoOrigin && !(old
-    && (memo.startAt >= old.start_at || from >= old.start_at) && (memo.endAt <= old.end_at || to <= old.end_at)));
+  // Over the time that the booking had before, a plan or a closure has been reported or was made later.
+  const isNew = ({ startAt, endAt }: Interval) => !(old
+    && (startAt >= old.start_at || from >= old.start_at) && (endAt <= old.end_at || to <= old.end_at));
+  // One labelled as a Minimo booking is taken for this very booking, written by hand.
+  const isTaken = (memos.results as (Interval & { resourceId: string; minimoOrigin: number })[])
+    .some((memo) => memo.resourceId === resourceId && !memo.minimoOrigin && isNew(memo));
+  if (isTaken) return "slot_conflict";
+  // A weekday without business hours is closed as a whole.
+  const closed = hours.results.length > 0 ? closures.results as Interval[] : [{ startAt: from, endAt: to }];
+  return closed.some(isNew) ? "store_closed" : null;
 }
 
 async function writeImport(
@@ -183,9 +200,8 @@ async function writeImport(
     ...createLocks(db, account.storeId, resourceId, blockId, slots),
     googleJob(db, blockId, "upsert", nowIso)
   ];
-  if (!sameInterval && slots.length && await overlapsMemo(context, reservation, existing, resourceId)) {
-    statements.push(await syncConflictAudit(db, lease, "slot_conflict", reservation.id, { startAt: reservation.startAt!, resourceId }));
-  }
+  const reason = !sameInterval && slots.length > 0 && await overlapWithoutSlots(context, reservation, existing, resourceId);
+  if (reason) statements.push(await syncConflictAudit(db, lease, reason, reservation.id, { startAt: reservation.startAt!, resourceId }));
   try {
     await fencedBatch(db, lease, statements, now());
   } catch (error) {
