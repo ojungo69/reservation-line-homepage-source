@@ -353,10 +353,12 @@ describe("a Minimo booking that comes to a taken time (specs/036-minimo-accept-a
       return applyInboundDay(db as unknown as D1Database, account,
         { date: "2026-09-29", entries: [{ staffId: reservation.staffId, openSlots: [], reservations: [reservation] }] }, lease, "apply", () => nowMs);
     };
-    /** The starts recorded as taken, in order. */
-    const taken = () => db.sqlite.prepare("SELECT metadata_json FROM audit_logs WHERE action = 'minimo_sync_conflict' ORDER BY rowid").all()
-      .flatMap((row) => (JSON.parse(String(row.metadata_json)) as { start_at?: string }).start_at ?? []);
-    return { sqlite: db.sqlite, resourceId, apply, taken };
+    const starts = (reason: string) => db.sqlite.prepare(`SELECT json_extract(metadata_json, '$.start_at') AS start FROM audit_logs
+      WHERE action = 'minimo_sync_conflict' AND json_extract(metadata_json, '$.reason') = ? ORDER BY rowid`).all(reason)
+      .flatMap((row) => row.start ?? []);
+    /** The starts recorded as taken, and as on a closed day, in order. */
+    const [taken, closed] = ["slot_conflict", "store_closed"].map((reason) => () => starts(reason));
+    return { sqlite: db.sqlite, resourceId, apply, taken, closed };
   }
 
   it("records each taken time once, with its start", async () => {
@@ -430,6 +432,113 @@ describe("a Minimo booking that comes to a taken time (specs/036-minimo-accept-a
     expect(taken()).toEqual([]);
     expect(await apply({ startAt: at("01:30"), endAt: at("02:30") })).toMatchObject({ updated: 1 });
     expect(taken()).toEqual([at("01:30")]);
+  });
+
+  // The booking is on a Tuesday, from 10:00 to 11:30 in Japan.
+  const closeWeekday = (weekday: number) => `UPDATE store_business_hours SET active = 0 WHERE store_id = 'osaka' AND weekday = ${weekday}`;
+  const noTuesdays = closeWeekday(2);
+  const closure = (startsAt: string, endsAt: string, storeId = "osaka") => `INSERT INTO store_closures (id, store_id, starts_at, ends_at, reason, source)
+    VALUES ('closure-${storeId}-${startsAt}', '${storeId}', '${startsAt}', '${endsAt}', 'synthetic', 'admin')`;
+
+  it.each([
+    ["on a weekday without business hours", noTuesdays],
+    ["on a day with a closure", closure("2026-09-28T15:00:00.000Z", "2026-09-29T15:00:00.000Z")],
+    ["partly in a closure", closure(at("02:00"), at("05:00"))]
+  ])("records a booking %s once, together with its import, and again at another time", async (_, sql) => {
+    const { sqlite, apply, taken, closed } = await osaka();
+    sqlite.exec(sql);
+    expect(await apply()).toMatchObject({ imported: 1, conflicts: 0 });
+    expect(await apply()).toMatchObject({ imported: 0, updated: 0, conflicts: 0 });
+    expect(closed()).toEqual([booking.startAt]);
+    // A part of the time that it had is nothing new, also from a later start.
+    for (const [startAt, endAt] of [["01:00", "02:15"], ["01:30", "02:15"]]) {
+      expect(await apply({ startAt: at(startAt), endAt: at(endAt) })).toMatchObject({ updated: 1 });
+      expect(closed()).toEqual([booking.startAt]);
+    }
+    expect(await apply({ startAt: at("03:00"), endAt: at("04:30") })).toMatchObject({ updated: 1 });
+    expect(closed()).toEqual([booking.startAt, at("03:00")]);
+    expect(taken()).toEqual([]);
+  });
+
+  it("goes by the weekday in Japan", async () => {
+    const { sqlite, apply, closed } = await osaka();
+    // Tuesday 08:00, when it is still Monday in UTC.
+    const early = { startAt: "2026-09-28T23:00:00.000Z", endAt: at("00:30") };
+    sqlite.exec(closeWeekday(1));
+    expect(await apply(early)).toMatchObject({ imported: 1 });
+    expect(closed()).toEqual([]);
+    sqlite.exec(noTuesdays);
+    expect(await apply({ ...early, id: "another", staffId: "artist-b" })).toMatchObject({ imported: 1 });
+    expect(closed()).toEqual([early.startAt]);
+  });
+
+  it("looks at both days of a booking that goes on past midnight", async () => {
+    const { sqlite, apply, closed } = await osaka();
+    sqlite.exec(closeWeekday(3));
+    // Tuesday 22:30 to 23:30, then an hour into the closed Wednesday, and a part of that time.
+    const late = { startAt: at("13:30"), endAt: at("14:30") };
+    expect(await apply(late)).toMatchObject({ imported: 1 });
+    expect(closed()).toEqual([]);
+    for (const [startAt, endAt] of [["13:30", "16:00"], ["13:45", "15:30"]]) {
+      expect(await apply({ startAt: at(startAt), endAt: at(endAt) })).toMatchObject({ updated: 1 });
+      expect(closed()).toEqual([late.startAt]);
+    }
+    // To midnight only, and later from a Tuesday that is closed by then into an open Wednesday.
+    const another = { id: "another", staffId: "artist-b" };
+    expect(await apply({ ...another, startAt: at("14:30"), endAt: at("15:00") })).toMatchObject({ imported: 1 });
+    expect(closed()).toEqual([late.startAt]);
+    sqlite.exec(`${noTuesdays}; ${closeWeekday(3).replace("active = 0", "active = 1")}`);
+    expect(await apply({ ...another, startAt: at("14:15"), endAt: at("15:15") })).toMatchObject({ updated: 1 });
+    expect(closed()).toEqual([late.startAt, at("14:15")]);
+  });
+
+  it("does not report an open day, a closure beside the booking, of another store or made later", async () => {
+    const { sqlite, apply, closed } = await osaka();
+    sqlite.exec([closure(at("00:00"), at("01:00")), closure(at("02:30"), at("04:00")), closure(at("00:00"), at("05:00"), "kyoto")].join(";"));
+    expect(await apply()).toMatchObject({ imported: 1 });
+    sqlite.exec([noTuesdays, closure(at("01:30"), at("02:00"))].join(";"));
+    // The booking's locks are taken again, although it did not move.
+    sqlite.exec("DELETE FROM slot_locks WHERE owner_type = 'external_block' AND slot_at = '2026-09-29T01:00:00.000Z'");
+    expect(await apply()).toMatchObject({ updated: 1 });
+    expect(closed()).toEqual([]);
+    // Nor when it moves inside the time that it had.
+    expect(await apply({ startAt: at("01:15"), endAt: at("02:15") })).toMatchObject({ updated: 1 });
+    expect(closed()).toEqual([]);
+  });
+
+  it("names a taken time first when the day is closed too", async () => {
+    const { sqlite, resourceId, apply, taken, closed } = await osaka();
+    sqlite.exec(noTuesdays);
+    addMemo(sqlite, "memo", "osaka", at("02:00"), at("03:00"));
+    addForeignMinimoLock(sqlite, "lock", "osaka", resourceId, at("06:00"));
+    expect(await apply()).toMatchObject({ imported: 1 });
+    expect(await apply({ startAt: at("05:00"), endAt: at("06:30") })).toMatchObject({ conflicts: 1 });
+    expect(taken()).toEqual([booking.startAt, at("05:00")]);
+    expect(closed()).toEqual([]);
+  });
+
+  it("still reports a taken time that a booking on a closed day grows into", async () => {
+    const { sqlite, resourceId, apply, taken, closed } = await osaka();
+    sqlite.exec(noTuesdays);
+    expect(await apply({ endAt: at("02:00") })).toMatchObject({ imported: 1 });
+    addForeignMinimoLock(sqlite, "lock", "osaka", resourceId, at("02:15"));
+    for (let run = 0; run < 2; run += 1) expect(await apply()).toMatchObject({ conflicts: 1 });
+    expect(closed()).toEqual([booking.startAt]);
+    expect(taken()).toEqual([booking.startAt]);
+  });
+
+  it("reports one start once for each kind, when the day is closed and the other booking is gone", async () => {
+    const { sqlite, apply, taken, closed } = await osaka();
+    expect(await apply()).toMatchObject({ imported: 1 });
+    sqlite.exec(noTuesdays);
+    // The new stylist's time is taken, so the block waits where it was.
+    addForeignMinimoLock(sqlite, "lock", "osaka", "resource_osaka_second", at("01:30"));
+    expect(await apply({ staffId: "artist-b" })).toMatchObject({ conflicts: 1 });
+    expect([taken(), closed()]).toEqual([[booking.startAt], []]);
+    sqlite.exec("DELETE FROM slot_locks WHERE id = 'lock'");
+    expect(await apply({ staffId: "artist-b" })).toMatchObject({ updated: 1 });
+    expect(await apply({ staffId: "artist-b" })).toMatchObject({ updated: 0 });
+    expect([taken(), closed()]).toEqual([[booking.startAt], [booking.startAt]]);
   });
 
   it("does not report a change to a booking that has ended", async () => {

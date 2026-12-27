@@ -28,9 +28,11 @@ it("lists the last 48 hours, oldest first, with times and counts only", async ()
   // The column's own default has no "T": as text, this day would sort before every ISO time of the same date.
   add("3".repeat(64), "minimo_sync_accept", accepted(0, 1), "2026-09-28 00:00:01");
   add("2".repeat(64), "minimo_sync_conflict", taken(start), ago(48 * HOUR));
+  add("5".repeat(64), "minimo_sync_conflict", taken(start, "store_closed"), ago(47 * HOUR + 1000));
   expect(await read()).toEqual([
     { id: "2".repeat(16), storeId: "kyoto", kind: "taken", startAt: start },
     { id: "3".repeat(16), storeId: "kyoto", kind: "accepted", date: "2026-10-01", closed: 0, opened: 1 },
+    { id: "5".repeat(16), storeId: "kyoto", kind: "closed", startAt: start },
     { id: "4".repeat(16), storeId: "kyoto", kind: "accepted", date: "2026-10-01", closed: 3, opened: 0 }
   ]);
 });
