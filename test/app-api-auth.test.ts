@@ -112,11 +112,11 @@ describe("app API authentication", () => {
     expect(await put()).toMatchObject({ status: 401, json: { error: "device" } });
   });
 
-  it("is off in production until a group is switched on in code", async () => {
+  it("is off where no group is switched on in code", async () => {
     vi.unstubAllGlobals();
     db.sqlite.close();
     db = createMigratedSqliteD1();
-    phone = createAppFixture(db, { ENVIRONMENT: "production" });
+    phone = createAppFixture(db, { ENVIRONMENT: "preview" });
     expect(await put()).toMatchObject({ status: 404, json: { error: "off" } });
   });
 

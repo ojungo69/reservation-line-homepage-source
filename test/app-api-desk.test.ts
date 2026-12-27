@@ -5,6 +5,12 @@ import { createAppFixture } from "./helpers/app-device";
 import { createShop, jst } from "./helpers/app-shop";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
+const groups = vi.hoisted(() => new Set(["read", "answer", "change", "push"]));
+vi.mock("../src/runtime-config", async (original) => {
+  const real = await original<typeof import("../src/runtime-config")>();
+  return { ...real, isAppApiEnabled: (...[, group]: Parameters<typeof real.isAppApiEnabled>) => groups.has(group) };
+});
+
 type Span = { start: string; end: string };
 type Desk = {
   now: string; from: string; to: string; stores: { id: string; name: string }[];
@@ -126,6 +132,13 @@ describe("GET /desk", () => {
     expect(await alerts()).toEqual([]);
     shop.quota(200);
     expect(await alerts()).toEqual([{ kind: "line", text: expect.stringContaining("使い切りました") }]);
+  });
+
+  it.each([["answer", "返事と入力"], ["change", "日時の変更とキャンセル"], ["push", "申込みの通知"]])("says so while the group %s is switched off", async (group, words) => {
+    groups.delete(group);
+    const { json } = await phone.send("GET", "/desk");
+    groups.add(group);
+    expect(json.alerts).toEqual([{ kind: group, text: expect.stringContaining(words) }]);
   });
 
   it("fails rather than leaving a booking out", async () => {

@@ -17,29 +17,30 @@ afterEach(() => {
   db.sqlite.close();
 });
 
-// Written out, so that adding a route or moving it to another group is seen in review.
-it("has these routes and no other, each in its group, and none of them is open in production", async () => {
+// Written out, so that adding a route, moving it to another group or opening a group in production is seen in review.
+it("has these routes and no other, each in its group, and only those that read are open in production", async () => {
   const phone = createAppFixture(db, { ENVIRONMENT: "production" }), routes: Record<string, string> = {};
   for (const { method, path } of appApiRoutes.routes) {
     asked.length = 0;
     const answer = await phone.send(method, path.replaceAll(/:\w+/g, "x"), method === "GET" ? undefined : {});
-    expect([path, answer.status, answer.json]).toEqual([path, 404, { ok: false, error: "off" }]);
-    routes[`${method} ${path}`] = asked.join();
+    const isOff = answer.status === 404 && answer.json.error === "off";
+    routes[`${method} ${path}`] = `${asked[0]} ${isOff ? "off" : "open"}`;
   }
   expect(routes).toEqual({
-    "POST /pair": "read",
-    "PUT /device": "read",
-    "GET /desk": "read",
-    "GET /bookings/:id": "read",
-    "POST /customers/search": "read",
-    "GET /customers/:id": "read",
-    "GET /sent/:operation/:key": "read",
-    "POST /bookings": "answer",
-    "POST /bookings/:id/approve": "answer",
-    "POST /bookings/:id/reject": "answer",
-    "POST /bookings/:id/move": "change",
-    "POST /bookings/:id/cancel": "change"
+    "POST /pair": "read open",
+    "PUT /device": "read open",
+    "GET /desk": "read open",
+    "GET /bookings/:id": "read open",
+    "POST /customers/search": "read open",
+    "GET /customers/:id": "read open",
+    "GET /sent/:operation/:key": "read open",
+    "POST /bookings": "answer off",
+    "POST /bookings/:id/approve": "answer off",
+    "POST /bookings/:id/reject": "answer off",
+    "POST /bookings/:id/move": "change off",
+    "POST /bookings/:id/cancel": "change off"
   });
+  expect(await phone.send("GET", "/desk")).toMatchObject({ status: 200, json: { alerts: [{ kind: "answer" }, { kind: "change" }, { kind: "push" }] } });
 });
 
 // Also written out: the app must be able to ask for permission and the key must be in place before the first notice.

@@ -3,6 +3,7 @@ import { jstDayKey, jstDayRange } from "../admin/shared";
 import { calendarMemosStatement, type CalendarMemo } from "../google/calendar-memos";
 import { normalizeForPii, redactEmailsAndPhones } from "../pii-normalize";
 import { applyPhotoComboDuration, RESERVATION_INTERVAL_MINUTES, SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
+import { isAppApiEnabled } from "../runtime-config";
 import { answer, refuse, type AppRequest } from "./auth";
 import { readDelivery } from "./tell";
 
@@ -91,6 +92,13 @@ const masked = (text: string) => {
 
 export const blockLabel = (block: { source: string; title_snapshot: string | null }) =>
   (block.source === "minimo" ? BLOCK_LABELS.minimo : masked(block.title_snapshot?.trim() ?? "") || BLOCK_LABELS[block.source] || "予約を受けない時間");
+
+/** Whoever does not know what is still switched off looks for a button that is not there, or waits for a notice that never comes. */
+const SWITCHED_OFF = {
+  answer: "返事と入力は、まだ Web でしてください",
+  change: "日時の変更とキャンセルは、まだ Web でしてください",
+  push: "申込みの通知は、まだ Web とメールだけに来ます"
+};
 
 export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> => {
   const from = jstDayRange(nowMs, -PAST_DAYS).startAt, to = jstDayRange(nowMs, FUTURE_DAYS).endAt, today = jstDayRange(nowMs).startAt;
@@ -182,6 +190,9 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
     // They hold no time, so `free` above does not know them.
     memos: memos.map((memo) => ({ id: memo.id, storeId: memo.storeId, start: memo.startAt, end: memo.endAt, label: masked(memo.title) })),
     requests: pending.map(booking).sort((a, b) => Date.parse(a.answerBy ?? a.start) - Date.parse(b.answerBy ?? b.start) || a.start.localeCompare(b.start)),
-    alerts: delivery === "none" ? [{ kind: "line", text: "今月の LINE は使い切りました。来月 1 日まで、お客様に知らせは届きません" }] : []
+    alerts: [
+      ...(delivery === "none" ? [{ kind: "line", text: "今月の LINE は使い切りました。来月 1 日まで、お客様に知らせは届きません" }] : []),
+      ...(["answer", "change", "push"] as const).filter((group) => !isAppApiEnabled(c.env, group)).map((group) => ({ kind: group, text: SWITCHED_OFF[group] }))
+    ]
   });
 };

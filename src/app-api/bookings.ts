@@ -1,6 +1,7 @@
 import { phoneExactSearchVariants } from "../admin/shared";
 import { RESERVATION_INTERVAL_MINUTES } from "../reservations/slot-times";
 import { getString } from "../routes/shared";
+import { isAppApiEnabled, type AppApiGroup } from "../runtime-config";
 import { answer, refuse, type AppRequest } from "./auth";
 import { answerBy, blockLabel, BOOKING_COLUMNS, BOOKING_FROM, toBooking, type BookingRow, type MenuRow } from "./desk";
 import { readDelivery, tellFor, type Tell } from "./tell";
@@ -41,6 +42,9 @@ const operationsFor = (row: BookingDetailRow, delivery: Tell, nowMs: number): Pa
   return {};
 };
 
+/** The group of each operation on a booking. While it is switched off, the route refuses it and `can` leaves it out. */
+export const GROUP_OF: Record<Operation, AppApiGroup> = { approve: "answer", reject: "answer", move: "change", cancel: "change" };
+
 export const readBooking = async ({ c, db, nowMs }: Pick<AppRequest, "c" | "db" | "nowMs">, id: string) => {
   const [[found, menus, clashes], delivery] = await Promise.all([
     db.batch([
@@ -55,8 +59,9 @@ export const readBooking = async ({ c, db, nowMs }: Pick<AppRequest, "c" | "db" 
   ]);
   const row = found.results[0] as BookingDetailRow | undefined;
   if (!row) return null;
+  const can = Object.entries(operationsFor(row, delivery, nowMs)).filter(([operation]) => isAppApiEnabled(c.env, GROUP_OF[operation as Operation]));
   return {
-    row, booking: toBooking(row, menus.results as MenuRow[]), tell: tellFor(row.friend_status, delivery), can: operationsFor(row, delivery, nowMs),
+    row, booking: toBooking(row, menus.results as MenuRow[]), tell: tellFor(row.friend_status, delivery), can: Object.fromEntries(can) as Partial<Record<Operation, Tell>>,
     clashes: (clashes.results as ClashRow[]).map((block) => ({ id: block.id, start: block.start_at, end: block.end_at, label: blockLabel(block) }))
   };
 };
@@ -78,8 +83,9 @@ const selectCustomers = (where: string) => `
     (SELECT COUNT(*) FROM customer_visits v WHERE v.customer_id = c.id AND v.status = 'valid') AS visits,
     l.start_at AS last_start, l.store_id AS last_store, ${menusJson("l")} AS last_menus, n.start_at AS next_start, n.store_id AS next_store,
     -- The same rule as the create: a LINE account counts only when the customer has exactly one.
+    -- The pluses keep it on the index by customer; the one by channel reads every account for each customer.
     (SELECT MIN(li.official_friend_status) FROM line_identities li
-      WHERE li.customer_id = c.id AND li.provider = 'line' AND li.channel_id = ? HAVING COUNT(*) = 1) AS friend_status
+      WHERE li.customer_id = c.id AND +li.provider = 'line' AND +li.channel_id = ? HAVING COUNT(*) = 1) AS friend_status
   FROM customers c
   LEFT JOIN reservations l ON l.id = (SELECT r.id FROM reservations r
     WHERE r.customer_id = c.id AND r.start_at <= ? AND r.status IN ('confirmed', 'completed') ORDER BY r.start_at DESC LIMIT 1)

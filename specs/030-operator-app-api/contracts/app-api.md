@@ -37,7 +37,7 @@
   bookings: Booking[], requests: Booking[],                      // requests は日付に関係なく全部、answerBy の早い順
   blocks: { id, storeId, start, end, source: "minimo" | "google" | "desk", label }[],
   memos: { id, storeId, start, end, label }[],                   // 重なりのため取り込まなかった Google の予定。時間は押さえない（034。前の版の答えには無い）
-  alerts: { kind, text }[] }
+  alerts: { kind: "line" | "answer" | "change" | "push", text }[] }   // line は月の送信を使い切ったとき。ほかは、その組を切ってある間
 
 Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show" | "rejected" | "cancelled" | "expired",
   storeId, start, end, release,                                  // end は施術の終わり、release は枠が空く時刻
@@ -56,7 +56,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 
 `Customer = { id, name, kana, phoneTail, visits, last: { start, storeId, menuIds, menuText } | null, next: { start, storeId } | null }`
 
-`can` は、いまできる操作と、そのときの知らせ: 承認待ちなら `approve`（友だちで、`answerBy` の前だけ）と `reject`、確定した先の予約なら `move` と `cancel`。知らせは `"line"`、`"none"`（届かない）、`"unlikely"`（月の送信数が目安を超えた）。
+`can` は、いまできる操作と、そのときの知らせ: 承認待ちなら `approve`（友だちで、`answerBy` の前だけ）と `reject`、確定した先の予約なら `move` と `cancel`。知らせは `"line"`、`"none"`（届かない）、`"unlikely"`（月の送信数が目安を超えた）。切ってある組の操作は入れない。
 
 `clashes` は、承認待ちの施術の時間に重なる外の予定（最後の `rules.cleaning` 分だけの重なりは含めない）。承認のサービスは、外の予定を見ない。
 
