@@ -138,22 +138,23 @@ export async function releaseStoreLease(db: D1Database, lease: StoreLease, nowMs
 }
 
 /**
- * One row per store, reason and external ID, so a caller can add it to the batch whose write it audits. An overlap also
- * names its place, because a booking that moves onto another taken time is news again (specs/036-minimo-accept-and-tell).
+ * One row per store, reason and external ID, so a caller can add it to the batch whose write it audits. A booking that
+ * came to a taken time or a closed day also names its place: it is news once for each start and stylist, whichever of the
+ * two came first, and again when it moves onto another such time (specs/036-minimo-accept-and-tell).
  */
 export async function syncConflictAudit(
   db: D1Database,
   lease: StoreLease,
   reason: string,
   externalId: string,
-  overlap?: { startAt: string; resourceId: string }
+  place?: { startAt: string; resourceId: string }
 ): Promise<D1PreparedStatement> {
-  const place = overlap ? `:${overlap.startAt}:${overlap.resourceId}` : "";
-  const id = await sha256Hex(`minimo:${lease.storeId}:${reason}:${externalId}${place}`);
+  const subject = place ? `slot_conflict:${externalId}:${place.startAt}:${place.resourceId}` : `${reason}:${externalId}`;
+  const id = await sha256Hex(`minimo:${lease.storeId}:${subject}`);
   return db.prepare(`INSERT OR IGNORE INTO audit_logs
     (id, actor_type, actor_id, action, target_type, target_id, metadata_json)
     VALUES (?, 'system', 'minimo_sync', 'minimo_sync_conflict', 'store', ?, ?)`)
-    .bind(id, lease.storeId, JSON.stringify({ reason, external_id: externalId, start_at: overlap?.startAt }));
+    .bind(id, lease.storeId, JSON.stringify({ reason, external_id: externalId, start_at: place?.startAt }));
 }
 
 export async function recordSyncConflict(

@@ -475,12 +475,12 @@ describe("a Minimo booking that comes to a taken time (specs/036-minimo-accept-a
   it("looks at both days of a booking that goes on past midnight", async () => {
     const { sqlite, apply, closed } = await osaka();
     sqlite.exec(closeWeekday(3));
-    // Tuesday 22:30 to 23:30, then an hour into the closed Wednesday, and half an hour of it back.
+    // Tuesday 22:30 to 23:30, then an hour into the closed Wednesday, and a part of that time.
     const late = { startAt: at("13:30"), endAt: at("14:30") };
     expect(await apply(late)).toMatchObject({ imported: 1 });
     expect(closed()).toEqual([]);
-    for (const endAt of [at("16:00"), at("15:30")]) {
-      expect(await apply({ ...late, endAt })).toMatchObject({ updated: 1 });
+    for (const [startAt, endAt] of [["13:30", "16:00"], ["13:45", "15:30"]]) {
+      expect(await apply({ startAt: at(startAt), endAt: at(endAt) })).toMatchObject({ updated: 1 });
       expect(closed()).toEqual([late.startAt]);
     }
     // To midnight only, and later from a Tuesday that is closed by then into an open Wednesday.
@@ -514,6 +514,19 @@ describe("a Minimo booking that comes to a taken time (specs/036-minimo-accept-a
     expect(await apply()).toMatchObject({ imported: 1 });
     expect(await apply({ startAt: at("05:00"), endAt: at("06:30") })).toMatchObject({ conflicts: 1 });
     expect(taken()).toEqual([booking.startAt, at("05:00")]);
+    expect(closed()).toEqual([]);
+  });
+
+  it("reports one start once, also when the day turns out to be closed after the other booking is gone", async () => {
+    const { sqlite, apply, taken, closed } = await osaka();
+    expect(await apply()).toMatchObject({ imported: 1 });
+    sqlite.exec(noTuesdays);
+    // The new stylist's time is taken, so the block waits where it was.
+    addForeignMinimoLock(sqlite, "lock", "osaka", "resource_osaka_second", at("01:30"));
+    expect(await apply({ staffId: "artist-b" })).toMatchObject({ conflicts: 1 });
+    sqlite.exec("DELETE FROM slot_locks WHERE id = 'lock'");
+    expect(await apply({ staffId: "artist-b" })).toMatchObject({ updated: 1 });
+    expect(taken()).toEqual([booking.startAt]);
     expect(closed()).toEqual([]);
   });
 

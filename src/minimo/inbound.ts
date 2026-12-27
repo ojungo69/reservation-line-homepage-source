@@ -1,7 +1,8 @@
+import { jstDayRange } from "../admin/shared";
 import { isMinimoTitleSql, memoTimesStatement } from "../google/calendar-memos";
 import { generateSlotTimesForRange, SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
 import { classifyReservationWriteError } from "../reservations/write-error";
-import { JST_OFFSET_MS, toIso } from "../time-utils";
+import { JST_OFFSET_MS } from "../time-utils";
 import type { MinimoAccount } from "./config";
 import { cancelRestore } from "./calendar-restore";
 import type { MinimoReservationIndex } from "./reservations";
@@ -159,9 +160,6 @@ async function repairLocks(context: ImportContext, block: ImportedBlock, slots: 
 }
 
 type Interval = { startAt: string; endAt: string };
-const DAY_MS = 86_400_000;
-/** Midnight in Japan, before a time. */
-const startOfDay = (time: number) => Math.floor((time + JST_OFFSET_MS) / DAY_MS) * DAY_MS - JST_OFFSET_MS;
 
 /**
  * What a booking comes to without meeting a slot of another owner: a plan that the calendar import left out, or a day on
@@ -187,9 +185,8 @@ async function overlapWithoutSlots(
   if (isTaken) return "slot_conflict";
   const open = new Set((hours.results as { weekday: number }[]).map(({ weekday }) => weekday));
   // The day of its start and that of its end, because a booking can go on past midnight.
-  const closedDays = [Date.parse(from), Date.parse(to) - 1].map(startOfDay)
-    .filter((start) => !open.has(new Date(start + JST_OFFSET_MS).getUTCDay()))
-    .map((start) => ({ startAt: toIso(new Date(start)), endAt: toIso(new Date(start + DAY_MS)) }));
+  const closedDays = [Date.parse(from), Date.parse(to) - 1]
+    .filter((time) => !open.has(new Date(time + JST_OFFSET_MS).getUTCDay())).map((time) => jstDayRange(time));
   return [...closures.results as Interval[], ...closedDays].some(isNew) ? "store_closed" : null;
 }
 
