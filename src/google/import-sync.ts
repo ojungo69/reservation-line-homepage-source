@@ -1633,6 +1633,8 @@ const googleEventConflictStatements = (input: GoogleEventConflict): D1PreparedSt
   // wall-clock read is fine here. (ponytail)
   const resolvedAt = isOverlap ? new Date().toISOString() : null;
   const conflictSnapshot = JSON.stringify(buildConflictSnapshot(input.safeSnapshot, input.event));
+  // A copy of a desk block's event has the marks of that block, and a block of its own.
+  const isCopy = Boolean(input.externalBlockId) && input.externalBlockId !== getBlockMarker(input.event);
   // An overlap depends on the store's own bookings: after a calendar moves to another store, that one gets its own row.
   const sameConflict = `calendar_id = ? AND google_event_id = ? AND conflict_type = ? AND resolution_status = ?${isOverlap ? " AND store_id = ?" : ""}`;
   const sameConflictValues = [
@@ -1714,7 +1716,7 @@ const googleEventConflictStatements = (input: GoogleEventConflict): D1PreparedSt
               )
           `
         )
-        .bind(...sameConflictValues, input.job.calendar_id, googleEventId, getBlockMarker(input.event), input.job.store_id, googleEventId),
+        .bind(...sameConflictValues, input.job.calendar_id, googleEventId, isCopy ? null : getBlockMarker(input.event), input.job.store_id, googleEventId),
       input.db
         .prepare(
           `
@@ -4885,8 +4887,7 @@ export const bookedPlanStatements = ({ db, storeId, calendarId, plan, blockId, r
   db: D1Database; storeId: string; calendarId: string; plan: HandWrittenPlan; blockId: string; reservationId: string;
 }): D1PreparedStatement[] => [
   ...googleEventConflictStatements({
-    // A copy of one of our own events has the marks of that one, which is not in its way here.
-    db, job: { store_id: storeId, calendar_id: calendarId }, event: { ...plan.event, extendedProperties: undefined }, safeSnapshot: plan.snapshot,
+    db, job: { store_id: storeId, calendar_id: calendarId }, event: plan.event, safeSnapshot: plan.snapshot,
     conflictType: "external_block_slot_conflict", sourceType: "external_block", externalBlockId: blockId
   }),
   // An earlier overlap of the same plan is used again. It may name nobody, or a booking of that time, and be about to expire.

@@ -209,10 +209,12 @@ describe("a plan written in Google becomes a booking", () => {
     const { blocks: [left], memos } = await world.desk();
     expect([memos, left.start, left.bookingId]).toEqual([[], at("15:00"), made.id]);
     expect(await world.book(left)).toMatchObject({ status: 409, json: { error: "done", booking: { id: made.id } } });
-    // Also after the customer has been.
-    world.db.sqlite.prepare("UPDATE reservations SET status = 'completed' WHERE id = ?").run(made.id);
-    expect((await world.desk()).blocks.map(({ bookingId }) => bookingId)).toEqual([made.id]);
-    expect(await world.book(left)).toMatchObject({ status: 409, json: { error: "done" } });
+    // Also once that day is over, whether the customer came or not.
+    for (const status of ["completed", "no_show"]) {
+      world.db.sqlite.prepare("UPDATE reservations SET status = ? WHERE id = ?").run(status, made.id);
+      expect((await world.desk()).blocks.map(({ bookingId }) => bookingId)).toEqual([made.id]);
+      expect(await world.book(left)).toMatchObject({ status: 409, json: { error: "done" } });
+    }
   });
 
   it("makes no second booking when, while Google is asked, the other operator has booked the plan and moved the booking", async () => {
@@ -246,6 +248,8 @@ describe("a plan written in Google becomes a booking", () => {
     const original = (await world.desk()).blocks[0].id;
     const block = await planned("15:00", "17:00", { extendedProperties: { private: { app: "reservation-line-homepage", owner_type: "external_block", external_block_id: original, store_id: "kyoto" } } });
     const made = (await world.book(block)).json.booking!;
+    expect((await world.desk()).memos.map(({ bookingId }) => bookingId)).toEqual([made.id]);
+    await world.takeIn([world.google.get("plan") as Event], "full_reconcile");
     expect((await world.desk()).memos.map(({ bookingId }) => bookingId)).toEqual([made.id]);
   });
 
@@ -323,7 +327,7 @@ describe("a plan that is not what the person saw", () => {
   });
 
   it("waits five seconds for Google, its token included", async () => {
-    const block = await planned(), before = world.records();
+    const block = await planned(), before = world.records(), logged = vi.spyOn(console, "error").mockImplementation(() => {});
     token.value = new Promise(() => {});
     vi.useFakeTimers({ now: NOW, toFake: ["Date", "setTimeout", "clearTimeout"] });
     let answer: Awaited<ReturnType<World["book"]>> | undefined;
@@ -335,6 +339,7 @@ describe("a plan that is not what the person saw", () => {
     await pressed;
     expect(answer).toEqual({ status: 503, json: { ok: false, error: "google_unsure" } });
     expect([world.records(), world.asked]).toEqual([before, []]);
+    expect(logged).toHaveBeenCalledWith(new Error("reservation_handled_failure"));
   });
 
   it("tells a send that Google kept waiting what the second send of its number made", async () => {

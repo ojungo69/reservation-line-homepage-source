@@ -104,11 +104,12 @@ export const bookPlan = async (request: AppRequest): Promise<Response> => {
     const own = await settledBy(request, number);
     return own ? answerMade(request, own, customerId, true) : refusal();
   };
-  // Not what the person saw. Or it is a booking already: then the answer has that one.
-  const refuseChanged = () => unlessMade(async () => {
+  // Not what the person saw. Or it is a booking already: then the answer has that one. If it is this number's own, the number
+  // is found below, as it is read later.
+  const refuseChanged = async () => {
     const made = (await db.prepare(`${BLOCKS} WHERE b.id = ?`).bind(id).first<{ booking_id: string | null }>())?.booking_id;
-    return fail(request, made ? "invalid_transition" : "version_conflict", made ?? undefined);
-  });
+    return unlessMade(() => fail(request, made ? "invalid_transition" : "version_conflict", made ?? undefined));
+  };
   const plan = await readPlan(request, id);
   if (!plan || plan.booking_id || Date.parse(plan.start_at) !== startMs || Date.parse(plan.end_at) !== endMs || blockLabel(plan) !== seen.label) return refuseChanged();
   if (plan.isCopy || await onlyChair(request, plan.store_id) !== plan.resource_id) return refuse(c, 400, "invalid");
