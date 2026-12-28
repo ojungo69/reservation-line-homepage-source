@@ -194,7 +194,18 @@ const formatJst = (iso) => {
   }
 };
 
-const renderReservations = (reservations) => {
+const talkLink = (url) => {
+  if (!url) return [];
+  const nav = document.createElement("p");
+  nav.className = "page-nav";
+  const link = document.createElement("a");
+  link.href = url;
+  link.textContent = "公式LINEのトークを開く";
+  nav.append(link);
+  return [nav];
+};
+
+const renderReservations = (reservations, lineTalkUrl) => {
   if (!list) return;
   list.removeAttribute("aria-busy");
   list.replaceChildren();
@@ -207,14 +218,14 @@ const renderReservations = (reservations) => {
     notice.className = "muted";
     notice.textContent =
       "お申し込みから24時間以内（それより前にご予約の時間が終わる場合は、その時点まで）に店舗で確認できない場合、お申し込みは自動的に取り消されます。承認されなかったお申し込みや期限切れのお申し込みは、「予約の確認」の一覧には表示されません。ご不明な点は、公式LINEのトークからお問い合わせください。";
-    list.append(empty, notice);
+    list.append(empty, notice, ...talkLink(lineTalkUrl));
     return;
   }
   const guidance = document.createElement("p");
   guidance.className = "muted change-guidance";
   guidance.textContent =
     "ご予約の変更・キャンセルをご希望の場合は、お手数ですが当店公式LINEのトークからご連絡くださいませ。";
-  list.append(guidance);
+  list.append(guidance, ...talkLink(lineTalkUrl));
   for (const reservation of reservations) {
     list.append(renderReservation(reservation));
   }
@@ -280,7 +291,7 @@ const bootstrap = async (tokensInput) => {
       return;
     }
     setStatus("", null);
-    renderReservations(body.reservations);
+    renderReservations(body.reservations, body.lineTalkUrl);
     retryButton.hidden = true;
     listsShown += 1;
   } catch (error) {

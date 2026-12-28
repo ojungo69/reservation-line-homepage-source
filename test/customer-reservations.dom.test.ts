@@ -97,6 +97,18 @@ describe("customer reservations page (JSDOM)", () => {
     expect(document.getElementById("reservations")?.textContent).toContain(
       "ご予約の変更・キャンセルをご希望の場合は、お手数ですが当店公式LINEのトークからご連絡くださいませ。"
     );
+    expect(document.querySelector("#reservations a")).toBeNull();
+  });
+
+  it.each([[false, 1], [true, 1], [false, 0]])("links to the shop's talk (mini app: %s, bookings: %i)", async (miniApp, bookings) => {
+    const lineTalkUrl = "https://line.me/R/oaMessage/%40abc123";
+    const fetch = vi.fn(async () => ({
+      status: 200, json: async () => ({ ok: true, reservations: Array(bookings).fill({ status: "confirmed" }), lineTalkUrl })
+    }));
+    const document = await setup([], fetch, { miniApp, liff: { isInClient: () => true } });
+    const link = document.querySelector<HTMLAnchorElement>("#reservations .muted + .page-nav a");
+    expect(link?.textContent).toBe("公式LINEのトークを開く");
+    expect(link?.href).toBe(lineTalkUrl);
   });
 
   it.each(["HTTP 500", "network failure"])("ends loading and can retry after %s", async (failure) => {

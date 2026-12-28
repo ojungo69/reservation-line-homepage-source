@@ -17,6 +17,7 @@ export type PublicReservationOptionsResult =
   | {
       ok: true;
       liffId: string;
+      lineTalkUrl?: string;
       turnstile: {
         siteKey: string;
         action: string;
@@ -181,6 +182,11 @@ const isSafePublicString = (value: unknown, maxLength: number) => {
 
 const getConfiguredString = (env: Partial<WorkerBindings>, key: keyof WorkerBindings, fallback = "") => {
   return isSafePublicString(env[key], 512) || fallback;
+};
+
+export const resolveLineTalkUrl = (env: Partial<WorkerBindings>) => {
+  const id = getConfiguredString(env, "LINE_OFFICIAL_ACCOUNT_ID");
+  return /^@[\w.-]+$/.test(id) ? `https://line.me/R/oaMessage/${encodeURIComponent(id)}` : undefined;
 };
 
 export type PublicConsentVersions = {
@@ -700,6 +706,7 @@ export async function listPublicReservationOptions(input: {
   return {
     ok: true,
     liffId: getConfiguredString(input.env, "LINE_LIFF_ID"),
+    lineTalkUrl: resolveLineTalkUrl(input.env),
     turnstile: {
       siteKey: getConfiguredString(input.env, "TURNSTILE_SITE_KEY"),
       action: getConfiguredString(input.env, "TURNSTILE_EXPECTED_ACTION", DEFAULT_TURNSTILE_ACTION)

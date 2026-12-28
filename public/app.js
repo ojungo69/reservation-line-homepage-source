@@ -176,6 +176,8 @@ const elements = {
   confirmKana: document.getElementById("confirm-kana"),
   confirmPhone: document.getElementById("confirm-phone"),
   successPanel: document.getElementById("success-panel"),
+  successNotices: document.getElementById("success-notices"),
+  successTalk: document.getElementById("success-talk"),
   successSlot: document.getElementById("success-slot"),
   successStore: document.getElementById("success-store"),
   successMenu: document.getElementById("success-menu"),
@@ -238,6 +240,11 @@ for (const notice of [
   elements.successPanel?.querySelector(".success-message")
 ]) {
   notice?.append(` ${PENDING_APPROVAL_NOTICE}`);
+}
+
+if (MINI_APP_LIFF_ID && elements.successNotices) {
+  elements.successNotices.textContent =
+    "確定などのお知らせは、LINEの「LINEミニアプリ お知らせ」か、当店公式LINEのトークに届きます。変更・キャンセルは、公式LINEのトークからご連絡ください。";
 }
 
 const updateStepIndicator = (stepNumber) => {
@@ -1670,6 +1677,10 @@ const loadOptions = async () => {
     throw new Error("options_failed");
   }
   state.options = body;
+  if (elements.successTalk) {
+    elements.successTalk.hidden = !body.lineTalkUrl;
+    if (body.lineTalkUrl) elements.successTalk.firstElementChild.href = body.lineTalkUrl;
+  }
 
   // setOptions rebuilds the list and the browser auto-selects the first entry,
   // which would silently switch the customer's store when we refresh options

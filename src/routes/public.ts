@@ -18,7 +18,8 @@ import {
 import { listMyReservations } from "../reservations/my-reservations";
 import {
   listPublicAvailability,
-  listPublicReservationOptions
+  listPublicReservationOptions,
+  resolveLineTalkUrl
 } from "../reservations/public-options";
 import { createPublicReservation, type PublicReservationRequest } from "../reservations/public-submit";
 import { MAX_SERVICE_SELECTIONS } from "../reservations/slot-times";
@@ -373,7 +374,7 @@ publicRoutes.get("/my-reservations", async (c) => {
     nowIso: new Date().toISOString()
   });
   return c.json(
-    { ok: true, reservations: rows },
+    { ok: true, reservations: rows, lineTalkUrl: resolveLineTalkUrl(c.env) },
     200,
     PUBLIC_RESERVATION_HEADERS
   );

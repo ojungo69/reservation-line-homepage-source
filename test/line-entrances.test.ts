@@ -233,6 +233,28 @@ describe("which channel is trusted", () => {
 });
 
 describe("API answers", () => {
+  it.each([
+    ["@abc123", "https://line.me/R/oaMessage/%40abc123"],
+    ["@my_shop-1.jp", "https://line.me/R/oaMessage/%40my_shop-1.jp"],
+    [undefined, undefined],
+    ["", undefined],
+    ["@", undefined],
+    ["abc123", undefined],
+    ["@abc123 ", undefined],
+    ["@abc/other", undefined],
+    ["@abc?text=message", undefined]
+  ])("only include the shop talk link for a valid official account ID (%j)", async (LINE_OFFICIAL_ACCOUNT_ID, url) => {
+    const env = { LINE_OFFICIAL_ACCOUNT_ID };
+    expect((await book(idToken({ aud: LIFF }))).status).toBe(201);
+    for (const response of [
+      await send("/api/public/reservation-options", {}, env),
+      await myReservations(idToken({ aud: MINI }), env)
+    ]) {
+      expect(response.status).toBe(200);
+      expect((await response.json() as { lineTalkUrl?: string }).lineTalkUrl).toBe(url);
+    }
+  });
+
   it.each([LIFF, MINI])("do not name the entrance (channel %s)", async (aud) => {
     for (const stage of ["form", "submit"]) {
       expect(await (await gate(idToken({ aud }), { stage })).text()).toBe(`{"allowed":true,"lineUserId":"${LINE_USER_ID}","stage":"${stage}"}`);
