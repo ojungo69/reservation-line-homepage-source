@@ -4,7 +4,7 @@ import { NonRetryableError } from "cloudflare:workflows";
 
 import { processDueCalendarSyncJobs } from "../google/calendar-sync";
 import { processDueLineNotificationJobs } from "../line/notifications";
-import { LINE_MONTHLY_QUOTA_EXHAUSTED } from "../line/quota";
+import { LINE_NO_RESEND_REASONS } from "../line/quota";
 import { isD1DrFreezeMaintenanceMode } from "../runtime-config";
 
 import type { WorkerBindings } from "../bindings";
@@ -53,7 +53,7 @@ const assertJobTerminal = async (
   if (row.status === "dead") {
     // The no-resend policy is fulfilled. Keep the failed delivery evidence in
     // D1 without leaving a second, unacknowledgeable Workflow error behind.
-    if (table === "notification_jobs" && row.last_error === LINE_MONTHLY_QUOTA_EXHAUSTED) return;
+    if (table === "notification_jobs" && LINE_NO_RESEND_REASONS.has(row.last_error ?? "")) return;
     throw new NonRetryableError(`${label} job reached dead state`);
   }
   if (TERMINAL_STATUSES.has(row.status)) return;

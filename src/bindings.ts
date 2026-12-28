@@ -18,8 +18,10 @@ export interface WorkerBindings {
   LINE_CHANNEL_SECRET: string;
   LINE_OFFICIAL_ACCOUNT_ID: string;
   LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: string;
-  /** Secret: channelId and liffId of each LINE mini app entrance ("mini", "mini-…"), as JSON; a channelSecret joins them with the first notice. Never log. */
+  /** The public channelId and liffId of each LINE mini app entrance ("mini", "mini-…"), as JSON. No secret belongs here: it may be a plain variable. */
   LINE_MINI_APP_JSON?: string;
+  /** Secret: the channel secret of each mini app entrance by its name, as JSON, for LINE's free notices. Never log. */
+  LINE_MINI_APP_SECRETS_JSON?: string;
   GOOGLE_CALENDAR_WEBHOOK_URL: string;
   GOOGLE_IMPORT_ENABLED: string;
   GOOGLE_LIVE_AVAILABILITY_ENABLED: string;

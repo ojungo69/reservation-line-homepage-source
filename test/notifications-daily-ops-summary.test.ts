@@ -756,4 +756,71 @@ describe("daily ops summary dispatch", () => {
       expect(payload!.stats.daily_cleanup_last_run_at).toBe("2026-06-14T16:05:00.000Z");
     });
   });
+
+  describe("free service messages", () => {
+    const staging = () => ({ ...enabledEnv(), ENVIRONMENT: "staging" });
+    const LINE = "無料の知らせ (24h)";
+    type Notice = {
+      template?: string; status?: string; lastError?: string; freeLog?: boolean;
+      key?: string | null; reason?: string; hoursAgo?: number;
+    };
+    const seedNotice = (id: string, notice: Notice) => {
+      const { template = "reservation_confirmed", status = "succeeded", lastError = null, freeLog = false, key = "", reason = null, hoursAgo = 1 } = notice;
+      seedReservation(d1, { id, startAt: "2026-07-01T01:00:00.000Z", status: "cancelled_by_customer" });
+      d1.sqlite.prepare("UPDATE reservations SET line_service_token = ?, rejection_reason = ? WHERE id = ?").run(key, reason, id);
+      d1.sqlite.prepare(`INSERT INTO notification_jobs
+        (id, dedupe_key, template_key, recipient_type, recipient_id, reservation_id, status, last_error, updated_at)
+        VALUES (?, ?, ?, 'customer', ?, ?, ?, ?, ?)`)
+        .run(id, id, template, CUSTOMER_ID, id, status, lastError, new Date(NOW_MS - hoursAgo * 3_600_000).toISOString());
+      if (status !== "succeeded" || lastError) return;
+      d1.sqlite.prepare(`INSERT INTO notification_logs
+        (id, notification_job_id, template_key, recipient_type, recipient_id, attempt, status, sent_count)
+        VALUES (?, ?, ?, 'customer', ?, 1, 'succeeded', ?)`).run(`log-${id}`, id, template, CUSTOMER_ID, freeLog ? 0 : 1);
+    };
+    const counted = async () => {
+      await dispatchDailyOpsSummary({ db: d1 as unknown as D1Database, env: staging(), nowMs: NOW_MS });
+      return getNotificationJobPayload(d1, "daily_ops_summary")?.stats.service_messages_24h;
+    };
+
+    it.each([
+      [0, 0, false], [2, 1, false], [1, 1, false], [1, 2, true]
+    ])("adds one line with both numbers, and warns only when more were not sent for free: %i and %i", async (sent, unsent, warns) => {
+      for (let i = 0; i < sent; i += 1) seedNotice(`sent-${i}`, { freeLog: true });
+      for (let i = 0; i < unsent; i += 1) seedNotice(`unsent-${i}`, {});
+      await counted();
+      const text = await renderQueuedDailyOpsEmail(d1);
+      expect(text).toContain(`${LINE}: 無料で送れた ${sent} 件 / 無料で送れなかった ${unsent} 件`);
+      expect(text.includes("無料で送れなかった知らせのほうが多く")).toBe(warns);
+    });
+
+    it.each<[string, Notice, number, number]>([
+      ["a free success", { freeLog: true }, 1, 0],
+      ["a push", {}, 0, 1],
+      ["undelivered", { status: "dead", lastError: "line-service-undelivered" }, 0, 1],
+      ["not ready", { status: "dead", lastError: "line-service-not-ready" }, 0, 1],
+      ["the staging suppression", { lastError: "suppressed_non_production_line_channel" }, 0, 1],
+      ["a pushed refusal without a reason", { template: "reservation_rejected" }, 0, 1],
+      ["a retry to come", { status: "retryable" }, 0, 0],
+      ["a superseded notice", { lastError: "superseded_by_reservation_state" }, 0, 0],
+      ["a refusal with a reason", { template: "reservation_rejected", reason: "満席" }, 0, 0],
+      ["a reminder", { template: "reservation_reminder" }, 0, 0],
+      ["a booking without the column", { key: null }, 0, 0],
+      ["an end 25 hours ago", { freeLog: true, hoursAgo: 25 }, 0, 0]
+    ])("counts how each notice ended: %s", async (_name, notice, sent, unsent) => {
+      seedNotice("n1", notice);
+      expect(await counted()).toEqual({ sent, unsent });
+    });
+
+    it.each([
+      ["without rows in the table", enabledEnv(), false],
+      ["for an older payload", staging(), true]
+    ])("stays as it was %s", async (_name, env, dropField) => {
+      seedMaintenanceRun(d1, { taskKey: "retention_sweep_phase1_completed", dayBucket: "2026-06-14", completedAt: "2026-06-14T16:05:00.000Z" });
+      await dispatchDailyOpsSummary({ db: d1 as unknown as D1Database, env, nowMs: NOW_MS });
+      if (dropField) {
+        d1.sqlite.exec("UPDATE notification_jobs SET payload_json = json_remove(payload_json, '$.stats.service_messages_24h')");
+      }
+      expect(await renderQueuedDailyOpsEmail(d1)).toBe(EMPTY_AUTOCOMPLETE_SUMMARY);
+    });
+  });
 });

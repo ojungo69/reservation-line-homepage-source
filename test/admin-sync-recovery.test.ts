@@ -1308,10 +1308,17 @@ describe("notification failure disposition", () => {
       .toEqual({ ok: false, reason: "invalid_transition" });
   });
 
-  it("rejects manual retries of confirmed monthly quota failures", async () => {
+  it.each(["line-monthly-quota-exhausted", "line-service-undelivered", "line-service-unknown"])("rejects a manual retry after %s", async (lastError) => {
+    db.sqlite.prepare("UPDATE notification_jobs SET last_error = ?").run(lastError);
     expect(await retryAdminSyncJob({ db: db as unknown as D1Database, admin, request: { ...request, idempotencyKey: "retry-quota" }, now }))
       .toEqual({ ok: false, reason: "invalid_transition" });
     expect(db.sqlite.prepare("SELECT status FROM notification_jobs WHERE id = ?").get(request.jobId)).toEqual({ status: "dead" });
+  });
+
+  it("allows a manual retry of a free notice that could not be prepared", async () => {
+    db.sqlite.prepare("UPDATE notification_jobs SET last_error = 'line-service-not-ready'").run();
+    expect(await retryAdminSyncJob({ db: db as unknown as D1Database, admin, request: { ...request, idempotencyKey: "retry-not-ready" }, now }))
+      .toMatchObject({ ok: true });
   });
 
   it("blocks replay of a former retry after the notification was acknowledged", async () => {

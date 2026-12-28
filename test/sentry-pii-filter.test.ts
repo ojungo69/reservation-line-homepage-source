@@ -549,7 +549,8 @@ describe("sensitive key redaction via deepScrub", () => {
     "lineServiceToken",
     "liffAccessToken",
     "channelSecret",
-    "LINE_MINI_APP_JSON"
+    "LINE_MINI_APP_JSON",
+    "LINE_MINI_APP_SECRETS_JSON"
   ];
 
   for (const key of sensitiveKeys) {

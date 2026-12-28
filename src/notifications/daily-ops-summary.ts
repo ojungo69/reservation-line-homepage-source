@@ -17,6 +17,7 @@
 
 import type { WorkerBindings } from "../bindings";
 import { NOTIFICATION_ACKNOWLEDGEMENT_SQL } from "../admin/sync-recovery";
+import { hasServiceMessageTemplates } from "../line/service-message";
 import { isDailyOpsSummaryDispatchEnabled } from "../runtime-config";
 import { OWNER_EMAIL_RECIPIENT_ID } from "./operations-email";
 import { JST_OFFSET_MS } from "../time-utils";
@@ -45,6 +46,8 @@ export type DailyOpsStats = {
   unswept_past_grace: StoreReservationCount[];
   auto_completed_today: number;
   daily_cleanup_last_run_at: string | null;
+  /** Absent while no notice goes out as LINE's free service message. */
+  service_messages_24h?: { sent: number; unsent: number };
 };
 
 export type DailyOpsPayload = {
@@ -119,6 +122,32 @@ const collectDeadCalendarSyncJobs = async (db: D1Database, sinceIso: string): Pr
     .bind(sinceIso)
     .first<{ cnt: number }>();
   return row?.cnt ?? 0;
+};
+
+/**
+ * How the notices of bookings made in the mini app ended. A customer's success that counts no push went out as LINE's
+ * free service message (src/line/notifications.ts); a push and a dead job did not. Left out: a notice that the booking
+ * had outgrown, and the two that are always pushed, a reminder and a refusal that gives its reason.
+ */
+const collectServiceMessages = async (db: D1Database, sinceIso: string): Promise<{ sent: number; unsent: number }> => {
+  const row = await db
+    .prepare(
+      `SELECT COALESCE(SUM(free), 0) AS sent, COALESCE(SUM(NOT free), 0) AS unsent FROM (
+         SELECT EXISTS (
+           SELECT 1 FROM notification_logs l
+           WHERE l.notification_job_id = j.id AND l.status = 'succeeded' AND l.sent_count = 0
+         ) AS free
+         FROM notification_jobs j JOIN reservations r ON r.id = j.reservation_id
+         WHERE j.recipient_type = 'customer' AND r.line_service_token IS NOT NULL
+           AND j.status IN ('succeeded', 'dead') AND datetime(j.updated_at) >= datetime(?)
+           AND j.last_error IS NOT 'superseded_by_reservation_state'
+           AND j.template_key <> 'reservation_reminder'
+           AND (j.template_key <> 'reservation_rejected' OR TRIM(COALESCE(r.rejection_reason, '')) = '')
+       )`
+    )
+    .bind(sinceIso)
+    .first<{ sent: number; unsent: number }>();
+  return row ?? { sent: 0, unsent: 0 };
 };
 
 /**
@@ -236,7 +265,7 @@ const collectDailyStats = async (
 
 export async function dispatchDailyOpsSummary(input: {
   db: D1Database;
-  env: Partial<Pick<WorkerBindings, "DAILY_OPS_SUMMARY_DISPATCH_ENABLED">>;
+  env: Partial<Pick<WorkerBindings, "DAILY_OPS_SUMMARY_DISPATCH_ENABLED" | "ENVIRONMENT">>;
   nowMs: number;
 }): Promise<DailyOpsSummaryResult> {
   // Module-level flag-off guard (caller also checks, this is defence-in-depth)
@@ -272,6 +301,9 @@ export async function dispatchDailyOpsSummary(input: {
     nowIso,
     sweepCutoffIso
   );
+  if (hasServiceMessageTemplates(input.env.ENVIRONMENT)) {
+    stats.service_messages_24h = await collectServiceMessages(input.db, dead24hStartIso);
+  }
   const dateJst = formatJstDate(todayJstStartUtcMs);
   const payload: DailyOpsPayload = { stats, date_jst: dateJst };
   const payloadJson = JSON.stringify(payload);

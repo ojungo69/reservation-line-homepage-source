@@ -219,6 +219,9 @@ describe("ReservationConfirmWorkflow", () => {
   it.each([
     ["queued", LINE_MONTHLY_QUOTA_EXHAUSTED, false, null],
     ["dead", LINE_MONTHLY_QUOTA_EXHAUSTED, false, null],
+    ["dead", "line-service-undelivered", false, null],
+    ["dead", "line-service-unknown", false, null],
+    ["dead", "line-service-not-ready", false, "line-notification job reached dead state"],
     ["dead", "line-http-429", false, "line-notification job reached dead state"],
     ["dead", "line-http-503", false, "line-notification job reached dead state"],
     ["dead", LINE_MONTHLY_QUOTA_EXHAUSTED, true, "calendar-sync step exhausted retries"]
