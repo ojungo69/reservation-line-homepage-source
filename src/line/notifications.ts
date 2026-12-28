@@ -7,11 +7,16 @@ import { trackEvent } from "../analytics/metrics";
 import { JST_OFFSET_MS } from "../time-utils";
 import {
   LINE_MONTHLY_QUOTA_EXHAUSTED,
+  LINE_NO_RESEND_REASONS,
+  LINE_SERVICE_UNDELIVERED,
+  LINE_SERVICE_UNKNOWN,
   jstYearMonth,
   LINE_SHARED_CHANNEL_ENVIRONMENTS,
   readLineQuotaStatus,
   type LineQuotaStatus
 } from "./quota";
+import { readMiniAppChannel, type LineEntranceEnv, type MiniAppChannel } from "../auth/line-entrances";
+import { fetchChannelAccessToken, sendServiceMessage, serviceMessageTemplateFor } from "./service-message";
 import { sendOperationsNotificationEmail } from "../notifications/operations-email";
 import { raisedOnlyByMenuChangesSql } from "../notifications/reminder-dispatcher";
 
@@ -21,7 +26,7 @@ export type LineNotificationResult = {
   failed: number;
 };
 
-type LineNotificationEnv = Pick<WorkerBindings, "LINE_MESSAGING_CHANNEL_ACCESS_TOKEN"> & {
+type LineNotificationEnv = Pick<WorkerBindings, "LINE_MESSAGING_CHANNEL_ACCESS_TOKEN"> & LineEntranceEnv & {
   // Optional in this local type so existing test fixtures (which only stub
   // LINE_MESSAGING_CHANNEL_ACCESS_TOKEN) still satisfy it. Production callers
   // pass the full WorkerBindings env which always carries the flag; an
@@ -75,6 +80,7 @@ type LineNotificationJobRow = {
   customer_display_name: string | null;
   // Set just before an owner email send starts. A claimed row that
   // already carries it had a send whose outcome is unknown — see migration 0048.
+  // On a customer's notice it says that LINE's free route is closed for this job (tryServiceMessage).
   email_inflight_at: string | null;
   // Step 3 — system-level payload (e.g. google_drift_alert counts). NULL for
   // reservation-backed rows.
@@ -405,6 +411,11 @@ const renderConflictBurstAlertMessage = async (
   ].join("\n");
 };
 
+const readSentCounts = (value: unknown): DailyOpsStats["service_messages_24h"] => {
+  const counts = value as { sent?: unknown; unsent?: unknown } | null | undefined;
+  return typeof counts?.sent === "number" && typeof counts.unsent === "number" ? { sent: counts.sent, unsent: counts.unsent } : undefined;
+};
+
 /**
  * Parse daily_ops_summary payload with defensive validation.
  *
@@ -436,7 +447,8 @@ const parseDailyOpsPayload = (payload_json: string | null): DailyOpsPayload | nu
     past_end_still_confirmed: Array.isArray(s.past_end_still_confirmed) ? s.past_end_still_confirmed : [],
     unswept_past_grace: Array.isArray(s.unswept_past_grace) ? s.unswept_past_grace : [],
     auto_completed_today: typeof s.auto_completed_today === "number" ? s.auto_completed_today : 0,
-    daily_cleanup_last_run_at: typeof s.daily_cleanup_last_run_at === "string" ? s.daily_cleanup_last_run_at : null
+    daily_cleanup_last_run_at: typeof s.daily_cleanup_last_run_at === "string" ? s.daily_cleanup_last_run_at : null,
+    service_messages_24h: readSentCounts(s.service_messages_24h)
   };
   return { stats: safeStats, date_jst: p.date_jst };
 };
@@ -486,6 +498,7 @@ const renderDailyOpsSummaryMessage = (row: LineNotificationJobRow): string => {
     `📊 ${date_jst} 営業日報`
   ];
   const cleanupHm = dailyCleanupRunLabel(stats.daily_cleanup_last_run_at, date_jst);
+  const free = stats.service_messages_24h;
 
   lines.push(
     ...renderReservationSection("【本日の予約】", stats.today_reservations),
@@ -499,7 +512,9 @@ const renderDailyOpsSummaryMessage = (row: LineNotificationJobRow): string => {
     `自動完了（手動補完を含む）: ${stats.auto_completed_today} 件`,
     cleanupHm
       ? `日次クリーンアップ（01:05 JST）: 実行済み ${cleanupHm}`
-      : "日次クリーンアップ（01:05 JST）: 記録なし"
+      : "日次クリーンアップ（01:05 JST）: 記録なし",
+    // While free notices are on, both numbers always: 0 and 0 says that none was even tried.
+    ...(free ? [`無料の知らせ (24h): 無料で送れた ${free.sent} 件 / 無料で送れなかった ${free.unsent} 件`] : [])
   );
 
   // Attention items
@@ -515,6 +530,9 @@ const renderDailyOpsSummaryMessage = (row: LineNotificationJobRow): string => {
   }
   if (!cleanupHm) {
     attentionItems.push("日次クリーンアップが前夜に実行された記録がありません");
+  }
+  if (free && free.unsent > free.sent) {
+    attentionItems.push(`無料で送れなかった知らせのほうが多くなっています (24h): ${free.unsent}件`);
   }
   if (attentionItems.length > 0) {
     lines.push("", "【注意事項】");
@@ -742,9 +760,9 @@ const markStaleNotificationClaimsExhausted = async (db: D1Database, nowMs: numbe
             -- email_inflight_at is deliberately NOT cleared here, unlike in
             -- markJobFailure: there the send definitively did not deliver, but
             -- this sweep exists precisely for workers that died with the
-            -- outcome UNKNOWN. The marker is non-NULL only for email-only
-            -- rows, where it is the one record that a send may have reached
-            -- the provider — clearing it would erase that discriminator.
+            -- outcome UNKNOWN. The marker is the one record that a send without
+            -- a retry key (an owner's email, a free service message) may have
+            -- reached the provider — clearing it would erase that discriminator.
             updated_at = ?
         WHERE status = 'processing'
           AND locked_until < ?
@@ -1080,6 +1098,9 @@ const isLineNotificationStillEligible = async (
 
 const LINE_RECIPIENT_MISSING = "line-recipient-missing";
 const LINE_HTTP_BAD_REQUEST = "line-http-400";
+// The free service message could not be prepared and no push could follow. Not one of LINE_NO_RESEND_REASONS: nothing was
+// sent and the key is still there, so the job tries again, and an admin may retry it after the last try.
+const LINE_SERVICE_NOT_READY = "line-service-not-ready";
 
 const markJobFailure = async (
   db: D1Database,
@@ -1090,14 +1111,15 @@ const markJobFailure = async (
   quotaReservation?: { key?: string; token?: string }
 ): Promise<"failed" | "skipped"> => {
   const nextAttempts = claim.attempts;
-  const terminal = reason === LINE_MONTHLY_QUOTA_EXHAUSTED ||
+  const terminal = LINE_NO_RESEND_REASONS.has(reason) ||
     reason === LINE_RECIPIENT_MISSING || reason === LINE_HTTP_BAD_REQUEST;
   const status = terminal || nextAttempts >= MAX_ATTEMPTS ? "dead" : "retryable";
   const availableAt = status === "dead" ? toIso(nowMs) : toIso(nowMs + RETRY_DELAY_MS);
+  const nothingSent = reason === LINE_SERVICE_NOT_READY;
 
   const results = await db.batch([
     ...(quotaReservation?.key && quotaReservation.token && (
-      reason.startsWith("line-http-") || reason === LINE_MONTHLY_QUOTA_EXHAUSTED || reason === LINE_RECIPIENT_MISSING
+      reason.startsWith("line-http-") || LINE_NO_RESEND_REASONS.has(reason) || reason === LINE_RECIPIENT_MISSING || nothingSent
     )
       ? [db.prepare(`DELETE FROM idempotency_keys
           WHERE id = ? AND scope = 'line_notification' AND idempotency_key = ?
@@ -1147,8 +1169,9 @@ const markJobFailure = async (
               -- definitively did not deliver, so the retry must be allowed to send.
               -- A separate clear could throw and leave the marker behind, which the
               -- next claim would read as "outcome unknown" and terminally skip
-              -- (migration 0048). Always NULL for LINE rows, so this is a no-op there.
-              email_inflight_at = NULL,
+              -- (migration 0048). A customer's notice keeps it: a push may have
+              -- followed, so the free route stays closed (tryServiceMessage).
+              email_inflight_at = ${row.recipient_type === "customer" && !nothingSent ? "email_inflight_at" : "NULL"},
               updated_at = ?
           WHERE id = ?
             AND EXISTS (${lineNotificationClaimExistsSql})
@@ -1371,9 +1394,11 @@ const markJobSuccess = async (
   claim: LineNotificationJobClaim,
   nowMs: number,
   sentCount = 1,
-  quotaReservationKey?: string
+  quotaReservationKey?: string,
+  alsoRun: D1PreparedStatement[] = []
 ) => {
   const results = await db.batch([
+    ...alsoRun,
     ...(quotaReservationKey
       ? [db.prepare(`UPDATE idempotency_keys SET status = 'succeeded', updated_at = ?
           WHERE scope = 'line_notification' AND idempotency_key = ?
@@ -1482,6 +1507,8 @@ type LineNotificationSendGate =
   | { outcome: "ready"; row: LineNotificationJobRow }
   | { outcome: "ineligible" }
   | { outcome: "claim_lost" };
+// With a `serviceToken` the gate also takes that key for this job, and marks the job.
+type LineNotificationSendGateCheck = (serviceToken?: string) => Promise<LineNotificationSendGate>;
 
 const releaseUnusedLineQuotaSlot = async (
   db: D1Database,
@@ -1526,6 +1553,7 @@ const resolveOwnerEmailRecipients = (env: LineNotificationEnv) => {
  * Stamp the in-flight marker (migration 0048), guarded by the caller's claim so a
  * job another invocation already owns is never stamped. Clearing is not done here —
  * `markJobFailure` clears it in the same statement that records the failure.
+ * A customer's notice that leaves LINE's free route gets the same marker (`tryServiceMessage`).
  */
 const stampEmailInflight = async (
   db: D1Database,
@@ -1555,7 +1583,7 @@ const withCustomerNotificationPartition = async (
   row: LineNotificationJobRow,
   claim: LineNotificationJobClaim,
   now: () => number,
-  dispatch: (row: LineNotificationJobRow, beforeSend: () => Promise<LineNotificationSendGate>) => Promise<LineNotificationJobOutcome>
+  dispatch: (row: LineNotificationJobRow, beforeSend: LineNotificationSendGateCheck) => Promise<LineNotificationJobOutcome>
 ): Promise<LineNotificationJobOutcome> => {
   if (row.recipient_type !== "customer" || !row.reservation_id) {
     return dispatch(row, async () => ({ outcome: "ready", row }));
@@ -1579,7 +1607,7 @@ const withCustomerNotificationPartition = async (
     return "skipped";
   }
   try {
-    return await dispatch(row, async () => {
+    return await dispatch(row, async (serviceToken) => {
       const checkedAtMs = now();
       const checkedAt = toIso(checkedAtMs);
       // Eligibility, ownership and the payload snapshot share one transaction
@@ -1591,6 +1619,12 @@ const withCustomerNotificationPartition = async (
             AND EXISTS (${customerNotificationEligibilitySql("?")})`)
           .bind(toIso(checkedAtMs + LOCK_TTL_MS), checkedAt, token, key,
             ...lineNotificationClaimBindings(row, claim), checkedAt, row.job_id),
+        // changes() is 1 for the first only when the gate passed, and for the second only when the key was still there.
+        ...(serviceToken ? [
+          db.prepare("UPDATE reservations SET line_service_token = '' WHERE id = ? AND line_service_token = ? AND changes() = 1")
+            .bind(row.reservation_id, serviceToken),
+          db.prepare("UPDATE notification_jobs SET email_inflight_at = ? WHERE id = ? AND changes() = 1").bind(checkedAt, row.job_id)
+        ] : []),
         db.prepare(`
           SELECT li.line_user_id, s.name AS store_name, s.timezone AS store_timezone,
             r.start_at, r.status, r.rejection_reason, c.display_name AS customer_display_name
@@ -1604,9 +1638,12 @@ const withCustomerNotificationPartition = async (
             AND EXISTS (${lineNotificationClaimExistsSql})`)
           .bind(token, key, ...lineNotificationClaimBindings(row, claim))
       ]);
-      if (checked[2].results.length === 0) return { outcome: "claim_lost" };
+      const [snapshot, lease] = checked.slice(-2);
+      if (lease.results.length === 0) return { outcome: "claim_lost" };
       if (!hasChangedRows(checked[0])) return { outcome: "ineligible" };
-      const current = checked[1].results[0] as Pick<LineNotificationJobRow,
+      // The key was there when this job read it and is gone now. Give the job back: its next claim reads the column again.
+      if (serviceToken && !hasChangedRows(checked[1])) return { outcome: "claim_lost" };
+      const current = snapshot.results[0] as Pick<LineNotificationJobRow,
         "line_user_id" | "store_name" | "store_timezone" | "start_at" | "status" |
         "rejection_reason" | "customer_display_name">;
       return { outcome: "ready", row: { ...row, ...current } };
@@ -1843,17 +1880,112 @@ type ClaimedLineNotificationInput = {
   claim: LineNotificationJobClaim;
   startedAtMs: number;
   now: () => number;
-  beforeLineSend: () => Promise<LineNotificationSendGate>;
+  beforeLineSend: LineNotificationSendGateCheck;
   stopForMonthlyQuota: boolean;
   quotaStatus: LineQuotaStatus | null;
 };
 
 type ReservedLineQuotaSlot = Extract<Awaited<ReturnType<typeof reserveLineQuotaSlot>>, { outcome: "reserved" }>;
 
+const settleClosedSendGate = async (
+  input: ClaimedLineNotificationInput,
+  outcome: "ineligible" | "claim_lost"
+): Promise<LineNotificationJobOutcome> => {
+  if (outcome === "ineligible") {
+    return (await markJobSuperseded(input.db, input.row, "superseded_by_reservation_state", input.claim, input.now()))
+      ? "succeeded" : "skipped";
+  }
+  await releaseLineNotificationClaimsBatch(input.db, [{ row: input.row, claim: input.claim }], input.now());
+  return "skipped";
+};
+
+const SERVICE_TEXT_MAX = 36;
+
+// An `outcome` settles the job. Without one the push is next, and the job ends with `stopReason` if the month's pushes are used up.
+type ServiceMessageTry = { outcome: LineNotificationJobOutcome } | { stopReason: string };
+
+const leaveServiceRoute = async (input: ClaimedLineNotificationInput, stopReason: string): Promise<ServiceMessageTry> => {
+  // While the month is stopped no push follows, so there is nothing to remember.
+  if (!input.stopForMonthlyQuota) await stampEmailInflight(input.db, input.row, input.claim, toIso(input.now()));
+  return { stopReason };
+};
+
+const sendWithServiceToken = async (
+  input: ClaimedLineNotificationInput,
+  templateName: string,
+  channel: MiniAppChannel,
+  accessToken: string,
+  serviceToken: string
+): Promise<ServiceMessageTry> => {
+  const { db, row, claim, now } = input;
+  const gate = await input.beforeLineSend(serviceToken);
+  if (gate.outcome !== "ready") return { outcome: await settleClosedSendGate(input, gate.outcome) };
+  // The key reaches the person who booked, also after the shop has unlinked them.
+  if (!gate.row.line_user_id) return { outcome: await markJobFailure(db, row, LINE_RECIPIENT_MISSING, claim, now()) };
+
+  const sent = await sendServiceMessage(accessToken, {
+    templateName,
+    // LINE's names for the variables, the same in every template in use: what the pushed text says, and the link of its card.
+    // LINE answers 400 when one that it requires is missing: add it here.
+    params: {
+      date: formatOptionalReservationStart(gate.row),
+      shop_name: truncateForLine(gate.row.store_name ?? "", SERVICE_TEXT_MAX),
+      btn1_url: `https://miniapp.line.me/${channel.liffId}/customer/reservations`
+    },
+    notificationToken: serviceToken.slice(channel.name.length + 1)
+  }, input.fetcher);
+  if (!sent.ok) return { stopReason: sent.stopReason };
+
+  // The next key joins the batch that ends the job: on its own first, a crash would leave a usable key and an unfinished job.
+  const settle = async () => markJobSuccess(db, row, null, claim, now(), 0, undefined, [
+    db.prepare(`UPDATE reservations SET line_service_token = ? WHERE id = ? AND EXISTS (${lineNotificationClaimExistsSql})`)
+      .bind(sent.nextKey && `${channel.name}:${sent.nextKey}`, row.reservation_id, ...lineNotificationClaimBindings(row, claim))
+  ]);
+  // Once more when the write fails: the customer has the notice, and the next claim could only push it again.
+  return { outcome: (await settle().catch(settle)) ? "succeeded" : "skipped" };
+};
+
+/**
+ * Tries LINE's free service message before the push (specs/032-line-mini-app).
+ *
+ * The free route has no retry key as the push has, so a job never goes back to it: email_inflight_at is set in the
+ * transaction that takes the key, and before a push that follows without one. It outlives a crash, a release and an
+ * admin's retry. Only a try that LINE never saw clears it (markJobFailure).
+ *
+ * Stands before the guard for shared channels: the mini app's channel is this environment's own, and only a booking made
+ * through its pages has a key.
+ */
+const tryServiceMessage = async (input: ClaimedLineNotificationInput): Promise<ServiceMessageTry> => {
+  const { db, env, row } = input;
+  const templateName = row.recipient_type === "customer" && row.line_user_id
+    ? serviceMessageTemplateFor(env.ENVIRONMENT, row)
+    : undefined;
+  if (!templateName) return { stopReason: LINE_MONTHLY_QUOTA_EXHAUSTED };
+
+  const held = await db.prepare(`
+    SELECT r.line_service_token AS token, j.email_inflight_at AS mark
+    FROM notification_jobs j JOIN reservations r ON r.id = j.reservation_id
+    WHERE j.id = ?
+  `).bind(row.job_id).first<{ token: string | null; mark: string | null }>();
+  const serviceToken = held?.token ?? null;
+  // Not booked through the mini app.
+  if (serviceToken === null) return { stopReason: LINE_MONTHLY_QUOTA_EXHAUSTED };
+  // An earlier try left this route, and it or its push may have reached the customer without an answer.
+  if (held?.mark) return { stopReason: LINE_SERVICE_UNKNOWN };
+  if (serviceToken === "") return leaveServiceRoute(input, LINE_SERVICE_UNDELIVERED);
+
+  const channel = readMiniAppChannel(env, serviceToken.split(":", 1)[0]);
+  const accessToken = channel ? await fetchChannelAccessToken(channel, input.fetcher) : "";
+  if (channel && accessToken) return sendWithServiceToken(input, templateName, channel, accessToken, serviceToken);
+  // Nothing was sent and the key is as it was. When no push can follow, the job waits and tries this again (FR-012).
+  return leaveServiceRoute(input, LINE_SERVICE_NOT_READY);
+};
+
 const dispatchPreparedLineNotification = async (
   input: ClaimedLineNotificationInput,
   initialMessageText: string,
-  quotaReservation: ReservedLineQuotaSlot
+  quotaReservation: ReservedLineQuotaSlot,
+  stopReason: string
 ): Promise<LineNotificationJobOutcome> => {
   let messageText = initialMessageText;
   let sendGate: LineNotificationSendGate;
@@ -1867,12 +1999,7 @@ const dispatchPreparedLineNotification = async (
   }
   if (sendGate.outcome !== "ready") {
     await releaseUnusedLineQuotaSlot(input.db, input.row, input.claim, quotaReservation);
-    if (sendGate.outcome === "ineligible") {
-      return (await markJobSuperseded(input.db, input.row, "superseded_by_reservation_state", input.claim, input.now()))
-        ? "succeeded" : "skipped";
-    }
-    await releaseLineNotificationClaimsBatch(input.db, [{ row: input.row, claim: input.claim }], input.now());
-    return "skipped";
+    return settleClosedSendGate(input, sendGate.outcome);
   }
 
   const recipient = sendGate.row.line_user_id;
@@ -1892,7 +2019,9 @@ const dispatchPreparedLineNotification = async (
   }
   const push = await attemptLinePush({ ...sendGate.row, line_user_id: recipient }, input.env, input.fetcher, messageText);
   if (!push.ok) {
-    const outcome = await markJobFailure(input.db, input.row, push.reason, input.claim, input.startedAtMs, quotaReservation);
+    // LINE may say that the month is used up before the snapshot does.
+    const reason = push.reason === LINE_MONTHLY_QUOTA_EXHAUSTED ? stopReason : push.reason;
+    const outcome = await markJobFailure(input.db, input.row, reason, input.claim, input.startedAtMs, quotaReservation);
     captureDeadLinePushFailure(push, input.row, input.claim, outcome === "failed");
     return outcome;
   }
@@ -1919,8 +2048,11 @@ const processClaimedLineNotificationJob = async (input: ClaimedLineNotificationI
       : "skipped";
   }
 
+  const service = await tryServiceMessage(input);
+  if ("outcome" in service) return service.outcome;
+
   if (input.stopForMonthlyQuota && !isOwnerEmailJob(input.row)) {
-    return markJobFailure(input.db, input.row, LINE_MONTHLY_QUOTA_EXHAUSTED, input.claim, eligibilityMs);
+    return markJobFailure(input.db, input.row, service.stopReason, input.claim, eligibilityMs);
   }
 
   if (!input.row.line_user_id) {
@@ -2003,7 +2135,7 @@ const processClaimedLineNotificationJob = async (input: ClaimedLineNotificationI
       : "skipped";
   }
 
-  return dispatchPreparedLineNotification(input, messageText, quotaReservation);
+  return dispatchPreparedLineNotification(input, messageText, quotaReservation, service.stopReason);
 };
 
 const applyLineNotificationOutcome = (
@@ -2169,6 +2301,7 @@ export async function processDueLineNotificationJobs(input: {
     // sweep crossing the month boundary before here uses the new month; one
     // crossing afterwards cannot send a token-exempt job. Quota stops must not
     // wait on a rate-limiter outage or roll back into next month's queue.
+    // A free service message still leaves during the stop: it is another API.
     const stopForMonthlyQuota = exhaustedQuotaMonth !== null &&
       exhaustedQuotaMonth === jstYearMonth(now()) &&
       !LINE_SHARED_CHANNEL_ENVIRONMENTS.has(input.env.ENVIRONMENT ?? "");

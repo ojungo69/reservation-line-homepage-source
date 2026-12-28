@@ -3,7 +3,7 @@ import type { AdminUser } from "./access";
 import { captureBatchWriteFailure } from "../sentry-helpers";
 import { IDEMPOTENCY_TTL_MS, sha256Hex, startedIdempotencyStatement } from "./settings-common";
 import { isNonEmptyString, toIso } from "./reservation-time-utils";
-import { LINE_MONTHLY_QUOTA_EXHAUSTED } from "../line/quota";
+import { LINE_NO_RESEND_REASONS } from "../line/quota";
 
 export type AdminSyncJobSource =
   | "google_calendar_import_jobs"
@@ -123,7 +123,9 @@ export const NOTIFICATION_ACKNOWLEDGEMENT_SQL = `
 `;
 
 const isNotificationRetryBlocked = (job: JobRow) =>
-  Boolean(job.acknowledged) || job.last_error === LINE_MONTHLY_QUOTA_EXHAUSTED;
+  Boolean(job.acknowledged) || LINE_NO_RESEND_REASONS.has(job.last_error ?? "");
+
+const NO_RESEND_REASONS_SQL = `(${[...LINE_NO_RESEND_REASONS].map((reason) => `'${reason}'`).join(", ")})`;
 
 export const isAdminSyncJobSource = (value: unknown): value is AdminSyncJobSource => {
   return (
@@ -286,7 +288,7 @@ const retryJobStatement = (db: D1Database, source: AdminSyncJobSource, jobId: st
             updated_at = ?
         WHERE id = ?
           AND template_key NOT IN ${RETIRED_NOTIFICATION_TEMPLATES_SQL}
-          AND (last_error IS NULL OR last_error != '${LINE_MONTHLY_QUOTA_EXHAUSTED}')
+          AND (last_error IS NULL OR last_error NOT IN ${NO_RESEND_REASONS_SQL})
           AND NOT EXISTS (${NOTIFICATION_ACKNOWLEDGEMENT_SQL})
           AND (
             status IN ${ATTENTION_STATUS_SQL}
