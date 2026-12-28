@@ -209,6 +209,23 @@ describe("a plan written in Google becomes a booking", () => {
     const { blocks: [left], memos } = await world.desk();
     expect([memos, left.start, left.bookingId]).toEqual([[], at("15:00"), made.id]);
     expect(await world.book(left)).toMatchObject({ status: 409, json: { error: "done", booking: { id: made.id } } });
+    // Also after the customer has been.
+    world.db.sqlite.prepare("UPDATE reservations SET status = 'completed' WHERE id = ?").run(made.id);
+    expect((await world.desk()).blocks.map(({ bookingId }) => bookingId)).toEqual([made.id]);
+    expect(await world.book(left)).toMatchObject({ status: 409, json: { error: "done" } });
+  });
+
+  it("makes no second booking when, while Google is asked, the other operator has booked the plan and moved the booking", async () => {
+    const block = await planned(), plan = world.google.get("plan") as Event;
+    let made: string | undefined;
+    world.meanwhile.act = async () => {
+      made = (await world.book(block, { customerId: "hana" })).json.booking!.id;
+      expect((await world.phone.send("POST", `/bookings/${made}/move`, { key: randomUUID(), version: 1, start: at("10:00") })).status).toBe(200);
+      await world.takeIn([plan]);
+      expect(world.held()).toEqual(["booking 10:00–11:05", "plan 15:00–17:00"]);
+    };
+    expect(await world.book(block)).toMatchObject({ status: 409, json: { error: "done", booking: { id: made } } });
+    expect([world.count("reservations"), world.held()]).toEqual([1, ["booking 10:00–11:05", "plan 15:00–17:00"]]);
   });
 
   it("is about something new once somebody has moved the plan, over another booking or not", async () => {
@@ -224,15 +241,23 @@ describe("a plan written in Google becomes a booking", () => {
   });
 
   it("can be made of a copy that a person has taken of one of our own events", async () => {
-    const block = await planned("15:00", "17:00", { extendedProperties: { private: { app: "reservation-line-homepage", owner_type: "external_block", external_block_id: "another", store_id: "kyoto" } } });
-    expect((await world.book(block)).status).toBe(200);
+    // Google has the original already, but its answer has not come back.
+    world.shop.block("admin_block", at("10:00"), at("10:30"), "掃除");
+    const original = (await world.desk()).blocks[0].id;
+    const block = await planned("15:00", "17:00", { extendedProperties: { private: { app: "reservation-line-homepage", owner_type: "external_block", external_block_id: original, store_id: "kyoto" } } });
+    const made = (await world.book(block)).json.booking!;
+    expect((await world.desk()).memos.map(({ bookingId }) => bookingId)).toEqual([made.id]);
   });
 
   it("opens a plan in the calendar it was taken from, or not at all", async () => {
-    expect((await planned()).url).toBeTruthy();
-    world.db.sqlite.exec("UPDATE stores SET google_calendar_id = 'new@example.invalid' WHERE id = 'kyoto'");
-    const [block] = (await world.desk()).blocks;
-    expect(block.url).toBeUndefined();
+    const block = await planned(), made = (await world.book(block)).json.booking!;
+    const links = async () => (await world.desk()).blocks.map(({ url, bookingId }) => [url, bookingId]);
+    expect(await links()).toEqual([[block.url, made.id]]);
+    // The shop has another calendar now, in which another shop had the same event: an invitation has one id in every calendar.
+    world.db.sqlite.exec(`
+      UPDATE stores SET google_calendar_id = 'new@example.invalid' WHERE id = 'kyoto';
+      INSERT INTO google_calendar_events (id, store_id, calendar_id, google_event_id, source_type, status) VALUES ('elsewhere', 'osaka', 'new@example.invalid', 'plan', 'unknown', 'conflict')`);
+    expect(await links()).toEqual([[undefined, undefined]]);
     expect(await world.book(block)).toEqual({ status: 409, json: { ok: false, error: "changed" } });
   });
 
@@ -310,6 +335,18 @@ describe("a plan that is not what the person saw", () => {
     await pressed;
     expect(answer).toEqual({ status: 503, json: { ok: false, error: "google_unsure" } });
     expect([world.records(), world.asked]).toEqual([before, []]);
+  });
+
+  it("tells a send that Google kept waiting what the second send of its number made", async () => {
+    const block = await planned(), key = randomUUID();
+    token.value = new Promise(() => {});
+    vi.useFakeTimers({ now: NOW, toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const first = world.book(block, { key });
+    while (vi.getTimerCount() === 0) await new Promise(setImmediate);
+    token.value = "token";
+    const second = await world.book(block, { key });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect([second.status, await first]).toEqual([200, second]);
   });
 
   it.each<[string, Record<string, unknown>]>([

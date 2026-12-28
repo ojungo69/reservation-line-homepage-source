@@ -4885,7 +4885,8 @@ export const bookedPlanStatements = ({ db, storeId, calendarId, plan, blockId, r
   db: D1Database; storeId: string; calendarId: string; plan: HandWrittenPlan; blockId: string; reservationId: string;
 }): D1PreparedStatement[] => [
   ...googleEventConflictStatements({
-    db, job: { store_id: storeId, calendar_id: calendarId }, event: plan.event, safeSnapshot: plan.snapshot,
+    // A copy of one of our own events has the marks of that one, which is not in its way here.
+    db, job: { store_id: storeId, calendar_id: calendarId }, event: { ...plan.event, extendedProperties: undefined }, safeSnapshot: plan.snapshot,
     conflictType: "external_block_slot_conflict", sourceType: "external_block", externalBlockId: blockId
   }),
   // An earlier overlap of the same plan is used again. It may name nobody, or a booking of that time, and be about to expire.

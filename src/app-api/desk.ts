@@ -99,10 +99,12 @@ type BlockRow = {
   id: string; store_id: string; source: string; title_snapshot: string | null; start_at: string; end_at: string;
   calendar_id: string | null; google_event_id: string | null; booking_id: string | null;
 };
-const BLOCKS = `
+/** Each block, and for a plan from Google the import's record of it, as long as the plan is in the calendar that the shop has now. */
+export const BLOCKS = `
   SELECT b.id, b.store_id, b.resource_id, b.source, b.title_snapshot, b.start_at, b.end_at, plan.calendar_id, plan.google_event_id, ${bookingOfPlanSql("plan")} AS booking_id
   FROM external_blocks b JOIN stores s ON s.id = b.store_id
   LEFT JOIN google_calendar_events plan ON b.source = 'google_calendar' AND plan.calendar_id = s.google_calendar_id AND plan.google_event_id = b.google_event_id
+    AND plan.store_id = b.store_id
 `;
 
 const toBlock = (block: BlockRow) => ({

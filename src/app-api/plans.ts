@@ -9,7 +9,7 @@ import { defaultOutboundFetcher } from "../outbound-timeout";
 import { getString, getStringArray } from "../routes/shared";
 import { safeCaptureException } from "../sentry-helpers";
 import { refuse, type AppRequest } from "./auth";
-import { blockLabel } from "./desk";
+import { blockLabel, BLOCKS } from "./desk";
 import { answerMade, fail, KEY, numberFor, onlyChair, settledBy } from "./writes";
 
 // Staff write "18:00 Yamada, full body" in Google. The import holds the time, but nobody knows whose it is. Here the plan's
@@ -36,7 +36,7 @@ const readPlan = ({ db }: AppRequest, id: string) => db.prepare(`
 /** The event as Google has it now, or undefined when Google has not said so within five seconds, its token included. */
 const askGoogle = async ({ c }: AppRequest, plan: PlanRow): Promise<HandWrittenPlan | null | undefined> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), 5_000); });
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("google_plan_timeout:5000ms")), 5_000); });
   const ask = async () => {
     const { GOOGLE_SERVICE_ACCOUNT_EMAIL = "", GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY = "" } = c.env;
     const accessToken = await defaultGoogleCalendarAccessTokenProvider({ GOOGLE_SERVICE_ACCOUNT_EMAIL, GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY }, defaultOutboundFetcher, Date.now);
@@ -66,6 +66,7 @@ const letGo = ({ db, admin }: AppRequest, plan: PlanRow, event: HandWrittenPlan,
           SELECT 1 FROM google_calendar_events e
           WHERE e.calendar_id = ?8 AND e.google_event_id = ?9 AND e.google_etag = ?10
             AND e.external_block_id = external_blocks.id AND e.store_id = external_blocks.store_id AND e.status = 'active'
+            AND ${bookingOfPlanSql("e")} IS NULL
         )
     `).bind(booking.endAt, nowIso, plan.id, plan.resource_id, plan.start_at, plan.end_at, plan.title_snapshot, plan.calendar_id, plan.event_id, event.etag),
     // The invalid scope breaks the batch, as in bookingCatalogGuard. Directly after the UPDATE.
@@ -98,18 +99,21 @@ export const bookPlan = async (request: AppRequest): Promise<Response> => {
   const number = numberFor("adopt", key), again = await settledBy(request, number);
   if (again) return answerMade(request, again, customerId, true);
 
-  // Not what the person saw. The same number may have done it, sent twice. Or it is a booking already: then the answer has that one.
-  const refuseChanged = async () => {
+  // Sent twice, the same number may have made the booking meanwhile.
+  const unlessMade = async (refusal: () => Response | Promise<Response>) => {
     const own = await settledBy(request, number);
-    if (own) return answerMade(request, own, customerId, true);
-    const made = await db.prepare(`SELECT ${bookingOfPlanSql("plan")} AS id FROM google_calendar_events plan WHERE plan.external_block_id = ?`).bind(id).first<{ id: string | null }>();
-    return fail(request, made?.id ? "invalid_transition" : "version_conflict", made?.id ?? undefined);
+    return own ? answerMade(request, own, customerId, true) : refusal();
   };
+  // Not what the person saw. Or it is a booking already: then the answer has that one.
+  const refuseChanged = () => unlessMade(async () => {
+    const made = (await db.prepare(`${BLOCKS} WHERE b.id = ?`).bind(id).first<{ booking_id: string | null }>())?.booking_id;
+    return fail(request, made ? "invalid_transition" : "version_conflict", made ?? undefined);
+  });
   const plan = await readPlan(request, id);
   if (!plan || plan.booking_id || Date.parse(plan.start_at) !== startMs || Date.parse(plan.end_at) !== endMs || blockLabel(plan) !== seen.label) return refuseChanged();
   if (plan.isCopy || await onlyChair(request, plan.store_id) !== plan.resource_id) return refuse(c, 400, "invalid");
   const event = await askGoogle(request, plan);
-  if (event === undefined) return refuse(c, 503, "google_unsure");
+  if (event === undefined) return unlessMade(() => refuse(c, 503, "google_unsure"));
   // Google tells the import of a change by itself.
   if (!event || !isSame(plan, event)) return refuseChanged();
 
@@ -121,5 +125,5 @@ export const bookPlan = async (request: AppRequest): Promise<Response> => {
   if (result.ok) return answerMade(request, result.reservationId, customerId, true);
   // The batch does not say which of its conditions failed. Whatever came first, here or in Google, has changed the plan.
   const now = await readPlan(request, id);
-  return now && isSame(now, event) ? fail(request, result.reason) : refuseChanged();
+  return now && !now.booking_id && isSame(now, event) ? fail(request, result.reason) : refuseChanged();
 };

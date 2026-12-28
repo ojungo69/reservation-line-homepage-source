@@ -10,7 +10,7 @@ export type CalendarMemo = { id: string; storeId: string; title: string; startAt
  * The snapshot has no CHECK: one row that is not JSON must not take the whole calendar down with it.
  * The plus keeps D1 on the index by status: few of all the events that a calendar ever had are conflicts.
  */
-const MEMOS_SQL = `
+export const MEMOS_SQL = `
   SELECT c.id, e.store_id AS storeId, e.calendar_id AS calendarId, e.google_event_id AS eventId, e.external_block_id AS blockId,
     COALESCE(json_extract(c.google_safe_snapshot_json, '$.summary'), '（タイトルなし）') AS title,
     json_extract(c.google_safe_snapshot_json, '$.start_at') AS startAt,
@@ -33,14 +33,15 @@ export const calendarMemosStatement = (
   `).bind(storeId, storeId, to, from);
 
 /**
- * The booking that was made of a plan, while it stands and nobody has changed the plan in Google since: such a plan is left
- * over, wherever the booking is now. A changed one may be about something new. `plan` names a row of google_calendar_events.
+ * The booking that was made of a plan, unless it was cancelled or somebody has changed the plan in Google since: such a plan
+ * is left over, wherever the booking is now. A changed one may be about something new. `plan` names a row of
+ * google_calendar_events.
  */
 export const bookingOfPlanSql = (plan: string) => `(
   SELECT booking.id FROM google_calendar_conflicts made
-  JOIN reservations booking ON booking.id = made.reservation_id AND booking.status = 'confirmed'
+  JOIN reservations booking ON booking.id = made.reservation_id AND booking.status IN ('confirmed', 'completed', 'no_show')
   WHERE made.calendar_id = ${plan}.calendar_id AND made.google_event_id = ${plan}.google_event_id AND made.store_id = ${plan}.store_id
-    AND json_extract(made.d1_safe_snapshot_json, '$.booked_etag') = ${plan}.google_etag
+    AND made.d1_safe_snapshot_json = json_object('booked_etag', ${plan}.google_etag)
   LIMIT 1
 )`;
 

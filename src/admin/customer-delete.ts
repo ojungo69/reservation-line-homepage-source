@@ -1,3 +1,4 @@
+import { MEMOS_SQL } from "../google/calendar-memos";
 import type { AdminUser } from "./access";
 import { adminWriteSnapshot, adminWriteWasRevoked } from "./write-authorization";
 
@@ -332,13 +333,7 @@ export const executeAdminCustomerDelete = async (input: {
     db
       .prepare(
         `DELETE FROM google_calendar_conflicts
-         WHERE reservation_id IN (${RESERVATIONS_OF_CUSTOMER}) AND ${gate}
-           AND NOT EXISTS (
-             SELECT 1 FROM google_calendar_events plan
-             WHERE plan.calendar_id = google_calendar_conflicts.calendar_id AND plan.google_event_id = google_calendar_conflicts.google_event_id
-               AND plan.status = 'conflict' AND json_valid(plan.google_safe_snapshot_json)
-               AND json_extract(plan.google_safe_snapshot_json, '$.overlap_conflict_id') = google_calendar_conflicts.id
-           )`
+         WHERE reservation_id IN (${RESERVATIONS_OF_CUSTOMER}) AND ${gate} AND id NOT IN (SELECT id FROM (${MEMOS_SQL}))`
       )
       .bind(customerId, auditId),
     // step 7 — google_calendar_events (reservation_id FK is RESTRICT → blocks
