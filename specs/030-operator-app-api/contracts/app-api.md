@@ -135,7 +135,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 - 未統合・未アーカイブの方で、空白を除いた名前か正規化した電話番号が一致し、未確認の方がいれば `409 { ok: false, error: "similar", matches: [{ id, name, kana, phoneTail }], more }`。電話番号は末尾 4 桁だけ。よみ・番号がなければそれぞれ `null`。
 - 別の方として登録するときは、新しい `key` と、確認した全員の顧客番号の配列 `seen`（20 件まで）を送る。一致が増えたら再確認。20 件を超えると先頭 20 件と `more: true` を返し、登録できない。
 - `GET /sent/register/:key`（組 `read`）は `200 { ok: true, done: false }` または `200 { ok: true, done: true, customerId }`。済んだ番号で登録を送り直すと、内容を変えても同じ顧客番号を返す。アプリは `GET /customers/:id` で確かめ、内容が違うときや 404 `gone` のときは自動で選ばない。
-- 共通の断りに加え、権限変更は 403 `forbidden`、操作番号の不整合は 409 `done`、処理中は 503 `running`、失敗は 500 `failed`。最後の送信から 23 時間たったら再送も成否の判断もやめる。
+- 共通の断りに加え、権限変更は 403 `forbidden`、操作番号の不整合は 409 `done`、処理中は 503 `running`、失敗は 500 `failed`。最初の送信から 23 時間たったら再送も成否の判断もやめる（番号の期限は、送り直しても延びない）。
 
 ### 断りの細かい決まり
 
