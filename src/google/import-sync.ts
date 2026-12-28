@@ -4866,19 +4866,21 @@ const takeInFreedMemos = async (input: FreedMemoInput) => {
 };
 
 /**
- * A plan that a person wrote, as the import would take it in. Null for anything else: one that has gone, lasts all day, is
- * one of a series, leaves its time free, or was written by this system. Throws when Google does not say.
+ * A plan that holds its time, as the import would take it in. Null for one that has gone, lasts all day, is one of a series or
+ * leaves its time free. Throws when Google does not say.
  */
 export const readHandWrittenPlan = async (input: Parameters<typeof fetchPlan>[0]) => {
-  const event = await fetchPlan(input), snapshot = createSafeSnapshot(event), marks = event.extendedProperties?.private;
+  const event = await fetchPlan(input), snapshot = createSafeSnapshot(event);
   if (!snapshot?.start_at || !snapshot.end_at || snapshot.status === "cancelled" || snapshot.all_day || snapshot.recurring) return null;
-  if (snapshot.transparency !== "opaque" || marks?.owner_type || marks?.reservation_id || marks?.external_block_id) return null;
-  if (!isNonEmptyString(event.etag, 512)) return null;
+  if (snapshot.transparency !== "opaque" || !isNonEmptyString(event.etag, 512)) return null;
   return { event, snapshot, startAt: snapshot.start_at, endAt: snapshot.end_at, title: blockTitle(event), etag: event.etag };
 };
 export type HandWrittenPlan = NonNullable<Awaited<ReturnType<typeof readHandWrittenPlan>>>;
 
-/** What the import writes about a plan when a booking had its time first: a memo over it. This one also knows the booking. */
+/**
+ * What the import writes about a plan when a booking had its time first: a memo over it. This one also knows the booking, and
+ * the version of the plan it was made of (bookingOfPlanSql).
+ */
 export const bookedPlanStatements = ({ db, storeId, calendarId, plan, blockId, reservationId }: {
   db: D1Database; storeId: string; calendarId: string; plan: HandWrittenPlan; blockId: string; reservationId: string;
 }): D1PreparedStatement[] => [
@@ -4888,12 +4890,13 @@ export const bookedPlanStatements = ({ db, storeId, calendarId, plan, blockId, r
   }),
   // An earlier overlap of the same plan is used again. It may name nobody, or a booking of that time, and be about to expire.
   db.prepare(`
-    UPDATE google_calendar_conflicts SET reservation_id = ?, external_block_id = ?, created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    UPDATE google_calendar_conflicts
+    SET reservation_id = ?, external_block_id = ?, d1_safe_snapshot_json = json_object('booked_etag', ?), created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
     WHERE id = (
       SELECT json_extract(google_safe_snapshot_json, '$.overlap_conflict_id') FROM google_calendar_events
       WHERE calendar_id = ? AND google_event_id = ?
     )
-  `).bind(reservationId, blockId, calendarId, plan.snapshot.google_event_id)
+  `).bind(reservationId, blockId, plan.etag, calendarId, plan.snapshot.google_event_id)
 ];
 
 const runImportJob = async (input: {
@@ -5137,15 +5140,6 @@ const processClaimedImportJob = async (input: ClaimedImportJobInput) => {
   }
 };
 
-const ordinaryImportKey = (calendarId: string, nowIso: string) =>
-  compactDedupeKey(`${calendarId}:cron_incremental:${nowIso.slice(0, 16)}`, "google-import:cron");
-
-/** Asks for the ordinary import of one calendar now, and not only when its turn comes. Once a minute is enough. */
-export const requestCalendarImport = async (db: D1Database, storeId: string, calendarId: string, nowMs: number) => {
-  const nowIso = toIso(nowMs);
-  await insertImportJob({ db, storeId, calendarId, reason: "cron_incremental", dedupeKey: ordinaryImportKey(calendarId, nowIso), nowIso }).run();
-};
-
 export async function enqueueGoogleCalendarMaintenanceJobs(input: {
   db: D1Database;
   now?: () => number;
@@ -5153,6 +5147,7 @@ export async function enqueueGoogleCalendarMaintenanceJobs(input: {
   const result = createEmptyMaintenanceResult();
   const nowMs = (input.now ?? Date.now)();
   const nowIso = toIso(nowMs);
+  const cronBucket = nowIso.slice(0, 16);
   const dailyBucket = nowIso.slice(0, 10);
   const calendars = await fetchStoreCalendars(input.db);
   result.checked = calendars.length;
@@ -5165,6 +5160,10 @@ export async function enqueueGoogleCalendarMaintenanceJobs(input: {
     return true;
   });
   await mapConcurrent(distinctCalendars, async (store) => {
+    const cronDedupeKey = compactDedupeKey(
+      `${store.calendar_id}:cron_incremental:${cronBucket}`,
+      "google-import:cron"
+    );
     const fullDedupeKey = nightlyReconcileKey(store.calendar_id, dailyBucket);
     const [cron, full] = await input.db.batch([
       insertImportJob({
@@ -5172,7 +5171,7 @@ export async function enqueueGoogleCalendarMaintenanceJobs(input: {
         storeId: store.store_id,
         calendarId: store.calendar_id,
         reason: "cron_incremental",
-        dedupeKey: ordinaryImportKey(store.calendar_id, nowIso),
+        dedupeKey: cronDedupeKey,
         nowIso
       }),
       insertImportJob({

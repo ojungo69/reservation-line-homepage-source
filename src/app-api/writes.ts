@@ -192,9 +192,9 @@ export const moveBooking = change("move", async (request, { id, number, version 
  * corrected before sending it again. The app compares it with what it asked for.
  */
 export const answerMade = async (request: AppRequest, id: string, customerId: string, isQuiet = false): Promise<Response> => {
+  kick(request, id, true);
   const found = await readBooking(request, id);
   if (found?.booking.customer.id !== customerId) return fail(request, "idempotency_conflict", id);
-  kick(request, id, true);
   return answer(request.c, { booking: found.booking, tell: isQuiet ? await toldOf(request, id, found.tell) : found.tell });
 };
 

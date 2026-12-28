@@ -14,7 +14,7 @@ const MEMOS_SQL = `
   SELECT c.id, e.store_id AS storeId, e.calendar_id AS calendarId, e.google_event_id AS eventId, e.external_block_id AS blockId,
     COALESCE(json_extract(c.google_safe_snapshot_json, '$.summary'), '（タイトルなし）') AS title,
     json_extract(c.google_safe_snapshot_json, '$.start_at') AS startAt,
-    json_extract(c.google_safe_snapshot_json, '$.end_at') AS endAt, c.reservation_id AS reservationId
+    json_extract(c.google_safe_snapshot_json, '$.end_at') AS endAt
   FROM google_calendar_events e
   JOIN google_calendar_conflicts c ON c.id = CASE WHEN json_valid(e.google_safe_snapshot_json)
     THEN json_extract(e.google_safe_snapshot_json, '$.overlap_conflict_id') END
@@ -32,23 +32,28 @@ export const calendarMemosStatement = (
     ORDER BY startAt, id
   `).bind(storeId, storeId, to, from);
 
-/** What the operators' app needs besides: which event it is, and the booking that was made of it, while that one stands. */
+/**
+ * The booking that was made of a plan, while it stands and nobody has changed the plan in Google since: such a plan is left
+ * over, wherever the booking is now. A changed one may be about something new. `plan` names a row of google_calendar_events.
+ */
+export const bookingOfPlanSql = (plan: string) => `(
+  SELECT booking.id FROM google_calendar_conflicts made
+  JOIN reservations booking ON booking.id = made.reservation_id AND booking.status = 'confirmed'
+  WHERE made.calendar_id = ${plan}.calendar_id AND made.google_event_id = ${plan}.google_event_id AND made.store_id = ${plan}.store_id
+    AND json_extract(made.d1_safe_snapshot_json, '$.booked_etag') = ${plan}.google_etag
+  LIMIT 1
+)`;
+
+/** What the operators' app needs besides: which event it is, and the booking it is left over from. */
 export type AppMemo = CalendarMemo & { calendarId: string; eventId: string; bookingId: string | null };
 
 export const appMemosStatement = (db: D1Database, { from, to }: { from: string; to: string }) =>
   db.prepare(`
-    SELECT memo.id, memo.storeId, memo.title, memo.startAt, memo.endAt, memo.calendarId, memo.eventId, booking.id AS bookingId
-    FROM (${MEMOS_SQL}) memo LEFT JOIN reservations booking ON booking.id = memo.reservationId AND booking.status = 'confirmed'
+    SELECT memo.id, memo.storeId, memo.title, memo.startAt, memo.endAt, memo.calendarId, memo.eventId, ${bookingOfPlanSql("plan")} AS bookingId
+    FROM (${MEMOS_SQL}) memo JOIN google_calendar_events plan ON plan.calendar_id = memo.calendarId AND plan.google_event_id = memo.eventId
     WHERE memo.startAt < ? AND memo.endAt > ?
     ORDER BY memo.startAt, memo.id
   `).bind(to, from);
-
-/** The booking that was made of the plan of a block. None once the plan has moved to a free time, where it holds its own again. */
-export const bookingOfPlanStatement = (db: D1Database, blockId: string) =>
-  db.prepare(`
-    SELECT booking.id FROM (${MEMOS_SQL}) memo JOIN reservations booking ON booking.id = memo.reservationId AND booking.status = 'confirmed'
-    WHERE memo.blockId = ?
-  `).bind(blockId);
 
 /** Where Google shows one event. Not in Google's reference: its own `htmlLink` has this address, with some calendar domains shortened. */
 export const googleEventUrl = (calendarId: string, eventId: string) =>

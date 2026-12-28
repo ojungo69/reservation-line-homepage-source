@@ -328,11 +328,17 @@ export const executeAdminCustomerDelete = async (input: {
       .bind(customerId, auditId),
     // step 6 — google_calendar_conflicts (reservation_id FK is SET NULL →
     // would survive with a dangling NULL; delete for a clean full removal).
-    // An overlap is the memo of a plan that is still in Google and still takes its time, whoever was booked over it.
+    // Only the memo of a plan that is still in Google stays, without the reservation: the plan still takes its time.
     db
       .prepare(
         `DELETE FROM google_calendar_conflicts
-         WHERE reservation_id IN (${RESERVATIONS_OF_CUSTOMER}) AND conflict_type != 'external_block_slot_conflict' AND ${gate}`
+         WHERE reservation_id IN (${RESERVATIONS_OF_CUSTOMER}) AND ${gate}
+           AND NOT EXISTS (
+             SELECT 1 FROM google_calendar_events plan
+             WHERE plan.calendar_id = google_calendar_conflicts.calendar_id AND plan.google_event_id = google_calendar_conflicts.google_event_id
+               AND plan.status = 'conflict' AND json_valid(plan.google_safe_snapshot_json)
+               AND json_extract(plan.google_safe_snapshot_json, '$.overlap_conflict_id') = google_calendar_conflicts.id
+           )`
       )
       .bind(customerId, auditId),
     // step 7 — google_calendar_events (reservation_id FK is RESTRICT → blocks

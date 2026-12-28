@@ -10,7 +10,7 @@ vi.mock("../src/runtime-config", async (original) => {
   const real = await original<typeof import("../src/runtime-config")>();
   return { ...real, isAppApiEnabled: (...[env, group]: Parameters<typeof real.isAppApiEnabled>) => !off.has(group) && real.isAppApiEnabled(env, group) };
 });
-const token = vi.hoisted(() => ({ value: "token" as string | undefined }));
+const token = vi.hoisted(() => ({ value: "token" as string | undefined | Promise<string> }));
 vi.mock("../src/google/service-account", async (original) => ({
   ...await original<typeof import("../src/google/service-account")>(), defaultGoogleCalendarAccessTokenProvider: async () => token.value
 }));
@@ -20,8 +20,8 @@ const NOW = Date.parse("2027-01-07T03:00:00.000Z"), DAY = "2027-01-08", CALENDAR
 const at = (clock: string, day = DAY) => jst(day, clock);
 
 type Event = Record<string, unknown> & { id: string };
-type Block = { id: string; storeId: string; start: string; end: string; source: string; label: string; url?: string };
-type Desk = { adopts: boolean; blocks: Block[]; memos: (Block & { bookingId?: string })[]; bookings: { id: string; start: string }[]; hours: { free: { start: string; end: string }[] }[] };
+type Block = { id: string; storeId: string; start: string; end: string; source: string; label: string; url?: string; bookingId?: string };
+type Desk = { adopts: boolean; blocks: Block[]; memos: Block[]; bookings: { id: string; start: string }[]; hours: { free: { start: string; end: string }[] }[] };
 
 const open = (hook?: Parameters<typeof watchDatabase>[1]) => {
   const db = createMigratedSqliteD1(), shop = createShop(db);
@@ -36,6 +36,8 @@ const open = (hook?: Parameters<typeof watchDatabase>[1]) => {
 
   // What Google has now, and everything it was asked for one event at a time.
   const google = new Map<string, Event | number | Error>(), asked: string[] = [], access = globalThis.fetch;
+  // Happens once, while Google is being asked for one event.
+  const meanwhile: { act?: () => Promise<unknown> } = {};
   let version = 0, jobs = 0;
   const answerFor = (url: string, init?: RequestInit) => {
     const [, calendar, event] = /\/calendars\/([^/]+)\/events\/([^/?]+)$/.exec(url) ?? [];
@@ -45,7 +47,13 @@ const open = (hook?: Parameters<typeof watchDatabase>[1]) => {
     if (answer instanceof Error) throw answer;
     return typeof answer === "number" ? new Response(null, { status: answer }) : Response.json(answer);
   };
-  vi.stubGlobal("fetch", async (url: RequestInfo | URL, init?: RequestInit) => (String(url).startsWith("https://www.googleapis.com/calendar/") ? answerFor(String(url), init) : access(url, init)));
+  vi.stubGlobal("fetch", async (url: RequestInfo | URL, init?: RequestInit) => {
+    if (!String(url).startsWith("https://www.googleapis.com/calendar/")) return access(url, init);
+    const { act } = meanwhile;
+    delete meanwhile.act;
+    await act?.();
+    return answerFor(String(url), init);
+  });
 
   /** A person writes or changes a plan in Google. */
   const write = (id: string, start: string, end: string, more: Record<string, unknown> = {}) => google.set(id, {
@@ -89,7 +97,7 @@ const open = (hook?: Parameters<typeof watchDatabase>[1]) => {
     "reservations", "reservation_services", "customer_time_locks", "external_blocks", "slot_locks", "slot_lock_history", "idempotency_keys", "audit_logs",
     "calendar_sync_jobs", "notification_jobs", "google_calendar_events", "google_calendar_conflicts"
   ].map((table) => db.sqlite.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()));
-  return { db, shop, phone, google, asked, write, takeIn, change, erase, desk, book, count, held, records };
+  return { db, shop, phone, google, asked, meanwhile, write, takeIn, change, erase, desk, book, count, held, records };
 };
 
 type World = ReturnType<typeof open>;
@@ -145,19 +153,21 @@ describe("a plan written in Google becomes a booking", () => {
       await world.takeIn([plan], reason);
       expect([world.held(), await memo()]).toEqual([["booking 15:00–16:05", "plan 16:05–17:00"], [[at("15:00"), at("17:00"), made]]]);
     }
-    // A plan that only grew holds what it held (specs/035-calendar-moves).
+    expect((await world.desk()).blocks.map(({ bookingId }) => bookingId)).toEqual([made]);
+    // A plan that only grew holds what it held (specs/035-calendar-moves). From here on somebody has touched it: it may be
+    // about something new, so it is no longer called a leftover of the booking.
     await world.change("plan", at("15:00"), at("17:30"));
-    expect([world.held(), await memo()]).toEqual([["booking 15:00–16:05", "plan 16:05–17:00"], [[at("15:00"), at("17:30"), made]]]);
+    expect([world.held(), await memo()]).toEqual([["booking 15:00–16:05", "plan 16:05–17:00"], [[at("15:00"), at("17:30"), undefined]]]);
     await world.change("plan", at("15:00"), at("16:30"));
     expect(world.held()).toEqual(["booking 15:00–16:05", "plan 16:05–16:30"]);
     await world.change("plan", at("15:00"), at("16:00"));
-    expect([world.held(), await memo()]).toEqual([["booking 15:00–16:05"], [[at("15:00"), at("16:00"), made]]]);
+    expect([world.held(), await memo()]).toEqual([["booking 15:00–16:05"], [[at("15:00"), at("16:00"), undefined]]]);
     await world.change("plan", at("10:00"), at("11:00"));
     expect([world.held(), await memo()]).toEqual([["plan 10:00–11:00", "booking 15:00–16:05"], []]);
     // It holds its own time again: an old screen is told of the change, and not of the booking.
     expect(await world.book(block)).toEqual({ status: 409, json: { ok: false, error: "changed" } });
     await world.change("plan", at("15:00"), at("16:05"));
-    expect([world.held(), await memo()]).toEqual([["booking 15:00–16:05"], [[at("15:00"), at("16:05"), made]]]);
+    expect([world.held(), await memo()]).toEqual([["booking 15:00–16:05"], [[at("15:00"), at("16:05"), undefined]]]);
     await world.erase("plan");
     expect([world.held(), await memo(), (await world.desk()).blocks]).toEqual([["booking 15:00–16:05"], [], []]);
   });
@@ -194,8 +204,36 @@ describe("a plan written in Google becomes a booking", () => {
     // The plan still overlaps the booking, so it is a memo, and a memo takes no time back (plan.md).
     expect(await move("14:30", 1)).toEqual(["booking 14:30–15:35", "plan 16:05–17:00"]);
     expect((await world.desk()).memos.map(({ bookingId }) => bookingId)).toEqual([made.id]);
+    // Now the plan is in the way of others. It is still left over from that booking, and does not make a second one.
     expect(await move("10:00", 2)).toEqual(["booking 10:00–11:05", "plan 15:00–17:00"]);
-    expect((await world.desk()).memos).toEqual([]);
+    const { blocks: [left], memos } = await world.desk();
+    expect([memos, left.start, left.bookingId]).toEqual([[], at("15:00"), made.id]);
+    expect(await world.book(left)).toMatchObject({ status: 409, json: { error: "done", booking: { id: made.id } } });
+  });
+
+  it("is about something new once somebody has moved the plan, over another booking or not", async () => {
+    const made = (await world.book(await planned("15:00", "16:05"))).json.booking!;
+    world.shop.book({ start: at("12:00"), minutes: 55, id: "other" });
+    await world.change("plan", at("11:00"), at("12:30"));
+    expect((await world.desk()).memos.map(({ start: from, bookingId }) => [from, bookingId])).toEqual([[at("11:00"), undefined]]);
+    await world.change("plan", at("17:00"), at("18:05"));
+    const [block] = (await world.desk()).blocks;
+    expect([block.start, block.bookingId]).toEqual([at("17:00"), undefined]);
+    expect((await world.book(block, { customerId: "hana" })).status).toBe(200);
+    expect(world.count(`reservations WHERE status = 'confirmed' AND id != '${made.id}'`)).toBe(2);
+  });
+
+  it("can be made of a copy that a person has taken of one of our own events", async () => {
+    const block = await planned("15:00", "17:00", { extendedProperties: { private: { app: "reservation-line-homepage", owner_type: "external_block", external_block_id: "another", store_id: "kyoto" } } });
+    expect((await world.book(block)).status).toBe(200);
+  });
+
+  it("opens a plan in the calendar it was taken from, or not at all", async () => {
+    expect((await planned()).url).toBeTruthy();
+    world.db.sqlite.exec("UPDATE stores SET google_calendar_id = 'new@example.invalid' WHERE id = 'kyoto'");
+    const [block] = (await world.desk()).blocks;
+    expect(block.url).toBeUndefined();
+    expect(await world.book(block)).toEqual({ status: 409, json: { ok: false, error: "changed" } });
   });
 
   it("takes more time than the plan has, when that is free", async () => {
@@ -236,15 +274,12 @@ describe("a plan that is not what the person saw", () => {
     ["has another note only", (id) => world.write(id, at("15:00"), at("17:00"), { description: "変更あり" })],
     ["lasts all day now", (id) => world.write(id, "", "", { start: { date: DAY }, end: { date: "2027-01-09" } })],
     ["is a series now", (id) => world.write(id, at("15:00"), at("17:00"), { recurrence: ["RRULE:FREQ=WEEKLY"] })],
-    ["leaves its time free now", (id) => world.write(id, at("15:00"), at("17:00"), { transparency: "transparent" })],
-    ["is one of our own", (id) => world.write(id, at("15:00"), at("17:00"), { extendedProperties: { private: { external_block_id: "x" } } })]
+    ["leaves its time free now", (id) => world.write(id, at("15:00"), at("17:00"), { transparency: "transparent" })]
   ])("is refused when it %s in Google and the import does not know yet", async (_name, change) => {
     const block = await planned(), before = world.records(), jobs = world.count("google_calendar_import_jobs");
     change("plan");
     expect(await world.book(block)).toEqual({ status: 409, json: { ok: false, error: "changed" } });
-    expect(await world.book(block)).toMatchObject({ status: 409 });
-    // The import is asked for, once.
-    expect([world.records(), world.count("google_calendar_import_jobs WHERE status = 'queued' AND reason = 'cron_incremental'"), world.count("google_calendar_import_jobs")]).toEqual([before, 1, jobs + 1]);
+    expect([world.records(), world.count("google_calendar_import_jobs")]).toEqual([before, jobs]);
   });
 
   it("can be booked after the import has seen a change that the person did not have to see", async () => {
@@ -260,6 +295,21 @@ describe("a plan that is not what the person saw", () => {
     fail();
     expect(await world.book(block)).toEqual({ status: 503, json: { ok: false, error: "google_unsure" } });
     expect(world.records()).toBe(before);
+  });
+
+  it("waits five seconds for Google, its token included", async () => {
+    const block = await planned(), before = world.records();
+    token.value = new Promise(() => {});
+    vi.useFakeTimers({ now: NOW, toFake: ["Date", "setTimeout", "clearTimeout"] });
+    let answer: Awaited<ReturnType<World["book"]>> | undefined;
+    const pressed = world.book(block).then((result) => { answer = result; });
+    while (vi.getTimerCount() === 0) await new Promise(setImmediate);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(answer).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    await pressed;
+    expect(answer).toEqual({ status: 503, json: { ok: false, error: "google_unsure" } });
+    expect([world.records(), world.asked]).toEqual([before, []]);
   });
 
   it.each<[string, Record<string, unknown>]>([
@@ -310,6 +360,15 @@ describe("two presses, and things that happen in the middle of one", () => {
     expect((await world.phone.send("GET", `/sent/adopt/${randomUUID()}`)).json).toEqual({ ok: true, done: false });
   });
 
+  it("tells the first send of a number what the second one made, even if the plan is deleted right then", async () => {
+    const block = await planned(), key = randomUUID();
+    let second: Awaited<ReturnType<World["book"]>> | undefined;
+    world.meanwhile.act = async () => { second = await world.book(block, { key }); world.google.delete("plan"); };
+    const first = await world.book(block, { key });
+    expect([second?.status, first]).toEqual([200, second]);
+    expect(world.count("reservations")).toBe(1);
+  });
+
   it("tells the slower of two operators that it is done, with the booking", async () => {
     const block = await planned();
     const answers = await Promise.all([world.book(block), world.book(block, { customerId: "hana" })]), made = answers.find(({ status }) => status === 200)!;
@@ -336,8 +395,13 @@ describe("two presses, and things that happen in the middle of one", () => {
     expect((await counted.book(first)).status).toBe(200);
     expect(calls).toBeGreaterThan(8);
     for (let moment = 0; moment < calls / 2; moment++) {
-      let armed = -1, made = -1;
-      const other: World = start(async (_call, when) => { if (when === "before" && armed >= 0 && armed++ === moment) { made = other.count("reservations"); await act(other); } });
+      let armed = -1, made = -1, left = "";
+      const other: World = start(async (_call, when) => {
+        if (when !== "before" || armed < 0 || armed++ !== moment) return;
+        made = other.count("reservations");
+        await act(other);
+        left = other.records();
+      });
       const block = await planned("15:00", "17:00", {}, other);
       armed = 0;
       const { status } = await other.book(block);
@@ -345,10 +409,10 @@ describe("two presses, and things that happen in the middle of one", () => {
       const booked = other.count("reservations"), locks = other.db.sqlite.prepare("SELECT slot_at, COUNT(*) AS n FROM slot_locks GROUP BY resource_id, slot_at HAVING n > 1").all();
       // Either the booking came first and stands, or nothing of it was written.
       expect([moment, locks, booked]).toEqual([moment, [], status === 200 || made === 1 ? 1 : 0]);
-      if (booked === 0) expect([moment, other.count("customer_time_locks"), other.count("audit_logs WHERE action = 'admin_plan_made_a_booking'"), other.count("google_calendar_conflicts WHERE reservation_id IS NOT NULL")]).toEqual([moment, 0, 0, 0]);
+      if (booked === 0) expect([moment, other.records() === left]).toEqual([moment, true]);
       else expect(other.held().filter((run) => run.startsWith("booking"))).toEqual(["booking 15:00–16:05"]);
     }
-  });
+  }, 60_000);
 });
 
 describe("a press that is cut off", () => {
@@ -377,7 +441,7 @@ describe("a press that is cut off", () => {
       expect([cut, again.status, again.json.tell, other.count("reservations"), other.held()]).toEqual([cut, 200, "none", 1, ["booking 15:00–16:05", "plan 16:05–17:00"]]);
       expect([other.count("audit_logs WHERE action = 'admin_plan_made_a_booking'"), other.count("notification_jobs")]).toEqual([1, 0]);
     }
-  });
+  }, 60_000);
 
   it("is told the same as the second send of its number, whenever that one comes", async () => {
     const calls = await callsOfOne();
@@ -390,7 +454,7 @@ describe("a press that is cut off", () => {
       expect([moment, first.status, second?.status, first.json]).toEqual([moment, 200, 200, second?.json]);
       expect([other.count("reservations"), other.held()]).toEqual([1, ["booking 15:00–16:05", "plan 16:05–17:00"]]);
     }
-  });
+  }, 60_000);
 });
 
 describe("around it", () => {

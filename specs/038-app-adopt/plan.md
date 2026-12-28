@@ -9,15 +9,15 @@
 | `src/runtime-config.ts` | 組 `adopt` を足し、`local` と `staging` で開ける |
 | `src/app-api/plans.ts`（新） | `POST /blocks/:id/book` |
 | `src/admin/reservation-create.ts` | `takesPlan`: 予約を入れるまとまりの中で、手書きの枠に時間を放させる文を、時間を取る文の前に置く。`quiet`: 「予約が確定しました」を作らない |
-| `src/google/import-sync.ts` | 予定 1 件を読む所と、重なりを記録する文を、取り込みの外からも使えるようにする。取り込みを 1 回頼む |
-| `src/google/calendar-memos.ts` | メモから作った予約の番号、Google で開く先 |
-| `src/app-api/desk.ts` | `adopts`、枠とメモの `url`、メモの `bookingId` |
+| `src/google/import-sync.ts` | 予定 1 件を読む所と、重なりを記録する文を、取り込みの外からも使えるようにする |
+| `src/google/calendar-memos.ts` | 手書きから作った予約の番号、Google で開く先 |
+| `src/app-api/desk.ts` | `adopts`、枠とメモの `url` と `bookingId` |
 | `src/app-api/writes.ts` | `sent` に `adopt`。番号で作った予約を答える所を、`plans.ts` からも使えるようにする |
 | `src/admin/customer-delete.ts` | お客様の登録を消すとき、手書きの予定のメモを残す |
 | `src/app-api/routes.ts`、`src/sentry-path-templates.ts`、`admin-app/src/lib/audit-format.ts` | 経路、記録に出す経路の形、操作の記録の見出し |
 | `specs/030-operator-app-api/contracts/app-api.md`、`docs/admin-authz-matrix.md` | 契約と、管理 API の表 |
 
-移行は要らない。予約の番号は、今ある `google_calendar_conflicts.reservation_id` に入れる。
+移行は要らない。予約の番号は、今ある `google_calendar_conflicts.reservation_id` に、手書きの版（etag）は、使っていなかった `d1_safe_snapshot_json` に入れる。
 
 ## 決めたこと
 
@@ -26,7 +26,9 @@
 - **まとまりの中の順番**: 予約の行 → 枠を縮める（残りが無ければ消す）→ 変わったのがちょうど 1 行でなければ、CHECK で全部を止める → 枠が押さえていた時間を放す → 手書きをメモにして、予約の番号を付ける → 予約が時間を取る。縮める文の条件に、枠の姿、取り込みの記録の版、予定の番号を全部入れる。店のカレンダーは、`bookingCatalogGuard` で確かめる。
 - **前の重なりの行を使い回す。** 重なりの行は、予定と店ごとに 1 つ。前の予約の番号や、古い日付が残っているので、番号と日付も書き直す（180 日で消える掃除に、今の行が巻き込まれないため）。
 - **断るわけは、読み直して決める。** まとまりは、どの条件で止まったかを言わない。もう一度枠を読み、変わっていれば `changed`、ほかの人が予約にしていれば `done`。
-- **取り込みを頼むのは、Google と違っていたときだけ。** 番号は、ふだんの取り込みと同じ「カレンダーと分」なので、1 分に 1 回までになる。
+- **予約の番号は、手書きの版が同じ間だけ出す。** 「まだ重なっているか」や「始まりが同じか」で決めると、予約をアプリで動かしたとたんに消える。残った手書きが前の時間をふさぐのは、そのときなのに。版で決めれば、予約がどこへ動いても付き、だれかが手書きを直せば外れる。
+- **Google と違っていても、取り込みは頼まない。** 変わったことは Google が知らせるし、10 分ごとの取り込みもある。
+- **席が 1 つかは、まとまりの中では見直さない。** 予約は、手書きの枠が押さえていた席に入るので、途中で席が増えても、取り違えは起きない。
 - **`url`** の形は、Google の文書には無い。Google が返す `htmlLink` を手本に、予定とカレンダーの番号から作る（Google のものは、カレンダーの番号の後ろを短く書くことがある）。開けることは、実機で確かめる。形が変わっても、開けなくなるだけ。
 
 ## 危ないこと

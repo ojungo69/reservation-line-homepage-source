@@ -2,11 +2,11 @@ import { parseStrictIsoOffsetInstantMs } from "../admin/parse-iso-instant";
 import { createAdminReservation } from "../admin/reservation-create";
 import { isAdminMutationRateLimited } from "../admin/settings-route-helpers";
 import { actingDevice } from "../admin/write-authorization";
-import { bookingOfPlanStatement, isMinimoTitleSql } from "../google/calendar-memos";
-import { bookedPlanStatements, readHandWrittenPlan, requestCalendarImport, type HandWrittenPlan } from "../google/import-sync";
+import { bookingOfPlanSql, isMinimoTitleSql } from "../google/calendar-memos";
+import { bookedPlanStatements, readHandWrittenPlan, type HandWrittenPlan } from "../google/import-sync";
 import { defaultGoogleCalendarAccessTokenProvider } from "../google/service-account";
 import { defaultOutboundFetcher } from "../outbound-timeout";
-import { getString, getStringArray, scheduleQueueKicks } from "../routes/shared";
+import { getString, getStringArray } from "../routes/shared";
 import { safeCaptureException } from "../sentry-helpers";
 import { refuse, type AppRequest } from "./auth";
 import { blockLabel } from "./desk";
@@ -18,13 +18,14 @@ import { answerMade, fail, KEY, numberFor, onlyChair, settledBy } from "./writes
 
 type PlanRow = {
   id: string; store_id: string; resource_id: string; source: string; title_snapshot: string | null; start_at: string; end_at: string;
-  calendar_id: string; event_id: string; etag: string | null; isCopy: number;
+  calendar_id: string; event_id: string; etag: string | null; isCopy: number; booking_id: string | null;
 };
 
 /** The block of a plan, only while the import's record and the shop's calendar agree with it. */
 const readPlan = ({ db }: AppRequest, id: string) => db.prepare(`
   SELECT b.id, b.store_id, b.resource_id, b.source, b.title_snapshot, b.start_at, b.end_at,
-    e.calendar_id, e.google_event_id AS event_id, e.google_etag AS etag, ${isMinimoTitleSql("COALESCE(b.title_snapshot, '')")} AS isCopy
+    e.calendar_id, e.google_event_id AS event_id, e.google_etag AS etag, ${isMinimoTitleSql("COALESCE(b.title_snapshot, '')")} AS isCopy,
+    ${bookingOfPlanSql("e")} AS booking_id
   FROM external_blocks b
   JOIN stores s ON s.id = b.store_id
   JOIN google_calendar_events e ON e.calendar_id = s.google_calendar_id AND e.google_event_id = b.google_event_id
@@ -32,15 +33,22 @@ const readPlan = ({ db }: AppRequest, id: string) => db.prepare(`
   WHERE b.id = ? AND b.source = 'google_calendar' AND b.status = 'active'
 `).bind(id).first<PlanRow>();
 
-/** The event as Google has it now, or undefined when Google does not say. */
+/** The event as Google has it now, or undefined when Google has not said so within five seconds, its token included. */
 const askGoogle = async ({ c }: AppRequest, plan: PlanRow): Promise<HandWrittenPlan | null | undefined> => {
-  try {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), 5_000); });
+  const ask = async () => {
     const { GOOGLE_SERVICE_ACCOUNT_EMAIL = "", GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY = "" } = c.env;
     const accessToken = await defaultGoogleCalendarAccessTokenProvider({ GOOGLE_SERVICE_ACCOUNT_EMAIL, GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY }, defaultOutboundFetcher, Date.now);
-    return accessToken ? await readHandWrittenPlan({ calendarId: plan.calendar_id, eventId: plan.event_id, accessToken, fetcher: defaultOutboundFetcher }) : undefined;
+    return accessToken ? readHandWrittenPlan({ calendarId: plan.calendar_id, eventId: plan.event_id, accessToken, fetcher: defaultOutboundFetcher }) : undefined;
+  };
+  try {
+    return await Promise.race([ask(), late]);
   } catch (error) {
     safeCaptureException(error, { tags: { component: "app-api", operation: "ask_google_for_plan" } });
     return undefined;
+  } finally {
+    clearTimeout(timer);
   }
 };
 
@@ -90,24 +98,20 @@ export const bookPlan = async (request: AppRequest): Promise<Response> => {
   const number = numberFor("adopt", key), again = await settledBy(request, number);
   if (again) return answerMade(request, again, customerId, true);
 
-  // Not what the person saw. The same number may have done it, sent twice. Or the other operator was faster: then the answer has that booking.
+  // Not what the person saw. The same number may have done it, sent twice. Or it is a booking already: then the answer has that one.
   const refuseChanged = async () => {
     const own = await settledBy(request, number);
     if (own) return answerMade(request, own, customerId, true);
-    const made = await bookingOfPlanStatement(db, id).first<{ id: string }>();
-    return fail(request, made ? "invalid_transition" : "version_conflict", made?.id);
+    const made = await db.prepare(`SELECT ${bookingOfPlanSql("plan")} AS id FROM google_calendar_events plan WHERE plan.external_block_id = ?`).bind(id).first<{ id: string | null }>();
+    return fail(request, made?.id ? "invalid_transition" : "version_conflict", made?.id ?? undefined);
   };
   const plan = await readPlan(request, id);
-  if (!plan || Date.parse(plan.start_at) !== startMs || Date.parse(plan.end_at) !== endMs || blockLabel(plan) !== seen.label) return refuseChanged();
+  if (!plan || plan.booking_id || Date.parse(plan.start_at) !== startMs || Date.parse(plan.end_at) !== endMs || blockLabel(plan) !== seen.label) return refuseChanged();
   if (plan.isCopy || await onlyChair(request, plan.store_id) !== plan.resource_id) return refuse(c, 400, "invalid");
   const event = await askGoogle(request, plan);
   if (event === undefined) return refuse(c, 503, "google_unsure");
-  if (!event || !isSame(plan, event)) {
-    // Google tells of a change by itself, but not always at once.
-    await requestCalendarImport(db, plan.store_id, plan.calendar_id, nowMs);
-    scheduleQueueKicks(c, { google: true });
-    return refuse(c, 409, "changed");
-  }
+  // Google tells the import of a change by itself.
+  if (!event || !isSame(plan, event)) return refuseChanged();
 
   const result = await createAdminReservation({
     db, admin, lineChannelId: c.env.LINE_CHANNEL_ID, quiet: body.tell !== true,

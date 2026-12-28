@@ -1,6 +1,6 @@
 import { normalizeBusinessHours, SLOT_STEP_MINUTES } from "../admin/operations";
 import { jstDayKey, jstDayRange } from "../admin/shared";
-import { appMemosStatement, googleEventUrl, type AppMemo } from "../google/calendar-memos";
+import { appMemosStatement, bookingOfPlanSql, googleEventUrl, type AppMemo } from "../google/calendar-memos";
 import { normalizeForPii, redactEmailsAndPhones } from "../pii-normalize";
 import { applyPhotoComboDuration, RESERVATION_INTERVAL_MINUTES, SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
 import { isAppApiEnabled } from "../runtime-config";
@@ -97,16 +97,21 @@ export const blockLabel = (block: { source: string; title_snapshot: string | nul
 
 type BlockRow = {
   id: string; store_id: string; source: string; title_snapshot: string | null; start_at: string; end_at: string;
-  google_event_id: string | null; google_calendar_id: string | null;
+  calendar_id: string | null; google_event_id: string | null; booking_id: string | null;
 };
-const BLOCKS = "SELECT b.id, b.store_id, b.resource_id, b.source, b.title_snapshot, b.start_at, b.end_at, b.google_event_id, s.google_calendar_id FROM external_blocks b JOIN stores s ON s.id = b.store_id";
+const BLOCKS = `
+  SELECT b.id, b.store_id, b.resource_id, b.source, b.title_snapshot, b.start_at, b.end_at, plan.calendar_id, plan.google_event_id, ${bookingOfPlanSql("plan")} AS booking_id
+  FROM external_blocks b JOIN stores s ON s.id = b.store_id
+  LEFT JOIN google_calendar_events plan ON b.source = 'google_calendar' AND plan.calendar_id = s.google_calendar_id AND plan.google_event_id = b.google_event_id
+`;
 
 const toBlock = (block: BlockRow) => ({
   id: block.id, storeId: block.store_id, start: block.start_at, end: block.end_at,
   source: BLOCK_SOURCES[block.source] ?? "desk",
   label: blockLabel(block),
   // Only a person changes such a plan, and only there.
-  ...(block.source === "google_calendar" && block.google_event_id && block.google_calendar_id && { url: googleEventUrl(block.google_calendar_id, block.google_event_id) })
+  ...(block.calendar_id && block.google_event_id && { url: googleEventUrl(block.calendar_id, block.google_event_id) }),
+  ...(block.booking_id && { bookingId: block.booking_id })
 });
 
 /** One block as the plan shows it, or null once it is gone. */
