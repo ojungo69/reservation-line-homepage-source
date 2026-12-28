@@ -416,7 +416,7 @@ describe("the key for the free notices of a new booking", () => {
       return Response.json({ notificationToken: "key-1" });
     };
     expect((await bookMini()).status).toBe(201);
-    expect(stored()?.key).toBeNull();
+    expect(stored()?.key).toBe("");
   });
 
   it("takes no second key for a repeated request", async () => {
@@ -433,7 +433,7 @@ describe("the key for the free notices of a new booking", () => {
     d1.sqlite.exec("CREATE TRIGGER no_key BEFORE UPDATE OF line_service_token ON reservations BEGIN SELECT RAISE(ABORT, 'no'); END");
     expect((await bookMini()).status).toBe(201);
     expect(said(spies).join("\n")).toContain("line_service_token_write_failed");
-    expect(stored()?.key).toBeNull();
+    expect(stored()?.key).toBe("");
   });
 
   it("leaves the version and the time of the last change alone", async () => {
