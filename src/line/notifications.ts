@@ -18,7 +18,7 @@ import {
 import { readMiniAppChannel, type LineEntranceEnv, type MiniAppChannel } from "../auth/line-entrances";
 import { fetchChannelAccessToken, sendServiceMessage, serviceMessageTemplateFor } from "./service-message";
 import { sendOperationsNotificationEmail } from "../notifications/operations-email";
-import { raisedOnlyByMenuChangesSql } from "../notifications/reminder-dispatcher";
+import { FREE_REMINDER_PAYLOAD, isInFreeReminderWindow, raisedOnlyByMenuChangesSql } from "../notifications/reminder-dispatcher";
 
 export type LineNotificationResult = {
   processed: number;
@@ -448,7 +448,8 @@ const parseDailyOpsPayload = (payload_json: string | null): DailyOpsPayload | nu
     unswept_past_grace: Array.isArray(s.unswept_past_grace) ? s.unswept_past_grace : [],
     auto_completed_today: typeof s.auto_completed_today === "number" ? s.auto_completed_today : 0,
     daily_cleanup_last_run_at: typeof s.daily_cleanup_last_run_at === "string" ? s.daily_cleanup_last_run_at : null,
-    service_messages_24h: readSentCounts(s.service_messages_24h)
+    service_messages_24h: readSentCounts(s.service_messages_24h),
+    free_reminders_24h: readSentCounts(s.free_reminders_24h)
   };
   return { stats: safeStats, date_jst: p.date_jst };
 };
@@ -499,6 +500,7 @@ const renderDailyOpsSummaryMessage = (row: LineNotificationJobRow): string => {
   ];
   const cleanupHm = dailyCleanupRunLabel(stats.daily_cleanup_last_run_at, date_jst);
   const free = stats.service_messages_24h;
+  const reminders = stats.free_reminders_24h;
 
   lines.push(
     ...renderReservationSection("【本日の予約】", stats.today_reservations),
@@ -514,7 +516,8 @@ const renderDailyOpsSummaryMessage = (row: LineNotificationJobRow): string => {
       ? `日次クリーンアップ（01:05 JST）: 実行済み ${cleanupHm}`
       : "日次クリーンアップ（01:05 JST）: 記録なし",
     // While free notices are on, both numbers always: 0 and 0 says that none was even tried.
-    ...(free ? [`無料の知らせ (24h): 無料で送れた ${free.sent} 件 / 無料で送れなかった ${free.unsent} 件`] : [])
+    ...(free ? [`無料の知らせ (24h): 無料で送れた ${free.sent} 件 / 無料で送れなかった ${free.unsent} 件`] : []),
+    ...(reminders ? [`無料のリマインダー (24h): 送れた ${reminders.sent} 件 / 送れなかった ${reminders.unsent} 件`] : [])
   );
 
   // Attention items
@@ -533,6 +536,9 @@ const renderDailyOpsSummaryMessage = (row: LineNotificationJobRow): string => {
   }
   if (free && free.unsent > free.sent) {
     attentionItems.push(`無料で送れなかった知らせのほうが多くなっています (24h): ${free.unsent}件`);
+  }
+  if (reminders && reminders.unsent > reminders.sent) {
+    attentionItems.push(`送れなかったリマインダーのほうが多くなっています (24h): ${reminders.unsent}件`);
   }
   if (attentionItems.length > 0) {
     lines.push("", "【注意事項】");
@@ -1928,7 +1934,9 @@ const sendWithServiceToken = async (
     params: {
       date: formatOptionalReservationStart(gate.row),
       shop_name: truncateForLine(gate.row.store_name ?? "", SERVICE_TEXT_MAX),
-      btn1_url: `https://miniapp.line.me/${channel.liffId}/customer/reservations`
+      btn1_url: `https://miniapp.line.me/${channel.liffId}/customer/reservations`,
+      // The reminder's title is "ご予約の${daytime}前になりました。".
+      ...(row.template_key === "reservation_reminder" && { daytime: "1日" })
     },
     notificationToken: serviceToken.slice(channel.name.length + 1)
   }, input.fetcher);
@@ -1954,28 +1962,60 @@ const sendWithServiceToken = async (
  * through its pages has a key.
  */
 const tryServiceMessage = async (input: ClaimedLineNotificationInput): Promise<ServiceMessageTry> => {
-  const { db, env, row } = input;
-  if (row.recipient_type !== "customer" || !row.line_user_id) return { stopReason: LINE_MONTHLY_QUOTA_EXHAUSTED };
+  const { db, row } = input;
+  if (row.recipient_type !== "customer") return { stopReason: LINE_MONTHLY_QUOTA_EXHAUSTED };
 
   const held = await db.prepare(`
-    SELECT r.line_service_token AS token, j.email_inflight_at AS mark
+    SELECT r.line_service_token AS token, j.email_inflight_at AS mark, j.payload_json AS payload
     FROM notification_jobs j JOIN reservations r ON r.id = j.reservation_id
     WHERE j.id = ?
-  `).bind(row.job_id).first<{ token: string | null; mark: string | null }>();
-  const serviceToken = held?.token ?? null;
+  `).bind(row.job_id).first<{ token: string | null; mark: string | null; payload: string | null }>();
+  const isFreeReminder = held?.payload === FREE_REMINDER_PAYLOAD;
+  // Not to a customer whom the shop has unlinked. A reminder at the store's own time is always pushed: the template speaks of one day.
+  const templateName = row.line_user_id && (row.template_key !== "reservation_reminder" || isFreeReminder)
+    ? serviceMessageTemplateFor(input.env.ENVIRONMENT, row)
+    : undefined;
+  const tried = await tryServiceToken(input, templateName, held?.token ?? null, held?.mark ?? null);
+  if (!isFreeReminder || "outcome" in tried) return tried;
+  return { outcome: await endFreeReminder(input, templateName ? tried.stopReason : LINE_SERVICE_UNDELIVERED) };
+};
+
+const tryServiceToken = async (
+  input: ClaimedLineNotificationInput,
+  templateName: string | undefined,
+  serviceToken: string | null,
+  mark: string | null
+): Promise<ServiceMessageTry> => {
+  const { env, row } = input;
   // Not booked through the mini app.
   if (serviceToken === null) return { stopReason: LINE_MONTHLY_QUOTA_EXHAUSTED };
   // An earlier send, by either route, may have reached the customer without an answer.
-  if (held?.mark) return { stopReason: LINE_SERVICE_UNKNOWN };
-  const templateName = serviceMessageTemplateFor(env.ENVIRONMENT, row);
+  if (mark) return { stopReason: LINE_SERVICE_UNKNOWN };
   if (!templateName) return { stopReason: LINE_MONTHLY_QUOTA_EXHAUSTED };
   if (serviceToken === "") return { stopReason: LINE_SERVICE_UNDELIVERED };
 
   const channel = readMiniAppChannel(env, serviceToken.split(":", 1)[0]);
   const accessToken = channel ? await fetchChannelAccessToken(channel, input.fetcher) : "";
-  if (channel && accessToken) return sendWithServiceToken(input, templateName, channel, accessToken, serviceToken);
-  // Nothing was sent and the key is as it was. When no push can follow, the job waits and tries this again (FR-012).
+  const isOnTime = row.template_key !== "reservation_reminder" || isInFreeReminderWindow(row.start_at, input.now());
+  if (channel && accessToken && isOnTime) return sendWithServiceToken(input, templateName, channel, accessToken, serviceToken);
+  // Nothing was sent and the key is as it was. When no push can follow, the job waits and tries this again (FR-012, FR-019).
   return { stopReason: LINE_SERVICE_NOT_READY };
+};
+
+// A free reminder ends where the others go on to the push: in the way the soft cap ends one that is pushed, without an alert.
+// The daily mail counts it. While its window is open a failed preparation is tried again. The job waits as if it were new: a
+// failure would be in the operators' list, and the wait uses up none of its tries.
+const endFreeReminder = async (input: ClaimedLineNotificationInput, reason: string): Promise<LineNotificationJobOutcome> => {
+  const { db, row, claim } = input;
+  const nowMs = input.now(), retryMs = nowMs + RETRY_DELAY_MS;
+  if (reason === LINE_SERVICE_NOT_READY && isInFreeReminderWindow(row.start_at, retryMs)) {
+    await db.prepare(`UPDATE notification_jobs SET status = 'queued', attempts = 0, locked_until = NULL, last_error = ?, available_at = ?, updated_at = ?
+      WHERE id = ? AND EXISTS (${lineNotificationClaimExistsSql})`)
+      .bind(reason, toIso(retryMs), toIso(nowMs), row.job_id, ...lineNotificationClaimBindings(row, claim)).run();
+  } else {
+    await markJobSuperseded(db, row, reason, claim, nowMs);
+  }
+  return "skipped";
 };
 
 const dispatchPreparedLineNotification = async (

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { dispatchDailyOpsSummary } from "../src/notifications/daily-ops-summary";
+import { FREE_REMINDER_PAYLOAD } from "../src/notifications/reminder-dispatcher";
 import type { DailyOpsPayload } from "../src/notifications/daily-ops-summary";
 import { processDueLineNotificationJobs } from "../src/line/notifications";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
@@ -812,6 +813,34 @@ describe("daily ops summary dispatch", () => {
       expect(await counted()).toEqual({ sent, unsent });
     });
 
+    const REMINDERS = "無料のリマインダー (24h)";
+
+    it("adds a line for the reminders, also when both numbers are 0", async () => {
+      await counted();
+      expect(await renderQueuedDailyOpsEmail(d1)).toContain(
+        `${LINE}: 無料で送れた 0 件 / 無料で送れなかった 0 件\n${REMINDERS}: 送れた 0 件 / 送れなかった 0 件`);
+    });
+
+    it("shows a cron that did not run", async () => {
+      for (const [id, hours] of [["r1", 1], ["r2", 21]] as const) {
+        seedReservation(d1, { id, startAt: new Date(NOW_MS + hours * 3_600_000).toISOString() });
+        d1.sqlite.prepare("UPDATE reservations SET line_service_token = 'mini:key', created_at = '2026-06-01 00:00:00' WHERE id = ?").run(id);
+      }
+      await counted();
+      const text = await renderQueuedDailyOpsEmail(d1);
+      expect(text).toContain(`${REMINDERS}: 送れた 0 件 / 送れなかった 2 件`);
+      expect(text).toContain("送れなかったリマインダーのほうが多くなっています (24h): 2件");
+    });
+
+    it("keeps reminders out of the first line", async () => {
+      seedNotice("sent", { template: "reservation_reminder", freeLog: true });
+      seedNotice("ended", { template: "reservation_reminder", lastError: "line-service-not-ready" });
+      d1.sqlite.prepare("UPDATE notification_jobs SET payload_json = ?").run(FREE_REMINDER_PAYLOAD);
+      seedNotice("pushed at the store's time", { template: "reservation_reminder" });
+      expect(await counted()).toEqual({ sent: 0, unsent: 0 });
+      expect(getNotificationJobPayload(d1, "daily_ops_summary")?.stats.free_reminders_24h).toEqual({ sent: 1, unsent: 1 });
+    });
+
     it.each([
       ["without rows in the table", enabledEnv(), false],
       ["for an older payload", staging(), true]
@@ -819,7 +848,7 @@ describe("daily ops summary dispatch", () => {
       seedMaintenanceRun(d1, { taskKey: "retention_sweep_phase1_completed", dayBucket: "2026-06-14", completedAt: "2026-06-14T16:05:00.000Z" });
       await dispatchDailyOpsSummary({ db: d1 as unknown as D1Database, env, nowMs: NOW_MS });
       if (dropField) {
-        d1.sqlite.exec("UPDATE notification_jobs SET payload_json = json_remove(payload_json, '$.stats.service_messages_24h')");
+        d1.sqlite.exec("UPDATE notification_jobs SET payload_json = json_remove(payload_json, '$.stats.service_messages_24h', '$.stats.free_reminders_24h')");
       }
       expect(await renderQueuedDailyOpsEmail(d1)).toBe(EMPTY_AUTOCOMPLETE_SUMMARY);
     });

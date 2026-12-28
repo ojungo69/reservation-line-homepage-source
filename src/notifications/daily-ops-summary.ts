@@ -17,9 +17,10 @@
 
 import type { WorkerBindings } from "../bindings";
 import { NOTIFICATION_ACKNOWLEDGEMENT_SQL } from "../admin/sync-recovery";
-import { freeNotices } from "../line/service-message";
+import { freeNotices, sendsFreeReminders } from "../line/service-message";
 import { isDailyOpsSummaryDispatchEnabled } from "../runtime-config";
 import { OWNER_EMAIL_RECIPIENT_ID } from "./operations-email";
+import { countMissedFreeReminders, FREE_REMINDER_PAYLOAD } from "./reminder-dispatcher";
 import { JST_OFFSET_MS } from "../time-utils";
 import {
   AUTO_COMPLETE_GRACE_MS,
@@ -48,6 +49,8 @@ export type DailyOpsStats = {
   daily_cleanup_last_run_at: string | null;
   /** Absent while no notice goes out as LINE's free service message. */
   service_messages_24h?: { sent: number; unsent: number };
+  /** Absent while no reminder goes out for free. */
+  free_reminders_24h?: { sent: number; unsent: number };
 };
 
 export type DailyOpsPayload = {
@@ -142,6 +145,7 @@ const collectServiceMessages = async (db: D1Database, templateKeys: string[], si
            AND j.status IN ('succeeded', 'dead') AND datetime(j.updated_at) >= datetime(?)
            AND j.last_error IS NOT 'superseded_by_reservation_state'
            AND j.template_key IN (SELECT value FROM json_each(?))
+           AND (j.template_key <> 'reservation_reminder' OR j.payload_json = '${FREE_REMINDER_PAYLOAD}')
            AND (j.template_key <> 'reservation_rejected' OR TRIM(COALESCE(r.rejection_reason, '')) = '')
        )`
     )
@@ -301,9 +305,14 @@ export async function dispatchDailyOpsSummary(input: {
     nowIso,
     sweepCutoffIso
   );
-  const templateKeys = freeNotices(input.env.ENVIRONMENT);
+  const templateKeys = freeNotices(input.env.ENVIRONMENT).filter((key) => key !== "reservation_reminder");
   if (templateKeys.length > 0) {
     stats.service_messages_24h = await collectServiceMessages(input.db, templateKeys, dead24hStartIso);
+  }
+  if (sendsFreeReminders(input.env.ENVIRONMENT)) {
+    const reminders = await collectServiceMessages(input.db, ["reservation_reminder"], dead24hStartIso);
+    reminders.unsent += await countMissedFreeReminders(input.db, input.nowMs);
+    stats.free_reminders_24h = reminders;
   }
   const dateJst = formatJstDate(todayJstStartUtcMs);
   const payload: DailyOpsPayload = { stats, date_jst: dateJst };

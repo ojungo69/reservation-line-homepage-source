@@ -309,6 +309,23 @@ describe("scheduled handler Sentry integration", () => {
     );
   });
 
+  it.each([
+    ["staging", "true", { push: true, free: true }],
+    ["staging", "false", { push: false, free: true }],
+    ["production", "true", { push: true, free: false }],
+    ["production", "false", null]
+  ])("asks for the reminders that the environment has: %s, push setting %s", async (environment, setting, reminders) => {
+    const { ctx } = createMockCtx();
+    await workerHandlers.scheduled(
+      { cron: "*/10 * * * *", scheduledTime: Date.now(), noRetry: vi.fn() },
+      { ...mockEnv, ENVIRONMENT: environment, RESERVATION_REMINDER_DISPATCH_ENABLED: setting },
+      ctx
+    );
+
+    if (reminders) expect(dispatchReservationReminders).toHaveBeenCalledWith(mockEnv.DB, expect.any(Number), reminders);
+    else expect(dispatchReservationReminders).not.toHaveBeenCalled();
+  });
+
   // B8: reservation_reminder dispatcher failure captures to Sentry
   it("B8: captures reservation_reminder dispatch failure", async () => {
     const testError = new Error("reminder_db_failure");

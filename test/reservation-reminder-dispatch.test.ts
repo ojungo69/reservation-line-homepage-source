@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { dispatchReservationReminders } from "../src/notifications/reminder-dispatcher";
+import { FREE_REMINDER_PAYLOAD, countMissedFreeReminders, dispatchReservationReminders } from "../src/notifications/reminder-dispatcher";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
 // ── Time anchors ──────────────────────────────────────────────────────
@@ -699,6 +699,155 @@ describe("reservation reminder dispatch after a menu change", () => {
       ]);
 
       expect(reminderKeys(d1, MENU_RESERVATION_ID)).toEqual([revisionKey(MENU_RESERVATION_ID, 2)]);
+    });
+  });
+
+  describe("the free reminder of a booking made in the mini app", () => {
+    const HOUR_MS = 3_600_000;
+    const FREE = { push: false, free: true };
+    const hoursAhead = (hours: number, ms = 0) => new Date(NOW_MS + hours * HOUR_MS + ms).toISOString();
+    type Mini = { startAt?: string; key?: string | null; status?: string; lineIdentityId?: string | null; version?: number; bookedHoursBefore?: number };
+    const seedMini = (id: string, opts: Mini = {}) => {
+      const { startAt = hoursAhead(23), key = "mini:key-1", bookedHoursBefore = 240, ...rest } = opts;
+      seedReservation(d1, { id, storeId: STORE_ID, startAt, ...rest });
+      // The column's default is the real clock, which says nothing about these visits.
+      d1.sqlite.prepare("UPDATE reservations SET line_service_token = ?, created_at = ? WHERE id = ?")
+        .run(key, new Date(Date.parse(startAt) - bookedHoursBefore * HOUR_MS).toISOString(), id);
+    };
+    type Notice = { template?: string; recipient?: string; status?: string; lastError?: string | null };
+    /** Made long before: only when it reached the customer counts. */
+    const seedNotice = (reservationId: string, settledAt: string, notice: Notice = {}) => {
+      const { template = "reservation_confirmed", recipient = "customer", status = "succeeded", lastError = null } = notice;
+      d1.sqlite.prepare(`INSERT INTO notification_jobs
+        (id, dedupe_key, template_key, recipient_type, recipient_id, reservation_id, status, last_error, updated_at, available_at, created_at)
+        VALUES (?, ?, ?, ?, 'someone', ?, ?, ?, ?, '2026-05-01 00:00:00', '2026-05-01 00:00:00')`)
+        .run(`notice_${reservationId}`, `notice_${reservationId}`, template, recipient, reservationId, status, lastError, settledAt);
+    };
+    const run = (options: { push?: boolean; free?: boolean; maxCandidates?: number } = FREE, nowMs = NOW_MS) =>
+      dispatchReservationReminders(d1 as unknown as D1Database, nowMs, options);
+    const reminded = () => (d1.sqlite
+      .prepare("SELECT reservation_id AS id FROM notification_jobs WHERE template_key = 'reservation_reminder' ORDER BY reservation_id")
+      .all() as { id: string }[]).map(({ id }) => id);
+
+    it("makes the free reminder from 24 to 22 hours before the visit, once", async () => {
+      seedMini("before_24h", { startAt: hoursAhead(24, -1) });
+      seedMini("at_22h", { startAt: hoursAhead(22) });
+      seedMini("too_early", { startAt: hoursAhead(24) });
+      seedMini("too_late", { startAt: hoursAhead(22, -1) });
+
+      expect(await run()).toEqual({ scanned: 2, enqueued: 2 });
+      expect(reminded()).toEqual(["at_22h", "before_24h"]);
+      expect(d1.sqlite.prepare("SELECT dedupe_key, recipient_type, recipient_id, status, payload_json FROM notification_jobs WHERE reservation_id = 'at_22h'").get()).toEqual({
+        dedupe_key: revisionKey("at_22h", 1), recipient_type: "customer", recipient_id: LINE_IDENTITY_ID, status: "queued", payload_json: FREE_REMINDER_PAYLOAD
+      });
+      expect(d1.sqlite.prepare("SELECT id FROM notification_jobs LIMIT 1").get()?.id)
+        .toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+      expect(await run()).toEqual({ scanned: 0, enqueued: 0 });
+    });
+
+    it("leaves the first places to the reminders at the store's own time", async () => {
+      setReminderOffset(d1, STORE_ID, 30);
+      seedMini("web", { startAt: RESERVATION_START, key: null });
+      seedMini("mini");
+      expect(await run({ push: true, free: true, maxCandidates: 1 })).toEqual({ scanned: 1, enqueued: 1 });
+      expect(reminded()).toEqual(["web"]);
+    });
+
+    it("makes no more at a time than the cron can send, the next visit first", async () => {
+      seedMini("later", { startAt: hoursAhead(23) });
+      seedMini("next", { startAt: hoursAhead(22) });
+      expect(await run({ ...FREE, maxCandidates: 1 })).toEqual({ scanned: 1, enqueued: 1 });
+      expect(reminded()).toEqual(["next"]);
+    });
+
+    it.each<[string, Mini, number]>([
+      ["a spent key", { key: "" }, 0],
+      ["a booking made outside the mini app", { key: null }, 0],
+      ["a booking that waits for approval", { status: "pending_approval" }, 0],
+      ["a cancelled booking", { status: "cancelled_by_admin" }, 0],
+      ["no linked customer", { lineIdentityId: null }, 0],
+      ["a booking made 23 hours before", { bookedHoursBefore: 23 }, 0],
+      ["a booking made exactly 24 hours before", { bookedHoursBefore: 24 }, 1]
+    ])("needs a key, a confirmed booking, a linked customer and a day of notice: %s", async (_name, booking, jobs) => {
+      seedMini("r1", booking);
+      await run();
+      expect(reminded()).toHaveLength(jobs);
+    });
+
+    it.each([
+      ["no time for the push reminder", "UPDATE store_settings SET reservation_reminder_offset_minutes = NULL"],
+      ["no settings at all", "DELETE FROM store_settings"]
+    ])("does not look at the store's settings: %s", async (_name, sql) => {
+      d1.sqlite.exec(sql);
+      seedMini("r1");
+      await run();
+      expect(reminded()).toEqual(["r1"]);
+    });
+
+    it.each<[string, Notice, number, number]>([
+      ["confirmed", {}, 23, 0],
+      ["moved", { template: "reservation_time_changed" }, 23, 0],
+      ["a confirmation that is still to come", { status: "retryable" }, 25, 0],
+      ["confirmed as the window opened", {}, 24, 0],
+      ["confirmed before the window opened", {}, 25, 1],
+      ["a confirmation that never arrived", { status: "dead", lastError: "line-monthly-quota-exhausted" }, 23, 1],
+      ["a confirmation that was held back", { lastError: "suppressed_non_production_line_channel" }, 23, 1],
+      ["a notice that the booking had outgrown", { lastError: "superseded_by_reservation_state" }, 23, 1],
+      ["told to the owner only", { recipient: "owner" }, 23, 1]
+    ])("sends none to a customer who heard from the shop since the window opened: %s", async (_name, notice, hoursBefore, jobs) => {
+      seedMini("r1");
+      seedNotice("r1", hoursAhead(23 - hoursBefore), notice);
+      await run();
+      expect(reminded()).toHaveLength(jobs);
+    });
+
+    it.each([
+      ["a new time", false, [1, 2]],
+      ["a menu change", true, [1]]
+    ])("follows the present rules for a changed booking: %s", async (_name, menuChange, revisions) => {
+      seedMini(MENU_RESERVATION_ID, { version: 2 });
+      seedReminderJob(d1, { reservationId: MENU_RESERVATION_ID, revision: 1, status: "succeeded" });
+      d1.sqlite.exec("UPDATE notification_jobs SET updated_at = '2026-05-01 00:00:00'");
+      if (menuChange) seedMenuChange(d1, { reservationId: MENU_RESERVATION_ID, appliedVersion: 2 });
+      await run();
+      expect(reminderKeys(d1, MENU_RESERVATION_ID)).toEqual(revisions.map((revision) => revisionKey(MENU_RESERVATION_ID, revision)));
+    });
+
+    it.each([
+      ["where the free one is on", { push: true, free: true }, ["web"]],
+      ["only there", {}, ["keyed", "spent", "web"]]
+    ])("leaves the mini app's bookings out of the push reminder %s", async (_name, options, ids) => {
+      setReminderOffset(d1, STORE_ID, 30);
+      seedMini("keyed", { startAt: RESERVATION_START });
+      seedMini("spent", { startAt: RESERVATION_START, key: "" });
+      seedMini("web", { startAt: RESERVATION_START, key: null });
+      await run(options);
+      expect(reminded()).toEqual(ids);
+    });
+
+    // A visit 21 hours away left its window an hour ago.
+    it.each<[string, Mini, [template: string, hoursBefore: number, recipient: string, deadOf?: string] | null, number]>([
+      ["never made", { startAt: hoursAhead(21) }, null, 1],
+      ["no key", { startAt: hoursAhead(21), key: "" }, null, 1],
+      ["an owner's mail only", { startAt: hoursAhead(21) }, ["reservation_confirmed", 23, "owner"], 1],
+      ["reminded", { startAt: hoursAhead(21) }, ["reservation_reminder", 23, "customer"], 0],
+      ["a reminder whose senders stopped", { startAt: hoursAhead(21) }, ["reservation_reminder", 23, "customer", "line-service-unknown"], 0],
+      ["a confirmation that never arrived", { startAt: hoursAhead(21) }, ["reservation_confirmed", 23, "customer", "line-monthly-quota-exhausted"], 1],
+      ["confirmed since the window opened", { startAt: hoursAhead(21) }, ["reservation_confirmed", 23, "customer"], 0],
+      ["moved since the window opened", { startAt: hoursAhead(21) }, ["reservation_time_changed", 23, "customer"], 0],
+      ["made 23 hours before", { startAt: hoursAhead(21), bookedHoursBefore: 23 }, null, 0],
+      ["made outside the mini app", { startAt: hoursAhead(21), key: null }, null, 0],
+      ["a visit that is over by now", { startAt: hoursAhead(-1), status: "completed" }, null, 1],
+      ["a cancelled booking", { startAt: hoursAhead(21), status: "cancelled_by_admin" }, null, 0],
+      ["a window still open", { startAt: hoursAhead(22) }, null, 0],
+      ["a window closed more than a day ago", { startAt: hoursAhead(-3) }, null, 0]
+    ])("counts the bookings whose window closed without a word to the customer: %s", async (_name, booking, notice, missed) => {
+      seedMini("r1", booking);
+      if (notice) {
+        const [template, hoursBefore, recipient, deadOf] = notice;
+        seedNotice("r1", new Date(Date.parse(booking.startAt!) - hoursBefore * HOUR_MS).toISOString(), { template, recipient, ...(deadOf && { status: "dead", lastError: deadOf }) });
+      }
+      expect(await countMissedFreeReminders(d1 as unknown as D1Database, NOW_MS)).toBe(missed);
     });
   });
 });

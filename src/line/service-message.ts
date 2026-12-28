@@ -12,6 +12,9 @@ const TAKE_KEY_TIMEOUT_MS = 3_000;
 export const freeNotices = (environment: string | undefined): string[] =>
   Object.keys(SERVICE_MESSAGE_TEMPLATES[environment ?? ""] ?? {});
 
+/** Whether the bookings made in the mini app get their reminder for free here, and never by push. */
+export const sendsFreeReminders = (environment: string | undefined): boolean => freeNotices(environment).includes("reservation_reminder");
+
 /** The name of the template that sends this notice for free, or undefined when it is always pushed. */
 export const serviceMessageTemplateFor = (
   environment: string | undefined,

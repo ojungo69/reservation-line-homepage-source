@@ -17,6 +17,7 @@ import { processDueLineNotificationJobs } from "./line/notifications";
 import { runMinimoSync } from "./minimo/sync";
 import { consumeMinimoCloses, isMinimoClose } from "./queue/minimo-close";
 import { notifyLowLineQuota, refreshLineQuotaSnapshot } from "./line/quota";
+import { sendsFreeReminders } from "./line/service-message";
 import {
   CLAIM_TASK_TIMEOUT_MS,
   CRON_WATCHDOG_MS,
@@ -1228,11 +1229,12 @@ function runScheduled(controller: ScheduledController, env: WorkerBindings, ctx:
         // this stash exists to preserve.
         let reminderDispatchFailed = false;
         let reminderDispatchError: unknown;
-        if (isReservationReminderDispatchEnabled(env)) {
+        const reminders = { push: isReservationReminderDispatchEnabled(env), free: sendsFreeReminders(env.ENVIRONMENT) };
+        if (reminders.push || reminders.free) {
           try {
             const result = await withTaskTimeout(
               "reservation_reminders",
-              dispatchReservationReminders(env.DB, Date.now()),
+              dispatchReservationReminders(env.DB, Date.now(), reminders),
               PRELUDE_TASK_TIMEOUT_MS
             );
             reminderEnqueued = result.enqueued;
