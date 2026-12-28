@@ -161,6 +161,13 @@ describe("LINE reservation page HTML structure", () => {
     expect(html).toContain("viewport-fit=cover");
   });
 
+  // Customers read both before they send the request (specs/032-line-mini-app, FR-018).
+  it("says beside the login that the shop must be added as a friend, and what for", () => {
+    const note = /<p class="inline-state auth-note">(.*?)<\/p>/.exec(html)?.[1];
+    expect(note).toContain("友だち追加確認が必要です");
+    expect(note).toContain("予約の連絡と、変更・キャンセルの受付に使うため");
+  });
+
   it("tags identity and consent fieldsets so the consent legend spacing fix is scoped", () => {
     expect(html).toContain('class="group identity-group"');
     expect(html).toContain('class="group consent-group"');
