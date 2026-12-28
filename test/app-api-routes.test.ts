@@ -18,7 +18,7 @@ afterEach(() => {
 });
 
 // Written out, so that adding a route, moving it to another group or opening a group in production is seen in review.
-it("has these routes and no other, each in its group, and only those that read are open in production", async () => {
+it("has these routes and no other, each in its group, and all but adopting a plan are open in production", async () => {
   const phone = createAppFixture(db, { ENVIRONMENT: "production" }), routes: Record<string, string> = {};
   for (const { method, path } of appApiRoutes.routes) {
     asked.length = 0;
@@ -34,16 +34,17 @@ it("has these routes and no other, each in its group, and only those that read a
     "POST /customers/search": "read open",
     "GET /customers/:id": "read open",
     "GET /sent/:operation/:key": "read open",
-    "POST /bookings": "answer off",
-    "POST /bookings/:id/approve": "answer off",
-    "POST /bookings/:id/reject": "answer off",
-    "POST /bookings/:id/move": "change off",
-    "POST /bookings/:id/cancel": "change off",
-    "POST /blocks": "hold off",
-    "POST /blocks/:id/cancel": "hold off",
+    "POST /bookings": "answer open",
+    "POST /bookings/:id/approve": "answer open",
+    "POST /bookings/:id/reject": "answer open",
+    "POST /bookings/:id/move": "change open",
+    "POST /bookings/:id/cancel": "change open",
+    "POST /blocks": "hold open",
+    "POST /blocks/:id/cancel": "hold open",
     "POST /blocks/:id/book": "adopt off"
   });
-  expect(await phone.send("GET", "/desk")).toMatchObject({ status: 200, json: { alerts: [{ kind: "answer" }, { kind: "change" }, { kind: "push" }] } });
+  const { status, json } = await phone.send("GET", "/desk");
+  expect({ status, alerts: json.alerts, holds: json.holds, adopts: json.adopts }).toEqual({ status: 200, alerts: [expect.objectContaining({ kind: "push" })], holds: true, adopts: false });
 });
 
 // Also written out: the app must be able to ask for permission and the key must be in place before the first notice.
