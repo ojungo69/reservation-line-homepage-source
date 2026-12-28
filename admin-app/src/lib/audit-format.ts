@@ -14,6 +14,7 @@ const ACTION_LABELS: Record<string, string> = {
   public_reservation_duplicate_consent: "重複予約に同意",
   admin_external_block_created: "ブロック枠を作成",
   admin_external_block_cancelled: "ブロック枠をキャンセル",
+  admin_plan_made_a_booking: "手書きの予定を予約に変更",
   system_reservation_expired: "予約が期限切れ",
   // 顧客タブのオーナー承認コードは 2026-10-14 に撤去した。
   // 過去の監査行を活動ログで読めるよう、当時のラベルを保持する。

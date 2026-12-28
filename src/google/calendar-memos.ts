@@ -1,3 +1,5 @@
+import { base64UrlEncodeBytes } from "./service-account";
+
 /** A Google event written by hand that the import left out because it overlaps something. It is shown, and holds no time. */
 export type CalendarMemo = { id: string; storeId: string; title: string; startAt: string; endAt: string };
 
@@ -12,7 +14,7 @@ const MEMOS_SQL = `
   SELECT c.id, e.store_id AS storeId, e.calendar_id AS calendarId, e.google_event_id AS eventId, e.external_block_id AS blockId,
     COALESCE(json_extract(c.google_safe_snapshot_json, '$.summary'), '（タイトルなし）') AS title,
     json_extract(c.google_safe_snapshot_json, '$.start_at') AS startAt,
-    json_extract(c.google_safe_snapshot_json, '$.end_at') AS endAt
+    json_extract(c.google_safe_snapshot_json, '$.end_at') AS endAt, c.reservation_id AS reservationId
   FROM google_calendar_events e
   JOIN google_calendar_conflicts c ON c.id = CASE WHEN json_valid(e.google_safe_snapshot_json)
     THEN json_extract(e.google_safe_snapshot_json, '$.overlap_conflict_id') END
@@ -29,6 +31,28 @@ export const calendarMemosStatement = (
     WHERE (? IS NULL OR storeId = ?) AND startAt < ? AND endAt > ?
     ORDER BY startAt, id
   `).bind(storeId, storeId, to, from);
+
+/** What the operators' app needs besides: which event it is, and the booking that was made of it, while that one stands. */
+export type AppMemo = CalendarMemo & { calendarId: string; eventId: string; bookingId: string | null };
+
+export const appMemosStatement = (db: D1Database, { from, to }: { from: string; to: string }) =>
+  db.prepare(`
+    SELECT memo.id, memo.storeId, memo.title, memo.startAt, memo.endAt, memo.calendarId, memo.eventId, booking.id AS bookingId
+    FROM (${MEMOS_SQL}) memo LEFT JOIN reservations booking ON booking.id = memo.reservationId AND booking.status = 'confirmed'
+    WHERE memo.startAt < ? AND memo.endAt > ?
+    ORDER BY memo.startAt, memo.id
+  `).bind(to, from);
+
+/** The booking that was made of the plan of a block. None once the plan has moved to a free time, where it holds its own again. */
+export const bookingOfPlanStatement = (db: D1Database, blockId: string) =>
+  db.prepare(`
+    SELECT booking.id FROM (${MEMOS_SQL}) memo JOIN reservations booking ON booking.id = memo.reservationId AND booking.status = 'confirmed'
+    WHERE memo.blockId = ?
+  `).bind(blockId);
+
+/** Where Google shows one event. Not in Google's reference: its own `htmlLink` has this address, with some calendar domains shortened. */
+export const googleEventUrl = (calendarId: string, eventId: string) =>
+  `https://www.google.com/calendar/event?eid=${base64UrlEncodeBytes(new TextEncoder().encode(`${eventId} ${calendarId}`))}`;
 
 /**
  * Whether anything but its own block has a part of a plan's time. `plan` names a row with storeId, resourceId, startAt,

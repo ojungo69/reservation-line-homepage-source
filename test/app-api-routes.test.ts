@@ -40,7 +40,8 @@ it("has these routes and no other, each in its group, and only those that read a
     "POST /bookings/:id/move": "change off",
     "POST /bookings/:id/cancel": "change off",
     "POST /blocks": "hold off",
-    "POST /blocks/:id/cancel": "hold off"
+    "POST /blocks/:id/cancel": "hold off",
+    "POST /blocks/:id/book": "adopt off"
   });
   expect(await phone.send("GET", "/desk")).toMatchObject({ status: 200, json: { alerts: [{ kind: "answer" }, { kind: "change" }, { kind: "push" }] } });
 });

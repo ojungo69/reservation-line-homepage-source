@@ -1,6 +1,6 @@
 import { normalizeBusinessHours, SLOT_STEP_MINUTES } from "../admin/operations";
 import { jstDayKey, jstDayRange } from "../admin/shared";
-import { calendarMemosStatement, type CalendarMemo } from "../google/calendar-memos";
+import { appMemosStatement, googleEventUrl, type AppMemo } from "../google/calendar-memos";
 import { normalizeForPii, redactEmailsAndPhones } from "../pii-normalize";
 import { applyPhotoComboDuration, RESERVATION_INTERVAL_MINUTES, SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
 import { isAppApiEnabled } from "../runtime-config";
@@ -95,17 +95,23 @@ const masked = (text: string) => {
 export const blockLabel = (block: { source: string; title_snapshot: string | null }) =>
   (block.source === "minimo" ? BLOCK_LABELS.minimo : masked(block.title_snapshot?.trim() ?? "") || BLOCK_LABELS[block.source] || "予約を受けない時間");
 
-type BlockRow = { id: string; store_id: string; source: string; title_snapshot: string | null; start_at: string; end_at: string };
+type BlockRow = {
+  id: string; store_id: string; source: string; title_snapshot: string | null; start_at: string; end_at: string;
+  google_event_id: string | null; google_calendar_id: string | null;
+};
+const BLOCKS = "SELECT b.id, b.store_id, b.resource_id, b.source, b.title_snapshot, b.start_at, b.end_at, b.google_event_id, s.google_calendar_id FROM external_blocks b JOIN stores s ON s.id = b.store_id";
 
 const toBlock = (block: BlockRow) => ({
   id: block.id, storeId: block.store_id, start: block.start_at, end: block.end_at,
   source: BLOCK_SOURCES[block.source] ?? "desk",
-  label: blockLabel(block)
+  label: blockLabel(block),
+  // Only a person changes such a plan, and only there.
+  ...(block.source === "google_calendar" && block.google_event_id && block.google_calendar_id && { url: googleEventUrl(block.google_calendar_id, block.google_event_id) })
 });
 
 /** One block as the plan shows it, or null once it is gone. */
 export const readBlock = async ({ db }: AppRequest, id: string) => {
-  const row = await db.prepare("SELECT id, store_id, source, title_snapshot, start_at, end_at FROM external_blocks WHERE id = ? AND status = 'active'").bind(id).first<BlockRow>();
+  const row = await db.prepare(`${BLOCKS} WHERE b.id = ? AND b.status = 'active'`).bind(id).first<BlockRow>();
   return row && toBlock(row);
 };
 
@@ -133,8 +139,7 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
       WHERE ${inRange} OR r.status = 'pending_approval' ORDER BY rs.reservation_id, rs.display_order
     `).bind(from, to),
     db.prepare(`
-      SELECT id, store_id, resource_id, source, title_snapshot, start_at, end_at FROM external_blocks
-      WHERE status = 'active' AND start_at < ? AND end_at > ? ORDER BY start_at LIMIT ${ROW_LIMIT + 1}
+      ${BLOCKS} WHERE b.status = 'active' AND b.start_at < ? AND b.end_at > ? ORDER BY b.start_at LIMIT ${ROW_LIMIT + 1}
     `).bind(to, from),
     // The lock rows, not the bookings, decide what can still be written, holds and other owners included.
     db.prepare(`
@@ -142,14 +147,14 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
       JOIN slot_locks sl ON sl.store_id = sr.store_id AND sl.resource_id = sr.id AND sl.slot_at >= ? AND sl.slot_at < ?
       WHERE sr.active = 1
     `).bind(today, to),
-    calendarMemosStatement(db, { from, to })
+    appMemosStatement(db, { from, to })
   ])]);
   const [stores, resources, services, weekHours, closures, booked, pending, menuRows, blocks, locks, memos] = results.map(({ results: rows }) => rows ?? []) as [
     { id: string; name: string }[], { id: string; store_id: string }[], { id: string; store_id: string; name: string; duration_minutes: number }[],
     { store_id: string; weekday: number; opens_at: string; closes_at: string }[], { store_id: string; starts_at: string; ends_at: string; reason: string | null }[],
     BookingRow[], BookingRow[], MenuRow[],
     (BlockRow & { resource_id: string })[],
-    { resource_id: string; slot_at: string }[], CalendarMemo[]
+    { resource_id: string; slot_at: string }[], AppMemo[]
   ];
   // A day that silently lacks a booking looks free. Say so instead.
   if ([booked, pending, blocks].some((rows) => rows.length > ROW_LIMIT)) return refuse(c, 500, "incomplete");
@@ -201,8 +206,12 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
     blocks: blocks.map(toBlock),
     // Not one of the alerts: they are lines on the screen, and nobody misses this while Google still takes such events.
     holds: isAppApiEnabled(c.env, "hold"),
+    adopts: isAppApiEnabled(c.env, "adopt"),
     // They hold no time, so `free` above does not know them.
-    memos: memos.map((memo) => ({ id: memo.id, storeId: memo.storeId, start: memo.startAt, end: memo.endAt, label: masked(memo.title) })),
+    memos: memos.map((memo) => ({
+      id: memo.id, storeId: memo.storeId, start: memo.startAt, end: memo.endAt, label: masked(memo.title), url: googleEventUrl(memo.calendarId, memo.eventId),
+      ...(memo.bookingId && { bookingId: memo.bookingId })
+    })),
     requests: pending.map(booking).sort((a, b) => Date.parse(a.answerBy ?? a.start) - Date.parse(b.answerBy ?? b.start) || a.start.localeCompare(b.start)),
     alerts: [
       ...(delivery === "none" ? [{ kind: "line", text: "今月の LINE は使い切りました。来月 1 日まで、お客様に知らせは届きません" }] : []),

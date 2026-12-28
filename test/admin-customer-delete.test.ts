@@ -469,6 +469,20 @@ describe("executeAdminCustomerDelete", () => {
     }
   });
 
+  it("leaves the memo of a plan that was made a booking: the plan is still in Google", async () => {
+    const db = createMigratedSqliteD1();
+    try {
+      seedCustomer(db);
+      db.sqlite.exec(`
+        INSERT INTO google_calendar_conflicts (id, store_id, calendar_id, google_event_id, reservation_id, conflict_type, google_safe_snapshot_json, resolution_status)
+        VALUES ('memo', 'kyoto', 'cal_kyoto', 'plan', 'r_del', 'external_block_slot_conflict', '{}', 'ignored')`);
+      expect(await executeAdminCustomerDelete({ db: asDb(db), admin: OWNER, customerId: "c_del" })).toMatchObject({ ok: true });
+      expect(db.sqlite.prepare("SELECT id, reservation_id FROM google_calendar_conflicts").all()).toEqual([{ id: "memo", reservation_id: null }]);
+    } finally {
+      db.sqlite.close();
+    }
+  });
+
   it("refuses (has_open_google_conflicts) when a target reservation has an unresolved Google conflict", async () => {
     const db = createMigratedSqliteD1();
     try {
