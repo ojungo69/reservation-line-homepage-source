@@ -17,7 +17,7 @@
 
 import type { WorkerBindings } from "../bindings";
 import { NOTIFICATION_ACKNOWLEDGEMENT_SQL } from "../admin/sync-recovery";
-import { hasServiceMessageTemplates } from "../line/service-message";
+import { freeNotices } from "../line/service-message";
 import { isDailyOpsSummaryDispatchEnabled } from "../runtime-config";
 import { OWNER_EMAIL_RECIPIENT_ID } from "./operations-email";
 import { JST_OFFSET_MS } from "../time-utils";
@@ -127,9 +127,9 @@ const collectDeadCalendarSyncJobs = async (db: D1Database, sinceIso: string): Pr
 /**
  * How the notices of bookings made in the mini app ended. A customer's success that counts no push went out as LINE's
  * free service message (src/line/notifications.ts); a push and a dead job did not. Left out: a notice that the booking
- * had outgrown, and the two that are always pushed, a reminder and a refusal that gives its reason.
+ * had outgrown, and what is always pushed, a notice without a template and a refusal that gives its reason.
  */
-const collectServiceMessages = async (db: D1Database, sinceIso: string): Promise<{ sent: number; unsent: number }> => {
+const collectServiceMessages = async (db: D1Database, templateKeys: string[], sinceIso: string): Promise<{ sent: number; unsent: number }> => {
   const row = await db
     .prepare(
       `SELECT COALESCE(SUM(free), 0) AS sent, COALESCE(SUM(NOT free), 0) AS unsent FROM (
@@ -141,11 +141,11 @@ const collectServiceMessages = async (db: D1Database, sinceIso: string): Promise
          WHERE j.recipient_type = 'customer' AND r.line_service_token IS NOT NULL
            AND j.status IN ('succeeded', 'dead') AND datetime(j.updated_at) >= datetime(?)
            AND j.last_error IS NOT 'superseded_by_reservation_state'
-           AND j.template_key <> 'reservation_reminder'
+           AND j.template_key IN (SELECT value FROM json_each(?))
            AND (j.template_key <> 'reservation_rejected' OR TRIM(COALESCE(r.rejection_reason, '')) = '')
        )`
     )
-    .bind(sinceIso)
+    .bind(sinceIso, JSON.stringify(templateKeys))
     .first<{ sent: number; unsent: number }>();
   return row ?? { sent: 0, unsent: 0 };
 };
@@ -301,8 +301,9 @@ export async function dispatchDailyOpsSummary(input: {
     nowIso,
     sweepCutoffIso
   );
-  if (hasServiceMessageTemplates(input.env.ENVIRONMENT)) {
-    stats.service_messages_24h = await collectServiceMessages(input.db, dead24hStartIso);
+  const templateKeys = freeNotices(input.env.ENVIRONMENT);
+  if (templateKeys.length > 0) {
+    stats.service_messages_24h = await collectServiceMessages(input.db, templateKeys, dead24hStartIso);
   }
   const dateJst = formatJstDate(todayJstStartUtcMs);
   const payload: DailyOpsPayload = { stats, date_jst: dateJst };

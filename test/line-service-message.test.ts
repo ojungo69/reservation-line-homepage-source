@@ -203,18 +203,25 @@ describe("LINE's free service message", () => {
     await run("j1");
     expect(steps()).toEqual(["push"]);
     expect(readKey()).toBe("key" in booking ? null : "mini:key-1");
-    expect(readMark()).toBeNull();
+    expect(readMark() === null).toBe("key" in booking);
   });
 
-  it("reads no key while the table is empty", async () => {
-    const prepare = vi.spyOn(db, "prepare");
+  it("stays with the push when its template comes back between two tries", async () => {
     seedBooking(db);
     seedJob(db, "j1");
+    answers.push = noAnswer;
     await run("j1", { ENVIRONMENT: "unnamed" });
-    expect(steps()).toEqual(["push"]);
-    expect(prepare).toHaveBeenCalled();
-    expect(prepare.mock.calls.filter(([sql]) => String(sql).includes("line_service_token"))).toEqual([]);
+    expect(readJob("j1")).toMatchObject({ status: "retryable" });
 
+    clock += LOCK_MS;
+    answers.push = () => Response.json({ sentMessages: [{ id: "m1" }] });
+    await run("j1");
+    expect(steps()).toEqual(["push", "push"]);
+    expect(readJob("j1")).toMatchObject({ status: "succeeded" });
+    expect(readKey()).toBe("mini:key-1");
+  });
+
+  it("names four templates for staging and none for production", async () => {
     const { SERVICE_MESSAGE_TEMPLATES } = await vi.importActual<typeof import("../src/line/service-message-templates")>(
       "../src/line/service-message-templates");
     expect(SERVICE_MESSAGE_TEMPLATES.production).toEqual({});
@@ -238,18 +245,20 @@ describe("LINE's free service message", () => {
   });
 
   it.each([
-    ["the channel token is refused", { token: 400 }],
+    ["the channel token is refused", { token: status(400), said: 400 }],
+    ["the channel token's answer is no JSON", { token: () => new Response("not json"), said: "unreadable" }],
     ["the secret is missing", { env: { LINE_MINI_APP_SECRETS_JSON: "" } }],
     ["the secret is malformed", { env: { LINE_MINI_APP_SECRETS_JSON: "{" } }],
     ["the secret is a number", { env: { LINE_MINI_APP_SECRETS_JSON: '{"mini":1}' } }],
     ["the entrance is gone", { env: { LINE_MINI_APP_JSON: "" } }]
-  ])("pushes and keeps the key when the send could not be prepared: %s", async (_name, broken: { token?: number; env?: Record<string, string> }) => {
-    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  ])("pushes and keeps the key when the send could not be prepared: %s", async (_name, broken: { token?: Answer; said?: number | string; env?: Record<string, string> }) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     seedBooking(db);
     seedJob(db, "j1");
-    if (broken.token) answers.channel_token = status(broken.token);
+    if (broken.token) answers.channel_token = broken.token;
     await run("j1", broken.env);
+    if (broken.token) expect(warn).toHaveBeenCalledWith("line_service_message_failed", { step: "channel_token", status: broken.said });
     expect(steps()).toEqual(broken.token ? ["channel_token", "push"] : ["push"]);
     expect(readKey()).toBe("mini:key-1");
     expect(readMark()).not.toBeNull();
@@ -469,6 +478,20 @@ describe("LINE's free service message", () => {
       expect(stored()).toEqual(before);
       expect(before[0]).toBe("");
       expect(count("push")).toBe(1);
+    });
+
+    it.each([
+      ["a marked notice ends as unknown", new Date(NOW_MS).toISOString(), "line-service-unknown"],
+      ["one without the mark can be retried", null, "exhausted_after_repeated_crash"]
+    ])("after the fifth sender stopped, %s", async (_name, mark, lastError) => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      seedBooking(db, { key: "" });
+      seedJob(db, "j1");
+      db.sqlite.prepare("UPDATE notification_jobs SET status = 'processing', attempts = 5, locked_until = ?, email_inflight_at = ?")
+        .run(new Date(NOW_MS - 1).toISOString(), mark);
+      await run("j1");
+      expect(readJob("j1")).toMatchObject({ status: "dead", last_error: lastError });
+      expect(steps()).toEqual([]);
     });
 
     it("ends that notice as unknown when the month is used up", async () => {

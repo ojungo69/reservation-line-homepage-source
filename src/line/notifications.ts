@@ -756,7 +756,9 @@ const markStaleNotificationClaimsExhausted = async (db: D1Database, nowMs: numbe
         UPDATE notification_jobs
         SET status = 'dead',
             locked_until = NULL,
-            last_error = 'exhausted_after_repeated_crash',
+            -- A customer's notice with the marker may have gone out: no resend may follow (LINE_NO_RESEND_REASONS).
+            last_error = CASE WHEN recipient_type = 'customer' AND email_inflight_at IS NOT NULL
+              THEN '${LINE_SERVICE_UNKNOWN}' ELSE 'exhausted_after_repeated_crash' END,
             -- email_inflight_at is deliberately NOT cleared here, unlike in
             -- markJobFailure: there the send definitively did not deliver, but
             -- this sweep exists precisely for workers that died with the
@@ -1957,10 +1959,7 @@ const sendWithServiceToken = async (
  */
 const tryServiceMessage = async (input: ClaimedLineNotificationInput): Promise<ServiceMessageTry> => {
   const { db, env, row } = input;
-  const templateName = row.recipient_type === "customer" && row.line_user_id
-    ? serviceMessageTemplateFor(env.ENVIRONMENT, row)
-    : undefined;
-  if (!templateName) return { stopReason: LINE_MONTHLY_QUOTA_EXHAUSTED };
+  if (row.recipient_type !== "customer" || !row.line_user_id) return { stopReason: LINE_MONTHLY_QUOTA_EXHAUSTED };
 
   const held = await db.prepare(`
     SELECT r.line_service_token AS token, j.email_inflight_at AS mark
@@ -1970,6 +1969,9 @@ const tryServiceMessage = async (input: ClaimedLineNotificationInput): Promise<S
   const serviceToken = held?.token ?? null;
   // Not booked through the mini app.
   if (serviceToken === null) return { stopReason: LINE_MONTHLY_QUOTA_EXHAUSTED };
+  // Pushed, and marked all the same: a later deployment may give this notice a template while the job still tries.
+  const templateName = serviceMessageTemplateFor(env.ENVIRONMENT, row);
+  if (!templateName) return leaveServiceRoute(input, LINE_MONTHLY_QUOTA_EXHAUSTED);
   // An earlier try left this route, and it or its push may have reached the customer without an answer.
   if (held?.mark) return { stopReason: LINE_SERVICE_UNKNOWN };
   if (serviceToken === "") return leaveServiceRoute(input, LINE_SERVICE_UNDELIVERED);

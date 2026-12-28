@@ -804,6 +804,7 @@ describe("daily ops summary dispatch", () => {
       ["a superseded notice", { lastError: "superseded_by_reservation_state" }, 0, 0],
       ["a refusal with a reason", { template: "reservation_rejected", reason: "満席" }, 0, 0],
       ["a reminder", { template: "reservation_reminder" }, 0, 0],
+      ["another notice without a template", { template: "reservation_pending_received" }, 0, 0],
       ["a booking without the column", { key: null }, 0, 0],
       ["an end 25 hours ago", { freeLog: true, hoursAgo: 25 }, 0, 0]
     ])("counts how each notice ended: %s", async (_name, notice, sent, unsent) => {
