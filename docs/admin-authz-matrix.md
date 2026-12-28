@@ -240,11 +240,12 @@ Web の管理 API とは別の、短い一覧。端末ごとの Access Service T
 |---|---|---|---|---|
 | `POST /api/admin/app/v1/pair` | ❌ | ❌ | つなぎ待ちの端末が、QR の番号と自分の公開鍵を 1 回だけ渡す。これだけでは何も使えない | `pairDevice` |
 | `PUT /api/admin/app/v1/device` | ❌ | ❌ | ✅ 自分の端末の通知の宛先と、アプリの期限だけ | `authenticateDevice`（組 `read`） |
-| `GET /api/admin/app/v1/desk` | ❌ | ❌ | ✅ 全店舗の 14 日前から 76 日後までの予定・空き・承認待ち。電話番号・メモ・施術の記録は含めない | `authenticateDevice`（組 `read`） |
+| `GET /api/admin/app/v1/desk` | ❌ | ❌ | ✅ 全店舗の 14 日前から 76 日後までの予定・空き・承認待ち。登録の可否は `registers`。電話番号・メモ・施術の記録は含めない | `authenticateDevice`（組 `read`） |
 | `GET /api/admin/app/v1/bookings/:id` | ❌ | ❌ | ✅ 1 件の中身と、お客様の電話番号・メモ、いまできる操作 | `authenticateDevice`（組 `read`） |
 | `POST /api/admin/app/v1/customers/search` | ❌ | ❌ | ✅ 名前・カナ・電話番号の一部で 20 件まで。電話番号は下 4 桁だけ返す。検索の言葉を記録に残さないため POST | `authenticateDevice`（組 `read`） |
 | `GET /api/admin/app/v1/customers/:id` | ❌ | ❌ | ✅ 1 人の電話番号・メモと、先と過去の予約 | `authenticateDevice`（組 `read`） |
-| `GET /api/admin/app/v1/sent/:operation/:key` | ❌ | ❌ | ✅ 答えが届かなかった操作が済んだかを、操作の番号で聞く。何も変えない | `authenticateDevice`（組 `read`） |
+| `GET /api/admin/app/v1/sent/:operation/:key` | ❌ | ❌ | ✅ 答えが届かなかった操作が済んだかを、操作の番号で聞く。`register` の成功時は顧客番号を返す。何も変えない | `authenticateDevice`（組 `read`） |
+| `POST /api/admin/app/v1/customers` | ❌ | ❌ | ✅ 名前だけで登録可。同名・同じ電話番号は全候補の確認が必要。予約・通知なし | `authenticateDevice`（組 `register`、`local`・`staging` のみ）、`createAdminCustomer`、`adminWriteGuard`、`unseenCustomerGuard` |
 | `POST /api/admin/app/v1/bookings` | ❌ | ❌ | ✅ 登録済みのお客様の予約だけ。新しいお客様は作れない | `authenticateDevice`（組 `answer`）、`createAdminReservation` |
 | `POST /api/admin/app/v1/bookings/:id/approve` | ❌ | ❌ | ✅ 承認待ちだけ。`version` 必須 | `authenticateDevice`（組 `answer`）、`runAdminReservationAction` |
 | `POST /api/admin/app/v1/bookings/:id/reject` | ❌ | ❌ | ✅ 承認待ちだけ。`version` 必須 | `authenticateDevice`（組 `answer`）、`runAdminReservationAction` |

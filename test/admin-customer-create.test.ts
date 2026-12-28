@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { AdminUser } from "../src/admin/access";
-import { createAdminCustomer } from "../src/admin/customer-create";
+import { createAdminCustomer, findMatchingCustomers, parseCreateCustomerFields } from "../src/admin/customer-create";
 import { sha256Hex } from "../src/admin/settings-common";
 import { insertAdminUser } from "./helpers/admin-access";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
@@ -90,6 +90,7 @@ describe("createAdminCustomer", () => {
     expect(metadata.created_store_id).toBe("kyoto");
     expect(metadata.admin_role).toBe("staff");
     expect(metadata.has_phone).toBe(true);
+    expect(metadata).not.toHaveProperty("deviceId");
     expect(JSON.stringify(metadata)).not.toContain("09011112222");
   });
 
@@ -314,9 +315,9 @@ describe("createAdminCustomer", () => {
     });
   });
 
-  it("allows a duplicate phone (two rows; surfaced via merge UI, not blocked at create)", async () => {
+  it("still allows the same name and phone twice on the web", async () => {
     const a = await create({ idempotencyKey: "dup-a", displayName: "客A", phone: "090-1111-2222" });
-    const b = await create({ idempotencyKey: "dup-b", displayName: "客B", phone: "090-1111-2222" });
+    const b = await create({ idempotencyKey: "dup-b", displayName: "客A", phone: "090-1111-2222" });
     expect(a.ok).toBe(true);
     expect(b.ok).toBe(true);
     const rows = d1.sqlite
@@ -324,5 +325,14 @@ describe("createAdminCustomer", () => {
       .all() as Array<{ phone_hash: string }>;
     expect(rows).toHaveLength(2);
     expect(rows[0].phone_hash).toBe(rows[1].phone_hash); // same phone → same hash, two distinct customers
+  });
+
+  it("finds a number stored in international form before canonicalization was required", async () => {
+    d1.sqlite.exec(`CREATE TEMP TABLE customers AS SELECT 'old' AS id, '旧' AS display_name,
+      NULL AS display_name_kana, '+819000000001' AS phone_normalized, NULL AS archived_at, NULL AS merged_into_id`);
+    const fields = parseCreateCustomerFields({ idempotencyKey: "k", displayName: "別", phone: "090-0000-0001" });
+    expect(await findMatchingCustomers(d1 as unknown as D1Database, fields!)).toEqual([
+      { id: "old", name: "旧", kana: null, phoneTail: "0001" }
+    ]);
   });
 });

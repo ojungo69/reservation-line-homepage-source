@@ -39,6 +39,7 @@
   memos: { id, storeId, start, end, label, url, bookingId? }[],  // 重なりのため取り込まなかった Google の予定。時間は押さえない（034。前の版の答えには無い）
   holds: boolean,                                                // 組 `hold` が開いているか（037。前の版の答えには無い）
   adopts: boolean,                                               // 組 `adopt` が開いているか（038。前の版の答えには無い）
+  registers: boolean,                                            // 組 `register` が開いているか（039。項目が無ければ登録不可）
   alerts: { kind: "line" | "answer" | "change" | "push", text }[] }   // line は月の送信を使い切ったとき。ほかは、その組を切ってある間
 
 Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show" | "rejected" | "cancelled" | "expired",
@@ -69,7 +70,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 
 `tell` の決め方は、どの環境でも同じ。本番のほかでは送信そのものを止めているので、`line` と答えても届かない。
 
-答えが届かなかった操作は、`GET /sent/:operation/:key`（組 `read`。`operation` は `approve`・`reject`・`move`・`cancel`・`create`・`adopt`・`hold`・`unhold`）で、済んだかを聞ける。`{ ok, done: false }` か `{ ok, done: true, booking, tell }`。何も変えない。予約の姿だけでは、ほかの人が後から変えたのか、よく似た別の予約なのかが分からないので、番号で答える。要求がまだ動いている間は `false` になりうるので、最後に送ってから 30 秒より後に聞く。番号は 24 時間残る。
+答えが届かなかった操作は、`GET /sent/:operation/:key`（組 `read`。`operation` は `approve`・`reject`・`move`・`cancel`・`create`・`adopt`・`hold`・`unhold`・`register`）で、済んだかを聞ける。`{ ok, done: false }` か、予約なら `{ ok, done: true, booking, tell }`。何も変えない。予約の姿だけでは、ほかの人が後から変えたのか、よく似た別の予約なのかが分からないので、番号で答える。要求がまだ動いている間は `false` になりうるので、最後に送ってから 30 秒より後に聞く。番号は 24 時間残る。
 
 | 経路 | 組 | ほかの本文 |
 |---|---|---|
@@ -126,6 +127,15 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 | 503 `google_unsure` | Google に確かめられず、この要求では何も変えていない |
 | 400 `invalid` | 形の誤り、ミニモの予約の写し、枠が 1 つに決まらない店 |
 | ほか | `POST /bookings` と同じ |
+
+### 初めてのお客様を登録する（039）
+
+`POST /customers`（組 `register`）の本文は `{ key, name, kana?, phone?, seen? }` だけ。`key` は小文字の UUID。名前は前後の空白を除いて 1〜120 字、よみは 120 字まで。よみと電話番号は空欄可。電話番号は管理画面と同じ規則で確かめる。成功は `200 { ok: true, customerId }`。予約は別の番号で行う。登録ではだれにも知らせない。
+
+- 未統合・未アーカイブの方で、空白を除いた名前か正規化した電話番号が一致し、未確認の方がいれば `409 { ok: false, error: "similar", matches: [{ id, name, kana, phoneTail }], more }`。電話番号は末尾 4 桁だけ。よみ・番号がなければそれぞれ `null`。
+- 別の方として登録するときは、新しい `key` と、確認した全員の顧客番号の配列 `seen`（20 件まで）を送る。一致が増えたら再確認。20 件を超えると先頭 20 件と `more: true` を返し、登録できない。
+- `GET /sent/register/:key`（組 `read`）は `200 { ok: true, done: false }` または `200 { ok: true, done: true, customerId }`。済んだ番号で登録を送り直すと、内容を変えても同じ顧客番号を返す。アプリは `GET /customers/:id` で確かめ、内容が違うときや 404 `gone` のときは自動で選ばない。
+- 共通の断りに加え、権限変更は 403 `forbidden`、操作番号の不整合は 409 `done`、処理中は 503 `running`、失敗は 500 `failed`。最後の送信から 23 時間たったら再送も成否の判断もやめる。
 
 ### 断りの細かい決まり
 

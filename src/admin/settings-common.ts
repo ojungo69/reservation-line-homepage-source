@@ -79,6 +79,7 @@ export const guardImmutableStore = (
 
 export type IdempotencyRow = {
   status: "started" | "succeeded" | "failed";
+  target_type: string | null;
   target_id: string | null;
   request_hash: string | null;
 };
@@ -110,7 +111,7 @@ export const fetchAdminActionIdempotency = async (
   // callers that have not (yet) threaded a clock.
   await db
     .prepare(
-      `SELECT status, target_id, request_hash
+      `SELECT status, target_type, target_id, request_hash
        FROM idempotency_keys
        WHERE scope = 'admin_action'
          AND idempotency_key = ?
@@ -131,10 +132,10 @@ export const startedIdempotencyStatement = (input: {
   input.db
     .prepare(
       `INSERT INTO idempotency_keys (
-         id, scope, idempotency_key, status, request_hash, expires_at, updated_at
-       ) VALUES (?, 'admin_action', ?, 'started', ?, ?, ?)`
+         id, scope, idempotency_key, status, request_hash, expires_at, created_at, updated_at
+       ) VALUES (?, 'admin_action', ?, 'started', ?, ?, ?, ?)`
     )
-    .bind(input.id, input.key, input.requestHash, input.expiresAt, input.nowIso);
+    .bind(input.id, input.key, input.requestHash, input.expiresAt, input.nowIso, input.nowIso);
 
 // Run after the actor guard and before the new claim in the same batch, so a failed retry restores the old row.
 // Expiry releases the scope/key regardless of payload or action; hash/target inputs retain caller compatibility.

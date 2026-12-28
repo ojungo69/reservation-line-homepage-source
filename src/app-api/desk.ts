@@ -214,6 +214,7 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
     // Not one of the alerts: they are lines on the screen, and nobody misses this while Google still takes such events.
     holds: isAppApiEnabled(c.env, "hold"),
     adopts: isAppApiEnabled(c.env, "adopt"),
+    registers: isAppApiEnabled(c.env, "register"),
     // They hold no time, so `free` above does not know them.
     memos: memos.map((memo) => ({
       id: memo.id, storeId: memo.storeId, start: memo.startAt, end: memo.endAt, label: masked(memo.title), url: googleEventUrl(memo.calendarId, memo.eventId),
