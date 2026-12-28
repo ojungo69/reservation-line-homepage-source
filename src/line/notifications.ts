@@ -1509,7 +1509,7 @@ type LineNotificationSendGate =
   | { outcome: "ready"; row: LineNotificationJobRow }
   | { outcome: "ineligible" }
   | { outcome: "claim_lost" };
-// With a `serviceToken` the gate also takes that key for this job, and marks the job.
+// With a `serviceToken` the gate also takes that key for this job.
 type LineNotificationSendGateCheck = (serviceToken?: string) => Promise<LineNotificationSendGate>;
 
 const releaseUnusedLineQuotaSlot = async (
@@ -1555,7 +1555,6 @@ const resolveOwnerEmailRecipients = (env: LineNotificationEnv) => {
  * Stamp the in-flight marker (migration 0048), guarded by the caller's claim so a
  * job another invocation already owns is never stamped. Clearing is not done here —
  * `markJobFailure` clears it in the same statement that records the failure.
- * A customer's notice that leaves LINE's free route gets the same marker (`tryServiceMessage`).
  */
 const stampEmailInflight = async (
   db: D1Database,
@@ -1621,12 +1620,15 @@ const withCustomerNotificationPartition = async (
             AND EXISTS (${customerNotificationEligibilitySql("?")})`)
           .bind(toIso(checkedAtMs + LOCK_TTL_MS), checkedAt, token, key,
             ...lineNotificationClaimBindings(row, claim), checkedAt, row.job_id),
-        // changes() is 1 for the first only when the gate passed, and for the second only when the key was still there.
+        // changes() is 1 for the next statement only when the gate passed, and after the first of the two only when the key was still there.
         ...(serviceToken ? [
           db.prepare("UPDATE reservations SET line_service_token = '' WHERE id = ? AND line_service_token = ? AND changes() = 1")
-            .bind(row.reservation_id, serviceToken),
-          db.prepare("UPDATE notification_jobs SET email_inflight_at = ? WHERE id = ? AND changes() = 1").bind(checkedAt, row.job_id)
+            .bind(row.reservation_id, serviceToken)
         ] : []),
+        // From here on LINE may have it, by either route: a mini app booking's notice never goes back to the free one (tryServiceMessage).
+        db.prepare(`UPDATE notification_jobs SET email_inflight_at = ? WHERE id = ? AND changes() = 1
+          AND EXISTS (SELECT 1 FROM reservations r WHERE r.id = notification_jobs.reservation_id AND r.line_service_token IS NOT NULL)`)
+          .bind(checkedAt, row.job_id),
         db.prepare(`
           SELECT li.line_user_id, s.name AS store_name, s.timezone AS store_timezone,
             r.start_at, r.status, r.rejection_reason, c.display_name AS customer_display_name
@@ -1906,12 +1908,6 @@ const SERVICE_TEXT_MAX = 36;
 // An `outcome` settles the job. Without one the push is next, and the job ends with `stopReason` if the month's pushes are used up.
 type ServiceMessageTry = { outcome: LineNotificationJobOutcome } | { stopReason: string };
 
-const leaveServiceRoute = async (input: ClaimedLineNotificationInput, stopReason: string): Promise<ServiceMessageTry> => {
-  // While the month is stopped no push follows, so there is nothing to remember.
-  if (!input.stopForMonthlyQuota) await stampEmailInflight(input.db, input.row, input.claim, toIso(input.now()));
-  return { stopReason };
-};
-
 const sendWithServiceToken = async (
   input: ClaimedLineNotificationInput,
   templateName: string,
@@ -1950,9 +1946,9 @@ const sendWithServiceToken = async (
 /**
  * Tries LINE's free service message before the push (specs/032-line-mini-app).
  *
- * The free route has no retry key as the push has, so a job never goes back to it: email_inflight_at is set in the
- * transaction that takes the key, and before a push that follows without one. It outlives a crash, a release and an
- * admin's retry. Only a try that LINE never saw clears it (markJobFailure).
+ * The free route has no retry key as the push has, so a job that was sent once never goes back to it: the gate before
+ * each send sets email_inflight_at. It outlives a crash, a release and an admin's retry. Only a try that LINE never saw
+ * clears it (markJobFailure).
  *
  * Stands before the guard for shared channels: the mini app's channel is this environment's own, and only a booking made
  * through its pages has a key.
@@ -1969,18 +1965,17 @@ const tryServiceMessage = async (input: ClaimedLineNotificationInput): Promise<S
   const serviceToken = held?.token ?? null;
   // Not booked through the mini app.
   if (serviceToken === null) return { stopReason: LINE_MONTHLY_QUOTA_EXHAUSTED };
-  // Pushed, and marked all the same: a later deployment may give this notice a template while the job still tries.
-  const templateName = serviceMessageTemplateFor(env.ENVIRONMENT, row);
-  if (!templateName) return leaveServiceRoute(input, LINE_MONTHLY_QUOTA_EXHAUSTED);
-  // An earlier try left this route, and it or its push may have reached the customer without an answer.
+  // An earlier send, by either route, may have reached the customer without an answer.
   if (held?.mark) return { stopReason: LINE_SERVICE_UNKNOWN };
-  if (serviceToken === "") return leaveServiceRoute(input, LINE_SERVICE_UNDELIVERED);
+  const templateName = serviceMessageTemplateFor(env.ENVIRONMENT, row);
+  if (!templateName) return { stopReason: LINE_MONTHLY_QUOTA_EXHAUSTED };
+  if (serviceToken === "") return { stopReason: LINE_SERVICE_UNDELIVERED };
 
   const channel = readMiniAppChannel(env, serviceToken.split(":", 1)[0]);
   const accessToken = channel ? await fetchChannelAccessToken(channel, input.fetcher) : "";
   if (channel && accessToken) return sendWithServiceToken(input, templateName, channel, accessToken, serviceToken);
   // Nothing was sent and the key is as it was. When no push can follow, the job waits and tries this again (FR-012).
-  return leaveServiceRoute(input, LINE_SERVICE_NOT_READY);
+  return { stopReason: LINE_SERVICE_NOT_READY };
 };
 
 const dispatchPreparedLineNotification = async (
