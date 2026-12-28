@@ -66,6 +66,10 @@ const askForKey = async (channel: MiniAppChannel, liffAccessToken: string): Prom
   return text(body?.notificationToken);
 };
 
+/** Whether a booking through this entrance gets a key. It is saved with "" in the column, so what came through the mini app shows without one too. */
+export const takesServiceMessageKey = (environment: string | undefined, entrance: string | undefined): entrance is string =>
+  entrance !== undefined && entrance !== LIFF_ENTRANCE && freeNotices(environment).length > 0;
+
 /**
  * Takes the key for a new booking's free notices while the customer's page is open: LINE revokes the access token when it
  * closes. Asks LINE for three seconds at most, never throws, and changes nothing in the answer to the customer.
@@ -76,14 +80,15 @@ export const takeServiceMessageKey = async (
   booking: { reservationId: string; entrance: string | undefined; liffAccessToken: string }
 ): Promise<void> => {
   const { entrance } = booking;
-  if (!entrance || entrance === LIFF_ENTRANCE || freeNotices(env.ENVIRONMENT).length === 0) return;
+  if (!takesServiceMessageKey(env.ENVIRONMENT, entrance)) return;
   const channel = readMiniAppChannel(env, entrance);
   const key = channel ? await askForKey(channel, booking.liffAccessToken) : "";
+  if (!key) return;
   try {
-    // "" and not NULL when there is no key: the day's mail counts what could not go out for free. version and updated_at stay.
     // Only while nobody has answered the booking: the first notice then finds the key at its first try or never.
+    // version and updated_at stay.
     await db.prepare("UPDATE reservations SET line_service_token = ? WHERE id = ? AND status = 'pending_approval'")
-      .bind(key && `${entrance}:${key}`, booking.reservationId).run();
+      .bind(`${entrance}:${key}`, booking.reservationId).run();
   } catch {
     console.error("line_service_token_write_failed");
   }
