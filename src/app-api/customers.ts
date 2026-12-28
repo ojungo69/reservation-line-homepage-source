@@ -7,7 +7,7 @@ import { fail, KEY, numberFor, registrationFor } from "./writes";
 const FIELDS = ["key", "name", "kana", "phone", "seen"];
 
 // Without the error itself: its text could quote what was entered.
-const noteFailure = (reason: string) => console.error("[app-api] registering a customer failed", { reason });
+const noteFailure = (step: string) => console.error("[app-api] registering a customer failed", { step });
 
 export const registerCustomer = async (request: AppRequest): Promise<Response> => {
   const { c, db, admin, body, nowMs } = request;

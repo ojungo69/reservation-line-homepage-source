@@ -275,6 +275,6 @@ it("rolls back an audit failure without logging the submitted fields", async () 
   db.sqlite.exec(`CREATE TRIGGER fail_audit BEFORE INSERT ON audit_logs BEGIN SELECT RAISE(ABORT, '新規 ヒミツ 09000000001'); END`);
   const { status, json } = await register({ kana: "ヒミツ", phone: "09000000001" });
   expect([status, json]).toEqual([500, { ok: false, error: "failed" }]);
-  expect(log.mock.calls).toEqual([["[app-api] registering a customer failed", { reason: "write_failed" }]]);
+  expect(log.mock.calls).toEqual([["[app-api] registering a customer failed", { step: "write_failed" }]]);
   expect(totals()).toEqual([0, 0, 0, 0, 0, 0, 0]);
 });
