@@ -26,7 +26,7 @@ import { toIso, addMinutes } from "../time-utils";
 import { safeCaptureException } from "../sentry-helpers";
 import { classifyReservationWriteError } from "./write-error";
 import { errorText } from "../logging";
-import { takesServiceMessageKey } from "../line/service-message";
+import { initialServiceToken } from "../line/service-message";
 
 export type PublicReservationRequest = {
   idempotencyKey: string;
@@ -651,8 +651,6 @@ const buildPublicReservationStatements = (input: {
   request: ResolvedPublicReservationRequest;
   line: VerifiedLineContext;
   entrance?: string;
-  /** "" for a booking made in the mini app where notices go out for free: its key follows (takeServiceMessageKey). */
-  lineServiceToken: "" | null;
   context: BookingContext;
   checkedGoogleCalendarId?: string;
   existingLineIdentity: ExistingLineIdentity | null;
@@ -846,7 +844,7 @@ const buildPublicReservationStatements = (input: {
         input.lineIdentityId,
         input.idempotencyStorageKey,
         input.checkedAt,
-        input.lineServiceToken
+        initialServiceToken(input.entrance)
       )
   );
 
@@ -1457,7 +1455,6 @@ export async function createPublicReservation(input: {
     request,
     line: input.line,
     entrance: input.entrance,
-    lineServiceToken: takesServiceMessageKey(env.ENVIRONMENT, input.entrance) ? "" : null,
     context,
     checkedGoogleCalendarId,
     existingLineIdentity,

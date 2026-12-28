@@ -1918,8 +1918,8 @@ const sendWithServiceToken = async (
   const { db, row, claim, now } = input;
   const gate = await input.beforeLineSend(serviceToken);
   if (gate.outcome !== "ready") return { outcome: await settleClosedSendGate(input, gate.outcome) };
-  // The key reaches the person who booked, also after the shop has unlinked them.
-  if (!gate.row.line_user_id) return { outcome: await markJobFailure(db, row, LINE_RECIPIENT_MISSING, claim, now()) };
+  // The key reaches the person who booked, also after the shop has unlinked them. The push then finds nobody either.
+  if (!gate.row.line_user_id) return { stopReason: LINE_SERVICE_UNDELIVERED };
 
   const sent = await sendServiceMessage(accessToken, {
     templateName,
