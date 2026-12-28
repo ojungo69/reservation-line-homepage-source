@@ -66,9 +66,8 @@ const askForKey = async (channel: MiniAppChannel, liffAccessToken: string): Prom
   return text(body?.notificationToken);
 };
 
-/** Whether a booking through this entrance gets a key. It is saved with "" in the column, so what came through the mini app shows without one too. */
-export const takesServiceMessageKey = (environment: string | undefined, entrance: string | undefined): entrance is string =>
-  entrance !== undefined && entrance !== LIFF_ENTRANCE && freeNotices(environment).length > 0;
+/** What a new booking has in line_service_token: "" when it comes through the mini app, whether or not a key follows. */
+export const initialServiceToken = (entrance: string | undefined): "" | null => (entrance && entrance !== LIFF_ENTRANCE ? "" : null);
 
 /**
  * Takes the key for a new booking's free notices while the customer's page is open: LINE revokes the access token when it
@@ -80,7 +79,7 @@ export const takeServiceMessageKey = async (
   booking: { reservationId: string; entrance: string | undefined; liffAccessToken: string }
 ): Promise<void> => {
   const { entrance } = booking;
-  if (!takesServiceMessageKey(env.ENVIRONMENT, entrance)) return;
+  if (!entrance || entrance === LIFF_ENTRANCE || freeNotices(env.ENVIRONMENT).length === 0) return;
   const channel = readMiniAppChannel(env, entrance);
   const key = channel ? await askForKey(channel, booking.liffAccessToken) : "";
   if (!key) return;

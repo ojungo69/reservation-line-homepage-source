@@ -402,12 +402,12 @@ describe("the key for the free notices of a new booking", () => {
   });
 
   it.each([
-    ["the LIFF entrance", () => book(idToken({ aud: LIFF }), {}, keyed())],
-    ["no environment", () => bookMini({ LINE_MINI_APP_SECRETS_JSON: SECRETS })]
-  ])("takes no key and asks LINE for nothing: %s", async (_name, request) => {
+    ["the LIFF entrance", null, () => book(idToken({ aud: LIFF }), {}, keyed())],
+    ["an environment without templates", "", () => bookMini({ LINE_MINI_APP_SECRETS_JSON: SECRETS })]
+  ])("takes no key and asks LINE for nothing: %s", async (_name, saved, request) => {
     expect((await request()).status).toBe(201);
     expect(keyRequests()).toEqual([]);
-    expect(stored()?.key).toBeNull();
+    expect(stored()?.key).toBe(saved);
   });
 
   it("takes no key once the shop has answered", async () => {
