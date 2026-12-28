@@ -266,6 +266,14 @@ describe("LINE's free service message", () => {
       .toHaveLength(broken.token ? 0 : 1);
   });
 
+  it("does not mark a job that no send follows", async () => {
+    seedBooking(db, { key: "" });
+    seedJob(db, "j1");
+    await run("j1", { ENVIRONMENT: "staging" });
+    expect(steps()).toEqual([]);
+    expect(readJob("j1")).toMatchObject({ last_error: "suppressed_non_production_line_channel", email_inflight_at: null });
+  });
+
   it("pushes when the booking has no usable key", async () => {
     seedBooking(db, { key: "" });
     seedJob(db, "j1");
@@ -429,8 +437,13 @@ describe("LINE's free service message", () => {
       expect(quotaSlots()).toEqual([]);
     });
 
-    it("ends as unknown when an earlier push had no answer", async () => {
+    it.each([
+      ["after a refused free send", ""],
+      ["of a notice without a template", `UPDATE reservations SET status = 'rejected', rejection_reason = '満席のため';
+        UPDATE notification_jobs SET template_key = 'reservation_rejected'`]
+    ])("ends as unknown when an earlier push had no answer: %s", async (_name, change) => {
       vi.spyOn(console, "error").mockImplementation(() => undefined);
+      db.sqlite.exec(change);
       useUpTheMonth(db, 199);
       answers.send = status(403);
       answers.push = noAnswer;
