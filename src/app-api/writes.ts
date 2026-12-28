@@ -13,13 +13,14 @@ import { isWorkflowEnabled } from "../runtime-config";
 import { answer, refuse, type AppRequest } from "./auth";
 import { isAnswerable, readBooking, type Operation } from "./bookings";
 import { readBlock, type BookingRow } from "./desk";
+import type { Tell } from "./tell";
 
 // Every write carries one number per press of a button. When no answer comes back the app sends the same thing again,
 // so a number that already did its work must say so, whatever has happened to the booking since.
 
 export const KEY = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-const OPERATIONS = ["approve", "reject", "move", "cancel", "create", "hold", "unhold"] as const satisfies readonly (Operation | "create" | "hold" | "unhold")[];
+const OPERATIONS = ["approve", "reject", "move", "cancel", "create", "adopt", "hold", "unhold"] as const satisfies readonly (Operation | "create" | "adopt" | "hold" | "unhold")[];
 
 /** The number as it is stored. With the operation in it, a number cannot report another operation's success. */
 export const numberFor = (operation: (typeof OPERATIONS)[number], key: string) => `app:${operation}:${key}`;
@@ -46,7 +47,7 @@ export const refuseWriter = async ({ c, db, deviceId }: AppRequest, extra?: Para
 };
 
 /** Tells the app why, with the booking as it is now when there is one. */
-const fail = async (request: AppRequest, reason: string, id?: string): Promise<Response> => {
+export const fail = async (request: AppRequest, reason: string, id?: string): Promise<Response> => {
   const found = id ? await readBooking(request, id) : null, extra = found ? { booking: found.booking } : undefined;
   if (reason === "forbidden") return refuseWriter(request, extra);
   const [status, error] = REFUSALS[reason] ?? [400, "invalid"];
@@ -81,8 +82,12 @@ export const readSent = async (request: AppRequest): Promise<Response> => {
   if (!id) return answer(c, { done: false });
   if (operation === "hold" || operation === "unhold") return answer(c, { done: true, block: await readBlock(request, id) });
   const found = await readBooking(request, id);
-  return found ? answer(c, { done: true, booking: found.booking, tell: found.tell }) : refuse(c, 404, "gone");
+  return found ? answer(c, { done: true, booking: found.booking, tell: operation === "adopt" ? await toldOf(request, id, found.tell) : found.tell }) : refuse(c, 404, "gone");
 };
+
+/** A plan is made a booking without a word to the customer, unless that was asked for. */
+const toldOf = async ({ db }: AppRequest, id: string, tell: Tell): Promise<Tell> =>
+  (await db.prepare("SELECT 1 FROM notification_jobs WHERE reservation_id = ? AND template_key = 'reservation_confirmed' LIMIT 1").bind(id).first() ? tell : "none");
 
 /** Signals are safe to repeat; a first request cut off after its commit never sent them. */
 const kick = ({ c }: AppRequest, id: string, freesOrTakesTime: boolean) =>
@@ -182,6 +187,17 @@ export const moveBooking = change("move", async (request, { id, number, version 
   return null;
 });
 
+/**
+ * The booking that a number has made, now or before. The number has it, whatever has happened to it since, and whatever was
+ * corrected before sending it again. The app compares it with what it asked for.
+ */
+export const answerMade = async (request: AppRequest, id: string, customerId: string, isQuiet = false): Promise<Response> => {
+  kick(request, id, true);
+  const found = await readBooking(request, id);
+  if (found?.booking.customer.id !== customerId) return fail(request, "idempotency_conflict", id);
+  return answer(request.c, { booking: found.booking, tell: isQuiet ? await toldOf(request, id, found.tell) : found.tell });
+};
+
 /** Only for a customer who is already registered, and only where one chair makes clear which one is meant. */
 export const createBooking = async (request: AppRequest): Promise<Response> => {
   const { c, db, admin, body } = request;
@@ -192,16 +208,8 @@ export const createBooking = async (request: AppRequest): Promise<Response> => {
   if (!serviceIds || serviceIds.length !== (body.menuIds as unknown[]).length) return refuse(c, 400, "invalid");
   if (await isAdminMutationRateLimited(c, db, admin.id)) return refuse(c, 429, "wait");
 
-  // The number has its booking, whatever has happened to it since, and whatever was corrected before sending it again.
-  // The app compares it with what it asked for.
-  const answerAgain = async (id: string) => {
-    const found = await readBooking(request, id);
-    if (found?.booking.customer.id !== customerId) return fail(request, "idempotency_conflict", id);
-    kick(request, id, true);
-    return answer(c, { booking: found.booking, tell: found.tell });
-  };
   const number = numberFor("create", key), again = await settledBy(request, number);
-  if (again) return answerAgain(again);
+  if (again) return answerMade(request, again, customerId);
 
   const resourceId = await onlyChair(request, storeId);
   if (!resourceId) return refuse(c, 400, "invalid");
@@ -211,7 +219,7 @@ export const createBooking = async (request: AppRequest): Promise<Response> => {
   });
   if (!result.ok) {
     const late = await settledBy(request, number);
-    return late ? answerAgain(late) : fail(request, result.reason);
+    return late ? answerMade(request, late, customerId) : fail(request, result.reason);
   }
   kick(request, result.reservationId, true);
   return succeed(request, result.reservationId);

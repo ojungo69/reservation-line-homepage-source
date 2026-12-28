@@ -512,7 +512,14 @@ const resolveCreateBatchFailure = async (
   return undefined;
 };
 
-const buildAdminCreateReservationStatements = (input: {
+type CreateOptions = {
+  /** The booking takes the place of a plan in the shop's calendar, which lets go of its time in the same batch (specs/038-app-adopt). */
+  takesPlan?: { calendarId: string; release: (booking: { id: string; endAt: string }) => D1PreparedStatement[] };
+  /** The customer is not told that the booking stands. The reminder before the visit goes out as usual. */
+  quiet?: boolean;
+};
+
+const buildAdminCreateReservationStatements = (input: CreateOptions & {
   db: D1Database;
   admin: AdminUser;
   lineChannelId?: string;
@@ -535,7 +542,8 @@ const buildAdminCreateReservationStatements = (input: {
   const statements: D1PreparedStatement[] = [
     adminWriteGuard(input.db, input.admin),
     bookingCatalogGuard({ db: input.db, storeId: input.context.storeId,
-      resourceId: input.context.resourceId, services: input.context.services, nowIso: input.nowIso }),
+      resourceId: input.context.resourceId, services: input.context.services, nowIso: input.nowIso,
+      googleCalendarId: input.takesPlan?.calendarId }),
     input.db
       .prepare(
         `
@@ -674,7 +682,7 @@ const buildAdminCreateReservationStatements = (input: {
     );
   }
 
-  statements.push(minimoSlotGuard({
+  statements.push(...input.takesPlan?.release({ id: input.reservationId, endAt: input.endAtIso }) ?? [], minimoSlotGuard({
     db: input.db, storeId: input.context.storeId, resourceId: input.context.resourceId,
     startAt: toIso(input.startAt), endAt: input.endAtIso
   }));
@@ -745,7 +753,7 @@ const buildAdminCreateReservationStatements = (input: {
   statements.push(
     // Resolve the recipient from the reservation written in this same batch.
     // No identity (including ambiguous links) means no customer notification.
-    input.db.prepare(`
+    ...(input.quiet ? [] : [input.db.prepare(`
       INSERT INTO notification_jobs (
         id, dedupe_key, template_key, recipient_type, recipient_id,
         reservation_id, status, available_at
@@ -757,7 +765,7 @@ const buildAdminCreateReservationStatements = (input: {
       `reservation:${input.reservationId}:template:reservation_confirmed:revision:1`,
       input.nowIso,
       input.reservationId
-    ),
+    )]),
     input.db
       .prepare(
         `
@@ -970,7 +978,7 @@ const resolveAdminCreateWriteFailure = async (input: {
   return result;
 };
 
-export async function createAdminReservation(input: {
+export async function createAdminReservation(input: CreateOptions & {
   db: D1Database;
   admin: AdminUser;
   lineChannelId?: string;
@@ -1116,7 +1124,9 @@ export async function createAdminReservation(input: {
     nowIso,
     startAt,
     endAtIso,
-    slotTimes
+    slotTimes,
+    takesPlan: input.takesPlan,
+    quiet: input.quiet
   });
 
   try {

@@ -1605,9 +1605,9 @@ const releaseLeftTime = (
     )`).bind(blockId)
 ];
 
-const recordGoogleEventConflict = async (input: {
+type GoogleEventConflict = {
   db: D1Database;
-  job: ImportJobRow;
+  job: Pick<ImportJobRow, "store_id" | "calendar_id">;
   event: GoogleEvent;
   safeSnapshot: SafeGoogleSnapshot;
   conflictType: string;
@@ -1615,37 +1615,32 @@ const recordGoogleEventConflict = async (input: {
   reservationId?: string | null;
   externalBlockId?: string | null;
   observeOnly?: boolean;
-}) => {
+};
+
+const isOverlapConflict = (input: GoogleEventConflict) => input.conflictType === "external_block_slot_conflict";
+
+const googleEventConflictStatements = (input: GoogleEventConflict): D1PreparedStatement[] => {
   const googleEventId = input.safeSnapshot.google_event_id;
   const googleEtag = isNonEmptyString(input.event.etag, 512) ? input.event.etag : null;
   const googleUpdatedAt = isNonEmptyString(input.event.updated, 64) ? input.event.updated : null;
   const sourceType = input.sourceType ?? "unknown";
   // An overlap is recorded pre-resolved (terminal), so it never surfaces as actionable; every
   // other type is open. resolved_by stamps a machine marker for forensic queries.
-  const isOverlap = input.conflictType === "external_block_slot_conflict";
+  const isOverlap = isOverlapConflict(input);
   const resolutionStatus = isOverlap ? "ignored" : "open";
   const resolvedBy = isOverlap ? EXTERNAL_BLOCK_OVERLAP_AUTO_RESOLVED_BY : null;
   // resolved_at is informational only (no TTL/idempotency reads it), so a direct
   // wall-clock read is fine here. (ponytail)
   const resolvedAt = isOverlap ? new Date().toISOString() : null;
   const conflictSnapshot = JSON.stringify(buildConflictSnapshot(input.safeSnapshot, input.event));
+  // A copy of a desk block's event has the marks of that block, and a block of its own.
+  const isCopy = Boolean(input.externalBlockId) && input.externalBlockId !== getBlockMarker(input.event);
   // An overlap depends on the store's own bookings: after a calendar moves to another store, that one gets its own row.
   const sameConflict = `calendar_id = ? AND google_event_id = ? AND conflict_type = ? AND resolution_status = ?${isOverlap ? " AND store_id = ?" : ""}`;
   const sameConflictValues = [
     input.job.calendar_id, googleEventId, input.conflictType, resolutionStatus, ...(isOverlap ? [input.job.store_id] : [])
   ];
-  logGoogleEvent({
-    event_type: "import_conflict_detected",
-    // Auto-dismissed noise must not read as a failure: a "failure" outcome would
-    // keep the recurring overlap loud in log-based alerting even though it is no
-    // longer actionable. Surface it as a benign no-op instead.
-    outcome: isOverlap ? "noop" : "failure",
-    calendar_id: input.job.calendar_id,
-    store_id: input.job.store_id,
-    conflict_type: input.conflictType,
-    error_class: isOverlap ? undefined : "conflict_detected"
-  });
-  await input.db.batch([
+  return [
     ...(isOverlap && input.externalBlockId ? releaseLeftTime(input, input.externalBlockId) : []),
     ...upsertGoogleEvent({
       db: input.db,
@@ -1721,7 +1716,7 @@ const recordGoogleEventConflict = async (input: {
               )
           `
         )
-        .bind(...sameConflictValues, input.job.calendar_id, googleEventId, getBlockMarker(input.event), input.job.store_id, googleEventId),
+        .bind(...sameConflictValues, input.job.calendar_id, googleEventId, isCopy ? null : getBlockMarker(input.event), input.job.store_id, googleEventId),
       input.db
         .prepare(
           `
@@ -1736,7 +1731,23 @@ const recordGoogleEventConflict = async (input: {
         )
         .bind(conflictSnapshot, input.job.calendar_id, googleEventId)
     ] : [])
-  ]);
+  ];
+};
+
+const recordGoogleEventConflict = async (input: GoogleEventConflict) => {
+  const isOverlap = isOverlapConflict(input);
+  logGoogleEvent({
+    event_type: "import_conflict_detected",
+    // Auto-dismissed noise must not read as a failure: a "failure" outcome would
+    // keep the recurring overlap loud in log-based alerting even though it is no
+    // longer actionable. Surface it as a benign no-op instead.
+    outcome: isOverlap ? "noop" : "failure",
+    calendar_id: input.job.calendar_id,
+    store_id: input.job.store_id,
+    conflict_type: input.conflictType,
+    error_class: isOverlap ? undefined : "conflict_detected"
+  });
+  await input.db.batch(googleEventConflictStatements(input));
 };
 
 const recordReservationMarkerMismatch = async (input: {
@@ -4796,17 +4807,20 @@ const runFullReconcilePostWalk = async (input: FullReconcilePostWalkInput) => {
 
 const FREED_MEMOS_PER_JOB = 10;
 // The jobs of one run share its time, and the next run asks again.
-const FREED_MEMO_TIMEOUT_MS = 5_000;
+const PLAN_TIMEOUT_MS = 5_000;
 
 type FreedMemoInput = {
   db: D1Database; job: ImportJobRow; resourceId: string; editModeEnabled: boolean;
   accessToken: string; fetcher: typeof fetch; nowMs: number;
 };
 
-const fetchFreedMemo = async ({ job, accessToken, fetcher }: FreedMemoInput, eventId: string): Promise<GoogleEvent> => {
+/** One plan as Google has it now. Throws when Google does not say. */
+const fetchPlan = async ({ calendarId, eventId, accessToken, fetcher }: {
+  calendarId: string; eventId: string; accessToken: string; fetcher: typeof fetch;
+}): Promise<GoogleEvent> => {
   const response = await fetcher(
-    `${GOOGLE_CALENDAR_API_BASE}/calendars/${encodeURIComponent(job.calendar_id)}/events/${encodeURIComponent(eventId)}`,
-    { method: "GET", headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(FREED_MEMO_TIMEOUT_MS) }
+    `${GOOGLE_CALENDAR_API_BASE}/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`,
+    { method: "GET", headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(PLAN_TIMEOUT_MS) }
   );
   if (!response.ok) await cancelUnreadBody(response);
   // Google never says that a plan went when it was made into a series: from then on it sends the series' days alone.
@@ -4847,11 +4861,45 @@ const takeInFreedMemos = async (input: FreedMemoInput) => {
       storeId: job.store_id, calendarId: job.calendar_id, resourceId, now: toIso(nowMs), limit: FREED_MEMOS_PER_JOB
     }).all<{ eventId: string }>();
     for (const { eventId } of freed.results) {
-      const event = await fetchFreedMemo(input, eventId);
+      const event = await fetchPlan({ calendarId: job.calendar_id, eventId, accessToken: input.accessToken, fetcher: input.fetcher });
       await attempt(() => processEventsListItems({ db, job, resourceId, events: [event], editModeEnabled, nowMs }));
     }
   });
 };
+
+/**
+ * A plan that holds its time, as the import would take it in. Null for one that has gone, lasts all day, is one of a series or
+ * leaves its time free. Throws when Google does not say.
+ */
+export const readHandWrittenPlan = async (input: Parameters<typeof fetchPlan>[0]) => {
+  const event = await fetchPlan(input), snapshot = createSafeSnapshot(event);
+  if (!snapshot?.start_at || !snapshot.end_at || snapshot.status === "cancelled" || snapshot.all_day || snapshot.recurring) return null;
+  if (snapshot.transparency !== "opaque" || !isNonEmptyString(event.etag, 512)) return null;
+  return { event, snapshot, startAt: snapshot.start_at, endAt: snapshot.end_at, title: blockTitle(event), etag: event.etag };
+};
+export type HandWrittenPlan = NonNullable<Awaited<ReturnType<typeof readHandWrittenPlan>>>;
+
+/**
+ * What the import writes about a plan when a booking had its time first: a memo over it. This one also knows the booking, and
+ * the version of the plan it was made of (bookingOfPlanSql).
+ */
+export const bookedPlanStatements = ({ db, storeId, calendarId, plan, blockId, reservationId }: {
+  db: D1Database; storeId: string; calendarId: string; plan: HandWrittenPlan; blockId: string; reservationId: string;
+}): D1PreparedStatement[] => [
+  ...googleEventConflictStatements({
+    db, job: { store_id: storeId, calendar_id: calendarId }, event: plan.event, safeSnapshot: plan.snapshot,
+    conflictType: "external_block_slot_conflict", sourceType: "external_block", externalBlockId: blockId
+  }),
+  // An earlier overlap of the same plan is used again. It may name nobody, or a booking of that time, and be about to expire.
+  db.prepare(`
+    UPDATE google_calendar_conflicts
+    SET reservation_id = ?, external_block_id = ?, d1_safe_snapshot_json = json_object('booked_etag', ?), created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    WHERE id = (
+      SELECT json_extract(google_safe_snapshot_json, '$.overlap_conflict_id') FROM google_calendar_events
+      WHERE calendar_id = ? AND google_event_id = ?
+    )
+  `).bind(reservationId, blockId, plan.etag, calendarId, plan.snapshot.google_event_id)
+];
 
 const runImportJob = async (input: {
   db: D1Database;

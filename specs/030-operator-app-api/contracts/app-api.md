@@ -35,9 +35,10 @@
   rules: { cleaning, step },
   hours: { storeId, date, open: Span[], free: Span[], closure: string | null }[],
   bookings: Booking[], requests: Booking[],                      // requests は日付に関係なく全部、answerBy の早い順
-  blocks: { id, storeId, start, end, source: "minimo" | "google" | "desk", label }[],
-  memos: { id, storeId, start, end, label }[],                   // 重なりのため取り込まなかった Google の予定。時間は押さえない（034。前の版の答えには無い）
+  blocks: { id, storeId, start, end, source: "minimo" | "google" | "desk", label, url?, bookingId? }[],   // url と bookingId は、google だけ（038）
+  memos: { id, storeId, start, end, label, url, bookingId? }[],  // 重なりのため取り込まなかった Google の予定。時間は押さえない（034。前の版の答えには無い）
   holds: boolean,                                                // 組 `hold` が開いているか（037。前の版の答えには無い）
+  adopts: boolean,                                               // 組 `adopt` が開いているか（038。前の版の答えには無い）
   alerts: { kind: "line" | "answer" | "change" | "push", text }[] }   // line は月の送信を使い切ったとき。ほかは、その組を切ってある間
 
 Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show" | "rejected" | "cancelled" | "expired",
@@ -47,6 +48,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 
 - `open` は、営業時間から休業を引いた残り。`free` は、そこから占有と外の予定を引いた、いまより後の残り。枠が 1 つに決まらない店の `free` は空。
 - 開始時刻の決まり: 日本時間の `rules.step` 分ごと（0 分、15 分…）。施術と `rules.cleaning` が `free` の 1 本に収まる。開店がこの区切りの時刻でない日は、Web の管理画面と候補の並びがずれる（管理画面は開店の時刻から数える）。どちらの時刻でも入る。
+- `url` は、その予定を Google で開く先。`bookingId` は、その予定から作った予約（038）。予約が取り消されておらず、だれも予定を直していない間だけ付く。付いたものは、Google で消してよい。
 - `label` と `closure` は人が打った文なので、日本の電話番号とメールアドレスを伏せる（海外の番号は伏せない）。
 
 | 経路 | 答え |
@@ -67,7 +69,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 
 `tell` の決め方は、どの環境でも同じ。本番のほかでは送信そのものを止めているので、`line` と答えても届かない。
 
-答えが届かなかった操作は、`GET /sent/:operation/:key`（組 `read`。`operation` は `approve`・`reject`・`move`・`cancel`・`create`・`hold`・`unhold`）で、済んだかを聞ける。`{ ok, done: false }` か `{ ok, done: true, booking, tell }`。何も変えない。予約の姿だけでは、ほかの人が後から変えたのか、よく似た別の予約なのかが分からないので、番号で答える。要求がまだ動いている間は `false` になりうるので、最後に送ってから 30 秒より後に聞く。番号は 24 時間残る。
+答えが届かなかった操作は、`GET /sent/:operation/:key`（組 `read`。`operation` は `approve`・`reject`・`move`・`cancel`・`create`・`adopt`・`hold`・`unhold`）で、済んだかを聞ける。`{ ok, done: false }` か `{ ok, done: true, booking, tell }`。何も変えない。予約の姿だけでは、ほかの人が後から変えたのか、よく似た別の予約なのかが分からないので、番号で答える。要求がまだ動いている間は `false` になりうるので、最後に送ってから 30 秒より後に聞く。番号は 24 時間残る。
 
 | 経路 | 組 | ほかの本文 |
 |---|---|---|
@@ -108,6 +110,22 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 | 409 `closure` | 終日の休業の写し。休業は、管理画面で変える |
 | 400 `invalid` | 形の誤り、枠が 1 つに決まらない店、`desk` でないものを消そうとした |
 | 404 `gone`、503 `running`、500 | 上の表と同じ |
+
+### 手書きの予定を予約にする（038）
+
+`POST /blocks/:id/book`（組 `adopt`）は、店の人が Google に書いた予定の枠（`source` が `google`）を、その始まりの時刻の予約にする。本文は `key`、`customerId`、`menuIds`（1〜12）、`seen: { start, end, label }`（人に見せた枠の姿。`GET /desk` の値のまま）、`tell?`（お客様に確定を知らせるか。省くと知らせない）。成功は `POST /bookings` と同じ `{ ok, booking, tell }`。`tell` を頼まなかったときの答えは、いつも `none`。
+
+- 手書きの予定は Google に残り、予約に重なるメモになる（`memos` の `bookingId`）。予約より長い分は、同じ枠が押さえ続け、始まりが `booking.release` に縮んで `blocks` に出る。人が Google で消すと、どちらも無くなる。
+- `bookingId` の付いた枠と、ほかの予約に一部が重なって残った枠（`memos` に同じ `url` のメモがある）は、予約にできない（409）。アプリは押せないようにする。
+- 済んだ番号には、頼みの中身を直して送っても、その番号で作った予約をいまの姿で返す。
+
+| 番号と `error` | 意味 |
+|---|---|
+| 409 `changed` | 見せた姿と違う。または、Google で消された・変えられた。新しい姿は、取り込みの後の `GET /desk` に出る |
+| 409 `done` | もう予約になっている。`booking` にその予約を付ける |
+| 503 `google_unsure` | Google に確かめられず、この要求では何も変えていない |
+| 400 `invalid` | 形の誤り、ミニモの予約の写し、枠が 1 つに決まらない店 |
+| ほか | `POST /bookings` と同じ |
 
 ### 断りの細かい決まり
 

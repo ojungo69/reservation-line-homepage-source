@@ -1,3 +1,4 @@
+import { MEMOS_SQL } from "../google/calendar-memos";
 import type { AdminUser } from "./access";
 import { adminWriteSnapshot, adminWriteWasRevoked } from "./write-authorization";
 
@@ -328,9 +329,11 @@ export const executeAdminCustomerDelete = async (input: {
       .bind(customerId, auditId),
     // step 6 — google_calendar_conflicts (reservation_id FK is SET NULL →
     // would survive with a dangling NULL; delete for a clean full removal).
+    // Only the memo of a plan that is still in Google stays, without the reservation: the plan still takes its time.
     db
       .prepare(
-        `DELETE FROM google_calendar_conflicts WHERE reservation_id IN (${RESERVATIONS_OF_CUSTOMER}) AND ${gate}`
+        `DELETE FROM google_calendar_conflicts
+         WHERE reservation_id IN (${RESERVATIONS_OF_CUSTOMER}) AND ${gate} AND id NOT IN (SELECT id FROM (${MEMOS_SQL}))`
       )
       .bind(customerId, auditId),
     // step 7 — google_calendar_events (reservation_id FK is RESTRICT → blocks

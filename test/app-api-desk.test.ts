@@ -116,7 +116,8 @@ describe("GET /desk", () => {
     db.sqlite.prepare(`INSERT INTO google_calendar_conflicts (id, store_id, calendar_id, google_event_id, conflict_type, google_safe_snapshot_json, resolution_status)
       SELECT 'memo-1', id, google_calendar_id, 'left-out', 'external_block_slot_conflict', ?, 'ignored' FROM stores WHERE id = 'kyoto'`)
       .run(JSON.stringify({ summary: "時間の相談 090-0000-1234", start_at: start, end_at: end }));
-    expect(await desk()).toEqual({ ...before, memos: [{ id: "memo-1", storeId: "kyoto", start, end, label: "時間の相談 [電話番号]" }] });
+    const url = expect.stringMatching(/^https:\/\/www\.google\.com\/calendar\/event\?eid=[\w-]+$/);
+    expect(await desk()).toEqual({ ...before, memos: [{ id: "memo-1", storeId: "kyoto", start, end, label: "時間の相談 [電話番号]", url }] });
   });
 
   it("offers nothing where it is not clear which chair would be taken", async () => {

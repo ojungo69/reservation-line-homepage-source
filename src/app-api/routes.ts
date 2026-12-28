@@ -7,6 +7,7 @@ import { cancelHold, createHold } from "./blocks";
 import { GROUP_OF, readBookingDetail, readCustomer, searchCustomers } from "./bookings";
 import { readDesk } from "./desk";
 import { pairDevice, updateDevice } from "./devices";
+import { bookPlan } from "./plans";
 import { approveBooking, cancelBooking, createBooking, moveBooking, readSent, rejectBooking } from "./writes";
 
 // The operators' app gets its own short list of routes instead of the admin API's: a phone that is lost can do
@@ -35,3 +36,4 @@ appApiRoutes.post("/bookings/:id/move", signed(GROUP_OF.move, moveBooking));
 appApiRoutes.post("/bookings/:id/cancel", signed(GROUP_OF.cancel, cancelBooking));
 appApiRoutes.post("/blocks", signed("hold", createHold));
 appApiRoutes.post("/blocks/:id/cancel", signed("hold", cancelHold));
+appApiRoutes.post("/blocks/:id/book", signed("adopt", bookPlan));
