@@ -8,8 +8,9 @@ const TAKE_KEY_ENDPOINT = "https://api.line.me/message/v3/notifier/token";
 const SEND_ENDPOINT = "https://api.line.me/message/v3/notifier/send?target=service";
 const TAKE_KEY_TIMEOUT_MS = 3_000;
 
-export const hasServiceMessageTemplates = (environment: string | undefined): boolean =>
-  Object.keys(SERVICE_MESSAGE_TEMPLATES[environment ?? ""] ?? {}).length > 0;
+/** The notices that go out for free in this environment. Empty: no key is taken. */
+export const freeNotices = (environment: string | undefined): string[] =>
+  Object.keys(SERVICE_MESSAGE_TEMPLATES[environment ?? ""] ?? {});
 
 /** The name of the template that sends this notice for free, or undefined when it is always pushed. */
 export const serviceMessageTemplateFor = (
@@ -27,7 +28,9 @@ const askLine = async (step: string, url: string, init: RequestInit, fetcher: ty
   try {
     const response = await fetcher(url, { ...init, method: "POST" });
     if (response.ok) {
-      return { ok: true, status: response.status, body: await response.json<Record<string, unknown> | null>().catch(() => null) };
+      const body = await response.json<Record<string, unknown> | null>().catch(() => null);
+      if (!body) console.warn("line_service_message_failed", { step, status: "unreadable" });
+      return { ok: true, status: response.status, body };
     }
     await cancelUnreadBody(response);
     console.warn("line_service_message_failed", { step, status: response.status });
@@ -73,7 +76,7 @@ export const takeServiceMessageKey = async (
   booking: { reservationId: string; entrance: string | undefined; liffAccessToken: string }
 ): Promise<void> => {
   const { entrance } = booking;
-  if (!entrance || entrance === LIFF_ENTRANCE || !hasServiceMessageTemplates(env.ENVIRONMENT)) return;
+  if (!entrance || entrance === LIFF_ENTRANCE || freeNotices(env.ENVIRONMENT).length === 0) return;
   const channel = readMiniAppChannel(env, entrance);
   const key = channel ? await askForKey(channel, booking.liffAccessToken) : "";
   try {
