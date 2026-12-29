@@ -18,7 +18,7 @@ afterEach(() => {
 });
 
 // Written out, so that adding a route, moving it to another group or opening a group in production is seen in review.
-it("has these routes and no other, each in its group, and all but adopting a plan are open in production", async () => {
+it("has these routes and no other, each in its group, and all of them are open in production", async () => {
   const phone = createAppFixture(db, { ENVIRONMENT: "production" }), routes: Record<string, string> = {};
   for (const { method, path } of appApiRoutes.routes) {
     asked.length = 0;
@@ -41,10 +41,10 @@ it("has these routes and no other, each in its group, and all but adopting a pla
     "POST /bookings/:id/cancel": "change open",
     "POST /blocks": "hold open",
     "POST /blocks/:id/cancel": "hold open",
-    "POST /blocks/:id/book": "adopt off"
+    "POST /blocks/:id/book": "adopt open"
   });
   const { status, json } = await phone.send("GET", "/desk");
-  expect({ status, alerts: json.alerts, holds: json.holds, adopts: json.adopts }).toEqual({ status: 200, alerts: [expect.objectContaining({ kind: "push" })], holds: true, adopts: false });
+  expect({ status, alerts: json.alerts, holds: json.holds, adopts: json.adopts }).toEqual({ status: 200, alerts: [expect.objectContaining({ kind: "push" })], holds: true, adopts: true });
 });
 
 // Also written out: the app must be able to ask for permission and the key must be in place before the first notice.
