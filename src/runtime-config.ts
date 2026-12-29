@@ -85,7 +85,7 @@ export type AppApiGroup = "read" | "answer" | "change" | "hold" | "adopt" | "pus
 const APP_API_GROUPS: Partial<Record<string, readonly AppApiGroup[]>> = {
   local: ["read", "answer", "change", "hold", "adopt"],
   staging: ["read", "answer", "change", "hold", "adopt"],
-  production: ["read", "answer", "change", "hold"]
+  production: ["read", "answer", "change", "hold", "adopt"]
 };
 export const isAppApiEnabled = (env: Partial<Pick<WorkerBindings, "ENVIRONMENT">>, group: AppApiGroup): boolean =>
   APP_API_GROUPS[env.ENVIRONMENT ?? ""]?.includes(group) ?? false;
