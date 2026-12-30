@@ -234,7 +234,7 @@ PR-C（2026-12-07）で、予約のメニュー変更の切り替えに `product
 
 ### 運用者のアプリ (app) — specs/030-operator-app-api
 
-Web の管理 API とは別の、短い一覧。端末ごとの Access Service Token と、その端末の鍵による署名の両方が要る。人の Access ログイン（ブラウザ）では、役割にかかわらず使えない。使えるのは `system_admin` に結び付いた端末だけで、環境ごとに組（`src/runtime-config.ts` の `isAppApiEnabled`）で入れる。本番は `read`・`answer`・`change`・`hold`・`adopt`。ガードは `src/app-api/auth.ts` の `authenticateDevice`、書き込みの途中の停止は `src/admin/write-authorization.ts` の `adminWriteSnapshot`。
+Web の管理 API とは別の、短い一覧。端末ごとの Access Service Token と、その端末の鍵による署名の両方が要る。人の Access ログイン（ブラウザ）では、役割にかかわらず使えない。使えるのは `system_admin` に結び付いた端末だけで、環境ごとに組（`src/runtime-config.ts` の `isAppApiEnabled`）で入れる。本番は、知らせ（`push`）のほかの全部。ガードは `src/app-api/auth.ts` の `authenticateDevice`、書き込みの途中の停止は `src/admin/write-authorization.ts` の `adminWriteSnapshot`。
 
 | Endpoint | staff | owner | system_admin の端末 | ガード |
 |---|---|---|---|---|
