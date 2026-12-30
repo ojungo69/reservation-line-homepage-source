@@ -882,13 +882,20 @@ describe("daily ops summary dispatch", () => {
 
     it.each([
       ["mini:key", "superseded_by_reservation_state", 1],
+      ["reminded:mini:next", "line-service-undelivered", 1],
       ["reminded:mini:next", null, 0]
-    ])("counts a missed new window only if the old one left the key unused: %s", async (key, error, unsent) => {
+    ])("counts a missed new window only if LINE never accepted a reminder: %s, %s", async (key, error, unsent) => {
       visit("moved", 20, key);
       freeJob("moved", "succeeded", error, 72);
       d1.sqlite.exec("UPDATE reservations SET version = 2");
       await counted();
       expect(reminderCounts()).toEqual({ sent: 0, unsent });
+    });
+
+    it("does not count a tried reminder whose job the retention sweep has deleted", async () => {
+      visit("moved", 20, "reminded:mini:next");
+      await counted();
+      expect(reminderCounts()).toEqual({ sent: 0, unsent: 0 });
     });
 
     it.each([
@@ -907,12 +914,14 @@ describe("daily ops summary dispatch", () => {
     it.each([
       [49, null, 1],
       [48, null, 0],
-      // Confirmed or moved after the window: no reminder was missed.
+      // Confirmed or moved after the window: no reminder was missed. A later notice stands in for a failed one too.
       [12, null, 0],
+      [12, null, 0, "line-service-undelivered"],
       [30, "line-service-unknown", 0],
       [30, "line-service-undelivered", 1]
-    ])("checks the other notice's creation time and outcome: %i hours before the visit, %s", async (hours, error, unsent) => {
+    ] as const)("checks the other notice's creation time and outcome: %i hours before the visit, %s", async (hours, error, unsent, failed?: string) => {
       visit("visit", 1);
+      if (failed) freeJob("visit", "succeeded", failed);
       d1.sqlite.prepare(`INSERT INTO notification_jobs
         (id, dedupe_key, template_key, recipient_type, recipient_id, reservation_id, status, last_error, created_at)
         SELECT 'reply', 'reply', 'reservation_confirmed', 'customer', customer_id, id, 'succeeded', ?, datetime(start_at, ?)

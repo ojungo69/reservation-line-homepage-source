@@ -20,7 +20,7 @@ import { NOTIFICATION_ACKNOWLEDGEMENT_SQL } from "../admin/sync-recovery";
 import { freeNotices, freeReminderPayload } from "../line/service-message";
 import { isDailyOpsSummaryDispatchEnabled } from "../runtime-config";
 import { OWNER_EMAIL_RECIPIENT_ID } from "./operations-email";
-import { FREE_REMINDER_DUE_SQL, freeReminderVisits, NOTICE_SENT_SQL, RESERVATION_CHANGED } from "./reminder-dispatcher";
+import { FREE_REMINDER_DUE_SQL, freeReminderVisits, NOTICE_SENT_SQL, REMINDED_PREFIX, RESERVATION_CHANGED } from "./reminder-dispatcher";
 import { JST_OFFSET_MS } from "../time-utils";
 import {
   AUTO_COMPLETE_GRACE_MS,
@@ -152,15 +152,16 @@ const collectServiceMessages = async (db: D1Database, templateKeys: string[], si
   return row ?? { sent: 0, unsent: 0 };
 };
 
+const FREE_REMINDER_SQL = "j.template_key = 'reservation_reminder' AND j.payload_json IS NOT NULL AND j.recipient_type = 'customer'";
 // A free reminder that LINE accepted.
-const REMINDED_FREE_SQL = `j.template_key = 'reservation_reminder' AND j.payload_json IS NOT NULL AND j.recipient_type = 'customer' AND ${NOTICE_SENT_SQL}`;
+const REMINDED_FREE_SQL = `${FREE_REMINDER_SQL} AND ${NOTICE_SENT_SQL}`;
 
 /**
  * The reminders sent in the day before the mail, by the time of the send: a later change of the booking neither takes one
  * away nor counts it twice. And the bookings whose window closed in that day without one, for whatever reason: a job that
  * was never made shows up nowhere else.
  */
-const collectFreeReminders = async (db: D1Database, mailMs: number) => {
+const collectFreeReminders = (db: D1Database, mailMs: number) => {
   const sinceMs = mailMs - MILLISECONDS_PER_DAY;
   return db.prepare(`
     SELECT
@@ -169,7 +170,10 @@ const collectFreeReminders = async (db: D1Database, mailMs: number) => {
       (SELECT COUNT(*) FROM reservations r
         WHERE r.start_at >= ? AND r.start_at < ? AND r.status IN ('confirmed', 'completed', 'no_show')
           AND ${FREE_REMINDER_DUE_SQL}
-          AND NOT EXISTS (SELECT 1 FROM notification_jobs j WHERE j.reservation_id = r.id AND ${REMINDED_FREE_SQL})) AS unsent
+          AND NOT EXISTS (SELECT 1 FROM notification_jobs j WHERE j.reservation_id = r.id AND ${REMINDED_FREE_SQL})
+          -- Tried, and no job left: the retention sweep has taken it away, so how it ended is no longer known.
+          AND (r.line_service_token NOT LIKE '${REMINDED_PREFIX}%'
+            OR EXISTS (SELECT 1 FROM notification_jobs j WHERE j.reservation_id = r.id AND ${FREE_REMINDER_SQL}))) AS unsent
   `).bind(new Date(sinceMs).toISOString(), new Date(mailMs).toISOString(), freeReminderVisits(sinceMs)[0], freeReminderVisits(mailMs)[0])
     .first<{ sent: number; unsent: number }>();
 };

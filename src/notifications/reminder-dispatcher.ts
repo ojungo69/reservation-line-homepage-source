@@ -75,7 +75,8 @@ export const FREE_REMINDER_DUE_SQL = `
       SELECT 1 FROM notification_jobs j
       WHERE j.reservation_id = r.id AND j.recipient_type = 'customer'
         AND (j.template_key <> 'reservation_reminder' OR j.payload_json IS NULL)
-        -- No end to the time: a notice after the window says that the booking was confirmed or moved too late for a reminder.
+        -- No end to the time: a notice after the window says that the booking was confirmed or moved too late for a reminder,
+        -- and stands in for a reminder that failed (FR-020).
         AND julianday(j.created_at) >= julianday(r.start_at, '-48 hours')
         AND ((${NOTICE_SENT_SQL}) OR j.last_error = '${LINE_SERVICE_UNKNOWN}'
           OR j.status IN ('queued', 'processing', 'retryable'))

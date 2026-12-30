@@ -354,16 +354,19 @@ describe("LINE's free service message", () => {
     });
 
     it.each([
-      [null, "line-service-undelivered"],
-      ["free:2027-03-10T02:50:00.000Z", "line-service-unknown"]
-    ])("sweeps an unfinished reminder without offering a retry: %s", async (mark, error) => {
+      [null, "line-service-undelivered", true],
+      [null, "line-service-undelivered", false],
+      ["free:2027-03-10T02:50:00.000Z", "line-service-unknown", true],
+      ["free:2027-03-10T02:50:00.000Z", "line-service-unknown", false]
+    ])("sweeps an unfinished reminder without offering a retry, before or after: %s, %s, swept %s", async (mark, error, swept) => {
       await reminder();
       db.sqlite.prepare("UPDATE notification_jobs SET status = 'processing', attempts = 5, locked_until = ?, email_inflight_at = ?")
         .run(at(-1), mark);
+      if (swept) await run("j1");
+      expect((await retryAsAdmin()).ok).toBe(false);
       await run("j1");
       expect(readJob("j1")).toMatchObject({ status: "dead", last_error: error });
       expect(steps()).toEqual([]);
-      expect((await retryAsAdmin()).ok).toBe(false);
     });
 
     it.each([
