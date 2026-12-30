@@ -40,7 +40,7 @@ const FAILURE_LABEL = {
 // `window.status`, which static analysis flags as a deprecated-API use.
 const statusBanner = document.getElementById("status-banner");
 const list = document.getElementById("reservations");
-// Every way out of this page is the shop's talk, so the link is also there when the list cannot be read.
+// Every way out of this page is the shop's talk, so the link stays through every change of the list, a retry too.
 const shopTalk = [document.getElementById("shop-talk")].filter(Boolean);
 const retryButton = document.createElement("button");
 retryButton.type = "button";
@@ -270,7 +270,7 @@ const bootstrap = async (tokensInput) => {
   const run = { isNewest: () => number === newestRun, isOvertaken: () => listsShown !== before };
   retryButton.disabled = true;
   list?.setAttribute("aria-busy", "true");
-  list?.replaceChildren();
+  list?.replaceChildren(...shopTalk);
   setStatus("読み込み中…");
   try {
     const tokens = tokensInput ?? (await initLiff(run));

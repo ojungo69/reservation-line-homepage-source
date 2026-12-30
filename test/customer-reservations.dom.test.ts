@@ -111,16 +111,21 @@ describe("customer reservations page (JSDOM)", () => {
     expect(link?.href).toBe(SHOP_TALK);
   });
 
-  it("keeps one link to the shop's talk when the list cannot be read, and after a retry", async () => {
+  it("keeps one link to the shop's talk when the list cannot be read, during a retry and after it", async () => {
+    let finishRetry!: (response: { status: number; json: () => Promise<unknown> }) => void;
     const fetch = vi.fn()
       .mockResolvedValueOnce({ status: 500, json: async () => ({ ok: false, reason: "internal_error" }) })
-      .mockResolvedValueOnce({ status: 200, json: async () => ({ ok: true, reservations: [] }) });
+      .mockImplementationOnce(() => new Promise((resolve) => { finishRetry = resolve; }));
     const document = await setup([], fetch, { lineTalkUrl: SHOP_TALK });
     const links = () => Array.from(document.querySelectorAll("a"), ({ href }) => href).filter((href) => href === SHOP_TALK);
     expect(document.getElementById("status-banner")?.textContent).toBe("通信に失敗しました");
     expect(links()).toHaveLength(1);
 
     document.querySelector<HTMLButtonElement>("button")!.click();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(links()).toHaveLength(1);
+
+    finishRetry({ status: 200, json: async () => ({ ok: true, reservations: [] }) });
     await vi.waitFor(() => expect(document.querySelector("#reservations .muted + .page-nav a")).not.toBeNull());
     expect(links()).toHaveLength(1);
   });
