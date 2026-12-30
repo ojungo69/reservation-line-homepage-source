@@ -77,7 +77,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 
 ## 予約を探す・変更の記録を読む（044）
 
-組 `find` は `local` と `staging` だけ。どれも読み取りで、操作番号は使わない。
+組は `find`。どれも読み取りで、操作番号は使わない。
 
 | 経路 | 本文 | 成功 |
 |---|---|---|
@@ -114,7 +114,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 | `POST /bookings/:id/transfer` | `transfer` と `change` | `storeId`、`start`、`seen`（045） |
 | `POST /bookings/:id/cancel` | `change` | — |
 
-- 040 の組 `edit` は `local` と `staging` だけ。予約の `revise` は、変えない欄も含めて開始・メニュー・施術時間を全部送る。店とお客様は固定。変更が無ければ 400 `invalid`。
+- 040 の組は `edit`。予約の `revise` は、変えない欄も含めて開始・メニュー・施術時間を全部送る。店とお客様は固定。変更が無ければ 400 `invalid`。
 - 開始は未来の 5 分きざみ。`menuIds` は順に 1〜12 個、重複不可。その店で有効か、すでに付いているものを選ぶ。`minutes` は片付けを含まない施術時間で、5〜235 分の 5 分きざみ。標準と違ってもよい。
 - 新規の確定と開始変更の知らせは、`quiet: true` で今回の分を省く（真偽値、省略時は偽）。前の操作で送信待ちの知らせは残り、送信時点の開始時刻が載る。開始を変えない編集でも知らせない。どちらも再送・照会を含め `tell` は `none`。事前のお知らせは通常どおり。
 - 編集の結果は予約なら `revise`、押さえなら `rehold` で聞く。組を閉じても照会できる。別人や別の対象への番号の使い回しは 409 `done`。
@@ -195,7 +195,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 
 ### 店の休業（042）
 
-組 `closure` は `local` と `staging` だけ。複数店を休みにするときは、店ごとに別の番号で送る。
+組は `closure`。複数店を休みにするときは、店ごとに別の番号で送る。
 
 | 経路 | 本文 | 成功 |
 |---|---|---|
@@ -216,7 +216,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 
 ## 来店・施術記録・キャンセル料（043）
 
-組 `visit` は `local` と `staging` だけ。開いている間、予定・予約詳細・休業の競合などの `Booking`（確定・来店済み・来店なし）に `attendance, hasVisitNote`、顧客詳細の `past[]` にさらに `visitId`（無ければ `null`）が付く。予約詳細には `attendance, attendanceActions, visit, fee, canWriteNote, canReceive` が付く。既存の `status` と `can` は変えない。
+組は `visit`。開いている間、予定・予約詳細・休業の競合などの `Booking`（確定・来店済み・来店なし）に `attendance, hasVisitNote`、顧客詳細の `past[]` にさらに `visitId`（無ければ `null`）が付く。予約詳細には `attendance, attendanceActions, visit, fee, canWriteNote, canReceive` が付く。既存の `status` と `can` は変えない。
 
 - `attendance` は `unrecorded`、`checked_in`、`completed`、`no_show`。チェックインだけなら実績は未確定。
 - `visit` は有効な来店の `{ id, visitedAt, note, noteVersion }` か `null`。来店日時は予約の開始。本文は予定・顧客履歴・操作の照会には含めない。
@@ -240,7 +240,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 
 ### 店替え（045）
 
-組 `transfer` は `local` と `staging` だけ。確認にも確定にも `change` が必要。来店前で開始が未来の確定予約を、別の店へ移す。
+組は `transfer`。確認にも確定にも `change` が必要。来店前で開始が未来の確定予約を、別の店へ移す。
 
 | 経路 | 本文 | 成功 |
 |---|---|---|
@@ -257,7 +257,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 
 ### 次回をまとめて予約する（046）
 
-確認と確定には組 `series` と `answer` が必要。`series` は `local` と `staging` だけで開く。
+確認と確定には組 `series` と `answer` が必要。
 
 | 経路 | 本文 | 成功 |
 |---|---|---|
@@ -274,7 +274,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 
 ### 営業時間と月別集計（047）
 
-組 `hours` と `stats` はそれぞれ `local` と `staging` だけで開く。
+組は `hours` と `stats`。別々に開け閉めする。
 
 | 経路 | 組 | 本文 | 成功 |
 |---|---|---|---|

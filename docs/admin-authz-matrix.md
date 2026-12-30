@@ -245,36 +245,36 @@ Web の管理 API とは別の、短い一覧。端末ごとの Access Service T
 | `POST /api/admin/app/v1/customers/search` | ❌ | ❌ | ✅ 名前・カナ・電話番号の一部で 20 件まで。電話番号は下 4 桁だけ返す。検索の言葉を記録に残さないため POST | `authenticateDevice`（組 `read`） |
 | `GET /api/admin/app/v1/customers/:id` | ❌ | ❌ | ✅ 1 人の電話番号・メモ、先と過去の予約、編集・登録取消の可否。`visit` が開いていれば過去の予約に来店状態・来店番号・記録の有無 | `authenticateDevice`（組 `read`） |
 | `GET /api/admin/app/v1/sent/:operation/:key` | ❌ | ❌ | ✅ 答えが届かなかった操作が済んだかを、操作の番号で聞く。`register`・`withdraw` は顧客番号、`profile` は現在の顧客詳細、`close`・`reopen` は本人の休業番号と現在の休業（取消後は `null`）を返す。来店・記録・受取・受取取消・店替え・まとめ予約も本人の番号だけ。まとめ予約は全件の現在の姿と確定時の知らせ方を返す。`hours` は本人が変えた店・曜日の現在の営業時間を返す。施術記録本文は返さない。何も変えない | `authenticateDevice`（組 `read`） |
-| `POST /api/admin/app/v1/bookings/search` | ❌ | ❌ | ✅ 条件を指定して全期間の予約を 50 件ずつ読む。電話は末尾 4 桁のみ | `authenticateDevice`（組 `find`、`local`・`staging` のみ）、`searchBookings` |
-| `POST /api/admin/app/v1/bookings/:id/history` | ❌ | ❌ | ✅ この予約と対応する来店の変更だけ。施術記録は欄名のみ | `authenticateDevice`（組 `find`、`local`・`staging` のみ）、`bookingHistory` |
-| `POST /api/admin/app/v1/customers/:id/history` | ❌ | ❌ | ✅ 有効な顧客本人とその予約・来店の変更だけ。個人情報は欄名のみ | `authenticateDevice`（組 `find`、`local`・`staging` のみ）、`customerHistory` |
-| `POST /api/admin/app/v1/customers` | ❌ | ❌ | ✅ 名前だけで登録可。同名・同じ電話番号は全候補の確認が必要。予約・通知なし | `authenticateDevice`（組 `register`、`local`・`staging` のみ）、`createAdminCustomer`、`adminWriteGuard`、`unseenCustomerGuard` |
-| `POST /api/admin/app/v1/customers/:id/edit` | ❌ | ❌ | ✅ 名前・よみ・電話・メモ・アレルギーのうち、見た値のままの欄だけ。未確認の一致があれば保存しない | `authenticateDevice`（組 `profile`、`local`・`staging` のみ）、`adminWriteGuard`、`customerProfileStatements`、`unseenCustomerGuard` |
-| `POST /api/admin/app/v1/customers/:id/withdraw` | ❌ | ❌ | ✅ アプリ登録から 24 時間未満で、予約・来店・LINE 連携・統合のない有効な顧客だけをアーカイブ | `authenticateDevice`（組 `profile`、`local`・`staging` のみ）、`adminWriteGuard`、`customerArchiveStatements` |
-| `POST /api/admin/app/v1/series/preview` | ❌ | ❌ | ✅ 登録済みのお客様の次回以降の空きと候補を確認。枠は取らない | `authenticateDevice`（組 `series` と `answer`、`local`・`staging` のみ）、`previewSeries` |
-| `POST /api/admin/app/v1/series` | ❌ | ❌ | ✅ 照合値が一致し、全件入るときだけ確定。確定の知らせはまとめて最大 1 通 | `authenticateDevice`（組 `series` と `answer`、`local`・`staging` のみ）、`adminWriteGuard`、`createSeries` |
+| `POST /api/admin/app/v1/bookings/search` | ❌ | ❌ | ✅ 条件を指定して全期間の予約を 50 件ずつ読む。電話は末尾 4 桁のみ | `authenticateDevice`（組 `find`）、`searchBookings` |
+| `POST /api/admin/app/v1/bookings/:id/history` | ❌ | ❌ | ✅ この予約と対応する来店の変更だけ。施術記録は欄名のみ | `authenticateDevice`（組 `find`）、`bookingHistory` |
+| `POST /api/admin/app/v1/customers/:id/history` | ❌ | ❌ | ✅ 有効な顧客本人とその予約・来店の変更だけ。個人情報は欄名のみ | `authenticateDevice`（組 `find`）、`customerHistory` |
+| `POST /api/admin/app/v1/customers` | ❌ | ❌ | ✅ 名前だけで登録可。同名・同じ電話番号は全候補の確認が必要。予約・通知なし | `authenticateDevice`（組 `register`）、`createAdminCustomer`、`adminWriteGuard`、`unseenCustomerGuard` |
+| `POST /api/admin/app/v1/customers/:id/edit` | ❌ | ❌ | ✅ 名前・よみ・電話・メモ・アレルギーのうち、見た値のままの欄だけ。未確認の一致があれば保存しない | `authenticateDevice`（組 `profile`）、`adminWriteGuard`、`customerProfileStatements`、`unseenCustomerGuard` |
+| `POST /api/admin/app/v1/customers/:id/withdraw` | ❌ | ❌ | ✅ アプリ登録から 24 時間未満で、予約・来店・LINE 連携・統合のない有効な顧客だけをアーカイブ | `authenticateDevice`（組 `profile`）、`adminWriteGuard`、`customerArchiveStatements` |
+| `POST /api/admin/app/v1/series/preview` | ❌ | ❌ | ✅ 登録済みのお客様の次回以降の空きと候補を確認。枠は取らない | `authenticateDevice`（組 `series` と `answer`）、`previewSeries` |
+| `POST /api/admin/app/v1/series` | ❌ | ❌ | ✅ 照合値が一致し、全件入るときだけ確定。確定の知らせはまとめて最大 1 通 | `authenticateDevice`（組 `series` と `answer`）、`adminWriteGuard`、`createSeries` |
 | `POST /api/admin/app/v1/bookings` | ❌ | ❌ | ✅ 登録済みのお客様の予約だけ。`quiet` で確定の知らせを省ける | `authenticateDevice`（組 `answer`）、`createAdminReservation` |
 | `POST /api/admin/app/v1/bookings/:id/approve` | ❌ | ❌ | ✅ 承認待ちだけ。`version` 必須。書き込み時も未提示の重なりを断る | `authenticateDevice`（組 `answer`）、`runAdminReservationAction` |
 | `POST /api/admin/app/v1/bookings/:id/reject` | ❌ | ❌ | ✅ 承認待ちだけ。`version` 必須 | `authenticateDevice`（組 `answer`）、`runAdminReservationAction` |
 | `POST /api/admin/app/v1/bookings/:id/move` | ❌ | ❌ | ✅ 確定した、これからの予約だけ。`version` 必須 | `authenticateDevice`（組 `change`）、`commitAdminRescheduleReservation` |
-| `POST /api/admin/app/v1/bookings/:id/revise` | ❌ | ❌ | ✅ 来店前で開始が未来の確定予約だけ。版・開始・メニュー・施術時間が必須 | `authenticateDevice`（組 `edit`、`local`・`staging` のみ）、`commitAdminReservationEdit`、`adminWriteGuard` |
-| `POST /api/admin/app/v1/bookings/:id/transfer-preview` | ❌ | ❌ | ✅ 先の確定予約の移動先、施術、空き、料金を確認。枠は取らない | `authenticateDevice`（組 `transfer` と `change`、`local`・`staging` のみ）、`previewTransfer` |
-| `POST /api/admin/app/v1/bookings/:id/transfer` | ❌ | ❌ | ✅ 来店前の確定予約を別の店へ移す。版と照合値が必須。LINE は送らない | `authenticateDevice`（組 `transfer` と `change`、`local`・`staging` のみ）、`adminWriteGuard`、`transferReservation` |
+| `POST /api/admin/app/v1/bookings/:id/revise` | ❌ | ❌ | ✅ 来店前で開始が未来の確定予約だけ。版・開始・メニュー・施術時間が必須 | `authenticateDevice`（組 `edit`）、`commitAdminReservationEdit`、`adminWriteGuard` |
+| `POST /api/admin/app/v1/bookings/:id/transfer-preview` | ❌ | ❌ | ✅ 先の確定予約の移動先、施術、空き、料金を確認。枠は取らない | `authenticateDevice`（組 `transfer` と `change`）、`previewTransfer` |
+| `POST /api/admin/app/v1/bookings/:id/transfer` | ❌ | ❌ | ✅ 来店前の確定予約を別の店へ移す。版と照合値が必須。LINE は送らない | `authenticateDevice`（組 `transfer` と `change`）、`adminWriteGuard`、`transferReservation` |
 | `POST /api/admin/app/v1/bookings/:id/cancel` | ❌ | ❌ | ✅ 確定した、これからの予約だけ。`version` 必須 | `authenticateDevice`（組 `change`）、`runAdminReservationAction` |
 | `POST /api/admin/app/v1/blocks` | ❌ | ❌ | ✅ 店舗、時刻、題だけの「予約を受けない時間」。予定に出る範囲なら、過ぎた時刻も | `authenticateDevice`（組 `hold`）、`createAdminExternalBlock` |
-| `POST /api/admin/app/v1/blocks/:id/revise` | ❌ | ❌ | ✅ 有効な `admin_block` で休業の写しを除く。表示した時刻と題が必須 | `authenticateDevice`（組 `edit`、`local`・`staging` のみ）、`editAdminExternalBlock`、`adminWriteGuard` |
+| `POST /api/admin/app/v1/blocks/:id/revise` | ❌ | ❌ | ✅ 有効な `admin_block` で休業の写しを除く。表示した時刻と題が必須 | `authenticateDevice`（組 `edit`）、`editAdminExternalBlock`、`adminWriteGuard` |
 | `POST /api/admin/app/v1/blocks/:id/cancel` | ❌ | ❌ | ✅ `admin_block` だけ。終日の休業の写しは消せない | `authenticateDevice`（組 `hold`）、`cancelAdminExternalBlock` |
 | `POST /api/admin/app/v1/blocks/:id/book` | ❌ | ❌ | ✅ Google から取り込んだ、これから始まる枠だけ。登録済みのお客様の予約にする。Google の予定は変えない | `authenticateDevice`（組 `adopt`）、`createAdminReservation` |
-| `POST /api/admin/app/v1/stores/:id/hours/read` | ❌ | ❌ | ✅ 全曜日の営業時間と指定日の休業 | `authenticateDevice`（組 `hours`、`local`・`staging` のみ）、`readHours` |
-| `POST /api/admin/app/v1/stores/:id/hours` | ❌ | ❌ | ✅ 見たままの曜日だけ変更。予約が新たにはみ出す変更は不可 | `authenticateDevice`（組 `hours`、`local`・`staging` のみ）、`isAdminAllowedForStoreSettings`、`adminWriteGuard`、`setHours` |
-| `POST /api/admin/app/v1/stats/month` | ❌ | ❌ | ✅ 月別・店舗別の件数、人数と時間。個人情報なし | `authenticateDevice`（組 `stats`、`local`・`staging` のみ）、`readMonthStats` |
-| `POST /api/admin/app/v1/closures` | ❌ | ❌ | ✅ 1 店の通常休業。確定・承認待ちが重なるときは予約一覧を返し、休業を作らない | `authenticateDevice`（組 `closure`、`local`・`staging` のみ）、`isAdminAllowedForStoreSettings`、`adminWriteGuard`、`createClosureStatements` |
-| `POST /api/admin/app/v1/closures/:id/cancel` | ❌ | ❌ | ✅ 管理画面・アプリの通常休業だけ。外部予定に連動するものは除く | `authenticateDevice`（組 `closure`、`local`・`staging` のみ）、`isAdminAllowedForStoreSettings`、`adminWriteGuard`、`deleteClosureStatements` |
-| `POST /api/admin/app/v1/bookings/:id/attendance` | ❌ | ❌ | ✅ 開始後に来店なし、施術終了後に来店済み。訂正はこの 2 状態間だけ | `authenticateDevice`（組 `visit`、`local`・`staging` のみ）、`adminWriteGuard`、`attendanceStatements` |
-| `POST /api/admin/app/v1/bookings/:id/visit-note` | ❌ | ❌ | ✅ 当該予約の有効な来店だけ。元の記録と予約版が必須 | `authenticateDevice`（組 `visit`、`local`・`staging` のみ）、`adminWriteGuard`、`visitNoteStatements` |
-| `POST /api/admin/app/v1/fees/search` | ❌ | ❌ | ✅ 全店・全期間の未納を 200 件ずつ読む | `authenticateDevice`（組 `visit`、`local`・`staging` のみ）、`listUnpaidCancellationFees` |
-| `POST /api/admin/app/v1/bookings/:id/receive` | ❌ | ❌ | ✅ 来店なしで、予約版・未納版・未納日時が一致したときだけ | `authenticateDevice`（組 `visit`、`local`・`staging` のみ）、`adminWriteGuard`、`cancellationFeeStatements` |
-| `POST /api/admin/app/v1/bookings/:id/undo-receipt` | ❌ | ❌ | ✅ 本人の直前の受取だけ。元の未納日時を復元 | `authenticateDevice`（組 `visit`、`local`・`staging` のみ）、`adminWriteGuard`、`cancellationFeeStatements` |
+| `POST /api/admin/app/v1/stores/:id/hours/read` | ❌ | ❌ | ✅ 全曜日の営業時間と指定日の休業 | `authenticateDevice`（組 `hours`）、`readHours` |
+| `POST /api/admin/app/v1/stores/:id/hours` | ❌ | ❌ | ✅ 見たままの曜日だけ変更。予約が新たにはみ出す変更は不可 | `authenticateDevice`（組 `hours`）、`isAdminAllowedForStoreSettings`、`adminWriteGuard`、`setHours` |
+| `POST /api/admin/app/v1/stats/month` | ❌ | ❌ | ✅ 月別・店舗別の件数、人数と時間。個人情報なし | `authenticateDevice`（組 `stats`）、`readMonthStats` |
+| `POST /api/admin/app/v1/closures` | ❌ | ❌ | ✅ 1 店の通常休業。確定・承認待ちが重なるときは予約一覧を返し、休業を作らない | `authenticateDevice`（組 `closure`）、`isAdminAllowedForStoreSettings`、`adminWriteGuard`、`createClosureStatements` |
+| `POST /api/admin/app/v1/closures/:id/cancel` | ❌ | ❌ | ✅ 管理画面・アプリの通常休業だけ。外部予定に連動するものは除く | `authenticateDevice`（組 `closure`）、`isAdminAllowedForStoreSettings`、`adminWriteGuard`、`deleteClosureStatements` |
+| `POST /api/admin/app/v1/bookings/:id/attendance` | ❌ | ❌ | ✅ 開始後に来店なし、施術終了後に来店済み。訂正はこの 2 状態間だけ | `authenticateDevice`（組 `visit`）、`adminWriteGuard`、`attendanceStatements` |
+| `POST /api/admin/app/v1/bookings/:id/visit-note` | ❌ | ❌ | ✅ 当該予約の有効な来店だけ。元の記録と予約版が必須 | `authenticateDevice`（組 `visit`）、`adminWriteGuard`、`visitNoteStatements` |
+| `POST /api/admin/app/v1/fees/search` | ❌ | ❌ | ✅ 全店・全期間の未納を 200 件ずつ読む | `authenticateDevice`（組 `visit`）、`listUnpaidCancellationFees` |
+| `POST /api/admin/app/v1/bookings/:id/receive` | ❌ | ❌ | ✅ 来店なしで、予約版・未納版・未納日時が一致したときだけ | `authenticateDevice`（組 `visit`）、`adminWriteGuard`、`cancellationFeeStatements` |
+| `POST /api/admin/app/v1/bookings/:id/undo-receipt` | ❌ | ❌ | ✅ 本人の直前の受取だけ。元の未納日時を復元 | `authenticateDevice`（組 `visit`）、`adminWriteGuard`、`cancellationFeeStatements` |
 
 ### HTML routes
 
