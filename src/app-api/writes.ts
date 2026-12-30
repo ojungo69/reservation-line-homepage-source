@@ -6,6 +6,7 @@ import {
 } from "../admin/reservation-reschedule";
 import { parseStrictIsoOffsetInstantMs } from "../admin/parse-iso-instant";
 import { runAdminReservationAction } from "../admin/reservations";
+import { fetchClosure } from "../admin/settings-closures";
 import { fetchAdminActionIdempotency } from "../admin/settings-common";
 import { isAdminMutationRateLimited } from "../admin/settings-route-helpers";
 import { adminWriteSnapshot } from "../admin/write-authorization";
@@ -13,8 +14,8 @@ import { sha256Hex } from "../crypto-utils";
 import { getString, getStringArray, scheduleQueueKicks, triggerReservationWorkflow } from "../routes/shared";
 import { isWorkflowEnabled } from "../runtime-config";
 import { answer, refuse, type AppRequest } from "./auth";
-import { customerDetails, isAnswerable, readBooking, type Operation } from "./bookings";
-import { readBlock, type BookingRow } from "./desk";
+import { customerDetails, isAnswerable, readBooking, visitResult, type Operation, type VisitOperation } from "./bookings";
+import { readBlock, toClosure, type BookingRow } from "./desk";
 import type { Tell } from "./tell";
 
 // Every write carries one number per press of a button. When no answer comes back the app sends the same thing again,
@@ -23,8 +24,9 @@ import type { Tell } from "./tell";
 export const KEY = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 const OPERATIONS = [
-  "approve", "reject", "move", "cancel", "create", "adopt", "hold", "unhold", "register", "revise", "rehold", "profile", "withdraw"
-] as const satisfies readonly (Operation | "create" | "adopt" | "hold" | "unhold" | "register" | "rehold" | "profile" | "withdraw")[];
+  "approve", "reject", "move", "cancel", "create", "adopt", "hold", "unhold", "register", "revise", "rehold", "profile", "withdraw", "close", "reopen",
+  "attendance", "visit_note", "receive", "undo_receipt"
+] as const satisfies readonly (Operation | "create" | "adopt" | "hold" | "unhold" | "register" | "rehold" | "profile" | "withdraw" | "close" | "reopen" | VisitOperation)[];
 
 /** The number as it is stored. With the operation in it, a number cannot report another operation's success. */
 export const numberFor = (operation: (typeof OPERATIONS)[number], key: string) => `app:${operation}:${key}`;
@@ -94,16 +96,22 @@ export const registrationFor = async ({ db, nowMs }: AppRequest, number: string)
   return { reason: row.status === "started" ? "idempotency_in_progress" : "idempotency_conflict" };
 };
 
-export const profileHash = (request: AppRequest, number: string, id: string) =>
+export const targetHash = (request: AppRequest, number: string, id: string) =>
   sha256Hex(JSON.stringify([number, request.admin.id, id]));
 
-export const profileFor = async (request: AppRequest, number: string) => {
+export const targetFor = async (request: AppRequest, number: string, type: "customer" | "store_closure" | "reservation") => {
   const row = await fetchAdminActionIdempotency(request.db, number, new Date(request.nowMs).toISOString());
   if (!row) return null;
   if (row.status === "started") return { reason: "idempotency_in_progress" };
-  if (row.status !== "succeeded" || row.target_type !== "customer" || !row.target_id ||
-      row.request_hash !== await profileHash(request, number, row.target_id)) return { reason: "idempotency_conflict" };
-  return { customerId: row.target_id };
+  if (row.status !== "succeeded" || row.target_type !== type || !row.target_id ||
+      row.request_hash !== await targetHash(request, number, row.target_id)) return { reason: "idempotency_conflict" };
+  return { id: row.target_id, auditId: row.id };
+};
+
+export const closureResult = async ({ db }: AppRequest, operation: "close" | "reopen", closureId: string) => {
+  if (operation === "reopen") return { closureId, closure: null };
+  const row = await fetchClosure(db, closureId);
+  return { closureId, closure: row && toClosure(row), keptCount: 0 };
 };
 
 /**
@@ -114,14 +122,30 @@ export const readSent = async (request: AppRequest): Promise<Response> => {
   const { c } = request, operation = OPERATIONS.find((name) => name === c.req.param("operation")), key = c.req.param("key") ?? "";
   if (!operation || !KEY.test(key)) return refuse(c, 400, "invalid");
   const number = numberFor(operation, key);
+  if (operation === "attendance" || operation === "visit_note" || operation === "receive" || operation === "undo_receipt") {
+    try {
+      const saved = await targetFor(request, number, "reservation");
+      return saved?.id ? await visitResult(request, operation, saved.id, saved.auditId, true) : answer(c, { done: false });
+    } catch {
+      return refuse(c, 500, "failed");
+    }
+  }
+  if (operation === "close" || operation === "reopen") {
+    try {
+      const result = await targetFor(request, number, "store_closure");
+      return answer(c, result?.id ? { done: true, ...await closureResult(request, operation, result.id) } : { done: false });
+    } catch {
+      return refuse(c, 500, "failed");
+    }
+  }
   if (operation === "register" || operation === "profile" || operation === "withdraw") {
     try {
-      const result = operation === "register" ? await registrationFor(request, number) : await profileFor(request, number);
-      if (operation === "profile" && result?.customerId) {
-        const details = await customerDetails(request, result.customerId);
+      const customerId = operation === "register" ? (await registrationFor(request, number))?.customerId : (await targetFor(request, number, "customer"))?.id;
+      if (operation === "profile" && customerId) {
+        const details = await customerDetails(request, customerId);
         if (details) return answer(c, { done: true, ...details });
       }
-      return answer(c, result?.customerId ? { done: true, customerId: result.customerId } : { done: false });
+      return answer(c, customerId ? { done: true, customerId } : { done: false });
     } catch {
       console.error("[app-api] reading a registration failed");
       return refuse(c, 500, "failed");

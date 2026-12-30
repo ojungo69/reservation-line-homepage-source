@@ -13,7 +13,7 @@ vi.mock("../src/runtime-config", async (original) => {
 
 type Span = { start: string; end: string };
 type Desk = {
-  registers: boolean; edits: boolean; profiles: boolean;
+  registers: boolean; edits: boolean; profiles: boolean; closures: boolean; visits: boolean; finds: boolean; closureList: Record<string, unknown>[];
   now: string; from: string; to: string; stores: { id: string; name: string }[];
   menus: { id: string; storeId: string; name: string; minutes: number; within?: string[] }[];
   rules: { cleaning: number; step: number };
@@ -48,7 +48,7 @@ afterEach(() => {
 });
 
 describe("GET /desk", () => {
-  it.each(["register", "edit", "profile"] as const)("reports %s independently, without adding an alert", async (group) => {
+  it.each(["register", "edit", "profile", "closure", "visit", "find"] as const)("reports %s independently, without adding an alert", async (group) => {
     const flag = `${group}s` as const;
     const before = await desk();
     expect(before[flag]).toBe(false);
@@ -93,7 +93,13 @@ describe("GET /desk", () => {
   it("tells closed days from days with a reason, and takes closures out of the open hours", async () => {
     shop.close(jst("2027-01-08", "00:00"), jst("2027-01-09", "00:00"), "研修 090-0000-1234");
     shop.close(jst("2027-01-09", "14:00"), jst("2027-01-09", "16:00"), null);
-    const { hours } = await desk();
+    shop.close(jst("2027-03-25", "00:00"), jst("2027-03-26", "00:00"), null);
+    shop.close(jst("2026-12-22", "00:00"), jst("2026-12-24", "00:00"), null);
+    const { hours, closureList } = await desk();
+    expect(closureList).toEqual([
+      { id: "c0", storeId: "kyoto", start: jst("2027-01-08", "00:00"), end: jst("2027-01-09", "00:00"), label: "研修 [電話番号]" },
+      { id: "c1", storeId: "kyoto", start: jst("2027-01-09", "14:00"), end: jst("2027-01-09", "16:00"), label: null }
+    ]);
     const day = (date: string) => hours.find((row) => row.date === date);
     expect(day("2027-01-13")).toBeUndefined();
     expect(day("2027-01-08")).toMatchObject({ open: [], free: [], closure: "研修 [電話番号]" });
@@ -153,6 +159,17 @@ describe("GET /desk", () => {
     const { json } = await phone.send("GET", "/desk");
     groups.add(group);
     expect(json.alerts).toEqual([{ kind: group, text: expect.stringContaining(words) }]);
+  });
+
+  it("keeps the desk and all closed hours available past 1,000 closures", async () => {
+    for (let i = 0; i < 1000; i++) shop.close(jst("2027-01-08", "00:00"), jst("2027-01-09", "00:00"), null);
+    shop.close(jst("2027-01-09", "00:00"), jst("2027-01-10", "00:00"), "研修");
+    const id = shop.book({ start: jst("2027-01-10", "10:00"), minutes: 60, status: "pending_approval" });
+    const plan = await desk();
+    expect(plan).toMatchObject({ closures: false, bookings: [{ id }], requests: [{ id }] });
+    expect(plan.closureList).toHaveLength(1001);
+    expect(plan.hours.find((day) => day.storeId === "kyoto" && day.date === "2027-01-09"))
+      .toMatchObject({ open: [], free: [], closure: "研修" });
   });
 
   it("fails rather than leaving a booking out", async () => {

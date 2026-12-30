@@ -10,7 +10,7 @@ import { createAdminReservation } from "../src/admin/reservation-create";
 import { sha256Hex } from "../src/crypto-utils";
 import * as sentry from "../src/sentry-helpers";
 import { hashRateLimitKey } from "../src/auth/reservation-gate";
-import { accessToken, createAppFixture, createDeviceKey, watchDatabase } from "./helpers/app-device";
+import { accessToken, anotherOperator, createAppFixture, createDeviceKey, watchDatabase } from "./helpers/app-device";
 import { createShop, jst } from "./helpers/app-shop";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
@@ -328,18 +328,6 @@ it.each(["booking", "manual visit", "LINE link"])("rejects a %s if withdrawal wi
   expect(["reservations", "customer_visits", "line_identities", "audit_logs"].map(count)).toEqual([0, 0, 0, 2]);
 });
 
-const anotherOperator = () => {
-  const device = createDeviceKey();
-  db.sqlite.exec(`
-    INSERT INTO admin_users (id, email, access_subject, role) VALUES ('other', 'other@example.invalid', 'other', 'system_admin');
-    INSERT INTO app_devices (id, admin_user_id, access_client_id, access_token_id, label, pair_code_hash, pair_expires_at, created_at, updated_at)
-      SELECT 'other', 'other', 'other.access', 'other-token', label, lower(hex(randomblob(32))), pair_expires_at, created_at, updated_at
-      FROM app_devices WHERE id = 'device-1'`);
-  db.sqlite.prepare("UPDATE app_devices SET public_key = ? WHERE id = 'other'").run(device.publicKey);
-  db.sqlite.prepare("UPDATE app_devices SET paired_at = ? WHERE id = 'other'").run(NOW);
-  return { access: accessToken("other.access"), proof: { key: device.privateKey } };
-};
-
 const details = async (id: string) => (await phone.send("GET", `/customers/${id}`)).json;
 const edit = (id: string, was: unknown, set: unknown, extra: Record<string, unknown> = {}) =>
   phone.send("POST", `/customers/${id}/edit`, { key: randomUUID(), was, set, ...extra });
@@ -443,7 +431,7 @@ it("rejects invalid profile input before a replay or rate charge", async () => {
 });
 
 it("keeps different edits from two operators in the same second and never normalizes untouched legacy data", async () => {
-  const id = await registered(), other = anotherOperator();
+  const id = await registered(), other = anotherOperator(db);
   db.sqlite.prepare("UPDATE customers SET phone_normalized = '123', memo = ' ' WHERE id = ?").run(id);
   const memo = await edit(id, { memo: " " }, { memo: "a" });
   expect(memo.json.phone).toBe("123");
@@ -519,7 +507,7 @@ it("withdraws once even for another operator, preserving the original registrati
   const id = await registered();
   expect((await details(id)).can).toEqual({ edit: true, withdraw: true });
   vi.setSystemTime(Date.parse(NOW) + 86_399_000);
-  const other = anotherOperator(), key = randomUUID(), send = () => phone.send("POST", `/customers/${id}/withdraw`, { key }, other);
+  const other = anotherOperator(db), key = randomUUID(), send = () => phone.send("POST", `/customers/${id}/withdraw`, { key }, other);
   phone.bindings.DB = watchDatabase(db, () => { vi.setSystemTime(Date.parse(NOW) + 86_400_000); });
   expect(await send()).toMatchObject({ status: 200, json: { ok: true, customerId: id } });
   expect((await send()).status).toBe(200);
@@ -618,12 +606,12 @@ it("confirms a past edit without disclosing details after withdrawal", async () 
   expect((await withdraw(id)).status).toBe(200);
   expect(await details(id)).toEqual({ ok: false, error: "gone" });
   expect((await phone.send("GET", path)).json).toEqual({ ok: true, done: true, customerId: id });
-  expect((await phone.send("GET", path, undefined, anotherOperator())).json).toEqual({ ok: true, done: false });
+  expect((await phone.send("GET", path, undefined, anotherOperator(db))).json).toEqual({ ok: true, done: false });
 });
 
 it.each(["edit", "withdraw"])("replays %s only for the same person, operation and target, including after a lost reply", async (action) => {
   vi.setSystemTime(Date.parse(NOW) + 1);
-  const other = anotherOperator(), registerKey = randomUUID(), id = await registered({ key: registerKey }), key = randomUUID();
+  const other = anotherOperator(db), registerKey = randomUUID(), id = await registered({ key: registerKey }), key = randomUUID();
   const editing = action === "edit", op = editing ? "profile" : "withdraw";
   const body = editing ? { key, was: { memo: null }, set: { memo: "first" } } : { key };
   const path = `/customers/${id}/${action}`, sent = `/sent/${op}/${key}`;

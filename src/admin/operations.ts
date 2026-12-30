@@ -261,6 +261,10 @@ export const CUSTOMER_VISITS_PAGE_SIZE = 50;
 const CUSTOMER_RESERVATIONS_PAGE_SIZE = 50;
 const CUSTOMER_CONSENTS_PAGE_SIZE = 50;
 
+export const VISIT_RESERVATION_JOIN = `LEFT JOIN reservations ON reservations.id = customer_visits.reservation_id
+  AND reservations.customer_id = customer_visits.customer_id
+  AND reservations.store_id = customer_visits.store_id`;
+
 type CustomerVisitRow = {
   id: string;
   reservation_id: string | null;
@@ -306,9 +310,7 @@ const selectCustomerVisitsPage = (
                staff_members.display_name AS recorded_by_name
         FROM customer_visits
         JOIN stores ON stores.id = customer_visits.store_id
-        LEFT JOIN reservations ON reservations.id = customer_visits.reservation_id
-          AND reservations.customer_id = customer_visits.customer_id
-          AND reservations.store_id = customer_visits.store_id
+        ${VISIT_RESERVATION_JOIN}
         LEFT JOIN services ON services.id = reservations.service_id
         LEFT JOIN admin_users ON admin_users.id = customer_visits.recorded_by
         LEFT JOIN staff_members ON staff_members.id = admin_users.staff_member_id
@@ -816,17 +818,6 @@ export async function listAdminReservations(input: {
   };
 }
 
-// Days between two YYYY-MM-DD JST keys, treating both as full JST days.
-// Returns +1 for from==to (single-day range), +92 for a 92-day inclusive
-// span (from..to). Negative when to < from.
-const jstDaySpan = (from: string, to: string): number => {
-  const fromRange = jstDayRangeFromKey(from);
-  const toRange = jstDayRangeFromKey(to);
-  if (!fromRange || !toRange) return Number.NaN;
-  const diffMs = Date.parse(toRange.startAt) - Date.parse(fromRange.startAt);
-  return Math.round(diffMs / DAY_MS) + 1;
-};
-
 export type AdminReservationPeriodOutcome =
   | {
       ok: true;
@@ -892,7 +883,7 @@ function buildKeywordFilterClause(
 }
 
 function expandVirtualStatusFilter(
-  statuses: ReadonlySet<string>
+  table: string, statuses: ReadonlySet<string>
 ): { condition: string | null; bindings: unknown[] } {
   const hasCheckedIn = statuses.has("checked_in");
   const hasConfirmed = statuses.has("confirmed");
@@ -906,13 +897,13 @@ function expandVirtualStatusFilter(
   if (dbStatuses.size > 0) {
     const placeholders = Array.from(dbStatuses, () => "?").join(",");
     const confirmedOnlyGuard = hasConfirmed && !hasCheckedIn
-      ? " AND (reservations.status != 'confirmed' OR reservations.checked_in_at IS NULL)"
+      ? ` AND (${table}.status != 'confirmed' OR ${table}.checked_in_at IS NULL)`
       : "";
-    clauses.push(`(reservations.status IN (${placeholders})${confirmedOnlyGuard})`);
+    clauses.push(`(${table}.status IN (${placeholders})${confirmedOnlyGuard})`);
     for (const s of dbStatuses) bindings.push(s);
   }
   if (hasCheckedIn) {
-    clauses.push("(reservations.status = 'confirmed' AND reservations.checked_in_at IS NOT NULL)");
+    clauses.push(`(${table}.status = 'confirmed' AND ${table}.checked_in_at IS NOT NULL)`);
   }
 
   return clauses.length > 0
@@ -920,47 +911,31 @@ function expandVirtualStatusFilter(
     : { condition: null, bindings: [] };
 }
 
-function buildReservationFilterClauses(input: {
-  storeId?: string;
-  statuses?: ReadonlySet<string>;
-  serviceId?: string;
-  keyword?: string;
-  isStaff: boolean;
-}): { ok: true; conditions: string[]; params: unknown[] } | { ok: false; reason: "invalid_keyword" } {
+export function reservationFilters(
+  table: "reservations" | "r", period: { from: string; to: string } | null, storeId?: string, statuses?: ReadonlySet<string>
+): { ok: true; conditions: string[]; params: unknown[] } | AdminReservationPeriodFailure {
   const conditions: string[] = [];
   const params: unknown[] = [];
-
-  if (input.storeId !== undefined) {
-    conditions.push("reservations.store_id = ?");
-    params.push(input.storeId);
+  if (period) {
+    const from = jstDayRangeFromKey(period.from), to = jstDayRangeFromKey(period.to);
+    if (!from || !to) return { ok: false, reason: "invalid_date" };
+    const span = (Date.parse(to.endAt) - Date.parse(from.startAt)) / DAY_MS;
+    if (span < 1) return { ok: false, reason: "invalid_range" };
+    if (span > PERIOD_MAX_DAYS) return { ok: false, reason: "range_too_large" };
+    conditions.push(`${table}.start_at >= ?`, `${table}.start_at < ?`);
+    params.push(from.startAt, to.endAt);
   }
-
-  if (input.statuses && input.statuses.size > 0) {
-    const { condition, bindings } = expandVirtualStatusFilter(input.statuses);
+  if (storeId !== undefined) {
+    conditions.push(`${table}.store_id = ?`);
+    params.push(storeId);
+  }
+  if (statuses?.size) {
+    const { condition, bindings } = expandVirtualStatusFilter(table, statuses);
     if (condition) {
       conditions.push(condition);
       params.push(...bindings);
     }
   }
-
-  if (input.serviceId !== undefined) {
-    // Legacy reservations may carry only the single-service `reservations.service_id`
-    // column with no `reservation_services` junction rows (the SELECT already
-    // falls back to `services.name` for that case). Match either source so the
-    // filter returns historical rows alongside multi-menu ones.
-    conditions.push(
-      "(reservations.service_id = ? OR EXISTS (SELECT 1 FROM reservation_services rs WHERE rs.reservation_id = reservations.id AND rs.service_id = ?))"
-    );
-    params.push(input.serviceId, input.serviceId);
-  }
-
-  if (input.keyword !== undefined && input.keyword.length > 0) {
-    const keywordClause = buildKeywordFilterClause(input.keyword, input.isStaff);
-    if (!keywordClause.ok) return { ok: false, reason: keywordClause.reason };
-    conditions.push(keywordClause.condition);
-    params.push(...keywordClause.params);
-  }
-
   return { ok: true, conditions, params };
 }
 
@@ -983,39 +958,23 @@ export async function listAdminReservationsForPeriod(input: {
   // keeps the existing single-shot callers unchanged.
   offset?: number;
 }): Promise<AdminReservationPeriodOutcome> {
-  if (!isJstDayKey(input.from) || !isJstDayKey(input.to)) {
-    return { ok: false, reason: "invalid_date" };
-  }
-  const fromRange = jstDayRangeFromKey(input.from);
-  const toRange = jstDayRangeFromKey(input.to);
-  if (!fromRange || !toRange) {
-    return { ok: false, reason: "invalid_date" };
-  }
-  if (Date.parse(toRange.startAt) < Date.parse(fromRange.startAt)) {
-    return { ok: false, reason: "invalid_range" };
-  }
-  const span = jstDaySpan(input.from, input.to);
-  if (span > PERIOD_MAX_DAYS) {
-    return { ok: false, reason: "range_too_large" };
+  const filters = reservationFilters("reservations", input, input.storeId, input.statuses);
+  if (!filters.ok) return filters;
+  const { conditions, params } = filters;
+  if (input.serviceId !== undefined) {
+    // Legacy reservations may have only the primary service, without any junction rows.
+    conditions.push(
+      "(reservations.service_id = ? OR EXISTS (SELECT 1 FROM reservation_services rs WHERE rs.reservation_id = reservations.id AND rs.service_id = ?))"
+    );
+    params.push(input.serviceId, input.serviceId);
   }
 
-  const filters = buildReservationFilterClauses({
-    storeId: input.storeId,
-    statuses: input.statuses,
-    serviceId: input.serviceId,
-    keyword: input.keyword,
-    isStaff: input.isStaff
-  });
-  if (!filters.ok) {
-    return { ok: false, reason: filters.reason };
+  if (input.keyword !== undefined && input.keyword.length > 0) {
+    const keywordClause = buildKeywordFilterClause(input.keyword, input.isStaff);
+    if (!keywordClause.ok) return { ok: false, reason: keywordClause.reason };
+    conditions.push(keywordClause.condition);
+    params.push(...keywordClause.params);
   }
-
-  const conditions: string[] = [
-    "reservations.start_at >= ?",
-    "reservations.start_at < ?",
-    ...filters.conditions
-  ];
-  const params: unknown[] = [fromRange.startAt, toRange.endAt, ...filters.params];
 
   // Stable tiebreaker on `reservations.id` so OFFSET pagination cannot skip
   // or duplicate rows when ties exist on (start_at, stores.name).
@@ -1927,6 +1886,12 @@ export type AdminAuditFilter = {
   limit?: number;
 };
 
+export const AUDIT_ORDER = "julianday(created_at) DESC, id DESC";
+
+export const auditActorSql = (name: string) => `(SELECT ${name}
+  FROM admin_users au LEFT JOIN staff_members sm ON sm.id = au.staff_member_id
+  WHERE au.id = audit_logs.actor_id)`;
+
 export async function listAdminAuditLogs(input: {
   db: D1Database;
   admin: AdminUser;
@@ -1988,12 +1953,10 @@ export async function listAdminAuditLogs(input: {
           -- actor_id is admin_users.id; the activity page shows the staff member's name.
           -- Service Token rows have no staff member, so they show their placeholder
           -- email (service-token+<Client ID>@internal.invalid, not a secret) instead.
-          (SELECT CASE WHEN au.is_service_token = 1 THEN au.email ELSE sm.display_name END
-             FROM admin_users au LEFT JOIN staff_members sm ON sm.id = au.staff_member_id
-            WHERE au.id = audit_logs.actor_id) AS actor_name
+          ${auditActorSql("CASE WHEN au.is_service_token = 1 THEN au.email ELSE sm.display_name END")} AS actor_name
         FROM audit_logs
         ${whereClause}
-        ORDER BY julianday(created_at) DESC, id DESC
+        ORDER BY ${AUDIT_ORDER}
         LIMIT ?
       `;
 

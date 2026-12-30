@@ -1,4 +1,4 @@
-import { adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
+import { actingDevice, adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
 import type { AdminUser } from "./access";
 import { safeCaptureException } from "../sentry-helpers";
 import { parseIsoInstantToCanonical } from "./parse-iso-instant";
@@ -157,7 +157,7 @@ const resolveCreateIdempotency = (
   return { ok: false, error: "idempotency_in_progress" };
 };
 
-type ClosureRow = {
+export type ClosureRow = {
   id: string;
   store_id: string;
   starts_at: string;
@@ -165,15 +165,29 @@ type ClosureRow = {
   reason: string | null;
   source: "admin" | "google_external_block";
   external_block_id: string | null;
+  created_on_web: number;
 };
 
-const fetchClosure = async (db: D1Database, id: string): Promise<ClosureRow | null> =>
+export const fetchClosure = async (db: D1Database, id: string): Promise<ClosureRow | null> =>
   await db
     .prepare(
-      `SELECT id, store_id, starts_at, ends_at, reason, source, external_block_id FROM store_closures WHERE id = ?`
+      `SELECT id, store_id, starts_at, ends_at, reason, source, external_block_id,
+         NOT EXISTS (SELECT 1 FROM audit_logs a
+           WHERE a.target_type = 'store_closure' AND a.target_id = store_closures.id AND a.action = 'settings.closures.create'
+             AND NOT COALESCE(CASE WHEN json_valid(a.metadata_json) THEN json_type(a.metadata_json, '$.deviceId') IS NULL
+               AND json_type(a.metadata_json, '$.reason') IN ('text', 'null') END, 0)) AS created_on_web
+       FROM store_closures WHERE id = ?`
     )
     .bind(id)
     .first<ClosureRow>();
+
+export const CLOSURE_BOOKINGS = `r.store_id = ? AND r.status IN ('pending_approval', 'confirmed')
+  AND r.start_at < ? AND r.end_at > ?`;
+export const CLOSURE_MINIMO = `b.store_id = ? AND b.source = 'minimo' AND b.status = 'active'
+  AND ((b.start_at < ? AND b.end_at > ?) OR EXISTS (
+    SELECT 1 FROM slot_locks l WHERE l.owner_type = 'external_block' AND l.owner_id = b.id
+      AND l.slot_at < ? AND l.slot_at >= ?
+  ))`;
 
 // Booking + reschedule paths treat any overlapping store_closures row as
 // closed time. Creating or extending a closure across a window that still
@@ -189,11 +203,7 @@ export const countOverlappingReservationsForClosure = async (input: {
 }): Promise<number> => {
   const row = await input.db
     .prepare(
-      `SELECT COUNT(*) AS count FROM reservations
-       WHERE store_id = ?
-         AND status IN ('pending_approval', 'confirmed')
-         AND start_at < ?
-         AND end_at > ?`
+      `SELECT COUNT(*) AS count FROM reservations r WHERE ${CLOSURE_BOOKINGS}`
     )
     .bind(input.storeId, input.endsAt, input.startsAt)
     .first<{ count: number }>();
@@ -230,6 +240,53 @@ async function handleClosureUpdateBatchError(
   });
   return { ok: false, error: "write_failed" };
 }
+
+const closureAudit = (
+  db: D1Database, admin: AdminUser, id: string, action: "create" | "delete", metadata: Record<string, unknown>, nowIso?: string
+) => db.prepare(`
+  INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id, metadata_json${nowIso ? ", created_at" : ""})
+  VALUES (?, ${action === "delete" || nowIso ? "CASE WHEN changes() = 1 THEN 'staff' ELSE 'closure_update_conflict' END" : "'staff'"},
+    ?, ?, 'store_closure', ?, ?${nowIso ? ", ?" : ""})
+`).bind(crypto.randomUUID(), admin.id, `settings.closures.${action}`, id,
+  JSON.stringify({ closureId: id, ...metadata, adminRole: admin.role, ...actingDevice(admin) }), ...(nowIso ? [nowIso] : []));
+
+// Include the requested end as one last start so a trailing gap counts too.
+const HAS_OPEN_TIME = `WHERE changes() = 1
+  AND NOT EXISTS (SELECT 1 FROM external_blocks b WHERE ${CLOSURE_MINIMO})
+  AND EXISTS (
+    SELECT 1 FROM (
+      SELECT starts_at, MAX(ends_at) OVER (ORDER BY starts_at ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS covered_until
+      FROM (
+        SELECT starts_at, ends_at FROM store_closures WHERE store_id = ?2 AND starts_at < ?4 AND ends_at > ?3
+        UNION ALL SELECT ?4, NULL
+      )
+    ) WHERE starts_at > COALESCE(covered_until, ?3)
+  )`;
+
+// On the app both writes follow the claim of the operation number, which must have inserted one row.
+export const createClosureStatements = (
+  db: D1Database, admin: AdminUser, id: string, { storeId, startsAt, endsAt, reason }: AdminClosureUpdateRequest, nowIso: string
+) => {
+  const app = admin.deviceId !== undefined;
+  return [
+    db.prepare(`
+      INSERT INTO store_closures (id, store_id, starts_at, ends_at, reason, source, created_at)
+      SELECT ?1, ?2, ?3, ?4, ?5, 'admin', ?6 ${app ? HAS_OPEN_TIME : ""}
+    `).bind(id, storeId, startsAt, endsAt, reason, nowIso, ...(app ? [storeId, endsAt, startsAt, endsAt, startsAt] : [])),
+    closureAudit(db, admin, id, "create", { storeId, startsAt, endsAt, ...(app ? {} : { reason }) }, app ? nowIso : undefined)
+  ];
+};
+
+export const deleteClosureStatements = (db: D1Database, admin: AdminUser, current: ClosureRow, nowIso?: string) => {
+  const { id, store_id: storeId, starts_at: startsAt, ends_at: endsAt, reason } = current;
+  const before = { storeId, startsAt, endsAt, ...(nowIso || !current.created_on_web ? {} : { reason }) };
+  return [
+    db.prepare(`DELETE FROM store_closures WHERE id = ? AND source = 'admin'${nowIso ? `
+      AND changes() = 1 AND external_block_id IS NULL AND store_id = ? AND starts_at = ? AND ends_at = ? AND reason IS ?` : ""}`)
+      .bind(id, ...(nowIso ? [storeId, startsAt, endsAt, reason] : [])),
+    closureAudit(db, admin, id, "delete", { before, hardDelete: true }, nowIso)
+  ];
+};
 
 export const createAdminClosure = async (input: {
   db: D1Database;
@@ -280,39 +337,7 @@ export const createAdminClosure = async (input: {
         expiresAt,
         nowIso
       }),
-      input.db
-        .prepare(
-          `INSERT INTO store_closures (
-             id, store_id, starts_at, ends_at, reason, source, created_at
-           ) VALUES (?, ?, ?, ?, ?, 'admin', ?)`
-        )
-        .bind(
-          id,
-          input.request.storeId,
-          input.request.startsAt,
-          input.request.endsAt,
-          input.request.reason,
-          nowIso
-        ),
-      input.db
-        .prepare(
-          `INSERT INTO audit_logs (
-             id, actor_type, actor_id, action, target_type, target_id, metadata_json
-           ) VALUES (?, 'staff', ?, 'settings.closures.create', 'store_closure', ?, ?)`
-        )
-        .bind(
-          crypto.randomUUID(),
-          input.admin.id,
-          id,
-          JSON.stringify({
-            closureId: id,
-            storeId: input.request.storeId,
-            startsAt: input.request.startsAt,
-            endsAt: input.request.endsAt,
-            reason: input.request.reason,
-            adminRole: input.admin.role
-          })
-        ),
+      ...createClosureStatements(input.db, input.admin, id, input.request, nowIso),
       succeededIdempotencyStatement({
         db: input.db,
         idempotencyId,
@@ -437,13 +462,13 @@ export const updateAdminClosure = async (input: {
               storeId: current.store_id,
               startsAt: current.starts_at,
               endsAt: current.ends_at,
-              reason: current.reason
+              reason: current.created_on_web ? current.reason : undefined
             },
             after: {
               storeId: input.request.storeId,
               startsAt: input.request.startsAt,
               endsAt: input.request.endsAt,
-              reason: input.request.reason
+              reason: current.created_on_web ? input.request.reason : undefined
             },
             adminRole: input.admin.role
           })
@@ -478,35 +503,7 @@ export const deleteAdminClosure = async (input: {
   try {
     await input.db.batch([
       adminWriteGuard(input.db, input.admin),
-      input.db
-        .prepare(`DELETE FROM store_closures WHERE id = ? AND source = 'admin'`)
-        .bind(input.closureId),
-      input.db
-        .prepare(
-          `INSERT INTO audit_logs (
-             id, actor_type, actor_id, action, target_type, target_id, metadata_json
-           ) VALUES (
-             ?,
-             CASE WHEN changes() = 1 THEN 'staff' ELSE 'closure_update_conflict' END,
-             ?, 'settings.closures.delete', 'store_closure', ?, ?
-           )`
-        )
-        .bind(
-          crypto.randomUUID(),
-          input.admin.id,
-          input.closureId,
-          JSON.stringify({
-            closureId: input.closureId,
-            before: {
-              storeId: current.store_id,
-              startsAt: current.starts_at,
-              endsAt: current.ends_at,
-              reason: current.reason
-            },
-            hardDelete: true,
-            adminRole: input.admin.role
-          })
-        )
+      ...deleteClosureStatements(input.db, input.admin, current)
     ]);
   } catch (error) {
     if (await adminWriteWasRevoked(input.db, input.admin, error)) {

@@ -78,6 +78,7 @@ export const guardImmutableStore = (
     : { ok: false, error: "immutable_store" };
 
 export type IdempotencyRow = {
+  id: string;
   status: "started" | "succeeded" | "failed";
   target_type: string | null;
   target_id: string | null;
@@ -85,7 +86,7 @@ export type IdempotencyRow = {
 };
 
 // Older operations retain their second boundary.
-const unexpired = (key: string) => /^app:(revise|rehold|profile|withdraw):/.test(key)
+const unexpired = (key: string) => /^app:(revise|rehold|profile|withdraw|close|reopen|attendance|visit_note|receive|undo_receipt):/.test(key)
   ? "julianday(expires_at) > julianday(?)"
   : "datetime(expires_at) > datetime(?)";
 
@@ -114,7 +115,7 @@ export const fetchAdminActionIdempotency = async (
   // callers that have not (yet) threaded a clock.
   await db
     .prepare(
-      `SELECT status, target_type, target_id, request_hash
+      `SELECT status, target_type, target_id, request_hash, id
        FROM idempotency_keys
        WHERE scope = 'admin_action'
          AND idempotency_key = ?

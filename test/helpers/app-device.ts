@@ -25,6 +25,18 @@ export const createDeviceKey = () => {
   return { privateKey, publicKey: point.toString("base64url") };
 };
 
+export const anotherOperator = (db: SqliteD1Database) => {
+  const device = createDeviceKey();
+  db.sqlite.exec(`
+    INSERT INTO admin_users (id, email, access_subject, role) VALUES ('other', 'other@example.invalid', 'other', 'system_admin');
+    INSERT INTO app_devices (id, admin_user_id, access_client_id, access_token_id, label, pair_code_hash, pair_expires_at, created_at, updated_at)
+      SELECT 'other', 'other', 'other.access', 'other-token', label, lower(hex(randomblob(32))), pair_expires_at, created_at, updated_at
+      FROM app_devices WHERE id = 'device-1'`);
+  db.sqlite.prepare("UPDATE app_devices SET public_key = ? WHERE id = 'other'").run(device.publicKey);
+  db.sqlite.prepare("UPDATE app_devices SET paired_at = ? WHERE id = 'other'").run(new Date().toISOString());
+  return { access: accessToken("other.access"), proof: { key: device.privateKey } };
+};
+
 export type ProofParts = { iat?: number; m?: string; u?: string; b?: string; header?: string; key?: KeyObject; der?: boolean };
 
 export const signProof = (privateKey: KeyObject, request: { method: string; url: string; body: string }, parts: ProofParts = {}) => {

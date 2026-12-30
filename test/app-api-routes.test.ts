@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createAppFixture } from "./helpers/app-device";
+import { createAppFixture, createDeviceKey } from "./helpers/app-device";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 import { appApiRoutes } from "../src/app-api/routes";
 import { isAppApiEnabled } from "../src/runtime-config";
@@ -34,6 +34,9 @@ it("has only these routes, each in its group and with its production setting", a
     "POST /customers/search": "read open",
     "GET /customers/:id": "read open",
     "GET /sent/:operation/:key": "read open",
+    "POST /bookings/search": "find off",
+    "POST /bookings/:id/history": "find off",
+    "POST /customers/:id/history": "find off",
     "POST /customers": "register off",
     "POST /customers/:id/edit": "profile off",
     "POST /customers/:id/withdraw": "profile off",
@@ -46,25 +49,39 @@ it("has only these routes, each in its group and with its production setting", a
     "POST /blocks": "hold open",
     "POST /blocks/:id/revise": "edit off",
     "POST /blocks/:id/cancel": "hold open",
-    "POST /blocks/:id/book": "adopt open"
+    "POST /blocks/:id/book": "adopt open",
+    "POST /closures": "closure off",
+    "POST /closures/:id/cancel": "closure off",
+    "POST /bookings/:id/attendance": "visit off",
+    "POST /bookings/:id/visit-note": "visit off",
+    "POST /fees/search": "visit off",
+    "POST /bookings/:id/receive": "visit off",
+    "POST /bookings/:id/undo-receipt": "visit off"
   });
   expect(await phone.send("GET", "/desk")).toMatchObject({
-    status: 200, json: { alerts: [{ kind: "push" }], holds: true, adopts: true, registers: false, edits: false, profiles: false }
+    status: 200, json: { alerts: [{ kind: "push" }], holds: true, adopts: true, registers: false, edits: false, profiles: false, closures: false, visits: false, finds: false }
   });
 });
 
-it.each(["local", "staging", "production", "preview", undefined])("opens registration, edits and profile changes only in local and staging (%s)", (ENVIRONMENT) => {
+it.each(["local", "staging", "production", "preview", undefined])("opens registration, edits, profile changes, closures, visits and find only in local and staging (%s)", (ENVIRONMENT) => {
   const open = ENVIRONMENT === "local" || ENVIRONMENT === "staging";
   expect(isAppApiEnabled({ ENVIRONMENT }, "register")).toBe(open);
   expect(isAppApiEnabled({ ENVIRONMENT }, "edit")).toBe(open);
   expect(isAppApiEnabled({ ENVIRONMENT }, "profile")).toBe(open);
+  expect(isAppApiEnabled({ ENVIRONMENT }, "closure")).toBe(open);
+  expect(isAppApiEnabled({ ENVIRONMENT }, "visit")).toBe(open);
+  expect(isAppApiEnabled({ ENVIRONMENT }, "find")).toBe(open);
 });
 
-it.each(["local", "staging"])("offers profile changes only with a device signature (%s)", async (ENVIRONMENT) => {
+it.each(["local", "staging"])("offers profile changes, closures, visits and find only with a device signature (%s)", async (ENVIRONMENT) => {
   const phone = createAppFixture(db, { ENVIRONMENT });
-  expect(await phone.send("GET", "/desk")).toMatchObject({ status: 200, json: { edits: true, profiles: true } });
-  for (const action of ["edit", "withdraw"]) {
-    expect(await phone.send("POST", `/customers/x/${action}`, {}, { proof: null })).toMatchObject({ status: 401, json: { error: "device" } });
+  expect(await phone.send("GET", "/desk")).toMatchObject({ status: 200, json: { edits: true, profiles: true, closures: true, visits: true, finds: true } });
+  const other = createDeviceKey();
+  for (const path of ["/customers/x/edit", "/customers/x/withdraw", "/closures", "/closures/x/cancel",
+    "/bookings/x/attendance", "/bookings/x/visit-note", "/fees/search", "/bookings/x/receive", "/bookings/x/undo-receipt",
+    "/bookings/search", "/bookings/x/history", "/customers/x/history"]) {
+    expect(await phone.send("POST", path, {}, { proof: { key: other.privateKey } })).toMatchObject({ status: 401, json: { error: "device" } });
+    expect(await phone.send("POST", path, {}, { proof: null })).toMatchObject({ status: 401, json: { error: "device" } });
   }
 });
 
