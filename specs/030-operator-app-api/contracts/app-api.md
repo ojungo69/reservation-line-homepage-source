@@ -71,7 +71,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 
 `Customer = { id, name, kana, phoneTail, visits, last: { start, storeId, menuIds, menuText } | null, next: { start, storeId } | null }`
 
-予約の `can` は、いまできる操作と、そのときの知らせ: 承認待ちなら `approve`（友だちで、`answerBy` の前だけ）と `reject`、確定した先の予約で来店前なら `move` と `cancel`。`move` ができ、組 `edit` が開いているときは `revise` も付く。値は開始を変えた場合の見込みで、`move` と同じ。知らせは `"line"`、`"none"`（届かない）、`"unlikely"`（月の送信数が目安を超えた）。`move` ができ、組 `transfer` が開いていれば `transfer: "none"` が付く。切ってある組の操作は入れない。
+予約の `can` は、いまできる操作と、そのときの知らせ: 承認待ちなら `approve`（友だちで、`answerBy` の前だけ）と `reject`、確定した先の予約で来店前なら `move` と `cancel`。`move` ができ、組 `edit` が開いているときは `revise` も付く。値は開始を変えた場合の見込みで、`move` と同じ。知らせは `"line"`、`"none"`（届かない）、`"unlikely"`（月の送信数が目安を超えた）。`move` ができ、組 `transfer` が開いていれば `transfer: "none"` が付く。受付を止めた方と、しまった方（アーカイブ）には、`revise` と `transfer` を付けない（書き込むと 409 `blocked`）。切ってある組の操作は入れない。
 
 `clashes` は、承認待ちの施術の時間に重なる外の予定（最後の `rules.cleaning` 分だけの重なりは含めない）。アプリからの承認は、見せた番号を更新時にも照合する。
 
@@ -203,7 +203,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 | `POST /closures/:id/cancel` | `{ key }` | `{ ok: true, closureId, closure: null }` |
 
 - 作成は予定の表示範囲内。開始を含み、終了を含まない。両端は UTC の `YYYY-MM-DDTHH:mm:ss.sssZ`、5 分単位。終日は日本時間の 0 時から翌日の 0 時まで。終了が現在以前なら 400 `closed`。理由は文字列で前後の空白を除き 500 字まで。省略・空欄なら `null` を返す。
-- 確定・承認待ちが片付けを含めて重なると 409 `booked` と `bookings: Booking[]`。各 `id` で予約詳細を開ける。ミニモの確定予約が重なるときも 409 `booked`。該当する枠を `GET /desk` と同じ形の `blocks` に入れ、ミニモだけなら `bookings` は空にする。ミニモで動かした予約が新しい時間を押さえている途中なら、`blocks` の時間は元のままで、閉める時間と重ならないことがある。
+- 確定・承認待ちが片付けを含めて重なると 409 `booked` と `bookings: Booking[]`。各 `id` で予約詳細を開ける。ミニモの確定予約が重なるときも 409 `booked`。該当する枠を `GET /desk` と同じ形の `blocks` に入れ、ミニモだけなら `bookings` は空にする。ミニモで動かした予約が新しい時間を押さえている途中なら、`blocks` の時間は元のままで、閉める時間と重ならないことがある。Google に手で書いた予定（ミニモの予約の写しも含む）は数えないので、その時間も閉められる。
 - 全区間がすでに休業なら 409 `covered` と `closures: Closure[]`。返す一覧のいずれかが 1,000 件を超えれば 500 `incomplete`。
 - 取消は管理画面とアプリで作った通常休業だけ。外部予定との連動は 409 `linked`、すでに消えていれば 409 `done`。処理中に店・期間・理由が変われば 409 `changed` と現在の `closure`。
 - 作成は `GET /sent/close/:key`、取消は `GET /sent/reopen/:key`。本人の成功には上表の答えと `done: true`、未確認なら `{ ok: true, done: false }`。組を閉じても照会できる。再送・照会は現在の休業を返し、取消後も番号は残り `closure` は `null`。別人・別の店・別の休業への番号の使い回しは 409 `done`。

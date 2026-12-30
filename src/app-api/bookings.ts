@@ -1,5 +1,6 @@
 import { feeVersionSql } from "../admin/cancellation-fees";
 import { withdrawalStatus } from "../admin/customer-actions";
+import { blockedPhoneSql } from "../admin/reservation-create";
 import { phoneExactSearchVariants } from "../admin/shared";
 import { parseIsoInstantToCanonical } from "../admin/parse-iso-instant";
 import { APPROVAL_CLASHES_SQL, menusJson, visitConflictSql, type ActionBooking, type AttendanceAction } from "../admin/reservations";
@@ -24,7 +25,7 @@ type FeeRow = {
 
 type BookingDetailRow = BookingRow & ActionBooking & FeeRow & {
   visit_conflict: number;
-  visited_at: string; treatment_notes: string | null; note_version: number; active_customer: number;
+  visited_at: string; treatment_notes: string | null; note_version: number; active_customer: number; served_customer: number;
   phone_normalized: string | null; memo: string | null; allergy_notes: string | null; friend_status: string | null;
 };
 
@@ -86,6 +87,7 @@ export const readBooking = async ({ c, db, nowMs }: Pick<AppRequest, "c" | "db" 
       db.prepare(`
         SELECT ${BOOKING_COLUMNS}, r.source, r.line_identity_id, c.phone_normalized, c.memo, c.allergy_notes,
           li.official_friend_status AS friend_status, ${ACTIVE_CUSTOMER} AS active_customer,
+          ${ACTIVE_CUSTOMER} AND c.block_status <> 'blocked' AND NOT EXISTS (${blockedPhoneSql("c.phone_hash")}) AS served_customer,
           v.visited_at, ${withNote ? "v.treatment_notes" : "NULL"} AS treatment_notes,
           ${noteVersionSql("v.id")} AS note_version,
           ${visits ? `EXISTS (${visitConflictSql("r")})` : "0"} AS visit_conflict, ${FEE_COLUMNS}
@@ -104,8 +106,9 @@ export const readBooking = async ({ c, db, nowMs }: Pick<AppRequest, "c" | "db" 
   for (const operation of Object.keys(can) as Operation[]) {
     if (!isAppApiEnabled(c.env, GROUP_OF[operation])) delete can[operation];
   }
-  if (can.move && isAppApiEnabled(c.env, GROUP_OF.revise)) can.revise = can.move;
-  if (can.move && isAppApiEnabled(c.env, GROUP_OF.transfer)) can.transfer = "none";
+  // Unlike a move, a new content or store is refused for a customer who is blocked or archived (`unavailable`).
+  if (can.move && row.served_customer && isAppApiEnabled(c.env, GROUP_OF.revise)) can.revise = can.move;
+  if (can.move && row.served_customer && isAppApiEnabled(c.env, GROUP_OF.transfer)) can.transfer = "none";
   const booking = toBooking(row, menus.results as MenuRow[], visits);
   const visit = row.visit_id && row.active_customer
     ? { id: row.visit_id, visitedAt: row.visited_at, note: row.treatment_notes, noteVersion: row.note_version } : null;
