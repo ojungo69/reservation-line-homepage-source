@@ -15,8 +15,8 @@ const insertRow = (
 ) => {
   db.sqlite
     .prepare(
-      `INSERT INTO idempotency_keys (id, scope, idempotency_key, status, request_hash, target_id, expires_at)
-       VALUES (?, 'admin_action', ?, ?, ?, 'target-1', ?)`
+      `INSERT INTO idempotency_keys (id, scope, idempotency_key, status, request_hash, target_type, target_id, expires_at)
+       VALUES (?, 'admin_action', ?, ?, ?, 'customer', 'target-1', ?)`
     )
     .run(`idem_${opts.key}`, opts.key, opts.status ?? "succeeded", opts.requestHash ?? "hash", opts.expiresAt);
 };
@@ -31,7 +31,7 @@ describe("fetchAdminActionIdempotency nowIso TTL filter", () => {
         "live",
         "2099-06-01T00:00:00.000Z"
       );
-      expect(row?.status).toBe("succeeded");
+      expect(row).toMatchObject({ status: "succeeded", target_type: "customer", target_id: "target-1" });
     } finally {
       db.sqlite.close();
     }

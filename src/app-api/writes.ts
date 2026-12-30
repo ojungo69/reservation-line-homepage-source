@@ -5,6 +5,7 @@ import {
 } from "../admin/reservation-reschedule";
 import { parseStrictIsoOffsetInstantMs } from "../admin/parse-iso-instant";
 import { runAdminReservationAction } from "../admin/reservations";
+import { fetchAdminActionIdempotency } from "../admin/settings-common";
 import { isAdminMutationRateLimited } from "../admin/settings-route-helpers";
 import { adminWriteSnapshot } from "../admin/write-authorization";
 import { sha256Hex } from "../crypto-utils";
@@ -20,7 +21,7 @@ import type { Tell } from "./tell";
 
 export const KEY = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-const OPERATIONS = ["approve", "reject", "move", "cancel", "create", "adopt", "hold", "unhold"] as const satisfies readonly (Operation | "create" | "adopt" | "hold" | "unhold")[];
+const OPERATIONS = ["approve", "reject", "move", "cancel", "create", "adopt", "hold", "unhold", "register"] as const satisfies readonly (Operation | "create" | "adopt" | "hold" | "unhold" | "register")[];
 
 /** The number as it is stored. With the operation in it, a number cannot report another operation's success. */
 export const numberFor = (operation: (typeof OPERATIONS)[number], key: string) => `app:${operation}:${key}`;
@@ -71,6 +72,13 @@ export const settledBy = async ({ db, admin }: AppRequest, number: string): Prom
   return row?.target_id;
 };
 
+export const registrationFor = async ({ db, nowMs }: AppRequest, number: string) => {
+  const row = await fetchAdminActionIdempotency(db, number, new Date(nowMs).toISOString());
+  if (!row) return null;
+  if (row.status === "succeeded" && row.target_type === "customer" && row.target_id) return { customerId: row.target_id };
+  return { reason: row.status === "started" ? "idempotency_in_progress" : "idempotency_conflict" };
+};
+
 /**
  * What became of a number whose answer never arrived. The booking alone cannot tell: someone else may have changed it
  * since, or made one just like it. Only reads; the app asks once its last request can no longer be on its way.
@@ -78,7 +86,17 @@ export const settledBy = async ({ db, admin }: AppRequest, number: string): Prom
 export const readSent = async (request: AppRequest): Promise<Response> => {
   const { c } = request, operation = OPERATIONS.find((name) => name === c.req.param("operation")), key = c.req.param("key") ?? "";
   if (!operation || !KEY.test(key)) return refuse(c, 400, "invalid");
-  const id = await settledBy(request, numberFor(operation, key));
+  const number = numberFor(operation, key);
+  if (operation === "register") {
+    try {
+      const result = await registrationFor(request, number);
+      return answer(c, result?.customerId ? { done: true, customerId: result.customerId } : { done: false });
+    } catch {
+      console.error("[app-api] reading a registration failed");
+      return refuse(c, 500, "failed");
+    }
+  }
+  const id = await settledBy(request, number);
   if (!id) return answer(c, { done: false });
   if (operation === "hold" || operation === "unhold") return answer(c, { done: true, block: await readBlock(request, id) });
   const found = await readBooking(request, id);

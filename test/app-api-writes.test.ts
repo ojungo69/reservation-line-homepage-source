@@ -88,6 +88,35 @@ describe("one press", () => {
     expect(await ask(current, operation, key)).toEqual({ ok: false, error: "invalid" });
   });
 
+  it("answers only for a successful, unexpired admin registration of this number", async () => {
+    const key = randomUUID(), { db } = current;
+    db.sqlite.prepare(`INSERT INTO idempotency_keys (id, scope, idempotency_key, status, target_type, target_id, expires_at)
+      VALUES ('result', 'admin_action', ?, 'succeeded', 'customer', 'customer-id', '2027-01-08T03:00:00.000Z')`).run(`app:register:${key}`);
+    const askAgain = () => ask(current, "register", key);
+    expect(await askAgain()).toEqual({ ok: true, done: true, customerId: "customer-id" });
+    expect(await ask(current, "register", randomUUID())).toEqual({ ok: true, done: false });
+    expect(await ask(current, "create", key)).toEqual({ ok: true, done: false });
+    for (const change of ["scope = 'public_submit'", "status = 'started'", "status = 'failed'", "target_type = 'reservation'", "target_id = NULL"]) {
+      db.sqlite.exec(`SAVEPOINT original; UPDATE idempotency_keys SET ${change} WHERE id = 'result'`);
+      expect(await askAgain(), change).toEqual({ ok: true, done: false });
+      db.sqlite.exec("ROLLBACK TO original; RELEASE original");
+    }
+    vi.setSystemTime(NOW + 86_400_000);
+    expect(await askAgain()).toEqual({ ok: true, done: false });
+    expect(db.sqlite.prepare("SELECT action FROM audit_logs").all()).toEqual([{ action: "system_reservation_expired" }]);
+  });
+
+  it("does not report an unreadable registration as unfinished", async () => {
+    const { db, phone } = current, prepare = db.prepare.bind(db);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(db, "prepare").mockImplementation((sql) => {
+      if (sql.includes("FROM idempotency_keys")) throw new Error("read failed");
+      return prepare(sql);
+    });
+    expect(await phone.send("GET", `/sent/register/${randomUUID()}`)).toMatchObject({ status: 500, json: { ok: false, error: "failed" } });
+    expect(log.mock.calls).toEqual([["[app-api] reading a registration failed"]]);
+  });
+
   it.each([["approve", "ask"], ["reject", "ask"], ["cancel", "set"], ["move", "set"]])("%s refuses what the person was not looking at", async (operation, id) => {
     current.db.sqlite.prepare("UPDATE reservations SET version = 2 WHERE id = ?").run(id);
     const body = { key: randomUUID(), version: 1, start: LATER };

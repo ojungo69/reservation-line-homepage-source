@@ -1,5 +1,5 @@
 import type { AdminUser } from "./access";
-import { isAcceptedPhoneForWrite, normalizePhone } from "./shared";
+import { isAcceptedPhoneForWrite, normalizePhone, phoneExactSearchVariants } from "./shared";
 import {
   buildCreateContext,
   fetchAdminActionIdempotency,
@@ -10,7 +10,7 @@ import {
   trimAndCap,
   type IdempotencyRow,
 } from "./settings-common";
-import { adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
+import { actingDevice, adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
 import { errorText } from "../logging";
 
 // Manual customer creation (every admin role). Lets the operator register a
@@ -29,8 +29,7 @@ import { errorText } from "../logging";
 // customers.display_name / display_name_kana have a DB CHECK of length<=120 (this
 // is NOT the 100 of settings-common.MAX_NAME_LENGTH — using that would over-reject
 // valid names). phone_normalized CHECK<=32; normalizePhone already bounds it.
-// There is intentionally NO duplicate-phone rejection: customers.phone_hash is
-// non-unique by design and duplicates are surfaced/resolved through the merge UI.
+// The web allows duplicate phones. The app asks which matches have already been seen.
 const MAX_CUSTOMER_NAME_LENGTH = 120;
 
 export type AdminCreateCustomerRequest = {
@@ -76,7 +75,7 @@ type ParsedCreateCustomerFields = {
 // field (caller maps to invalid_request). Extracted from createAdminCustomer to
 // keep its cognitive complexity low (SonarCloud S3776). phone_hash is computed by
 // the caller (async) from phoneNormalized.
-const parseCreateCustomerFields = (
+export const parseCreateCustomerFields = (
   request: AdminCreateCustomerRequest
 ): ParsedCreateCustomerFields | null => {
   const idempotencyKey = trimAndCap(request.idempotencyKey, MAX_IDEMPOTENCY_KEY_LENGTH);
@@ -104,10 +103,40 @@ const parseCreateCustomerFields = (
   return { idempotencyKey, displayName, displayNameKana, phoneNormalized };
 };
 
+export const CUSTOMER_MATCH_LIMIT = 20;
+
+// SQLite has no regexp_replace. Remove the same whitespace as JavaScript's \s on both reads.
+const nameWithoutSpaces = [
+  9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279
+].reduce((name, code) => `replace(${name}, char(${code}), '')`, "display_name");
+const MATCHING_CUSTOMERS = `FROM customers WHERE merged_into_id IS NULL AND archived_at IS NULL
+  AND (${nameWithoutSpaces} = ? OR phone_normalized IN (SELECT value FROM json_each(?)))`;
+const matchValues = ({ displayName, phoneNormalized }: ParsedCreateCustomerFields) =>
+  [displayName.replace(/\s/g, ""), JSON.stringify(phoneNormalized ? phoneExactSearchVariants(phoneNormalized) : [])];
+
+export const findMatchingCustomers = async (db: D1Database, fields: ParsedCreateCustomerFields) => {
+  const { results } = await db.prepare(`
+    SELECT id, display_name AS name, display_name_kana AS kana, substr(phone_normalized, -4) AS phoneTail
+    ${MATCHING_CUSTOMERS}
+    ORDER BY CASE WHEN phone_normalized IN (SELECT value FROM json_each(?2)) THEN 0 ELSE 1 END, id
+    LIMIT ${CUSTOMER_MATCH_LIMIT + 1}
+  `).bind(...matchValues(fields)).all<{ id: string; name: string; kana: string | null; phoneTail: string | null }>();
+  return results;
+};
+
+// An invalid scope aborts the whole batch if a new match appeared after the list was read.
+const unseenCustomerGuard = (db: D1Database, fields: ParsedCreateCustomerFields, seen: readonly string[], nowIso: string) =>
+  db.prepare(`
+    INSERT INTO idempotency_keys (id, scope, idempotency_key, status, expires_at, created_at, updated_at)
+    SELECT ?1, 'unseen_customer', 'customer_guard', 'started', ?2, ?2, ?2
+    WHERE EXISTS (SELECT 1 ${MATCHING_CUSTOMERS} AND id NOT IN (SELECT value FROM json_each(?)))
+  `).bind(crypto.randomUUID(), nowIso, ...matchValues(fields), JSON.stringify(seen));
+
 export async function createAdminCustomer(input: {
   db: D1Database;
   admin: AdminUser;
   request: AdminCreateCustomerRequest;
+  seen?: readonly string[];
   now?: () => number;
 }): Promise<AdminCreateCustomerResult> {
   // Staff register into their OWN store only, and the store is taken from the
@@ -166,6 +195,7 @@ export async function createAdminCustomer(input: {
   try {
     await input.db.batch([
       adminWriteGuard(input.db, input.admin),
+      ...(input.seen ? [unseenCustomerGuard(input.db, fields, input.seen, nowIso)] : []),
       startedIdempotencyStatement({
         db: input.db,
         id: idempotencyId,
@@ -176,10 +206,11 @@ export async function createAdminCustomer(input: {
       }),
       input.db
         .prepare(
+          // The admin list sorts created_at as text alongside SQLite's UTC timestamps.
           `INSERT INTO customers (
              id, display_name, display_name_kana, phone_normalized, phone_hash, block_status,
-             created_store_id, updated_at
-           ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?)`
+             created_store_id, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, 'active', ?, datetime(?), ?)`
         )
         .bind(
           customerId,
@@ -188,15 +219,16 @@ export async function createAdminCustomer(input: {
           phoneNormalized,
           phoneHash,
           createdStoreId,
+          nowIso,
           nowIso
         ),
       input.db
         .prepare(
           `
             INSERT INTO audit_logs (
-              id, actor_type, actor_id, action, target_type, target_id, metadata_json
+              id, actor_type, actor_id, action, target_type, target_id, metadata_json, created_at
             )
-            SELECT ?, 'staff', ?, 'customer.create_manual', 'customer', ?, ?
+            SELECT ?, 'staff', ?, 'customer.create_manual', 'customer', ?, ?, ?
             WHERE changes() = 1
           `
         )
@@ -210,7 +242,9 @@ export async function createAdminCustomer(input: {
             has_phone: phoneNormalized !== null,
             admin_role: input.admin.role,
             created_store_id: createdStoreId,
-          })
+            ...actingDevice(input.admin),
+          }),
+          nowIso
         ),
       succeededIdempotencyStatement({
         db: input.db,
@@ -233,7 +267,7 @@ export async function createAdminCustomer(input: {
     } catch {
       // ignore — fall through to write_failed below
     }
-    console.error("createAdminCustomer batch failed", {
+    if (!input.seen) console.error("createAdminCustomer batch failed", {
       error: errorText(error, { read: "string" }),
     });
     return { ok: false, reason: "write_failed" };
