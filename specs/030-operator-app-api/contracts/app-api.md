@@ -82,7 +82,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 | 経路 | 本文 | 成功 |
 |---|---|---|
 | `POST /bookings/search` | `{ text?, from?, to?, storeId?, menu?, status?, after? }` | `{ ok: true, items: [{ booking: Booking, phoneTail }], next }` |
-| `POST /bookings/:id/history` | `{ after? }` | `{ ok: true, items: [{ at, actor, action, fields?, before?, after?, bookingId? }], next }` |
+| `POST /bookings/:id/history` | `{ after? }` | `{ ok: true, items: [{ at, actor, action, fields?, before?, after?, bookingId?, bookingStart? }], next }`。`bookingStart` は、その予約の今の来店日時（記録した時のものではない） |
 | `POST /customers/:id/history` | `{ after? }` | 予約の変更履歴と同じ形 |
 
 - 検索は全条件の一致。未統合・未アーカイブの顧客を対象に、`text` は顧客検索と同じ名前・よみ・電話の一部、`menu` は予約時の各メニュー名の部分一致（各 100 字まで）。写しが 1 件もない予約は主メニューの現在名を使う。`phoneTail` は末尾 4 桁か `null`。
