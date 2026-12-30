@@ -108,11 +108,13 @@ describe("one press", () => {
 
   it("does not report an unreadable registration as unfinished", async () => {
     const { db, phone } = current, prepare = db.prepare.bind(db);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(db, "prepare").mockImplementation((sql) => {
       if (sql.includes("FROM idempotency_keys")) throw new Error("read failed");
       return prepare(sql);
     });
     expect(await phone.send("GET", `/sent/register/${randomUUID()}`)).toMatchObject({ status: 500, json: { ok: false, error: "failed" } });
+    expect(log.mock.calls).toEqual([["[app-api] reading a registration failed"]]);
   });
 
   it.each([["approve", "ask"], ["reject", "ask"], ["cancel", "set"], ["move", "set"]])("%s refuses what the person was not looking at", async (operation, id) => {

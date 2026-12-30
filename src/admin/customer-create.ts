@@ -117,7 +117,9 @@ const matchValues = ({ displayName, phoneNormalized }: ParsedCreateCustomerField
 export const findMatchingCustomers = async (db: D1Database, fields: ParsedCreateCustomerFields) => {
   const { results } = await db.prepare(`
     SELECT id, display_name AS name, display_name_kana AS kana, substr(phone_normalized, -4) AS phoneTail
-    ${MATCHING_CUSTOMERS} ORDER BY id LIMIT ${CUSTOMER_MATCH_LIMIT + 1}
+    ${MATCHING_CUSTOMERS}
+    ORDER BY CASE WHEN phone_normalized IN (SELECT value FROM json_each(?2)) THEN 0 ELSE 1 END, id
+    LIMIT ${CUSTOMER_MATCH_LIMIT + 1}
   `).bind(...matchValues(fields)).all<{ id: string; name: string; kana: string | null; phoneTail: string | null }>();
   return results;
 };

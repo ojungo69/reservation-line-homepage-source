@@ -92,6 +92,7 @@ export const readSent = async (request: AppRequest): Promise<Response> => {
       const result = await registrationFor(request, number);
       return answer(c, result?.customerId ? { done: true, customerId: result.customerId } : { done: false });
     } catch {
+      console.error("[app-api] reading a registration failed");
       return refuse(c, 500, "failed");
     }
   }

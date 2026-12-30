@@ -126,7 +126,7 @@ it("shows all exact matches, including blocked customers, and needs every new ma
     UPDATE customers SET merged_into_id = 'a' WHERE id = 'd';
     UPDATE customers SET archived_at = '2026-01-01' WHERE id = 'e'`);
   const body = { name: "新 規", phone: "+81 90-0000-0001" }, key = randomUUID();
-  const matches = [{ id: "a", name: "新　 規", kana: "カナ", phoneTail: null }, { id: "b", name: "別", kana: null, phoneTail: "0001" }];
+  const matches = [{ id: "b", name: "別", kana: null, phoneTail: "0001" }, { id: "a", name: "新　 規", kana: "カナ", phoneTail: null }];
   const batch = vi.spyOn(db, "batch"), first = await register({ ...body, key });
   expect([first.status, first.json]).toEqual([409, { ok: false, error: "similar", matches, more: false }]);
   expect(batch).not.toHaveBeenCalled();
@@ -136,6 +136,16 @@ it("shows all exact matches, including blocked customers, and needs every new ma
   expect(totals()).toEqual([6, 0, 0, 0, 0, 0, 0]);
   expect((await register({ ...body, seen: ["a", "b", "f"] })).status).toBe(200);
   expect(totals()).toEqual([7, 1, 1, 0, 0, 0, 0]);
+});
+
+it("shows a phone match first even when more than 20 names match", async () => {
+  const insert = db.sqlite.prepare("INSERT INTO customers (id, display_name, phone_normalized) VALUES (?, ?, ?)");
+  for (let i = 0; i < 21; i++) insert.run(String(i), "新規", i === 0 ? null : "09000000002");
+  insert.run("z", "別", "09000000001");
+  const { status, json } = await register({ phone: "09000000001" });
+  const matches = json.matches as { id: string }[];
+  expect([status, json.error, json.more, matches.length]).toEqual([409, "similar", true, 20]);
+  expect(matches.slice(0, 2)).toMatchObject([{ id: "z" }, { id: "0" }]);
 });
 
 it("permits 20 acknowledged matches, never 21", async () => {
