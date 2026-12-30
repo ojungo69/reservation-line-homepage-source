@@ -34,9 +34,9 @@ CI も同じ standalone helper を使います。取得済み npm の lock に�
 
 | 依存 | 設定範囲 | 解決版 | 固定理由と解除条件 |
 | --- | --- | --- | --- |
-| `esbuild` | `0.28.1` | `0.28.1` | 旧版の監査対策で追加し、承認したインストールスクリプトを1版に揃えています。旧 Vitest pool は `0.28.1`、Wrangler 4.173.1 は `0.28.2` を要求します。外すときは新たに解決される版のスクリプトを確認し、`allowScripts` を解決版に揃えます。[esbuild 0.28.2](https://github.com/evanw/esbuild/releases/tag/v0.28.2) |
+| `esbuild` | `0.28.1` | `0.28.1` | 旧版の監査対策で追加し、承認したインストールスクリプトを1版に揃えています。旧 Vitest pool は `0.28.1`、Wrangler 4.177.0 は `0.28.2` を要求します。外すときは新たに解決される版のスクリプトを確認し、`allowScripts` を解決版に揃えます。[esbuild 0.28.2](https://github.com/evanw/esbuild/releases/tag/v0.28.2) |
 | `ws` | `^8.20.1` | `8.23.1` | 元の監査指摘は `8.20.1` で修正されました。旧 Vitest pool の Miniflare は `8.21.0` を固定しているため、各 Miniflare が新しい指摘の修正版 `8.23.0` 以上を要求するまで残します。[元の advisory](https://github.com/advisories/GHSA-58qx-3vcg-4xpx) · [新しい advisory](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) |
-| `miniflare@5.20260815.0-alpha` の `undici` | `^7.28.0` | `7.30.2` | 旧 Vitest pool の Miniflare が要求する `7.29.0` を置き換えています。Wrangler 4.173.1 の Miniflare は 8 系を要求するので、版を指定して旧い方だけに効かせています。旧 pool を外したら、この上書きも外します。7 系の修正版は `7.30.1` 以上です。[advisory](https://github.com/advisories/GHSA-4w7w-5xrc-9h26) |
+| `miniflare@5.20260815.0-alpha` の `undici` | `^7.28.0` | `7.30.2` | 旧 Vitest pool の Miniflare が要求する `7.29.0` を置き換えています。Wrangler 4.177.0 の Miniflare は 8 系を要求するので、版を指定して旧い方だけに効かせています。旧 pool を外したら、この上書きも外します。7 系の修正版は `7.30.1` 以上です。[advisory](https://github.com/advisories/GHSA-4w7w-5xrc-9h26) |
 | `sharp` | `^0.35.5` | `0.35.5` | 旧 Vitest pool の Miniflare が要求する `0.35.2` を置き換えています。各 Miniflare の要求が修正版 `0.35.5` 以上になったら外します。[advisory](https://github.com/advisories/GHSA-wq5f-xc86-pv6w) |
 | `zod` | `^4.6.6` | `4.6.7` | 旧 Vitest pool が要求する `4.4.3` を置き換えています。pool の更新後に、`formatly`（`^4.2.0`）からの経路も含めて `4.6.6` 以上に解決されることを確認して外します。[advisory](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5) |
 
