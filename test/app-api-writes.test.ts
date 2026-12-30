@@ -802,6 +802,13 @@ describe("revising a booking", () => {
     expect(records(current)).toBe(before);
   });
 
+  it.each(["archived_at = '2027-01-01'", "block_status = 'blocked'"])("says that the customer is blocked when it happened before the edit was sent (%s)", async (change) => {
+    current.db.sqlite.exec(`UPDATE customers SET ${change} WHERE id = (SELECT customer_id FROM reservations WHERE id = 'set')`);
+    const before = records(current), result = await revise();
+    expect([result.status, result.json.error]).toEqual([409, "blocked"]);
+    expect(records(current)).toBe(before);
+  });
+
   it.each([
     ["chair", "taken"], ["minimo", "taken"], ["google_calendar", "taken"], ["closure", "closed"],
     ["customer", "double"], ["phone", "double"]
