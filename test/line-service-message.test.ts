@@ -246,6 +246,21 @@ describe("LINE's free service message", () => {
     expect(readJob("j1")).toMatchObject({ status: "dead", last_error: "line-monthly-quota-exhausted" });
   });
 
+  it("says unknown, not the month's limit, when a free notice may have gone out and the table was emptied since", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    seedBooking(db);
+    seedJob(db, "j1");
+    answers.send = noAnswer;
+    answers.push = status(500);
+    await run("j1");
+    expect(readJob("j1")).toMatchObject({ status: "retryable" });
+
+    clock += LOCK_MS;
+    useUpTheMonth(db);
+    await run("j1", { ENVIRONMENT: "production" });
+    expect(readJob("j1")).toMatchObject({ status: "dead", last_error: "line-service-unknown" });
+  });
+
   it("names four templates for staging and none for production", async () => {
     const { SERVICE_MESSAGE_TEMPLATES } = await vi.importActual<typeof import("../src/line/service-message-templates")>(
       "../src/line/service-message-templates");

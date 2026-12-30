@@ -1963,7 +1963,8 @@ const sendWithServiceToken = async (
  */
 const tryServiceMessage = async (input: ClaimedLineNotificationInput): Promise<ServiceMessageTry> => {
   const { db, env, row } = input;
-  if (row.recipient_type !== "customer" || !row.line_user_id || freeNotices(env.ENVIRONMENT).length === 0) {
+  if (row.recipient_type !== "customer" || !row.line_user_id ||
+    (freeNotices(env.ENVIRONMENT).length === 0 && !row.email_inflight_at?.startsWith("free:"))) {
     return { stopReason: LINE_MONTHLY_QUOTA_EXHAUSTED };
   }
 
