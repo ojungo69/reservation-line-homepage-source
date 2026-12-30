@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { freeReminderPayload } from "../src/line/service-message";
 import { dispatchReservationReminders } from "../src/notifications/reminder-dispatcher";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
@@ -118,6 +119,88 @@ describe("reservation reminder dispatch", () => {
     expect(keys[0]).toBe("reservation:res_1:template:reservation_reminder:revision:1");
   });
 
+  const freePayload = freeReminderPayload({ ENVIRONMENT: "staging" });
+  const seedMini = (id: string, hours: number, key = "mini:key", bookedHoursBefore = 48) => {
+    const start = NOW_MS + hours * 3_600_000;
+    seedReservation(d1, { id, storeId: STORE_ID, startAt: new Date(start).toISOString() });
+    d1.sqlite.prepare("UPDATE reservations SET line_service_token = ?, created_at = ? WHERE id = ?")
+      .run(key, new Date(start - bookedHoursBefore * 3_600_000).toISOString(), id);
+  };
+
+  it("queues only day-ahead mini app bookings in the free window, even without store settings", async () => {
+    d1.sqlite.exec("DELETE FROM store_settings");
+    seedMini("early", 24);
+    seedMini("late", 21.99);
+    seedMini("first", 22, "mini:key", 24);
+    seedMini("last", 23.99, "");
+    seedMini("short", 23, "mini:key", 23);
+    seedMini("spent", 23, "reminded:mini:next");
+    seedMini("unlinked", 23);
+    d1.sqlite.exec("UPDATE reservations SET line_identity_id = NULL WHERE id = 'unlinked'");
+    seedMini("cancelled", 23);
+    d1.sqlite.exec("UPDATE reservations SET status = 'cancelled_by_admin' WHERE id = 'cancelled'");
+    seedReservation(d1, { id: "web", storeId: STORE_ID, startAt: new Date(NOW_MS + 23 * 3_600_000).toISOString() });
+    d1.sqlite.exec("UPDATE reservations SET created_at = '2026-05-01' WHERE id = 'web'");
+    const run = () => dispatchReservationReminders(d1 as unknown as D1Database, NOW_MS, { freePayload, maxCandidates: 1 });
+    expect(await run()).toEqual({ scanned: 1, enqueued: 1 });
+    expect(d1.sqlite.prepare("SELECT reservation_id, payload_json FROM notification_jobs").get())
+      .toEqual({ reservation_id: "first", payload_json: freePayload });
+    expect(await run()).toEqual({ scanned: 1, enqueued: 1 });
+    expect(await run()).toEqual({ scanned: 0, enqueued: 0 });
+    expect(getNotificationJobDedupeKeys(d1, "reservation_reminder").sort()).toEqual([revisionKey("first", 1), revisionKey("last", 1)]);
+  });
+
+  const seedReply = (status: string, error: string | null, hours: number) => {
+    d1.sqlite.prepare(`INSERT INTO notification_jobs
+      (id, dedupe_key, template_key, recipient_type, recipient_id, reservation_id, status, last_error, created_at)
+      SELECT 'reply', 'reply', 'reservation_confirmed', 'customer', customer_id, id, ?, ?, datetime(start_at, ?)
+      FROM reservations WHERE id = 'mini'`).run(status, error, `-${hours} hours`);
+  };
+
+  it.each([
+    ["succeeded", null, 48, 0],
+    ["succeeded", null, 48.01, 1],
+    ["dead", "line-service-unknown", 30, 0],
+    ["dead", "line-service-undelivered", 30, 1],
+    ["queued", null, 30, 0],
+    ["processing", null, 30, 0],
+    ["retryable", "line-http-429", 30, 0],
+    ["retryable", "line-http-429", 49, 1]
+  ])("checks this booking's notice (%s, %s) created %i hours before the visit", async (status, error, hours, expected) => {
+    seedMini("mini", 23, "mini:key", 72);
+    seedReply(status, error, hours);
+    expect(await dispatchReservationReminders(d1 as unknown as D1Database, NOW_MS, { freePayload }))
+      .toEqual({ scanned: expected, enqueued: expected });
+  });
+
+  it("rechecks for notices before inserting a free reminder", async () => {
+    seedMini("mini", 23);
+    const race = raceAfterSelect(d1, () => seedReply("queued", null, 23));
+    expect(await dispatchReservationReminders(race.db, NOW_MS, { freePayload })).toEqual({ scanned: 1, enqueued: 0 });
+  });
+
+  it.each([[null, 0], [freePayload, 1]])("only a push reminder of a moved booking counts as another notice (%s)", async (payload, expected) => {
+    seedMini("mini", 23);
+    seedReminderJob(d1, { reservationId: "mini", revision: 1, status: "queued" });
+    d1.sqlite.prepare("UPDATE notification_jobs SET payload_json = ?, created_at = ?").run(payload, new Date(NOW_MS).toISOString());
+    d1.sqlite.exec("UPDATE reservations SET version = 2 WHERE id = 'mini'");
+    expect((await dispatchReservationReminders(d1 as unknown as D1Database, NOW_MS, { freePayload })).enqueued).toBe(expected);
+  });
+
+  it("uses the store's push time for every booking and shares the revision key across switches", async () => {
+    setReminderOffset(d1, STORE_ID, 30);
+    seedMini("mini", 0.25);
+    seedMini("spent", 0.25, "");
+    seedMini("tomorrow", 23);
+    seedReservation(d1, { id: "web", storeId: STORE_ID });
+    const db = d1 as unknown as D1Database;
+    expect((await dispatchReservationReminders(db, NOW_MS)).enqueued).toBe(3);
+    expect(d1.sqlite.prepare("SELECT COUNT(*) AS n FROM notification_jobs WHERE payload_json IS NULL").get()?.n).toBe(3);
+    expect((await dispatchReservationReminders(db, NOW_MS, { freePayload })).enqueued).toBe(1);
+    expect((await dispatchReservationReminders(db, NOW_MS + 23 * 3_600_000 - 60_000)).enqueued).toBe(0);
+    expect((await dispatchReservationReminders(db, NOW_MS, { freePayload })).enqueued).toBe(0);
+  });
+
   it("bounds independent reminder inserts and drains successes after one reservation fails", async () => {
     setReminderOffset(d1, STORE_ID, 30);
     for (let index = 0; index < 6; index += 1) {
@@ -139,7 +222,7 @@ describe("reservation reminder dispatch", () => {
           const bound = statement.bind(...values);
           return {
             run: async () => {
-              const reservationId = String(values[3]);
+              const reservationId = String(values.at(-1));
               started.push(reservationId);
               peak = Math.max(peak, ++inFlight);
               try {
@@ -420,7 +503,7 @@ const raceAfterSelect = (d1: SqliteD1Database, onSelected: () => void) => {
       if (property === "prepare") {
         return (sql: string) => {
           const statement = target.prepare(sql);
-          if (!sql.includes("JOIN store_settings")) return statement;
+          if (!sql.includes("SELECT r.id AS reservation_id")) return statement;
           return {
             bind: (...values: unknown[]) => {
               const bound = (statement as unknown as { bind(...v: unknown[]): D1PreparedStatement }).bind(...values);

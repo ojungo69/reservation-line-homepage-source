@@ -1,18 +1,19 @@
 /**
  * Reservation reminder auto-dispatch.
  *
- * Scans confirmed reservations whose start_at falls within the per-store
- * reminder window (reservation_reminder_offset_minutes) and enqueues
- * `reservation_reminder` notification_jobs. Each row is dedupe'd by
+ * Scans confirmed reservations whose start_at falls within the reminder window
+ * and enqueues `reservation_reminder` notification_jobs. Each row is dedupe'd by
  * reservation id + template + version so:
  *
  *   1. Repeated cron ticks are idempotent (INSERT OR IGNORE on dedupe_key).
  *   2. Menu changes and app edits that keep the start reuse the reminder. Web reschedules can send another even for a resize.
  *
- * The dispatcher is gated by RESERVATION_REMINDER_DISPATCH_ENABLED and by the
- * per-store offset being non-null / > 0.
+ * The push is gated by RESERVATION_REMINDER_DISPATCH_ENABLED and by the
+ * per-store offset (reservation_reminder_offset_minutes) being non-null / > 0.
+ * The free reminder of a mini app booking has a fixed window, the day before.
  */
 
+import { LINE_SERVICE_UNKNOWN } from "../line/quota";
 import { safeCaptureException } from "../sentry-helpers";
 import { mapConcurrent } from "../concurrency";
 import { errorText } from "../logging";
@@ -29,6 +30,7 @@ export type ReminderDispatchOptions = {
    * candidates are picked up by subsequent ticks (every 10 min).
    */
   maxCandidates?: number;
+  freePayload?: string | null;
 };
 
 const DEFAULT_MAX_CANDIDATES = 500;
@@ -59,30 +61,35 @@ export const reminderStartUnchangedSql = (reservationIdSql: string, revisionSql:
 const REMINDER_KEY_PREFIX_SQL = "'reservation:' || r.id || ':template:reservation_reminder:revision:'";
 const EARLIER_REVISION_SQL = `CAST(substr(earlier.dedupe_key, length(${REMINDER_KEY_PREFIX_SQL}) + 1) AS INTEGER)`;
 
-/**
- * A reservation is eligible when:
- *   - status = 'confirmed'
- *   - The store has a non-null, positive reservation_reminder_offset_minutes
- *   - start_at is in the future (> nowIso)
- *   - The reminder trigger time has already passed:
- *       datetime(r.start_at, '-' || ss.reservation_reminder_offset_minutes || ' minutes') <= datetime(?)
- *   - The reservation has a line_identity_id (required to send LINE push)
- *   - No notification_jobs row already exists for this reservation+template+version
- *     (NOT EXISTS pre-filter avoids re-touching rows already enqueued by
- *     prior cron ticks; INSERT OR IGNORE is the second line of defense).
- *   - An unchanged start also preserves delivered, suppressed or dead reminders.
- *     The dedupe_key range ends at ';' because it sorts right after ':'.
- *
- * `r` is the reservation and `ss` its store_settings row. The candidate SELECT
- * and the INSERT share this text, so the INSERT checks again what the SELECT saw.
- */
-const ELIGIBLE_RESERVATION_SQL = `
-    r.status = 'confirmed'
-    AND r.line_identity_id IS NOT NULL
-    AND ss.reservation_reminder_offset_minutes IS NOT NULL
-    AND ss.reservation_reminder_offset_minutes > 0
-    AND r.start_at > ?
-    AND datetime(r.start_at, '-' || ss.reservation_reminder_offset_minutes || ' minutes') <= datetime(?)
+export const REMINDED_PREFIX = "reminded:";
+const HOUR_MS = 3_600_000;
+export const freeReminderVisits = (nowMs: number): [string, string] =>
+  [new Date(nowMs + 22 * HOUR_MS).toISOString(), new Date(nowMs + 24 * HOUR_MS).toISOString()];
+
+export const NOTICE_SENT_SQL = "j.status = 'succeeded' AND j.last_error IS NULL";
+export const RESERVATION_CHANGED = "superseded_by_reservation_state";
+export const FREE_REMINDER_DUE_SQL = `
+    r.line_identity_id IS NOT NULL AND r.line_service_token IS NOT NULL
+    AND julianday(r.created_at) <= julianday(r.start_at, '-24 hours')
+    AND NOT EXISTS (
+      SELECT 1 FROM notification_jobs j
+      WHERE j.reservation_id = r.id AND j.recipient_type = 'customer'
+        AND (j.template_key <> 'reservation_reminder' OR j.payload_json IS NULL)
+        -- No end to the time: a notice after the window says that the booking was confirmed or moved too late for a reminder.
+        AND julianday(j.created_at) >= julianday(r.start_at, '-48 hours')
+        AND ((${NOTICE_SENT_SQL}) OR j.last_error = '${LINE_SERVICE_UNKNOWN}'
+          OR j.status IN ('queued', 'processing', 'retryable'))
+    )`;
+
+const eligibleReservationsSql = (free: boolean) => `
+  FROM reservations r
+  ${free ? "" : "JOIN store_settings ss ON ss.store_id = r.store_id"}
+  WHERE r.status = 'confirmed'
+    AND ${free ? `r.start_at >= ? AND r.start_at < ? AND r.line_service_token NOT LIKE '${REMINDED_PREFIX}%'
+      AND ${FREE_REMINDER_DUE_SQL}` : `
+      r.line_identity_id IS NOT NULL AND ss.reservation_reminder_offset_minutes > 0
+      AND r.start_at > ?
+      AND datetime(r.start_at, '-' || ss.reservation_reminder_offset_minutes || ' minutes') <= datetime(?)`}
     AND NOT EXISTS (
       SELECT 1 FROM notification_jobs nj
       WHERE nj.dedupe_key = ${REMINDER_KEY_PREFIX_SQL} || r.version
@@ -92,62 +99,13 @@ const ELIGIBLE_RESERVATION_SQL = `
       AND EXISTS (
         SELECT 1 FROM notification_jobs earlier
         WHERE earlier.dedupe_key >= ${REMINDER_KEY_PREFIX_SQL}
+          -- ';' sorts immediately after ':', so the range covers every revision.
           AND earlier.dedupe_key < 'reservation:' || r.id || ':template:reservation_reminder:revision;'
           AND earlier.template_key = 'reservation_reminder'
-          AND NOT (earlier.status = 'succeeded' AND earlier.last_error IS 'superseded_by_reservation_state')
+          AND NOT (earlier.status = 'succeeded' AND earlier.last_error IS '${RESERVATION_CHANGED}')
           AND ${reminderStartUnchangedSql("r.id", EARLIER_REVISION_SQL, "r.version")}
       )
     )
-`;
-
-/**
- * Find confirmed reservations within each store's reminder window.
- *
- * SQLite datetime arithmetic handles the per-store offset comparison
- * without pulling all rows to JS. ORDER BY r.start_at ASC + LIMIT ?
- * keeps each tick bounded; remaining work drains across subsequent
- * 10-minute cron ticks.
- */
-// No JOIN stores: r.store_id is NOT NULL + FK to stores(id) (0001_initial), so
-// that join was a pass-through. Re-add if the FK declaration is ever dropped.
-const FIND_ELIGIBLE_SQL = `
-  SELECT
-    r.id AS reservation_id,
-    r.store_id AS store_id
-  FROM reservations r
-  JOIN store_settings ss ON ss.store_id = r.store_id
-  WHERE ${ELIGIBLE_RESERVATION_SQL}
-  ORDER BY r.start_at ASC
-  LIMIT ?
-`;
-
-/**
- * INSERT OR IGNORE ensures idempotency: if the same dedupe_key already exists
- * (from a prior cron tick or a test double-invoke), the row is silently
- * skipped. The `:revision:` segment in the dedupe_key means that if the
- * reservation is rescheduled, a new reminder will be enqueued.
- *
- * The key's version and the recipient come from the reservation as this
- * statement reads it, and the eligibility is checked again in the same
- * statement: a change after the SELECT (a menu change, a cancellation) yields
- * one job for the current version, or none, never a job for the version the
- * SELECT saw. Overlapping dispatchers compute the same key, so one job stays.
- */
-const ENQUEUE_SQL = `
-  INSERT OR IGNORE INTO notification_jobs (
-    id,
-    dedupe_key,
-    template_key,
-    recipient_type,
-    recipient_id,
-    reservation_id,
-    status
-  )
-  SELECT ?, ${REMINDER_KEY_PREFIX_SQL} || r.version, 'reservation_reminder', 'customer', r.line_identity_id, r.id, 'queued'
-  FROM store_settings ss
-  JOIN reservations r ON r.store_id = ss.store_id
-  WHERE ${ELIGIBLE_RESERVATION_SQL}
-    AND r.id = ?
 `;
 
 export async function dispatchReservationReminders(
@@ -156,11 +114,13 @@ export async function dispatchReservationReminders(
   options: ReminderDispatchOptions = {}
 ): Promise<ReminderDispatchResult> {
   const nowIso = new Date(nowMs).toISOString();
-  const maxCandidates = options.maxCandidates ?? DEFAULT_MAX_CANDIDATES;
+  const { freePayload = null, maxCandidates = DEFAULT_MAX_CANDIDATES } = options;
+  const eligible = eligibleReservationsSql(!!freePayload);
+  const window = freePayload ? freeReminderVisits(nowMs) : [nowIso, nowIso];
 
   const { results: candidates } = await db
-    .prepare(FIND_ELIGIBLE_SQL)
-    .bind(nowIso, nowIso, maxCandidates)
+    .prepare(`SELECT r.id AS reservation_id, r.store_id AS store_id ${eligible} ORDER BY r.start_at ASC LIMIT ?`)
+    .bind(...window, maxCandidates)
     .all<ReminderCandidateRow>();
 
   const result: ReminderDispatchResult = {
@@ -170,16 +130,19 @@ export async function dispatchReservationReminders(
 
   await mapConcurrent(candidates, async (row) => {
     try {
+      // Recheck eligibility and read the current version together so overlapping ticks insert the same key or nothing.
       const insertResult = await db
-        .prepare(ENQUEUE_SQL)
-        .bind(crypto.randomUUID(), nowIso, nowIso, row.reservation_id)
+        .prepare(`INSERT OR IGNORE INTO notification_jobs (
+            id, dedupe_key, template_key, recipient_type, recipient_id, reservation_id, status, payload_json
+          )
+          SELECT ?, ${REMINDER_KEY_PREFIX_SQL} || r.version, 'reservation_reminder', 'customer', r.line_identity_id, r.id, 'queued', ?
+          ${eligible} AND r.id = ?`)
+        .bind(crypto.randomUUID(), freePayload, ...window, row.reservation_id)
         .run();
       // D1 meta.changes is 1 when the row was inserted, 0 when OR IGNORE
       // triggered (dedupe_key already exists) or the reservation stopped
       // being eligible after the SELECT.
-      if (Number(insertResult.meta?.changes ?? 0) > 0) {
-        result.enqueued += 1;
-      }
+      if (insertResult.meta.changes > 0) result.enqueued += 1;
     } catch (error) {
       // Log and continue — a single row failure should not abort the batch.
       console.error("reservation_reminder_enqueue_failed", {

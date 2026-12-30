@@ -1,6 +1,7 @@
 import { LIFF_ENTRANCE, readMiniAppChannel, type LineEntranceEnv, type MiniAppChannel } from "../auth/line-entrances";
 import { cancelUnreadBody, defaultOutboundFetcher } from "../outbound-timeout";
 import { LINE_SERVICE_UNDELIVERED, LINE_SERVICE_UNKNOWN } from "./quota";
+import { isReservationReminderDispatchEnabled } from "../runtime-config";
 import { SERVICE_MESSAGE_TEMPLATES } from "./service-message-templates";
 
 const CHANNEL_TOKEN_ENDPOINT = "https://api.line.me/oauth2/v3/token";
@@ -11,6 +12,12 @@ const TAKE_KEY_TIMEOUT_MS = 3_000;
 /** The notices that go out for free in this environment. Empty: no key is taken. */
 export const freeNotices = (environment: string | undefined): string[] =>
   Object.keys(SERVICE_MESSAGE_TEMPLATES[environment ?? ""] ?? {});
+
+// Keep the template with the job so a change of route or template cannot repurpose a waiting reminder.
+export const freeReminderPayload = (env: { ENVIRONMENT?: string; RESERVATION_REMINDER_DISPATCH_ENABLED?: string }): string | null => {
+  const template = SERVICE_MESSAGE_TEMPLATES[env.ENVIRONMENT ?? ""]?.reservation_reminder;
+  return template && !isReservationReminderDispatchEnabled(env) ? JSON.stringify({ route: "free", template }) : null;
+};
 
 /** The name of the template that sends this notice for free, or undefined when it is always pushed. */
 export const serviceMessageTemplateFor = (
