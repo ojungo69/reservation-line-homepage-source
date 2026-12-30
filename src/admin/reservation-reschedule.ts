@@ -2,7 +2,13 @@ import type { AdminUser } from "./access";
 import { parseStrictIsoOffsetInstantMs } from "./parse-iso-instant";
 import { isNonEmptyString, toIso, addMinutes, parseStartAt } from "./reservation-time-utils";
 import { IDEMPOTENCY_TTL_MS, sha256Hex } from "./settings-common";
-import { ensureBusinessTime } from "../reservations/business-hours";
+import {
+  ACTIVE_EXTERNAL_BLOCK_OVERLAP_SQL,
+  businessHoursGuard,
+  ensureBusinessTime,
+  OPEN_BOOKING_WINDOW_SQL,
+  openBookingWindowBindings
+} from "../reservations/business-hours";
 import {
   generateSlotTimesForDuration,
   MAX_TOTAL_SERVICE_DURATION_MINUTES,
@@ -313,7 +319,7 @@ type RescheduleRequestValidation =
     }
   | AdminRescheduleReservationFailure;
 
-const isValidRescheduleTreatmentMinutes = (minutes: number) =>
+export const isValidRescheduleTreatmentMinutes = (minutes: number) =>
   Number.isInteger(minutes) &&
   minutes >= SLOT_LOCK_INTERVAL_MINUTES &&
   minutes <= MAX_TOTAL_SERVICE_DURATION_MINUTES &&
@@ -379,7 +385,7 @@ export const isReschedulableReservation = (reservation: {
   !reservation.checked_in_at &&
   (reservation.status === "pending_approval" || reservation.status === "confirmed");
 
-const validateRescheduleTime = (reservation: ReservationRow, startAt: Date, durationMinutes: number, nowMs: number) => {
+export const validateRescheduleTime = (reservation: ReservationRow, startAt: Date, durationMinutes: number, nowMs: number) => {
   // Changing only the duration is allowed after the reservation has started.
   const startUnchanged = startAt.getTime() === new Date(reservation.start_at).getTime();
   if (!startUnchanged && startAt.getTime() <= nowMs) {
@@ -397,7 +403,7 @@ const validateRescheduleTime = (reservation: ReservationRow, startAt: Date, dura
   return { ok: true, startUnchanged, endAt: addMinutes(startAt, durationMinutes), slotTimes } as const;
 };
 
-const planRescheduleNotification = (reservation: ReservationRow, suppressNotification: boolean) => {
+export const planRescheduleNotification = (reservation: ReservationRow, suppressNotification: boolean) => {
   if (reservation.status !== "confirmed") return { kind: "none", reason: "pending_approval" } as const;
   if (suppressNotification) return { kind: "none", reason: "start_unchanged" } as const;
   if (!reservation.line_identity_id) return { kind: "none", reason: "no_line_identity" } as const;
@@ -420,6 +426,23 @@ const notificationJobKey = (reservationId: string, version: number) =>
 
 export const calendarJobKey = (reservationId: string, version: number) =>
   `reservation:${reservationId}:google:upsert:revision:${version}`;
+
+type Applied = { sql: string; bindings: (string | number)[] };
+
+export const timeChangedJob = (
+  db: D1Database, reservation: ReservationRow, version: number, jobId: string, applied: Applied, nowIso?: string
+) => db.prepare(`
+  INSERT INTO notification_jobs (id, dedupe_key, template_key, recipient_type, recipient_id, reservation_id, status${nowIso ? ", available_at, updated_at" : ""})
+  SELECT ?, ?, 'reservation_time_changed', 'customer', ?, ?, 'queued'${nowIso ? ", ?, ?" : ""} WHERE ${applied.sql}
+`).bind(jobId, notificationJobKey(reservation.id, version), reservation.customer_id, reservation.id,
+  ...(nowIso ? [nowIso, nowIso] : []), ...applied.bindings);
+
+export const calendarUpsert = (
+  db: D1Database, id: string, version: number, jobId: string, applied: Applied, nowIso: string, createdAt?: string
+) => db.prepare(`
+  INSERT INTO calendar_sync_jobs (id, dedupe_key, owner_type, owner_id, google_action, status, available_at${createdAt ? ", created_at, updated_at" : ""})
+  SELECT ?, ?, 'reservation', ?, 'upsert', 'queued', ?${createdAt ? ", datetime(?), ?" : ""} WHERE ${applied.sql}
+`).bind(jobId, calendarJobKey(id, version), id, nowIso, ...(createdAt ? [createdAt, createdAt] : []), ...applied.bindings);
 
 type AdminReschedulePreviewResult = {
   ok: true;
@@ -491,9 +514,6 @@ const resolvePreviewChange = (
   }
   return { ok: true, startAt, durationMinutes, time } as const;
 };
-
-export const ACTIVE_EXTERNAL_BLOCK_OVERLAP_SQL = `SELECT 1 FROM external_blocks
-  WHERE store_id = ? AND resource_id = ? AND status = 'active' AND start_at < ? AND end_at > ?`;
 
 // Reads only: the overlaps the write path's unique locks reject, plus active external blocks (contract ch.3).
 export const findPreviewConflict = async (
@@ -740,6 +760,7 @@ const buildRescheduleStatements = (input: {
       adminId: input.admin.id,
       nowIso: input.nowIso
     }),
+    businessHoursGuard(input.db, input.reservation.store_id, input.reservation.timezone, toIso(input.startAt), endAtIso),
     minimoSlotGuard({
       db: input.db,
       storeId: input.reservation.store_id,
@@ -1177,10 +1198,11 @@ const buildCommitRescheduleStatements = (
       update: {
         sql: `version = ? AND line_identity_id IS ? AND resource_id = ? AND customer_id = ? AND pending_expires_at IS ?
           AND EXISTS (SELECT 1 FROM reservation_change_operations WHERE ${started.sql})
-          AND NOT EXISTS (${ACTIVE_EXTERNAL_BLOCK_OVERLAP_SQL}) ${undo.sql}`,
+          AND ${OPEN_BOOKING_WINDOW_SQL} ${undo.sql}`,
         bindings: [request.expectedVersion, reservation.line_identity_id, reservation.resource_id,
           reservation.customer_id, reservation.pending_expires_at, ...started.bindings,
-          reservation.store_id, reservation.resource_id, after.endAt, after.startAt, ...undo.bindings],
+          ...openBookingWindowBindings(reservation.store_id, reservation.resource_id, reservation.timezone, after.startAt, after.endAt),
+          ...undo.bindings],
       },
     },
   });
@@ -1207,18 +1229,8 @@ const buildCommitRescheduleStatements = (
   };
   const statements = [adminWriteGuard(db, admin), updateReservation, mark, ...locks];
 
-  if (notificationJobId) {
-    statements.push(db.prepare(`
-      INSERT INTO notification_jobs (id, dedupe_key, template_key, recipient_type, recipient_id, reservation_id, status)
-      SELECT ?, ?, 'reservation_time_changed', 'customer', ?, ?, 'queued' WHERE ${applied.sql}
-    `).bind(notificationJobId, notificationJobKey(reservation.id, nextVersion),
-      reservation.customer_id, reservation.id, ...applied.bindings));
-  }
-
-  const calendarJob = db.prepare(`
-    INSERT INTO calendar_sync_jobs (id, dedupe_key, owner_type, owner_id, google_action, status, available_at)
-    SELECT ?, ?, 'reservation', ?, 'upsert', 'queued', ? WHERE ${applied.sql}
-  `).bind(effects.calendar.jobId, calendarJobKey(reservation.id, nextVersion), reservation.id, nowIso, ...applied.bindings);
+  if (notificationJobId) statements.push(timeChangedJob(db, reservation, nextVersion, notificationJobId, applied));
+  const calendarJob = calendarUpsert(db, reservation.id, nextVersion, effects.calendar.jobId, applied, nowIso);
 
   const succeedOperation = db.prepare(`
     UPDATE reservation_change_operations

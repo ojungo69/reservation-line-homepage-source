@@ -13,6 +13,13 @@ const LINE_QUOTA_CONSUMPTION_ENDPOINT = "https://api.line.me/v2/bot/message/quot
 
 const DEFAULT_SOFT_CAP = 180;
 export const LINE_MONTHLY_QUOTA_EXHAUSTED = "line-monthly-quota-exhausted";
+// The free service message did not reach the customer, or may have, and the month's pushes are used up (specs/032-line-mini-app).
+export const LINE_SERVICE_UNDELIVERED = "line-service-undelivered";
+export const LINE_SERVICE_UNKNOWN = "line-service-unknown";
+// The ends that no resend may follow. The admin page has the same three (admin-app/src/pages/google-sync.tsx).
+export const LINE_NO_RESEND_REASONS: ReadonlySet<string> = new Set([
+  LINE_MONTHLY_QUOTA_EXHAUSTED, LINE_SERVICE_UNDELIVERED, LINE_SERVICE_UNKNOWN
+]);
 
 // Non-production environments currently share the PRODUCTION Messaging API
 // channel access token (.env.staging and .env.production hold the same value),

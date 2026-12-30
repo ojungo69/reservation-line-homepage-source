@@ -1373,6 +1373,26 @@ describe("public reservation submit", () => {
     expect(context).toEqual(expect.objectContaining({ captureTransientD1: true }));
   });
 
+  it("rejects a public booking when shorter hours exclude only cleanup after the availability precheck", async () => {
+    const batch = d1.batch.bind(d1);
+    d1.batch = async (statements) => {
+      d1.sqlite.exec("UPDATE store_business_hours SET closes_at = '11:00' WHERE weekday = 1");
+      return batch(statements);
+    };
+    const result = await createPublicReservation({
+      db: d1 as unknown as D1Database,
+      request: createRequest(),
+      line: lineContext,
+      now: () => Date.parse("2026-05-09T23:00:00.000Z")
+    });
+
+    expect(result).toEqual({ ok: false, reason: "outside_business_hours" });
+    for (const table of ["reservations", "customers", "line_identities", "idempotency_keys", "slot_locks", "audit_logs"]) {
+      expect(count(`SELECT COUNT(*) AS count FROM ${table}`)).toBe(0);
+    }
+    expect(safeCaptureException).not.toHaveBeenCalled();
+  });
+
   it("returns store_closed when a closure is committed after the availability precheck", async () => {
     const originalBatch = d1.batch.bind(d1);
     let injected = false;

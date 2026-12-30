@@ -2,6 +2,7 @@ import type { AdminUser } from "./access";
 import { parseDateJstToUtcIso } from "../date-parse";
 import { parseIsoInstantToCanonical } from "./parse-iso-instant";
 import { CHANNEL_RENEWAL_WINDOW_MS } from "../google/channel-watch";
+import { NOTIFICATION_RETRY_ERROR_SQL } from "../line/notifications";
 import {
   aggregateGoogleConflictsForOwner,
   RETIRED_NOTIFICATION_TEMPLATES_SQL,
@@ -505,7 +506,7 @@ const fetchAttentionJobs = async (db: D1Database, nowIso: string): Promise<Atten
             reservation_id,
             status,
             attempts,
-            last_error,
+            ${NOTIFICATION_RETRY_ERROR_SQL} AS last_error,
             updated_at
             FROM notification_jobs
             WHERE ${ATTENTION_JOB_WHERE_SQL}

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { transferDeleteKey } from "../src/google/calendar-sync";
 import { countLineSendsSince } from "../src/line/quota";
 import { runRetentionSweepPhase1 } from "../src/retention-sweep";
 import { isNotificationRetentionSweepEnabled } from "../src/runtime-config";
@@ -332,6 +333,42 @@ describe("runRetentionSweepPhase1", () => {
     expect(exists("google_calendar_events", "ge-old-active")).toBe(true);
     expect(exists("google_calendar_events", "ge-old-conflict")).toBe(true);
     expect(exists("google_calendar_events", "ge-old-ignored")).toBe(true);
+  });
+
+  it.each(["dead", "failed", "retryable"])("keeps the source ledger until a %s transfer deletion succeeds", async status => {
+    const db = d1 as unknown as D1Database;
+    const source = {
+      id: "ledger:1", store_id: "source", calendar_id: "old", google_event_id: "event", reservation_id: "moved"
+    };
+    seedReservation(source.reservation_id, "confirmed", daysAgo(100));
+    exec("INSERT INTO stores (id, name, google_calendar_id) VALUES ('source', 'source', 'old')");
+    for (const event of [source, { ...source, id: "ledger:2", google_event_id: "other" }]) {
+      exec(
+        `INSERT INTO google_calendar_events
+           (id, store_id, calendar_id, google_event_id, reservation_id, source_type, status, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, 'reservation', 'deleted', ?)`,
+        [event.id, event.store_id, event.calendar_id, event.google_event_id, event.reservation_id, daysAgo(91)]
+      );
+    }
+    exec(
+      `INSERT INTO calendar_sync_jobs
+         (id, dedupe_key, owner_type, owner_id, google_action, status, available_at, created_at, updated_at)
+       VALUES ('remove', ?, 'reservation', ?, 'delete', ?, ?, ?, ?)`,
+      [await transferDeleteKey(source), source.reservation_id, status, daysAgo(100), daysAgo(100), daysAgo(100)]
+    );
+
+    await runRetentionSweepPhase1({ db, now });
+    expect(exists("calendar_sync_jobs", "remove")).toBe(true);
+    expect(exists("google_calendar_events", source.id)).toBe(true);
+    expect(exists("google_calendar_events", "ledger:2")).toBe(false);
+
+    exec("UPDATE calendar_sync_jobs SET status = 'succeeded', updated_at = ? WHERE id = 'remove'", [iso(now())]);
+    await runRetentionSweepPhase1({ db, now: () => NOW_MS + MS_PER_DAY });
+    expect(exists("calendar_sync_jobs", "remove")).toBe(true);
+    expect(exists("google_calendar_events", source.id)).toBe(false);
+
+    await runRetentionSweepPhase1({ db, now: () => NOW_MS + 91 * MS_PER_DAY });
+    expect(exists("calendar_sync_jobs", "remove")).toBe(false);
   });
 
   it("releases orphaned confirmed locks (terminal/dangling past grace) with history; keeps active and in-grace", async () => {
@@ -748,6 +785,8 @@ describe("runRetentionSweepPhase1", () => {
     // ('queued'/'processing'/'retryable') must NEVER be purged, even when old,
     // so a job mid-retry is never deleted out from under its processor.
     seedCalendarSyncJob("cs-terminal-old", "failed", daysAgo(91));
+    seedCalendarSyncJob("cs-transfer", "dead", daysAgo(91));
+    exec("UPDATE calendar_sync_jobs SET dedupe_key = 'transfer-delete:old', google_action = 'delete' WHERE id = 'cs-transfer'", []);
     seedCalendarSyncJob("cs-inflight-old", "processing", daysAgo(91));
     seedCalendarSyncJob("cs-terminal-fresh", "succeeded", daysAgo(89));
     seedImportJob("ij-terminal-old", "succeeded", daysAgo(181));
@@ -765,6 +804,7 @@ describe("runRetentionSweepPhase1", () => {
 
     // Terminal + past cutoff → purged.
     expect(exists("calendar_sync_jobs", "cs-terminal-old")).toBe(false);
+    expect(exists("calendar_sync_jobs", "cs-transfer")).toBe(true);
     expect(exists("google_calendar_import_jobs", "ij-terminal-old")).toBe(false);
     // In-flight → never purged, even when older than the cutoff.
     expect(exists("calendar_sync_jobs", "cs-inflight-old")).toBe(true);

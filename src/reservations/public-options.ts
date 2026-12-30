@@ -244,7 +244,7 @@ const formatDateKey = (date: Date) => {
   ).padStart(2, "0")}`;
 };
 
-const nextDateKey = (date: string) => {
+export const nextDateKey = (date: string) => {
   const parsed = parseDateKey(date);
   if (!parsed) {
     return undefined;
@@ -280,7 +280,7 @@ const getTimeZoneOffsetMs = (date: Date, timezone: string) => {
   return localAsUtcMs - date.getTime();
 };
 
-const zonedTimeToUtc = (date: string, time: string, timezone: string) => {
+export const zonedTimeToUtc = (date: string, time: string, timezone: string) => {
   const parsed = parseDateKey(date);
   const timeMatch = /^(\d{2}):(\d{2})$/.exec(time);
   if (!parsed || !timeMatch) {

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app";
 import type { AdminCustomerDetail } from "../src/admin/operations";
 import { createAccessJwtFixture, createAccessJwksFetchMock, insertAdminUser } from "./helpers/admin-access";
+import { createAppFixture } from "./helpers/app-device";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
 const team = "https://chart.example.cloudflareaccess.com";
@@ -105,6 +106,20 @@ describe("customer chart HTTP contract", () => {
     expect(await stale.json()).toEqual({ ok: false, reason: "stale_snapshot" });
     expect((await detail()).memo).toBe("先の記録");
     expect(db.sqlite.prepare("SELECT COUNT(*) AS n FROM audit_logs WHERE action = 'customer.memo_update'").get()).toEqual({ n: 1 });
+  });
+
+  it("detects stale edits across the web chart and the app in either order", async () => {
+    const webFetch = globalThis.fetch;
+    expect((await request("/memo", "PUT", { memo: "web", expectedMemo: null })).status).toBe(200);
+    const phone = createAppFixture(db);
+    const edit = (memo: string | null) => phone.send("POST", "/customers/chart_customer/edit", {
+      key: crypto.randomUUID(), was: { memo, allergy: null }, set: { memo: "app", allergy: "test" }
+    });
+    expect(await edit(null)).toMatchObject({ status: 409, json: { error: "changed", fields: ["memo"], current: { memo: "web" } } });
+    expect((await edit("web")).status).toBe(200);
+    vi.stubGlobal("fetch", webFetch);
+    expect((await request("/memo", "PUT", { memo: "old", expectedMemo: "web" })).status).toBe(409);
+    expect(await detail()).toMatchObject({ memo: "app", allergyNotes: "test" });
   });
 
   it("rejects stale visit notes through the same HTTP endpoint used by both editors", async () => {

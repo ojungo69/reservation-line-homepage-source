@@ -56,6 +56,7 @@ const SOURCE_LABELS: Record<string, string> = {
 const NOTIFICATION_LABELS: Record<string, string> = {
   reservation_pending_received: "予約受付",
   reservation_confirmed: "予約確定",
+  reservation_series_confirmed: "予約の一括確定",
   reservation_rejected: "予約見送り",
   reservation_time_changed: "予約時間変更",
   reservation_cancelled_by_admin: "店舗によるキャンセル",
@@ -71,9 +72,15 @@ const isAcknowledgeableJob = (job: SyncDlqJob) =>
   (job.source === "google_calendar_import_jobs" && job.status === "dead") ||
   (job.source === "notification_jobs" && (job.status === "dead" || job.status === "failed"));
 
+// The ends that no resend may follow. The server refuses one too (LINE_NO_RESEND_REASONS in src/line/quota.ts).
+const NO_RESEND_LABELS: Partial<Record<string, string>> = {
+  "line-monthly-quota-exhausted": "LINE月間上限・再送なし",
+  "line-service-undelivered": "届いていない・再送なし",
+  "line-service-unknown": "届いたか分からない・再送なし",
+};
+
 const isNotificationRetryBlocked = (job: SyncDlqJob) =>
-  job.source === "notification_jobs" &&
-  job.lastError === "line-monthly-quota-exhausted";
+  job.source === "notification_jobs" && NO_RESEND_LABELS[job.lastError ?? ""] !== undefined;
 
 const defaultAcknowledgeNote = (job: SyncDlqJob) => {
   if (job.source === "notification_jobs") return "";
@@ -187,9 +194,7 @@ function DlqTable({ jobs }: Readonly<{ jobs: SyncDlqJob[] }>) {
                 </TableCell>
                 <TableCell>{job.attemptCount}</TableCell>
                 <TableCell className="max-w-[200px] truncate text-xs" title={job.lastError ?? undefined}>
-                  {job.lastError === "line-monthly-quota-exhausted"
-                    ? "LINE月間上限・再送なし"
-                    : job.lastError ?? "—"}
+                  {NO_RESEND_LABELS[job.lastError ?? ""] ?? job.lastError ?? "—"}
                 </TableCell>
                 <TableCell className="text-xs">{formatDateTime(job.updatedAt)}</TableCell>
                 <TableCell>

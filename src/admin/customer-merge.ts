@@ -71,7 +71,7 @@ const fetchCustomerForMerge = async (
       `
         SELECT id, phone_hash, merged_into_id, block_status
         FROM customers
-        WHERE id = ?
+        WHERE id = ? AND archived_at IS NULL
       `
     )
     .bind(id)
@@ -220,6 +220,7 @@ export const executeAdminCustomerMerge = async (input: {
           WHERE id = ?
             AND ${actorSnapshot.sql}
             AND merged_into_id IS NULL
+            AND archived_at IS NULL
             AND block_status = 'active'
             AND phone_hash IS NOT NULL
             AND EXISTS (
@@ -227,6 +228,7 @@ export const executeAdminCustomerMerge = async (input: {
               FROM customers AS target
               WHERE target.id = ?
                 AND target.merged_into_id IS NULL
+                AND target.archived_at IS NULL
                 AND target.phone_hash = customers.phone_hash
             )
             AND NOT ${LIVE_SOURCE_LOCK_CONFLICT}
@@ -382,6 +384,10 @@ export const executeAdminCustomerMerge = async (input: {
   if (customersChanged === 0) {
     if (await adminWriteWasRevoked(input.db, input.admin)) {
       return { ok: false, error: "forbidden" };
+    }
+    if (await input.db.prepare("SELECT 1 FROM customers WHERE id IN (?, ?) AND archived_at IS NOT NULL")
+      .bind(input.sourceId, input.targetId).first()) {
+      return { ok: false, error: "not_found" };
     }
     if (await hasLiveSourceLockConflict(input.db, input.sourceId, input.targetId)) {
       return { ok: false, error: "customer_time_conflict" };

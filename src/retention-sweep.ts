@@ -242,7 +242,7 @@ const buildSweepRules = (nowMs: number): SweepRule[] => {
       // survive with a nulled FK — the dedupe_key still guards replay.
       sql: cappedDelete(
         "calendar_sync_jobs",
-        "status IN ('succeeded', 'failed', 'dead') AND datetime(updated_at) < datetime(?)"
+        "status IN ('succeeded', 'failed', 'dead') AND (status = 'succeeded' OR dedupe_key NOT GLOB 'transfer-delete:*') AND datetime(updated_at) < datetime(?)"
       ),
       params: [calendarSyncJobCutoffIso]
     },
@@ -267,9 +267,16 @@ const buildSweepRules = (nowMs: number): SweepRule[] => {
       // sole timestamp column). 'active' backs the UNIQUE(calendar_id,
       // google_event_id) sync dedup; 'conflict'/'ignored' drive conflict-noise
       // suppression — none of those are swept.
+      // A transfer retry needs the source ledger even to verify that Google already removed the event.
       sql: cappedDelete(
         "google_calendar_events",
-        "status IN ('cancelled', 'deleted') AND datetime(last_seen_at) < datetime(?)"
+        `status IN ('cancelled', 'deleted') AND datetime(last_seen_at) < datetime(?)
+         AND NOT EXISTS (
+           SELECT 1 FROM calendar_sync_jobs j
+           WHERE j.owner_type = 'reservation' AND j.owner_id = google_calendar_events.reservation_id
+             AND j.google_action = 'delete' AND j.status <> 'succeeded'
+             AND instr(j.dedupe_key, 'transfer-delete:' || google_calendar_events.id || ':') = 1
+         )`
       ),
       params: [googleEventDeletedCutoffIso]
     }

@@ -1,5 +1,6 @@
 import { normalizeBusinessHours, SLOT_STEP_MINUTES } from "../admin/operations";
-import { jstDayKey, jstDayRange } from "../admin/shared";
+import type { ClosureRow } from "../admin/settings-closures";
+import { jstDayKey, jstDayRange, type JstDayRange } from "../admin/shared";
 import { appMemosStatement, bookingOfPlanSql, googleEventUrl, type AppMemo } from "../google/calendar-memos";
 import { normalizeForPii, redactEmailsAndPhones } from "../pii-normalize";
 import { applyPhotoComboDuration, RESERVATION_INTERVAL_MINUTES, SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
@@ -13,10 +14,10 @@ const PAST_DAYS = 14;
 const FUTURE_DAYS = 76;
 /** From the start of the first day the plan shows to the end of the last. */
 export const shownRange = (nowMs: number) => ({ from: jstDayRange(nowMs, -PAST_DAYS).startAt, to: jstDayRange(nowMs, FUTURE_DAYS).endAt });
-const ROW_LIMIT = 1000;
+export const ROW_LIMIT = 1000;
 const MINUTE = 60_000;
 
-type Interval = readonly [start: number, end: number];
+export type Interval = readonly [start: number, end: number];
 const span = ([start, end]: Interval) => ({ start: new Date(start).toISOString(), end: new Date(end).toISOString() });
 
 /** What is left of the open hours after everything that takes them, which comes sorted. No minimum length: the app joins neighbours. */
@@ -38,6 +39,7 @@ const STATUS: Record<string, string> = {
 };
 
 export type BookingRow = {
+  visit_id: string | null; has_note: number;
   id: string; version: number; status: string; checked_in_at: string | null; store_id: string; start_at: string; end_at: string;
   created_at: string; pending_expires_at: string | null; customer_id: string; customer_name: string; service_id: string; service_name: string;
 };
@@ -45,9 +47,17 @@ export type BookingRow = {
 export const BOOKING_COLUMNS = `
   r.id, r.version, r.status, r.checked_in_at, r.store_id, r.start_at, r.end_at,
   strftime('%Y-%m-%dT%H:%M:%fZ', r.created_at) AS created_at, r.pending_expires_at,
-  c.id AS customer_id, c.display_name AS customer_name, s.id AS service_id, s.name AS service_name
+  c.id AS customer_id, c.display_name AS customer_name, s.id AS service_id, s.name AS service_name,
+  v.id AS visit_id, v.treatment_notes IS NOT NULL AS has_note
 `;
-export const BOOKING_FROM = "FROM reservations r JOIN customers c ON c.id = r.customer_id JOIN services s ON s.id = r.service_id";
+export const BOOKING_FROM = `FROM reservations r JOIN customers c ON c.id = r.customer_id JOIN services s ON s.id = r.service_id
+  LEFT JOIN customer_visits v ON r.status = 'completed' AND v.reservation_id = r.id
+  AND v.customer_id = r.customer_id AND v.store_id = r.store_id AND v.status = 'valid'`;
+
+export const attendanceOf = (row: BookingRow) => {
+  if (row.status === "completed" || row.status === "no_show") return row.status;
+  return row.status === "confirmed" && row.checked_in_at ? "checked_in" : "unrecorded";
+};
 
 export type MenuRow = { reservation_id: string; service_id: string; name_snapshot: string };
 
@@ -56,7 +66,10 @@ export const answerBy = ({ pending_expires_at: deadline, start_at: start }: Pick
   (deadline !== null && Date.parse(deadline) < Date.parse(start) ? deadline : start);
 
 /** `end` is when the treatment ends; the stored end also covers the cleaning gap that keeps the slot taken. */
-export const toBooking = (row: BookingRow, menus: readonly MenuRow[]) => ({
+export const toBooking = (row: BookingRow, menus: readonly MenuRow[], visits: boolean) => ({
+  ...(visits && ["confirmed", "completed", "no_show"].includes(row.status) && {
+    attendance: attendanceOf(row), hasVisitNote: Boolean(row.has_note)
+  }),
   id: row.id,
   version: row.version,
   status: row.status === "confirmed" && row.checked_in_at ? "visited" : STATUS[row.status] ?? row.status,
@@ -92,10 +105,34 @@ const masked = (text: string) => {
   return hidden === normalizeForPii(text) ? text : hidden;
 };
 
+export type DeskClosureRow = Pick<ClosureRow, "id" | "store_id" | "starts_at" | "ends_at" | "reason">;
+
+export type WeekHour = { store_id: string; weekday: number; opens_at: string; closes_at: string };
+export const STORES = "SELECT id, name, timezone FROM stores ORDER BY name";
+export const WEEK_HOURS = "SELECT store_id, weekday, opens_at, closes_at FROM store_business_hours WHERE active = 1";
+
+export const closuresStatement = (db: D1Database, from: string, to: string, storeId?: string) =>
+  db.prepare(`SELECT id, store_id, starts_at, ends_at, reason FROM store_closures
+    WHERE ${storeId === undefined ? "" : "store_id = ? AND"} starts_at < ? AND ends_at > ? ORDER BY starts_at`)
+    .bind(...(storeId === undefined ? [] : [storeId]), to, from);
+
+export const openOn = (day: JstDayRange, week: WeekHour[], closed: DeskClosureRow[]) => {
+  const dayMs = Date.parse(day.startAt), weekday = new Date(dayMs + 12 * 60 * MINUTE).getUTCDay();
+  const planned = normalizeBusinessHours(week.filter((row) => row.weekday === weekday))
+    .map(({ opensAt, closesAt }): Interval => [dayMs + opensAt * MINUTE, dayMs + closesAt * MINUTE]);
+  const closing = closed.filter((closure) => closure.starts_at < day.endAt && closure.ends_at > day.startAt);
+  const open = subtract(planned, closing.map(({ starts_at, ends_at }): Interval => [Date.parse(starts_at), Date.parse(ends_at)]));
+  return { dayMs, open, closing };
+};
+
+export const toClosure = (row: DeskClosureRow) => ({
+  id: row.id, storeId: row.store_id, start: row.starts_at, end: row.ends_at, label: row.reason && masked(row.reason)
+});
+
 export const blockLabel = (block: { source: string; title_snapshot: string | null }) =>
   (block.source === "minimo" ? BLOCK_LABELS.minimo : masked(block.title_snapshot?.trim() ?? "") || BLOCK_LABELS[block.source] || "予約を受けない時間");
 
-type BlockRow = {
+export type BlockRow = {
   id: string; store_id: string; source: string; title_snapshot: string | null; start_at: string; end_at: string;
   calendar_id: string | null; google_event_id: string | null; booking_id: string | null;
 };
@@ -107,7 +144,7 @@ export const BLOCKS = `
     AND plan.store_id = b.store_id
 `;
 
-const toBlock = (block: BlockRow) => ({
+export const toBlock = (block: BlockRow) => ({
   id: block.id, storeId: block.store_id, start: block.start_at, end: block.end_at,
   source: BLOCK_SOURCES[block.source] ?? "desk",
   label: blockLabel(block),
@@ -131,14 +168,15 @@ const SWITCHED_OFF = {
 
 export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> => {
   const { from, to } = shownRange(nowMs), today = jstDayRange(nowMs).startAt;
+  const visits = isAppApiEnabled(c.env, "visit");
   const shown = "r.status IN ('pending_approval', 'confirmed', 'completed', 'no_show')";
   const inRange = `(r.start_at >= ? AND r.start_at < ? AND ${shown})`;
   const [delivery, results] = await Promise.all([readDelivery(db, c.env), db.batch([
-    db.prepare("SELECT id, name FROM stores ORDER BY name"),
+    db.prepare(STORES),
     db.prepare("SELECT id, store_id FROM store_resources WHERE active = 1"),
     db.prepare("SELECT id, store_id, name, duration_minutes FROM services WHERE active = 1 ORDER BY name"),
-    db.prepare("SELECT store_id, weekday, opens_at, closes_at FROM store_business_hours WHERE active = 1"),
-    db.prepare("SELECT store_id, starts_at, ends_at, reason FROM store_closures WHERE starts_at < ? AND ends_at > ? ORDER BY starts_at").bind(to, from),
+    db.prepare(WEEK_HOURS),
+    closuresStatement(db, from, to),
     db.prepare(`SELECT ${BOOKING_COLUMNS} ${BOOKING_FROM} WHERE ${inRange} ORDER BY r.start_at LIMIT ${ROW_LIMIT + 1}`).bind(from, to),
     db.prepare(`SELECT ${BOOKING_COLUMNS} ${BOOKING_FROM} WHERE r.status = 'pending_approval' LIMIT ${ROW_LIMIT + 1}`),
     db.prepare(`
@@ -158,7 +196,7 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
   ])]);
   const [stores, resources, services, weekHours, closures, booked, pending, menuRows, blocks, locks, memos] = results.map(({ results: rows }) => rows ?? []) as [
     { id: string; name: string }[], { id: string; store_id: string }[], { id: string; store_id: string; name: string; duration_minutes: number }[],
-    { store_id: string; weekday: number; opens_at: string; closes_at: string }[], { store_id: string; starts_at: string; ends_at: string; reason: string | null }[],
+    WeekHour[], DeskClosureRow[],
     BookingRow[], BookingRow[], MenuRow[],
     (BlockRow & { resource_id: string })[],
     { resource_id: string; slot_at: string }[], AppMemo[]
@@ -168,7 +206,7 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
 
   const menusOf = new Map<string, MenuRow[]>();
   for (const row of menuRows) add(menusOf, row.reservation_id, row);
-  const booking = (row: BookingRow) => toBooking(row, menusOf.get(row.id) ?? []);
+  const booking = (row: BookingRow) => toBooking(row, menusOf.get(row.id) ?? [], visits);
   const bookings = booked.map(booking);
 
   const uses = new Map<string, number>();
@@ -183,13 +221,9 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
     const own = resources.filter((resource) => resource.store_id === storeId);
     // Which chair a booking takes is only clear when there is one; otherwise nothing is offered.
     const busy = own.length === 1 ? busyOf.get(own[0].id) ?? [] : null;
-    const closed = closures.filter((closure) => closure.store_id === storeId);
+    const week = weekHours.filter((row) => row.store_id === storeId), closed = closures.filter((closure) => closure.store_id === storeId);
     return Array.from({ length: PAST_DAYS + FUTURE_DAYS + 1 }, (_, index) => {
-      const day = jstDayRange(nowMs, index - PAST_DAYS), dayMs = Date.parse(day.startAt), weekday = new Date(dayMs + 12 * 60 * MINUTE).getUTCDay();
-      const planned = normalizeBusinessHours(weekHours.filter((row) => row.store_id === storeId && row.weekday === weekday))
-        .map(({ opensAt, closesAt }): Interval => [dayMs + opensAt * MINUTE, dayMs + closesAt * MINUTE]);
-      const closing = closed.filter((closure) => closure.starts_at < day.endAt && closure.ends_at > day.startAt);
-      const open = subtract(planned, closing.map(({ starts_at, ends_at }): Interval => [Date.parse(starts_at), Date.parse(ends_at)]));
+      const { dayMs, open, closing } = openOn(jstDayRange(nowMs, index - PAST_DAYS), week, closed);
       const reason = closing.map((closure) => closure.reason?.trim()).filter(Boolean).join("、");
       return {
         storeId, date: jstDayKey(dayMs), open: open.map(span),
@@ -201,7 +235,7 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
 
   return answer(c, {
     now: new Date(nowMs).toISOString(), from: jstDayKey(Date.parse(from)), to: jstDayKey(Date.parse(to) - 1),
-    stores,
+    stores: stores.map(({ id, name }) => ({ id, name })),
     menus: services
       .map((menu) => {
         const within = absorbedBy(menu, services.filter((other) => other.store_id === menu.store_id));
@@ -211,9 +245,20 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
     rules: { cleaning: RESERVATION_INTERVAL_MINUTES, step: SLOT_STEP_MINUTES },
     hours, bookings,
     blocks: blocks.map(toBlock),
+    closureList: closures.map(toClosure),
     // Not one of the alerts: they are lines on the screen, and nobody misses this while Google still takes such events.
     holds: isAppApiEnabled(c.env, "hold"),
     adopts: isAppApiEnabled(c.env, "adopt"),
+    registers: isAppApiEnabled(c.env, "register"),
+    edits: isAppApiEnabled(c.env, "edit"),
+    profiles: isAppApiEnabled(c.env, "profile"),
+    closures: isAppApiEnabled(c.env, "closure"),
+    visits,
+    finds: isAppApiEnabled(c.env, "find"),
+    transfers: isAppApiEnabled(c.env, "transfer") && isAppApiEnabled(c.env, "change"),
+    series: isAppApiEnabled(c.env, "series") && isAppApiEnabled(c.env, "answer"),
+    canSetHours: isAppApiEnabled(c.env, "hours"),
+    stats: isAppApiEnabled(c.env, "stats"),
     // They hold no time, so `free` above does not know them.
     memos: memos.map((memo) => ({
       id: memo.id, storeId: memo.storeId, start: memo.startAt, end: memo.endAt, label: masked(memo.title), url: googleEventUrl(memo.calendarId, memo.eventId),

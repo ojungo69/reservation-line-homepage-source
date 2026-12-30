@@ -72,6 +72,15 @@ describe("audit formatting", () => {
   });
 
   it.each([
+    ["admin_reservation_edited", "予約を編集"],
+    ["admin_reservation_transferred", "予約の店舗を変更"],
+    ["admin_reservation_series_created", "予約を一括作成"],
+    ["admin_external_block_edited", "ブロック枠を編集"],
+  ])("編集履歴の %s を日本語で表示する", (action, label) => {
+    expect(formatAuditSummary(log({ action }), new Map())).toBe(`スタッフ が ${label}`);
+  });
+
+  it.each([
     ["reservation", "予約"],
     ["customer_visit", "来店記録"],
     ["future_target", "future_target"],

@@ -9,8 +9,9 @@ import {
   enqueueGoogleCalendarMaintenanceJobs,
   processDueGoogleCalendarImportJobs
 } from "../src/google/import-sync";
-import { processDueCalendarSyncJobs } from "../src/google/calendar-sync";
+import { processDueCalendarSyncJobs, transferDeleteKey } from "../src/google/calendar-sync";
 import { createPublicReservation, type PublicReservationRequest } from "../src/reservations/public-submit";
+import { watchDatabase } from "./helpers/app-device";
 import { seedLockOwnerBlock, seedLockOwnerReservation } from "./helpers/lock-owner";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
@@ -2996,6 +2997,164 @@ describe("Google Calendar import jobs", () => {
     });
   });
 
+  it.each(["confirmed", "cancelled"])("keeps the D1 call budget for two pages of 200 %s reservations without transfers", async status => {
+    insertActiveChannel();
+    insertImportJob();
+    const items = Array.from({ length: 200 }, (_, i) => {
+      const id = "event" + i, reservation = "booking" + i;
+      const startAt = new Date(Date.UTC(2026, 5, 1, i)).toISOString(), endAt = new Date(Date.UTC(2026, 5, 1, i + 1)).toISOString();
+      seedLockOwnerReservation(d1.sqlite, { id: reservation, customerId: "customer", startAt, endAt });
+      d1.sqlite.prepare("UPDATE reservations SET google_event_id=? WHERE id=?").run(id, reservation);
+      d1.sqlite.prepare(`INSERT INTO google_calendar_events (id,store_id,calendar_id,google_event_id,reservation_id,source_type,status)
+        VALUES (?,'kyoto',?,?,?,'reservation','active')`).run(id, CALENDAR_ID, id, reservation);
+      return { id, status, etag: "tag", start: { dateTime: startAt }, end: { dateTime: endAt },
+        extendedProperties: { private: { owner_type: "reservation", reservation_id: reservation } } };
+    });
+    let calls = 0;
+    const result = await processDueGoogleCalendarImportJobs({
+      maxJobs: 1, db: watchDatabase(d1, (_, when) => { if (when === "before") calls++; }),
+      env: IMPORT_ENV, now: () => 1_800_000_000_000, accessTokenProvider: async () => "test",
+      fetcher: async url => Response.json(new URL(requestUrl(url)).searchParams.has("pageToken")
+        ? { items: items.slice(100), nextSyncToken: "after" } : { items: items.slice(0, 100), nextPageToken: "next" })
+    });
+    expect(result.succeeded).toBe(1);
+    expect(d1.sqlite.prepare("SELECT sync_token FROM google_calendar_channels").get()?.sync_token).toBe("after");
+    expect(d1.sqlite.prepare("SELECT COUNT(*) AS n FROM google_calendar_event_history").get()?.n).toBe(200);
+    expect(calls).toBeLessThanOrEqual(815);
+  });
+
+  it.each(["pending", "id only", "no marker", "deleted", "returned", "stale page", "restored", "full", "outside window"])(
+    "protects the transfer ledger during an import from the old store (%s)", async mode => {
+      const reservationId = await createConfirmedReservationWithGoogleEvent();
+      insertActiveChannel();
+      const full = mode === "full" || mode === "outside window";
+      insertImportJob(full ? "full_reconcile" : "push");
+      d1.sqlite.exec(`
+        INSERT INTO stores (id,name) VALUES ('source','source');
+        INSERT INTO store_resources (id,store_id,name) VALUES ('source-chair','source','chair');
+        UPDATE calendar_auth_connections SET store_id='source';
+        UPDATE google_calendar_channels SET store_id='source';
+        UPDATE google_calendar_import_jobs SET store_id='source';
+      `);
+      d1.sqlite.prepare("UPDATE stores SET google_calendar_id=? WHERE id='source'").run(CALENDAR_ID);
+      const id = "google_reservation_event_deleted_1";
+      const ledger = { id: "entry", store_id: "source", calendar_id: CALENDAR_ID, google_event_id: id, reservation_id: reservationId };
+      const status = ["deleted", "returned", "stale page", "restored"].includes(mode) ? "deleted" : "active";
+      d1.sqlite.prepare(`INSERT INTO google_calendar_events
+        (id,store_id,calendar_id,google_event_id,reservation_id,source_type,status,last_seen_at)
+        VALUES (?,?,?,?,?,'reservation',?,'2026-05-01T00:00:00.000Z')`).run(...Object.values(ledger), status);
+      d1.sqlite.exec("UPDATE stores SET google_calendar_id='new' WHERE id IN (SELECT store_id FROM reservations); UPDATE reservations SET google_event_id=NULL");
+      d1.sqlite.prepare(`INSERT INTO calendar_sync_jobs (id,dedupe_key,owner_type,owner_id,google_action,status,updated_at)
+        VALUES ('remove',?,'reservation',?,'delete',?,'2026-05-20T00:00:00.000Z')`)
+        .run(await transferDeleteKey(ledger), reservationId, status === "deleted" ? "succeeded" : "queued");
+      if (mode === "returned") {
+        d1.sqlite.exec(`INSERT INTO services (id,store_id,name,duration_minutes) VALUES ('source-menu','source','menu',60);
+          DELETE FROM reservation_services;
+          UPDATE reservations SET store_id='source',resource_id='source-chair',service_id='source-menu',version=version+2`);
+      }
+      const item = ["id only", "deleted", "returned"].includes(mode) ? { id, status: "cancelled" } : {
+        id, status: "confirmed",
+        extendedProperties: mode === "no marker" ? undefined :
+          { private: { owner_type: "reservation", reservation_id: reservationId, store_id: "source" } },
+        updated: mode === "restored" ? "2026-05-20T00:00:00.001Z" : "2026-05-19T23:59:59.999Z",
+        start: { dateTime: "2026-06-01T03:00:00.000Z" },
+        end: { dateTime: "2026-06-01T04:00:00.000Z" }
+      };
+      const result = await processDueGoogleCalendarImportJobs({
+        db: d1 as unknown as D1Database, env: IMPORT_ENV, now: () => 1_800_000_000_000,
+        captureSweepStart: async () => 1_800_000_000, accessTokenProvider: async () => "test",
+        fetcher: async () => Response.json({ items: mode === "outside window" ? [] : [item], nextSyncToken: "after" })
+      });
+      expect(result.succeeded).toBe(1);
+      expect(d1.sqlite.prepare("SELECT 1 FROM external_blocks").get()).toBeUndefined();
+      if (mode === "restored") {
+        expect(d1.sqlite.prepare("SELECT conflict_type,reservation_id FROM google_calendar_conflicts WHERE resolution_status='open'").all())
+          .toEqual([{ conflict_type: "reservation_marker_mismatch", reservation_id: reservationId }]);
+        return;
+      }
+      expect(d1.sqlite.prepare("SELECT 1 FROM google_calendar_conflicts").get()).toBeUndefined();
+      if (mode === "full") {
+        expect(d1.sqlite.prepare("SELECT last_seen_at FROM google_calendar_events").get()?.last_seen_at).toBe(new Date(1_800_000_000_000).toISOString());
+      }
+      expect(d1.sqlite.prepare("SELECT store_id,reservation_id,status FROM google_calendar_events").get())
+        .toEqual({ store_id: ledger.store_id, reservation_id: reservationId, status });
+    });
+
+  it.each(["marker", "id only", "deletion", "deleted again", "finished", "unchanged", "echo", "rejected move",
+    "block", "transparent", "recurring", "overlap", "invalid"])(
+    "rechecks a transfer at the import write (%s)", async mode => {
+      const reservationId = await createConfirmedReservationWithGoogleEvent();
+      insertActiveChannel();
+      insertImportJob();
+      const id = "google_reservation_event_deleted_1";
+      const source = String(d1.sqlite.prepare("SELECT store_id FROM reservations WHERE id=?").get(reservationId)?.store_id);
+      d1.sqlite.exec(`
+        INSERT INTO stores (id,name,google_calendar_id) VALUES ('dest','dest','new');
+        INSERT INTO store_resources (id,store_id,name) VALUES ('dest-chair','dest','chair');
+        INSERT INTO services (id,store_id,name,duration_minutes) VALUES ('dest-menu','dest','menu',60);
+        UPDATE store_settings SET google_controlled_edit_mode = 0;
+      `);
+      const ledger = { id: "entry", store_id: source, calendar_id: CALENDAR_ID, google_event_id: id, reservation_id: reservationId };
+      d1.sqlite.prepare(`INSERT INTO google_calendar_events (id,store_id,calendar_id,google_event_id,reservation_id,source_type,status)
+        VALUES (?,?,?,?,?,'reservation','active')`).run(...Object.values(ledger));
+      if (mode === "echo" || mode === "deleted again") {
+        d1.sqlite.prepare(`INSERT INTO google_calendar_conflicts
+          (id,store_id,calendar_id,google_event_id,reservation_id,conflict_type,google_safe_snapshot_json,resolution_status)
+          VALUES ('resolved',?,?,?,?,?,'{}',?)`).run(source, CALENDAR_ID, id, reservationId,
+          mode === "echo" ? "reservation_slot_conflict" : "reservation_event_deleted", mode === "echo" ? "auto_reverted" : "rejected");
+      }
+      if (mode === "echo") {
+        d1.sqlite.prepare(`INSERT INTO google_calendar_outbound_writes
+          (id,dedupe_key,calendar_id,google_event_id,owner_type,owner_id,action,expected_fingerprint,google_etag_after,expires_at)
+          VALUES ('write','write',?,?,'reservation',?,'upsert','hash','tag',?)`).run(CALENDAR_ID, id, reservationId, OUTBOUND_WRITE_EXPIRES_AT);
+      }
+      const key = await transferDeleteKey(ledger);
+      const move = vi.fn(() => {
+        d1.sqlite.exec(`DELETE FROM reservation_services;
+          UPDATE reservations SET store_id='dest',resource_id='dest-chair',service_id='dest-menu',google_event_id=NULL,version=version+1`);
+        d1.sqlite.prepare(`INSERT INTO calendar_sync_jobs (id,dedupe_key,owner_type,owner_id,google_action,status)
+          VALUES ('remove',?,'reservation',?,'delete','queued')`).run(key, reservationId);
+        if (mode === "finished") d1.sqlite.exec(`UPDATE google_calendar_events SET status='deleted';
+          UPDATE calendar_sync_jobs SET status='succeeded',updated_at='2027-01-15T08:00:01.000Z'`);
+      });
+      if (mode === "marker" || mode === "id only" || mode === "finished") {
+        const prepare = d1.prepare.bind(d1);
+        vi.spyOn(d1, "prepare").mockImplementation(sql => {
+          if (!move.mock.calls.length && sql.includes("FROM reservations") && sql.includes("reservations.store_id = ?")) move();
+          return prepare(sql);
+        });
+      } else {
+        const batch = d1.batch.bind(d1);
+        vi.spyOn(d1, "batch").mockImplementation(statements => {
+          if (containsSql(statements, "INSERT INTO google_calendar_events") || containsSql(statements, "INSERT INTO google_calendar_conflicts")) move();
+          return batch(statements);
+        });
+      }
+      const unmarked = ["block", "transparent", "recurring", "overlap", "invalid"].includes(mode);
+      const start = mode === "rejected move" ? "01:30" : "01:00";
+      const item = mode === "id only" ? { id, status: "cancelled" } : {
+        id, etag: "tag", status: ["deletion", "deleted again", "finished"].includes(mode) ? "cancelled" : "confirmed",
+        transparency: mode === "transparent" ? "transparent" : "opaque",
+        recurringEventId: mode === "recurring" ? "series" : undefined,
+        start: { dateTime: `2026-06-01T${mode === "block" ? "03:00" : start}:00.000Z` },
+        end: mode === "invalid" ? undefined : { dateTime: mode === "block" ? "2026-06-01T04:00:00.000Z" : "2026-06-01T02:00:00.000Z" },
+        extendedProperties: unmarked ? undefined : { private: { owner_type: "reservation", reservation_id: reservationId, store_id: source } }
+      };
+      const result = await processDueGoogleCalendarImportJobs({
+        db: d1 as unknown as D1Database, env: IMPORT_ENV, now: () => 1_800_000_000_000,
+        accessTokenProvider: async () => "test", fetcher: async () => Response.json({ items: [item], nextSyncToken: "after" })
+      });
+      expect(move).toHaveBeenCalledOnce();
+      expect(result.succeeded).toBe(1);
+      expect(d1.sqlite.prepare("SELECT store_id,reservation_id,status FROM google_calendar_events").get())
+        .toEqual({ store_id: source, reservation_id: reservationId, status: mode === "finished" ? "deleted" : "active" });
+      expect(d1.sqlite.prepare("SELECT 1 FROM google_calendar_conflicts WHERE resolution_status='open'").get()).toBeUndefined();
+      expect(d1.sqlite.prepare("SELECT 1 FROM google_calendar_event_history").get()).toBeUndefined();
+      expect(d1.sqlite.prepare("SELECT 1 FROM external_blocks").get()).toBeUndefined();
+      expect(d1.sqlite.prepare("SELECT 1 FROM slot_locks WHERE owner_type='external_block'").get()).toBeUndefined();
+      expect(d1.sqlite.prepare("SELECT 1 FROM calendar_sync_jobs WHERE google_action='upsert'").get()).toBeUndefined();
+    });
+
   it("does not cancel D1 reservations when Google deletes reservation events and queues canonical recreation", async () => {
     const reservationId = await createConfirmedReservationWithGoogleEvent();
     insertActiveChannel(null);
@@ -4590,7 +4749,7 @@ describe("Google Calendar import jobs", () => {
     expect(captureExceptionSpy).not.toHaveBeenCalled();
   });
 
-  it("records a handled business-time conflict when a closure wins the Google move race", async () => {
+  it.each(["a closure", "an earlier closing time"])("records a handled business-time conflict when %s wins the Google move race", async (change) => {
     const reservationId = await createConfirmedReservationWithGoogleEvent();
     insertActiveChannel(null);
     insertImportJob("full_reconcile");
@@ -4622,7 +4781,8 @@ describe("Google Calendar import jobs", () => {
       batch: async (statements: D1PreparedStatement[]) => {
         if (!injectedRace && containsSql(statements, "UPDATE reservations")) {
           injectedRace = true;
-          d1.sqlite
+          if (change === "an earlier closing time") d1.sqlite.exec("UPDATE store_business_hours SET closes_at = '12:55' WHERE weekday = 1");
+          else d1.sqlite
             .prepare(
               `INSERT INTO store_closures (id, store_id, starts_at, ends_at, source)
                VALUES ('closure_google_move_race_1', 'kyoto',
@@ -4712,7 +4872,7 @@ describe("Google Calendar import jobs", () => {
     });
   });
 
-  it.each([false, true])("preserves a lost Google move race even with a Minimo conflict (%s)", async (overlaps) => {
+  it.each(["none", "minimo", "shorter hours"])("preserves a lost Google move race with concurrent changes (%s)", async (change) => {
     const reservationId = await createConfirmedReservationWithGoogleEvent();
     insertActiveChannel(null);
     insertImportJob("full_reconcile");
@@ -4748,7 +4908,8 @@ describe("Google Calendar import jobs", () => {
       batch: async (statements: D1PreparedStatement[]) => {
         if (!injectedRace && containsSql(statements, "UPDATE reservations")) {
           injectedRace = true;
-          if (overlaps) insertUnlockedMinimoBlock();
+          if (change === "minimo") insertUnlockedMinimoBlock();
+          if (change === "shorter hours") d1.sqlite.exec("UPDATE store_business_hours SET closes_at = '12:55' WHERE weekday = 1");
           d1.sqlite
             .prepare(
               `

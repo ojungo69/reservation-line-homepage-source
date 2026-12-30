@@ -8,8 +8,8 @@ export type Tell = "line" | "none" | "unlikely";
  * How the month's LINE quota stands. Once it is used up the sender drops customer messages unsent,
  * so promising one would leave the customer uninformed.
  */
-export const readDelivery = async (db: D1Database, env: Partial<WorkerBindings>): Promise<Tell> => {
-  const status = await readLineQuotaStatus({ db, env });
+export const readDelivery = async (db: D1Database, env: Partial<WorkerBindings>, now?: () => number): Promise<Tell> => {
+  const status = await readLineQuotaStatus({ db, env, now });
   if (status?.limit == null) return "line";
   const used = status.used + await countLineSendsSince(db, status.asOf);
   if (used >= status.limit) return "none";

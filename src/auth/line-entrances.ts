@@ -10,10 +10,14 @@ export type MiniAppEntrance = {
   liffId: string;
 };
 
-export type LineEntranceEnv = Partial<Pick<WorkerBindings, "LINE_CHANNEL_ID" | "LINE_LIFF_ID" | "LINE_MINI_APP_JSON">>;
+/** An entrance with the secret of its channel. For requests to LINE's own servers only. */
+export type MiniAppChannel = MiniAppEntrance & { channelSecret: string };
+
+export type LineEntranceEnv = Partial<Pick<WorkerBindings,
+  "LINE_CHANNEL_ID" | "LINE_LIFF_ID" | "LINE_MINI_APP_JSON" | "LINE_MINI_APP_SECRETS_JSON">>;
 
 // The name of the LIFF app of LINE_CHANNEL_ID in the audit rows. A mini app entrance cannot have it.
-const LIFF_ENTRANCE = "liff";
+export const LIFF_ENTRANCE = "liff";
 const MINI_APP_NAME = /^mini(?:-[a-z0-9-]+)?$/;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -40,16 +44,29 @@ const parseMiniApp = (raw: string, env: LineEntranceEnv): MiniAppEntrance[] => {
   });
 };
 
-/** The mini app's entrances, without their secrets. A malformed setting turns all of them off, not the LIFF app. */
+/** The mini app's entrances: public IDs only. A malformed setting turns all of them off, not the LIFF app. */
 export const readMiniAppEntrances = (env: LineEntranceEnv): MiniAppEntrance[] => {
   if (!env.LINE_MINI_APP_JSON) return [];
   try {
     return parseMiniApp(env.LINE_MINI_APP_JSON, env);
   } catch {
-    // The setting is a secret, and a JSON error quotes what it could not read.
+    // A JSON error quotes what it could not read, and a secret may have been put here by mistake.
     console.error("line_mini_app_config_invalid");
     return [];
   }
+};
+
+/** One entrance with its channel secret. Undefined, with a line in the log, without a usable one: it then takes bookings all the same. */
+export const readMiniAppChannel = (env: LineEntranceEnv, name: string): MiniAppChannel | undefined => {
+  const entrance = readMiniAppEntrances(env).find((one) => one.name === name);
+  try {
+    const { [name]: channelSecret } = JSON.parse(env.LINE_MINI_APP_SECRETS_JSON ?? "") as Record<string, unknown>;
+    if (entrance && typeof channelSecret === "string" && channelSecret) return { ...entrance, channelSecret };
+  } catch {
+    // Said below, without the parser's message: it quotes the secret.
+  }
+  console.error("line_mini_app_secret_invalid");
+  return undefined;
 };
 
 // Reads the token before anyone has verified it, only to pick the configured channel that LINE is asked about.

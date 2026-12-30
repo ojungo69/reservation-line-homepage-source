@@ -273,6 +273,22 @@ describe("admin reservation reschedule commit", () => {
     await expectError(await post("/commit?mode=check", first), 409, "operation_not_applied");
   });
 
+  it("refuses a move when the shop opens later between validation and commit", async () => {
+    const request = await confirm();
+    const before = domainState();
+    const held = holdNextBatch();
+    const pending = post("/commit", request);
+    await held.entered;
+    try {
+      db.sqlite.exec("UPDATE store_business_hours SET opens_at = '10:00' WHERE weekday = 1");
+    } finally {
+      held.release();
+    }
+    await expectError(await pending, 400, "outside_business_hours");
+    expect(operations()).toEqual([expect.objectContaining({ status: "not_applied", applied_version: null })]);
+    expect(domainState()).toEqual(before);
+  });
+
   it.each(["new", "legacy"] as const)("API-27 the %s writer can win a race with the other API", async (winner) => {
     const request = await confirm();
     const legacy = { idempotencyKey: "legacy-overlap", startAt: MOVE.startAt };

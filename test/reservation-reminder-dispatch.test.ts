@@ -348,8 +348,6 @@ describe("reservation reminder dispatch", () => {
 });
 
 // ── Spec 011: a menu change keeps the reminder of the earlier revision ──
-// (research.md D7) A version raised only by succeeded menu changes does not
-// get a new reminder job; any other bump still does.
 const MENU_RESERVATION_ID = "res_menu";
 
 const seedReminderJob = (
@@ -460,6 +458,45 @@ describe("reservation reminder dispatch after a menu change", () => {
 
   afterEach(() => {
     d1.sqlite.close();
+  });
+
+  it.each([
+    { name: "only an edit", version: 2, editVersion: 2, enqueued: 0 },
+    { name: "an edit after a menu change", version: 3, editVersion: 3, menuVersion: 2, enqueued: 0 },
+    { name: "an edit that moved the start", version: 2, editVersion: 2, moved: true, enqueued: 1 },
+    { name: "one version in both histories and a gap", version: 3, editVersion: 3, menuVersion: 3, enqueued: 1 },
+    { name: "another reservation's edit", version: 2, editVersion: 2, other: true, enqueued: 1 }
+  ])("checks a delivered reminder against $name", async ({ version, editVersion, menuVersion, moved, other, enqueued }) => {
+    seedReservation(d1, { id: MENU_RESERVATION_ID, storeId: STORE_ID, version });
+    seedReminderJob(d1, { reservationId: MENU_RESERVATION_ID, revision: 1, status: "succeeded" });
+    if (menuVersion) seedMenuChange(d1, { reservationId: MENU_RESERVATION_ID, appliedVersion: menuVersion });
+    d1.sqlite.prepare(`INSERT INTO audit_logs (id, actor_type, action, target_type, target_id, metadata_json)
+      VALUES ('edit', 'staff', 'admin_reservation_edited', 'reservation', ?, ?)`)
+      .run(other ? "res_other" : MENU_RESERVATION_ID, JSON.stringify({
+        version: editVersion, previousStartAt: moved ? "2026-06-02T10:00:00.000Z" : RESERVATION_START,
+        nextStartAt: RESERVATION_START
+      }));
+
+    expect(await run()).toEqual({ scanned: enqueued, enqueued });
+  });
+
+  it("ignores unrelated or damaged audit entries when checking an earlier reminder", async () => {
+    seedReservation(d1, { id: MENU_RESERVATION_ID, storeId: STORE_ID, version: 2 });
+    seedReminderJob(d1, { reservationId: MENU_RESERVATION_ID, revision: 1, status: "succeeded" });
+    const audit = d1.sqlite.prepare(`INSERT INTO audit_logs (id, actor_type, action, target_type, target_id, metadata_json)
+      VALUES (?, 'staff', ?, ?, ?, ?)`);
+    const edit = "admin_reservation_edited";
+    const metadata = (version: number) => JSON.stringify({
+      version, previousStartAt: RESERVATION_START, nextStartAt: RESERVATION_START
+    });
+    audit.run("wrong_action", "other", "reservation", MENU_RESERVATION_ID, metadata(2));
+    audit.run("wrong_target", edit, "other", MENU_RESERVATION_ID, metadata(2));
+    audit.run("malformed", edit, "reservation", MENU_RESERVATION_ID, "{");
+    audit.run("fraction", edit, "reservation", MENU_RESERVATION_ID, metadata(1.5));
+    audit.run("old", edit, "reservation", MENU_RESERVATION_ID, metadata(1));
+    audit.run("future", edit, "reservation", MENU_RESERVATION_ID, metadata(3));
+
+    expect(await run()).toEqual({ scanned: 1, enqueued: 1 });
   });
 
   it("(a) creates no job for a delivered reminder after a menu change, then creates one after a time change", async () => {
@@ -637,6 +674,7 @@ describe("reservation reminder dispatch after a menu change", () => {
       }>).map((row) => row.detail);
       // Reservations without a succeeded menu change are told apart by the menu-change index first.
       expect(plan).toContainEqual(expect.stringMatching(/^SEARCH menu_change USING COVERING INDEX /));
+      expect(plan).toContainEqual(expect.stringMatching(/^SEARCH edit USING INDEX idx_audit_logs_target /));
       expect(plan).toContainEqual(expect.stringMatching(/^SEARCH earlier USING INDEX \S+ \(dedupe_key>\? AND dedupe_key<\?\)$/));
       expect(plan.filter((detail) => /^SCAN (TABLE )?(notification_jobs|nj|earlier)\b/.test(detail))).toEqual([]);
     }

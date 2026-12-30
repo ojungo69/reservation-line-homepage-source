@@ -15,6 +15,7 @@ import {
   VISITED_AT_JST_ORDER_KEY
 } from "./shared";
 import { RESERVATION_INTERVAL_MINUTES } from "../reservations/slot-times";
+import { getStoreLocalParts } from "../reservations/business-hours";
 import { SERVICE_ORDER_SQL } from "../reservations/service-order";
 
 export type AdminReservationListRange = "today" | "tomorrow" | "date";
@@ -261,6 +262,10 @@ export const CUSTOMER_VISITS_PAGE_SIZE = 50;
 const CUSTOMER_RESERVATIONS_PAGE_SIZE = 50;
 const CUSTOMER_CONSENTS_PAGE_SIZE = 50;
 
+export const VISIT_RESERVATION_JOIN = `LEFT JOIN reservations ON reservations.id = customer_visits.reservation_id
+  AND reservations.customer_id = customer_visits.customer_id
+  AND reservations.store_id = customer_visits.store_id`;
+
 type CustomerVisitRow = {
   id: string;
   reservation_id: string | null;
@@ -306,9 +311,7 @@ const selectCustomerVisitsPage = (
                staff_members.display_name AS recorded_by_name
         FROM customer_visits
         JOIN stores ON stores.id = customer_visits.store_id
-        LEFT JOIN reservations ON reservations.id = customer_visits.reservation_id
-          AND reservations.customer_id = customer_visits.customer_id
-          AND reservations.store_id = customer_visits.store_id
+        ${VISIT_RESERVATION_JOIN}
         LEFT JOIN services ON services.id = reservations.service_id
         LEFT JOIN admin_users ON admin_users.id = customer_visits.recorded_by
         LEFT JOIN staff_members ON staff_members.id = admin_users.staff_member_id
@@ -816,17 +819,6 @@ export async function listAdminReservations(input: {
   };
 }
 
-// Days between two YYYY-MM-DD JST keys, treating both as full JST days.
-// Returns +1 for from==to (single-day range), +92 for a 92-day inclusive
-// span (from..to). Negative when to < from.
-const jstDaySpan = (from: string, to: string): number => {
-  const fromRange = jstDayRangeFromKey(from);
-  const toRange = jstDayRangeFromKey(to);
-  if (!fromRange || !toRange) return Number.NaN;
-  const diffMs = Date.parse(toRange.startAt) - Date.parse(fromRange.startAt);
-  return Math.round(diffMs / DAY_MS) + 1;
-};
-
 export type AdminReservationPeriodOutcome =
   | {
       ok: true;
@@ -892,7 +884,7 @@ function buildKeywordFilterClause(
 }
 
 function expandVirtualStatusFilter(
-  statuses: ReadonlySet<string>
+  table: string, statuses: ReadonlySet<string>
 ): { condition: string | null; bindings: unknown[] } {
   const hasCheckedIn = statuses.has("checked_in");
   const hasConfirmed = statuses.has("confirmed");
@@ -906,13 +898,13 @@ function expandVirtualStatusFilter(
   if (dbStatuses.size > 0) {
     const placeholders = Array.from(dbStatuses, () => "?").join(",");
     const confirmedOnlyGuard = hasConfirmed && !hasCheckedIn
-      ? " AND (reservations.status != 'confirmed' OR reservations.checked_in_at IS NULL)"
+      ? ` AND (${table}.status != 'confirmed' OR ${table}.checked_in_at IS NULL)`
       : "";
-    clauses.push(`(reservations.status IN (${placeholders})${confirmedOnlyGuard})`);
+    clauses.push(`(${table}.status IN (${placeholders})${confirmedOnlyGuard})`);
     for (const s of dbStatuses) bindings.push(s);
   }
   if (hasCheckedIn) {
-    clauses.push("(reservations.status = 'confirmed' AND reservations.checked_in_at IS NOT NULL)");
+    clauses.push(`(${table}.status = 'confirmed' AND ${table}.checked_in_at IS NOT NULL)`);
   }
 
   return clauses.length > 0
@@ -920,47 +912,31 @@ function expandVirtualStatusFilter(
     : { condition: null, bindings: [] };
 }
 
-function buildReservationFilterClauses(input: {
-  storeId?: string;
-  statuses?: ReadonlySet<string>;
-  serviceId?: string;
-  keyword?: string;
-  isStaff: boolean;
-}): { ok: true; conditions: string[]; params: unknown[] } | { ok: false; reason: "invalid_keyword" } {
+export function reservationFilters(
+  table: "reservations" | "r", period: { from: string; to: string } | null, storeId?: string, statuses?: ReadonlySet<string>
+): { ok: true; conditions: string[]; params: unknown[] } | AdminReservationPeriodFailure {
   const conditions: string[] = [];
   const params: unknown[] = [];
-
-  if (input.storeId !== undefined) {
-    conditions.push("reservations.store_id = ?");
-    params.push(input.storeId);
+  if (period) {
+    const from = jstDayRangeFromKey(period.from), to = jstDayRangeFromKey(period.to);
+    if (!from || !to) return { ok: false, reason: "invalid_date" };
+    const span = (Date.parse(to.endAt) - Date.parse(from.startAt)) / DAY_MS;
+    if (span < 1) return { ok: false, reason: "invalid_range" };
+    if (span > PERIOD_MAX_DAYS) return { ok: false, reason: "range_too_large" };
+    conditions.push(`${table}.start_at >= ?`, `${table}.start_at < ?`);
+    params.push(from.startAt, to.endAt);
   }
-
-  if (input.statuses && input.statuses.size > 0) {
-    const { condition, bindings } = expandVirtualStatusFilter(input.statuses);
+  if (storeId !== undefined) {
+    conditions.push(`${table}.store_id = ?`);
+    params.push(storeId);
+  }
+  if (statuses?.size) {
+    const { condition, bindings } = expandVirtualStatusFilter(table, statuses);
     if (condition) {
       conditions.push(condition);
       params.push(...bindings);
     }
   }
-
-  if (input.serviceId !== undefined) {
-    // Legacy reservations may carry only the single-service `reservations.service_id`
-    // column with no `reservation_services` junction rows (the SELECT already
-    // falls back to `services.name` for that case). Match either source so the
-    // filter returns historical rows alongside multi-menu ones.
-    conditions.push(
-      "(reservations.service_id = ? OR EXISTS (SELECT 1 FROM reservation_services rs WHERE rs.reservation_id = reservations.id AND rs.service_id = ?))"
-    );
-    params.push(input.serviceId, input.serviceId);
-  }
-
-  if (input.keyword !== undefined && input.keyword.length > 0) {
-    const keywordClause = buildKeywordFilterClause(input.keyword, input.isStaff);
-    if (!keywordClause.ok) return { ok: false, reason: keywordClause.reason };
-    conditions.push(keywordClause.condition);
-    params.push(...keywordClause.params);
-  }
-
   return { ok: true, conditions, params };
 }
 
@@ -983,39 +959,23 @@ export async function listAdminReservationsForPeriod(input: {
   // keeps the existing single-shot callers unchanged.
   offset?: number;
 }): Promise<AdminReservationPeriodOutcome> {
-  if (!isJstDayKey(input.from) || !isJstDayKey(input.to)) {
-    return { ok: false, reason: "invalid_date" };
-  }
-  const fromRange = jstDayRangeFromKey(input.from);
-  const toRange = jstDayRangeFromKey(input.to);
-  if (!fromRange || !toRange) {
-    return { ok: false, reason: "invalid_date" };
-  }
-  if (Date.parse(toRange.startAt) < Date.parse(fromRange.startAt)) {
-    return { ok: false, reason: "invalid_range" };
-  }
-  const span = jstDaySpan(input.from, input.to);
-  if (span > PERIOD_MAX_DAYS) {
-    return { ok: false, reason: "range_too_large" };
+  const filters = reservationFilters("reservations", input, input.storeId, input.statuses);
+  if (!filters.ok) return filters;
+  const { conditions, params } = filters;
+  if (input.serviceId !== undefined) {
+    // Legacy reservations may have only the primary service, without any junction rows.
+    conditions.push(
+      "(reservations.service_id = ? OR EXISTS (SELECT 1 FROM reservation_services rs WHERE rs.reservation_id = reservations.id AND rs.service_id = ?))"
+    );
+    params.push(input.serviceId, input.serviceId);
   }
 
-  const filters = buildReservationFilterClauses({
-    storeId: input.storeId,
-    statuses: input.statuses,
-    serviceId: input.serviceId,
-    keyword: input.keyword,
-    isStaff: input.isStaff
-  });
-  if (!filters.ok) {
-    return { ok: false, reason: filters.reason };
+  if (input.keyword !== undefined && input.keyword.length > 0) {
+    const keywordClause = buildKeywordFilterClause(input.keyword, input.isStaff);
+    if (!keywordClause.ok) return { ok: false, reason: keywordClause.reason };
+    conditions.push(keywordClause.condition);
+    params.push(...keywordClause.params);
   }
-
-  const conditions: string[] = [
-    "reservations.start_at >= ?",
-    "reservations.start_at < ?",
-    ...filters.conditions
-  ];
-  const params: unknown[] = [fromRange.startAt, toRange.endAt, ...filters.params];
 
   // Stable tiebreaker on `reservations.id` so OFFSET pagination cannot skip
   // or duplicate rows when ties exist on (start_at, stores.name).
@@ -1927,6 +1887,12 @@ export type AdminAuditFilter = {
   limit?: number;
 };
 
+export const AUDIT_ORDER = "julianday(created_at) DESC, id DESC";
+
+export const auditActorSql = (name: string) => `(SELECT ${name}
+  FROM admin_users au LEFT JOIN staff_members sm ON sm.id = au.staff_member_id
+  WHERE au.id = audit_logs.actor_id)`;
+
 export async function listAdminAuditLogs(input: {
   db: D1Database;
   admin: AdminUser;
@@ -1988,12 +1954,10 @@ export async function listAdminAuditLogs(input: {
           -- actor_id is admin_users.id; the activity page shows the staff member's name.
           -- Service Token rows have no staff member, so they show their placeholder
           -- email (service-token+<Client ID>@internal.invalid, not a secret) instead.
-          (SELECT CASE WHEN au.is_service_token = 1 THEN au.email ELSE sm.display_name END
-             FROM admin_users au LEFT JOIN staff_members sm ON sm.id = au.staff_member_id
-            WHERE au.id = audit_logs.actor_id) AS actor_name
+          ${auditActorSql("CASE WHEN au.is_service_token = 1 THEN au.email ELSE sm.display_name END")} AS actor_name
         FROM audit_logs
         ${whereClause}
-        ORDER BY julianday(created_at) DESC, id DESC
+        ORDER BY ${AUDIT_ORDER}
         LIMIT ?
       `;
 
@@ -2066,6 +2030,7 @@ export type AvailableSlot = {
   resourceName: string;
   startAt: string;
   available: boolean;
+  reason?: "closed" | "taken" | "double";
 };
 
 // Slot grid stepping (minutes) and the lock granularity each booking occupies.
@@ -2077,6 +2042,30 @@ const LOCK_GRANULARITY_MS = LOCK_GRANULARITY_MINUTES * 60_000;
 const parseMinutesOfDay = (hm: string): number => {
   const [h, m] = hm.split(":").map(Number);
   return h * 60 + m;
+};
+
+// Split at local midnight and clock changes so a repeated or skipped minute needs no UTC guess.
+export const storeClockRanges = (start: number, end: number, timezone: string) => {
+  const clock = (at: number) => {
+    const { dateKey, weekday, time } = getStoreLocalParts(new Date(at), timezone);
+    return { dateKey, weekday, midnight: at - parseMinutesOfDay(time) * 60_000 };
+  };
+  const ranges = [];
+  while (start < end) {
+    const local = clock(start);
+    let until = Math.min(end, local.midnight + DAY_MS);
+    if (clock(until - 60_000).midnight !== local.midnight) {
+      let low = start;
+      while (until - low > 60_000) {
+        const mid = low + Math.floor((until - low) / 120_000) * 60_000;
+        if (clock(mid).midnight === local.midnight) low = mid;
+        else until = mid;
+      }
+    }
+    ranges.push({ ...local, start, end: until });
+    start = until;
+  }
+  return ranges;
 };
 
 type BusinessHourRange = {
@@ -2176,20 +2165,22 @@ const queryCustomerTimeLocks = (
   db: D1Database,
   range: { startAt: string; endAt: string },
   customerId?: string,
-  excludeReservationId?: string
+  excludeReservationId?: string,
+  phoneHash?: string | null
 ): Promise<{ results?: { slot_at: string }[] }> => {
   if (!customerId) {
     return Promise.resolve({ results: [] });
   }
-  const base =
-    "SELECT slot_at FROM customer_time_locks WHERE customer_id = ? AND slot_at >= ? AND slot_at < ?";
+  const owner = phoneHash ? "(customer_id = ? OR phone_hash = ?)" : "customer_id = ?";
+  const base = `SELECT slot_at FROM customer_time_locks WHERE ${owner} AND slot_at >= ? AND slot_at < ?`;
+  const params = [customerId, ...(phoneHash ? [phoneHash] : []), range.startAt, range.endAt];
   if (excludeReservationId) {
     return db
       .prepare(base + EXCLUDE_OWN_RESERVATION_SQL)
-      .bind(customerId, range.startAt, range.endAt, excludeReservationId)
+      .bind(...params, excludeReservationId)
       .all<{ slot_at: string }>();
   }
-  return db.prepare(base).bind(customerId, range.startAt, range.endAt).all<{ slot_at: string }>();
+  return db.prepare(base).bind(...params).all<{ slot_at: string }>();
 };
 
 export async function getAvailableSlots(input: {
@@ -2200,18 +2191,26 @@ export async function getAvailableSlots(input: {
   resourceId?: string;
   excludeReservationId?: string;
   customerId?: string;
+  series?: { nowMs: number; phoneHash: string | null; timezone: string };
 }): Promise<{ ok: true; slots: AvailableSlot[] } | { ok: false; reason: string }> {
   const range = jstDayRangeFromKey(input.date);
   if (!range) return { ok: false, reason: "invalid_date" };
+  const zone = input.series?.timezone !== "Asia/Tokyo" ? input.series?.timezone : undefined;
+  const dateMs = Date.parse(input.date);
+  const local = zone ? storeClockRanges(dateMs - DAY_MS, dateMs + 2 * DAY_MS, zone).filter((part) => part.dateKey === input.date) : [];
+  if (zone) {
+    if (!local.length) return { ok: true, slots: [] };
+    range.startAt = new Date(local[0].start).toISOString();
+    range.endAt = new Date(local[local.length - 1].end).toISOString();
+  }
 
-  const [y, m, d] = input.date.split("-").map(Number);
-  const dayOfWeek = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  const dayOfWeek = new Date(dateMs).getUTCDay();
 
   // NOTE: expired pending locks stay busy here on purpose. The public picker
   // filters them out because public-submit deletes expired rows before its
   // INSERT; the admin create/reschedule batches do NOT, so offering those
   // slots would fail on the UNIQUE constraint at submit time.
-  // NOTE: customer conflicts are matched by customer_id only. Cross-customer
+  // The web picker matches by customer_id only. Cross-customer
   // collisions via a shared phone_hash are left to the write side's
   // (phone_hash, slot_at) UNIQUE — rare merged/paper-chart edge, fail-closed
   // at submit, deliberately out of this display-precision pass.
@@ -2246,16 +2245,15 @@ export async function getAvailableSlots(input: {
         )
         .bind(input.storeId, range.endAt, range.startAt)
         .all<{ resource_id: string; start_at: string; end_at: string }>(),
-      queryCustomerTimeLocks(input.db, range, input.customerId, input.excludeReservationId),
+      queryCustomerTimeLocks(input.db, range, input.customerId, input.excludeReservationId, input.series?.phoneHash),
       input.db
         .prepare("SELECT starts_at, ends_at FROM store_closures WHERE store_id = ? AND starts_at < ? AND ends_at > ?")
         .bind(input.storeId, range.endAt, range.startAt)
         .all<{ starts_at: string; ends_at: string }>(),
     ]);
 
-  const activeHours = normalizeBusinessHours(
-    (hoursResult.results ?? []).filter((hours) => hours.active)
-  );
+  const dayStartMs = Date.parse(range.startAt);
+  const activeHours = normalizeBusinessHours((hoursResult.results ?? []).filter((hours) => hours.active));
   if (activeHours.length === 0) return { ok: true, slots: [] };
 
   const lockedSet = new Set(
@@ -2274,30 +2272,33 @@ export async function getAvailableSlots(input: {
   const duration =
     (input.durationMinutes ?? DEFAULT_SLOT_DURATION_MINUTES) + RESERVATION_INTERVAL_MINUTES;
   const slotsPerBooking = Math.max(1, Math.ceil(duration / LOCK_GRANULARITY_MINUTES));
-  const dayStartMs = new Date(range.startAt).getTime();
   // Both admin write paths require a future start; use one instant for the whole response.
-  const nowMs = Date.now();
+  const nowMs = input.series?.nowMs ?? Date.now();
+  const step = input.series ? LOCK_GRANULARITY_MINUTES : SLOT_STEP_MINUTES;
+  const windows = zone ? [{ opensAt: 0, closesAt: (Date.parse(range.endAt) - dayStartMs) / 60_000 }] : activeHours;
 
   const slots = new Map<string, AvailableSlot>();
   for (const resource of resources) {
-    for (const hours of activeHours) {
+    for (const hours of windows) {
       const firstMinute = Math.ceil(hours.opensAt / LOCK_GRANULARITY_MINUTES) * LOCK_GRANULARITY_MINUTES;
-      for (let minute = firstMinute; minute + duration <= hours.closesAt; minute += SLOT_STEP_MINUTES) {
+      for (let minute = firstMinute; minute + duration <= hours.closesAt; minute += step) {
         const slotStartMs = dayStartMs + minute * 60_000;
+        const slotEndMs = slotStartMs + duration * 60_000;
+        if (zone && !activeHours.some(({ opensAt, closesAt }) => local.every(({ start, end, midnight }) =>
+          slotStartMs >= end || slotEndMs < start ||
+          (Math.max(start, slotStartMs) >= midnight + opensAt * 60_000 && Math.min(end, slotEndMs) <= midnight + closesAt * 60_000)
+        ))) continue;
         const startIso = new Date(slotStartMs).toISOString();
-        const endIso = new Date(slotStartMs + duration * 60_000).toISOString();
-        const available =
-          slotStartMs > nowMs &&
-          !isBookingWindowLocked(lockedSet, resource.id, slotStartMs, slotsPerBooking) &&
-          !isSlotBlocked(blocks, resource.id, startIso, endIso) &&
-          // Closures apply to every resource and the whole occupied window, including its buffer.
-          !closures.some((closure) => closure.starts_at < endIso && closure.ends_at > startIso) &&
-          !isCustomerWindowBusy(customerBusySet, slotStartMs, slotsPerBooking);
+        const endIso = new Date(slotEndMs).toISOString();
+        const reason = slotStartMs <= nowMs || closures.some((c) => c.starts_at < endIso && c.ends_at > startIso) ? "closed"
+          : isBookingWindowLocked(lockedSet, resource.id, slotStartMs, slotsPerBooking) || isSlotBlocked(blocks, resource.id, startIso, endIso) ? "taken"
+          : isCustomerWindowBusy(customerBusySet, slotStartMs, slotsPerBooking) ? "double" : undefined;
         slots.set(`${resource.id}:${startIso}`, {
           resourceId: resource.id,
           resourceName: resource.name,
           startAt: startIso,
-          available,
+          available: !reason,
+          ...(input.series && reason && { reason }),
         });
       }
     }

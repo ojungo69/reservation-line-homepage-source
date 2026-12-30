@@ -78,10 +78,17 @@ export const guardImmutableStore = (
     : { ok: false, error: "immutable_store" };
 
 export type IdempotencyRow = {
+  id: string;
   status: "started" | "succeeded" | "failed";
+  target_type: string | null;
   target_id: string | null;
   request_hash: string | null;
 };
+
+// Older operations retain their second boundary.
+const unexpired = (key: string) => /^app:(revise|rehold|profile|withdraw|close|reopen|attendance|visit_note|receive|undo_receipt|transfer|series|hours):/.test(key)
+  ? "julianday(expires_at) > julianday(?)"
+  : "datetime(expires_at) > datetime(?)";
 
 export const fetchAdminActionIdempotency = async (
   db: D1Database,
@@ -97,9 +104,7 @@ export const fetchAdminActionIdempotency = async (
   // (`YYYY-MM-DDTHH:mm:ss.sssZ`) and `datetime('now')` returns
   // `YYYY-MM-DD HH:mm:ss`. SQLite TEXT comparison would order `T` (0x54)
   // after ` ` (0x20), so a lexical `>` would treat an expired same-UTC-day
-  // ISO row as still-valid. Wrap both sides in `datetime(...)` so SQLite
-  // parses them to the canonical numeric/UNIX representation before
-  // comparing.
+  // ISO row as still-valid. Parse both timestamps before comparing.
   //
   // `nowIso` lets a caller thread its INJECTED clock so the TTL read and the
   // TTL write (`expires_at` stamped from the same injected `now`) are judged
@@ -110,11 +115,11 @@ export const fetchAdminActionIdempotency = async (
   // callers that have not (yet) threaded a clock.
   await db
     .prepare(
-      `SELECT status, target_id, request_hash
+      `SELECT status, target_type, target_id, request_hash, id
        FROM idempotency_keys
        WHERE scope = 'admin_action'
          AND idempotency_key = ?
-         AND (expires_at IS NULL OR datetime(expires_at) > datetime(?))
+         AND (expires_at IS NULL OR ${unexpired(idempotencyKey)})
        LIMIT 1`
     )
     .bind(idempotencyKey, nowIso ?? "now")
@@ -131,10 +136,10 @@ export const startedIdempotencyStatement = (input: {
   input.db
     .prepare(
       `INSERT INTO idempotency_keys (
-         id, scope, idempotency_key, status, request_hash, expires_at, updated_at
-       ) VALUES (?, 'admin_action', ?, 'started', ?, ?, ?)`
+         id, scope, idempotency_key, status, request_hash, expires_at, created_at, updated_at
+       ) VALUES (?, 'admin_action', ?, 'started', ?, ?, ?, ?)`
     )
-    .bind(input.id, input.key, input.requestHash, input.expiresAt, input.nowIso);
+    .bind(input.id, input.key, input.requestHash, input.expiresAt, input.nowIso, input.nowIso);
 
 // Run after the actor guard and before the new claim in the same batch, so a failed retry restores the old row.
 // Expiry releases the scope/key regardless of payload or action; hash/target inputs retain caller compatibility.
@@ -142,12 +147,12 @@ export const expiredSettingsIdempotencyStatement = (input: {
   db: D1Database;
   key: string;
   requestHash: string;
-  targetType: "service" | "store_resource" | "staff_member" | "store_closure" | "store_login";
+  targetType: "service" | "store_resource" | "staff_member" | "store_business_hours" | "store_closure" | "store_login" | "reservation" | "external_block" | "customer";
   nowIso: string;
 }): D1PreparedStatement => input.db.prepare(`
   DELETE FROM idempotency_keys
   WHERE scope = 'admin_action' AND idempotency_key = ?
-    AND datetime(expires_at) <= datetime(?)
+    AND NOT (${unexpired(input.key)})
 `).bind(input.key, input.nowIso);
 
 export type CreateContext = {
@@ -167,6 +172,12 @@ export const buildCreateContext = (now?: () => number): CreateContext => {
   const idempotencyId = crypto.randomUUID();
   return { nowMs, nowIso, expiresAt, idempotencyId };
 };
+
+// An invalid scope rolls the batch back when the preceding write missed its row.
+export const requireOneChange = (db: D1Database, nowIso: string) => db.prepare(`
+  INSERT INTO idempotency_keys (id, scope, idempotency_key, status, expires_at)
+  SELECT ?, 'change_missed', 'change_guard', 'started', ? WHERE changes() != 1
+`).bind(crypto.randomUUID(), nowIso);
 
 export const succeededIdempotencyStatement = (input: {
   db: D1Database;

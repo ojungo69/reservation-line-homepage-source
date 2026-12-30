@@ -92,6 +92,21 @@ describe("reservation write authorization boundary", () => {
     } finally { db.sqlite.close(); }
   });
   for (const operation of operations) {
+    it(`${operation.name} rejects shorter hours committed after the precheck without side effects`, async () => {
+      const db = createMigratedSqliteD1();
+      try {
+        await seed(db);
+        seedReservation(db);
+        let before: ReturnType<typeof snapshot> | undefined;
+        const racing = { prepare: db.prepare.bind(db), batch: (statements: D1PreparedStatement[]) => {
+          db.sqlite.exec("UPDATE store_business_hours SET closes_at = '12:55' WHERE weekday = 1");
+          before = snapshot(db);
+          return db.batch(statements);
+        } } as unknown as D1Database;
+        expect(await operation.run(racing, actor)).toEqual({ ok: false, reason: "outside_business_hours" });
+        expect(snapshot(db)).toEqual(before);
+      } finally { db.sqlite.close(); }
+    });
     it.each(revocations)(`${operation.name} rejects a stale actor without any persisted side effect: %s`, async revoke => {
       const db = createMigratedSqliteD1();
       try {

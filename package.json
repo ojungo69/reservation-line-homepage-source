@@ -28,7 +28,7 @@
     "check": "npm run typecheck && npm test && npm run audit:root && npm run audit:admin"
   },
   "dependencies": {
-    "@sentry/cloudflare": "^10.78.0",
+    "@sentry/cloudflare": "^10.78.2",
     "hono": "^5.0.5",
     "web-push-neo": "0.1.2"
   },
@@ -38,11 +38,11 @@
     "@types/node": "^24.19.5",
     "@vitest/coverage-v8": "^4.1.12",
     "jsdom": "^31.3.0",
-    "knip": "^6.56.0",
-    "typescript": "^7.0.2",
+    "knip": "^6.57.0",
+    "typescript": "^7.1.2",
     "typescript-ast": "npm:typescript@^6.0.3",
     "vitest": "^4.1.10",
-    "wrangler": "^4.173.1",
+    "wrangler": "^4.176.0",
     "yaml": "^2.9.0"
   },
   "overrides": {
@@ -74,7 +74,7 @@
     "esbuild@0.28.1": true,
     "fsevents@2.3.3": false,
     "workerd@1.20260815.1": true,
-    "workerd@1.20261208.1": true
+    "workerd@1.20261217.1": true
   },
   "engines": {
     "node": ">=24.15.0 <25",

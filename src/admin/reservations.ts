@@ -1,4 +1,6 @@
 import { actingDevice, adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
+import { feeVersionSql } from "./cancellation-fees";
+import { requireOneChange } from "./settings-common";
 import type { AdminUser } from "./access";
 import { RESERVATION_LINE_FRIEND_STATUS_SUBQUERY } from "./shared";
 import type { WorkerBindings } from "../bindings";
@@ -11,9 +13,9 @@ import { sha256Hex } from "../crypto-utils";
 import { captureBatchWriteFailure } from "../sentry-helpers";
 import { cancelUnreadBody, withOutboundTimeout } from "../outbound-timeout";
 import { isNonEmptyString } from "./reservation-time-utils";
-import { SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
+import { RESERVATION_INTERVAL_MINUTES, SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
 
-const ACTION_TO_EVENT: Record<AdminReservationAction, ReservationEventType> = {
+export const ACTION_TO_EVENT: Record<AdminReservationAction, ReservationEventType> = {
   approve: "approved",
   reject: "rejected",
   cancel: "cancelled",
@@ -67,6 +69,7 @@ type AdminReservationFailure = {
     | "not_found"
     | "invalid_transition"
     | "stale_snapshot"
+    | "overlapping_reservations"
     | "idempotency_conflict"
     | "idempotency_in_progress"
     | "line_not_reachable"
@@ -105,6 +108,10 @@ export type UnpaidCancellationFeeListItem = {
   endAt: string;
   customerDisplayName: string;
   cancellationFeeUnpaidAt: string;
+  version?: number;
+  customerId?: string;
+  menus?: string;
+  feeVersion?: number;
 };
 
 type ReservationActionRow = {
@@ -424,7 +431,8 @@ const guardReservationTransitionApplied = (input: {
 
 const releaseSlotLocks = (input: {
   db: D1Database;
-  reservation: ReservationActionRow;
+  reservation: Pick<ReservationActionRow, "id">;
+  nowIso?: string;
   admin: AdminUser;
   reason: string;
 }) => {
@@ -442,7 +450,7 @@ const releaseSlotLocks = (input: {
             action,
             actor_type,
             actor_id,
-            reason
+            reason${input.nowIso ? ", created_at" : ""}
           )
           SELECT
             lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-' || lower(hex(randomblob(2))) || '-' || lower(hex(randomblob(2))) || '-' || lower(hex(randomblob(6))),
@@ -454,13 +462,13 @@ const releaseSlotLocks = (input: {
             'released',
             'staff',
             ?,
-            ?
+            ?${input.nowIso ? ", ?" : ""}
           FROM slot_locks
           WHERE owner_type = 'reservation'
             AND owner_id = ?
         `
       )
-      .bind(input.admin.id, input.reason, input.reservation.id),
+      .bind(input.admin.id, input.reason, ...(input.nowIso ? [input.nowIso] : []), input.reservation.id),
     input.db
       .prepare(
         `
@@ -512,7 +520,7 @@ const insertNotificationJob = (input: {
     );
 };
 
-const canQueueCustomerLineNotification = (reservation: ReservationActionRow) => {
+const canQueueCustomerLineNotification = (reservation: Pick<ReservationActionRow, "line_identity_id">) => {
   return reservation.line_identity_id !== null;
 };
 
@@ -551,6 +559,7 @@ const insertAuditLog = (input: {
   admin: AdminUser;
   reservationId: string;
   action: string;
+  attendance?: { auditId: string; nowIso: string };
   metadata: Record<string, unknown>;
 }) => {
   return input.db
@@ -563,16 +572,17 @@ const insertAuditLog = (input: {
           action,
           target_type,
           target_id,
-          metadata_json
-        ) VALUES (?, 'staff', ?, ?, 'reservation', ?, ?)
+          metadata_json${input.attendance ? ", created_at" : ""}
+        ) VALUES (?, 'staff', ?, ?, 'reservation', ?, ?${input.attendance ? ", ?" : ""})
       `
     )
     .bind(
-      crypto.randomUUID(),
+      input.attendance?.auditId ?? crypto.randomUUID(),
       input.admin.id,
       input.action,
       input.reservationId,
-      JSON.stringify({ ...input.metadata, ...actingDevice(input.admin) })
+      JSON.stringify({ ...input.metadata, ...actingDevice(input.admin) }),
+      ...(input.attendance ? [input.attendance.nowIso] : [])
     );
 };
 
@@ -716,11 +726,23 @@ const resolveAdminActionIdempotency = async (input: {
   };
 };
 
-// Recovery for a failed reservation-action db.batch(): a concurrent in-flight
-// request replays its cached/in-progress result; otherwise the swallowed batch
-// failure is captured and the terminal write_failed returned.
+// The app shows and checks only the treatment itself, excluding the final cleanup interval.
+export const APPROVAL_CLASHES_SQL = `
+  FROM reservations r
+  JOIN external_blocks b ON b.resource_id = r.resource_id AND b.status = 'active' AND b.start_at < r.end_at AND b.end_at > r.start_at
+  WHERE r.id = ? AND r.status = 'pending_approval'
+    AND CAST(strftime('%s', b.start_at) AS INTEGER) < CAST(strftime('%s', r.end_at) AS INTEGER) - ${RESERVATION_INTERVAL_MINUTES * 60}
+`;
+
+const UNSEEN_APPROVAL_CLASH_SQL = `
+  SELECT 1 ${APPROVAL_CLASHES_SQL}
+    AND NOT EXISTS (SELECT 1 FROM json_each(?) WHERE value = b.id)
+`;
+
 const recoverReservationActionBatchFailure = async (input: {
   db: D1Database;
+  reservationId: string;
+  seenClashIds?: readonly string[];
   key: string;
   requestHash: string;
   expectedStatus: AdminReservationSuccess["status"];
@@ -732,6 +754,7 @@ const recoverReservationActionBatchFailure = async (input: {
   if (message.includes("store_closed")) {
     return { ok: false, reason: "store_closed" };
   }
+  let op = "idempotency_lookup_failed";
   try {
     const concurrent = await resolveAdminActionIdempotency({
       db: input.db,
@@ -742,8 +765,14 @@ const recoverReservationActionBatchFailure = async (input: {
       allowStatusDrift: isCorrectionAction(input.action)
     });
     if (concurrent) return concurrent;
+    if (input.action === "approve" && input.seenClashIds !== undefined) {
+      op = "approval_clash_lookup_failed";
+      const clash = await input.db.prepare(UNSEEN_APPROVAL_CLASH_SQL)
+        .bind(input.reservationId, JSON.stringify(input.seenClashIds)).first();
+      if (clash) return { ok: false, reason: "overlapping_reservations" };
+    }
   } catch (lookupError) {
-    captureBatchWriteFailure(lookupError, { component: "admin-reservations", op: "idempotency_lookup_failed", helper: input.action });
+    captureBatchWriteFailure(lookupError, { component: "admin-reservations", op, helper: input.action });
   }
   captureBatchWriteFailure(input.error, { component: "admin-reservations", op: "batch_write_failed", helper: input.action });
   return { ok: false, reason: "write_failed" };
@@ -855,6 +884,7 @@ const buildApproveStatements = (input: {
   db: D1Database;
   admin: AdminUser;
   reservation: ReservationActionRow;
+  seenClashIds?: readonly string[];
   nowIso: string;
   nextVersion: number;
 }) => {
@@ -871,6 +901,7 @@ const buildApproveStatements = (input: {
               updated_at = ?
           WHERE id = ?
             AND status = 'pending_approval'
+            ${input.seenClashIds === undefined ? "" : `AND version = ? AND NOT EXISTS (${UNSEEN_APPROVAL_CLASH_SQL})`}
             AND (pending_expires_at IS NULL OR julianday(pending_expires_at) > julianday(?))
             AND (
               SELECT COUNT(*) FROM slot_locks sl
@@ -888,7 +919,11 @@ const buildApproveStatements = (input: {
             ) * ${SLOT_LOCK_INTERVAL_MINUTES} = reservations.duration_minutes
         `
       )
-      .bind(input.admin.id, input.nowIso, input.reservation.id, input.nowIso, input.nowIso, input.nowIso),
+      .bind(
+        input.admin.id, input.nowIso, input.reservation.id,
+        ...(input.seenClashIds === undefined ? [] : [input.reservation.version, input.reservation.id, JSON.stringify(input.seenClashIds)]),
+        input.nowIso, input.nowIso, input.nowIso
+      ),
     input.db
       .prepare(
         `
@@ -1004,10 +1039,16 @@ const allowedPreviousStatusesForAction = (action: LegacyNonApproveAction): strin
   return ["confirmed"];
 };
 
+export type ActionBooking = Pick<ReservationActionRow,
+  "id" | "customer_id" | "store_id" | "line_identity_id" | "checked_in_at" | "start_at" | "end_at" | "source" | "version" | "status">;
+
+type AttendanceSnapshot = { auditId: string; nowIso: string; feeVersion: number; unpaidAt: string | null; visitId: string | null };
+export type AttendanceAction = Exclude<LegacyNonApproveAction, "reject">;
+
 const updateBindingsForAction = (input: {
   action: LegacyNonApproveAction;
   admin: AdminUser;
-  reservation: ReservationActionRow;
+  reservation: ActionBooking;
   nowIso: string;
   rejectionReason: string | null;
 }) => {
@@ -1025,7 +1066,7 @@ const updateBindingsForAction = (input: {
 const buildStatusUpdate = (input: {
   action: LegacyNonApproveAction;
   admin: AdminUser;
-  reservation: ReservationActionRow;
+  reservation: ActionBooking;
   nowIso: string;
   rejectionReason: string | null;
 }) => {
@@ -1049,7 +1090,8 @@ const buildStatusUpdate = (input: {
 const buildCompleteVisitStatement = (input: {
   db: D1Database;
   admin: AdminUser;
-  reservation: ReservationActionRow;
+  reservation: ActionBooking;
+  attendance?: { nowIso: string };
 }) => {
   return input.db
     .prepare(
@@ -1061,8 +1103,8 @@ const buildCompleteVisitStatement = (input: {
           store_id,
           visited_at,
           visit_source,
-          recorded_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          recorded_by${input.attendance ? ", created_at" : ""}
+        ) VALUES (?, ?, ?, ?, ?, ?, ?${input.attendance ? ", ?" : ""})
       `
     )
     .bind(
@@ -1077,7 +1119,8 @@ const buildCompleteVisitStatement = (input: {
       // separately preserved in reservations.completed_at.
       input.reservation.start_at,
       input.reservation.source === "phone_admin" ? "phone_admin_completed" : "reservation_completed",
-      input.admin.id
+      input.admin.id,
+      ...(input.attendance ? [input.attendance.nowIso] : [])
     );
 };
 
@@ -1088,7 +1131,7 @@ const buildCompleteVisitStatement = (input: {
 const buildVoidVisitStatement = (input: {
   db: D1Database;
   admin: AdminUser;
-  reservation: ReservationActionRow;
+  reservation: ActionBooking;
   nowIso: string;
 }) => {
   return input.db
@@ -1113,7 +1156,8 @@ const buildVoidVisitStatement = (input: {
 const buildRestoreVisitStatement = (input: {
   db: D1Database;
   admin: AdminUser;
-  reservation: ReservationActionRow;
+  reservation: ActionBooking;
+  attendance?: { nowIso: string };
 }) => {
   return input.db
     .prepare(
@@ -1125,9 +1169,9 @@ const buildRestoreVisitStatement = (input: {
           store_id,
           visited_at,
           visit_source,
-          recorded_by
+          recorded_by${input.attendance ? ", created_at" : ""}
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?${input.attendance ? ", ?" : ""})
         ON CONFLICT(reservation_id) DO UPDATE SET
           status = 'valid',
           voided_by = NULL,
@@ -1144,15 +1188,22 @@ const buildRestoreVisitStatement = (input: {
       // 予約の開始時刻を来店日にする。
       input.reservation.start_at,
       input.reservation.source === "phone_admin" ? "phone_admin_completed" : "reservation_completed",
-      input.admin.id
+      input.admin.id,
+      ...(input.attendance ? [input.attendance.nowIso] : [])
     );
 };
+
+// Only corrections can reuse a visit because completion always inserts one.
+export const visitConflictSql = (alias: "reservations" | "r") => `
+  SELECT 1 FROM customer_visits v WHERE v.reservation_id = ${alias}.id
+    AND (${alias}.status = 'confirmed' OR v.customer_id != ${alias}.customer_id OR v.store_id != ${alias}.store_id)`;
 
 const buildNonApproveStatements = (input: {
   db: D1Database;
   admin: AdminUser;
   action: Exclude<AdminReservationAction, "approve">;
-  reservation: ReservationActionRow;
+  attendance?: AttendanceSnapshot;
+  reservation: ActionBooking;
   nowIso: string;
   nextVersion: number;
   expectedStatus: AdminReservationSuccess["status"];
@@ -1177,12 +1228,24 @@ const buildNonApproveStatements = (input: {
       nowIso: input.nowIso,
       rejectionReason: input.rejectionReason
     });
+    const { attendance, reservation } = input;
+    if (attendance) {
+      statusUpdate.sql += `
+        AND version = ? AND customer_id = ? AND store_id = ? AND start_at = ? AND end_at = ? AND checked_in_at IS ?
+        AND cancellation_fee_unpaid_at IS ? AND ${feeVersionSql("reservations")} = ?`;
+      if (action === "complete" || isCorrectionAction(action)) statusUpdate.sql += ` AND NOT EXISTS (${visitConflictSql("reservations")})`;
+    }
     statements = [
-      input.db.prepare(statusUpdate.sql).bind(...statusUpdate.bindings),
+      input.db.prepare(statusUpdate.sql).bind(...statusUpdate.bindings, ...(attendance ? [
+        reservation.version, reservation.customer_id, reservation.store_id, reservation.start_at, reservation.end_at,
+        reservation.checked_in_at, attendance.unpaidAt, attendance.feeVersion
+      ] : [])),
+      ...(attendance ? [requireOneChange(input.db, input.nowIso)] : []),
       ...releaseSlotLocks({
         db: input.db,
         reservation: input.reservation,
         admin: input.admin,
+        nowIso: attendance?.nowIso,
         reason: `admin_${action}`
       })
     ];
@@ -1240,6 +1303,10 @@ const buildNonApproveStatements = (input: {
     statements.push(buildRestoreVisitStatement(input));
   }
 
+  if (input.attendance && (input.expectedStatus === "completed" || input.attendance.visitId)) {
+    statements.push(requireOneChange(input.db, input.nowIso));
+  }
+
   // checked_in への読み替えは confirmed 起点のアクションだけに適用する。訂正は
   // completed / no_show 起点なので、過去に来店中を経由していても遷移元はその
   // 終端状態そのもの。読み替えると監査が遷移元を偽る。
@@ -1256,7 +1323,9 @@ const buildNonApproveStatements = (input: {
       // replaceAll: String.replace はハイフンを 1 個しか変換しないため、
       // correct-no-show のような 2 個以上のアクション名が壊れる。
       action: `admin_reservation_${input.action.replaceAll("-", "_")}`,
+      attendance: input.attendance,
       metadata: {
+        ...(input.attendance && { appliedVersion: input.nextVersion }),
         previousStatus,
         nextStatus: input.expectedStatus,
         // 却下のみ理由を記録する (listAdminAuditLogs が rejectionReason として
@@ -1269,11 +1338,20 @@ const buildNonApproveStatements = (input: {
   return statements;
 };
 
+export const attendanceStatements = (
+  db: D1Database, admin: AdminUser, reservation: ActionBooking, action: AttendanceAction,
+  attendance: AttendanceSnapshot
+) => buildNonApproveStatements({
+  db, admin, reservation, action, attendance, nowIso: attendance.nowIso, nextVersion: reservation.version + 1,
+  expectedStatus: expectedStatusByAction[action], rejectionReason: null
+});
+
 const buildAdminActionStatements = (input: {
   db: D1Database;
   admin: AdminUser;
   action: AdminReservationAction;
   reservation: ReservationActionRow;
+  seenClashIds?: readonly string[];
   nowIso: string;
   nextVersion: number;
   expectedStatus: AdminReservationSuccess["status"];
@@ -1384,16 +1462,21 @@ export async function listPendingReservations(input: {
   return rows.results ?? [];
 }
 
+export const menusJson = (alias: string) => `COALESCE(
+  (SELECT json_group_array(json_object('id', service_id, 'name', name_snapshot)) FROM (
+    SELECT service_id, name_snapshot FROM reservation_services WHERE reservation_id = ${alias}.id ORDER BY display_order) HAVING COUNT(*) > 0),
+  (SELECT json_array(json_object('id', s.id, 'name', s.name)) FROM services s WHERE s.id = ${alias}.service_id))`;
+
 export async function listUnpaidCancellationFees(input: {
   db: D1Database;
   limit?: number;
   admin: AdminUser;
   storeId?: string | null;
+  after?: { unpaidAt: string; id: string } | null;
 }): Promise<{ reservations: UnpaidCancellationFeeListItem[]; truncated: boolean }> {
   // この一覧は未納回収業務のキュー。承認待ちと違って未納フラグには TTL が無く
   // 無期限に積み上がるため、上限に当たったことを黙って隠さず truncated で返す
   // (古い順に並べるので、溢れて消えるのは「まだ回収できる可能性が高い新しい未納」)。
-  // ponytail: ページングは truncated が実際に立ってから。上限+1件だけ余分に読む。
   const limit = input.limit ?? 200;
   // staff は自店舗 scope のみで日付制限なし: 未納一覧は回収業務のキューであり、
   // 古い未納が見えないと回収漏れを招く。owner / system_admin は storeId 指定時だけ絞る。
@@ -1403,8 +1486,11 @@ export async function listUnpaidCancellationFees(input: {
   }
   const storeId = scope.storeId;
   const storeFilter = storeId ? `AND reservations.store_id = ?` : "";
+  const { after } = input;
   const baseSelect = `
         SELECT
+          ${after === undefined ? "" : `reservations.version, reservations.customer_id AS customerId,
+          ${menusJson("reservations")} AS menus, ${feeVersionSql("reservations")} AS feeVersion,`}
           reservations.id,
           reservations.status,
           reservations.store_id AS storeId,
@@ -1430,10 +1516,12 @@ export async function listUnpaidCancellationFees(input: {
         JOIN stores ON stores.id = reservations.store_id
         JOIN services ON services.id = reservations.service_id
         WHERE reservations.cancellation_fee_unpaid_at IS NOT NULL
-          ${storeFilter}`;
+          ${storeFilter}
+          ${after ? "AND (reservations.cancellation_fee_unpaid_at, reservations.id) > (?, ?)" : ""}`;
 
   const binds: (string | number)[] = [];
   if (storeId) binds.push(storeId);
+  if (after) binds.push(after.unpaidAt, after.id);
   binds.push(limit + 1);
   const rows = await input.db
     .prepare(
@@ -1456,6 +1544,7 @@ export async function runAdminReservationAction(input: {
   reservationId: string;
   action: AdminReservationAction;
   request: AdminActionRequest;
+  seenClashIds?: readonly string[];
   fetcher?: typeof fetch;
   now?: () => number;
 }): Promise<AdminReservationActionResult> {
@@ -1548,6 +1637,7 @@ export async function runAdminReservationAction(input: {
     admin: input.admin,
     action: input.action,
     reservation,
+    seenClashIds: input.seenClashIds,
     nowIso,
     nextVersion,
     expectedStatus,
@@ -1592,6 +1682,8 @@ export async function runAdminReservationAction(input: {
     }
     const recovered = await recoverReservationActionBatchFailure({
       db: input.db,
+      reservationId: reservation.id,
+      seenClashIds: input.seenClashIds,
       key: input.request.idempotencyKey,
       requestHash,
       expectedStatus,

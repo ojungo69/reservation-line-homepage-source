@@ -2,7 +2,7 @@ import type { WorkerBindings } from "../bindings";
 import { trackEvent } from "../analytics/metrics";
 import { isGoogleLiveAvailabilityEnabled } from "../runtime-config";
 import { fetchGoogleBusyIntervals } from "../google/availability-live-check";
-import { ensureBusinessTime, MENS_MENU_WINDOW_STORE_ID } from "./business-hours";
+import { businessHoursGuard, ensureBusinessTime, MENS_MENU_WINDOW_STORE_ID } from "./business-hours";
 import {
   buildBookingContext,
   bookingCatalogGuard,
@@ -26,6 +26,7 @@ import { toIso, addMinutes } from "../time-utils";
 import { safeCaptureException } from "../sentry-helpers";
 import { classifyReservationWriteError } from "./write-error";
 import { errorText } from "../logging";
+import { initialServiceToken } from "../line/service-message";
 
 export type PublicReservationRequest = {
   idempotencyKey: string;
@@ -723,7 +724,8 @@ const buildPublicReservationStatements = (input: {
         input.requestHash,
         input.idempotencyExpiresAt,
         input.checkedAt
-      )
+      ),
+    businessHoursGuard(input.db, input.context.storeId, input.context.timezone, toIso(input.startAt), input.endAtIso)
   ];
 
   if (input.existingLineIdentity) {
@@ -822,8 +824,9 @@ const buildPublicReservationStatements = (input: {
             updated_by,
             idempotency_key,
             google_sync_state,
-            updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, 'web_line', ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+            updated_at,
+            line_service_token
+          ) VALUES (?, ?, ?, ?, ?, ?, 'web_line', ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
         `
       )
       .bind(
@@ -841,7 +844,8 @@ const buildPublicReservationStatements = (input: {
         input.lineIdentityId,
         input.lineIdentityId,
         input.idempotencyStorageKey,
-        input.checkedAt
+        input.checkedAt,
+        initialServiceToken(input.entrance)
       )
   );
 
