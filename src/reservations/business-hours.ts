@@ -9,8 +9,7 @@
  *
  * public-options.ts performs a multi-row enumeration of business hours (for
  * availability slot rendering) and shares narrowHoursForMensMenu below;
- * google/import-sync.ts hits store_business_hours from a different
- * conflict-detection angle and is intentionally out of scope.
+ * google/import-sync.ts uses the same check for reservation moves.
  */
 
 import { WEEKDAY_MAP } from "../time-utils";
@@ -86,6 +85,35 @@ export const getStoreLocalParts = (date: Date, timezone: string): StoreLocalPart
     weekday: WEEKDAY_MAP[value("weekday")],
     time: `${value("hour")}:${value("minute")}`
   };
+};
+
+const WITHIN_BUSINESS_HOURS_SQL = `EXISTS (
+  SELECT 1 FROM store_business_hours WHERE store_id = ? AND weekday = ? AND active = 1 AND opens_at <= ? AND closes_at >= ?
+)`;
+
+export const ACTIVE_EXTERNAL_BLOCK_OVERLAP_SQL = `SELECT 1 FROM external_blocks
+  WHERE store_id = ? AND resource_id = ? AND status = 'active' AND start_at < ? AND end_at > ?`;
+
+export const OPEN_BOOKING_WINDOW_SQL = `${WITHIN_BUSINESS_HOURS_SQL} AND NOT EXISTS (${ACTIVE_EXTERNAL_BLOCK_OVERLAP_SQL})`;
+
+const businessHoursBindings = (storeId: string, timezone: string, startAt: string, endAt: string) => {
+  const from = getStoreLocalParts(new Date(startAt), timezone), until = getStoreLocalParts(new Date(endAt), timezone);
+  return [storeId, from.weekday ?? -1, from.time, until.time] as const;
+};
+
+export const openBookingWindowBindings = (storeId: string, resourceId: string, timezone: string, startAt: string, endAt: string) =>
+  [...businessHoursBindings(storeId, timezone, startAt, endAt), storeId, resourceId, endAt, startAt];
+
+// A NULL closing time aborts the batch without colliding with the catalog guard's scope CHECK.
+export const businessHoursGuard = (
+  db: D1Database, storeId: string, timezone: string, startAt: string, endAt: string,
+  applied?: { sql: string; bindings: (string | number | null)[] }
+) => {
+  const hours = businessHoursBindings(storeId, timezone, startAt, endAt);
+  return db.prepare(`
+    INSERT INTO store_business_hours (id, store_id, weekday, opens_at, closes_at)
+    SELECT ?, ?, ?, ?, NULL WHERE NOT ${WITHIN_BUSINESS_HOURS_SQL} ${applied ? `AND EXISTS (${applied.sql})` : ""}
+  `).bind(crypto.randomUUID(), ...hours.slice(0, 3), ...hours, ...(applied?.bindings ?? []));
 };
 
 type BusinessTimeFailure = "outside_business_hours" | "store_closed";

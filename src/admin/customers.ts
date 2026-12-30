@@ -314,6 +314,14 @@ export const recordStaffCustomerListView = async (
   }
 };
 
+const customerVisits = (customer: "c.id" | "v.customer_id", scoped: boolean) =>
+  `FROM customer_visits cv WHERE cv.customer_id = ${customer} AND cv.status = 'valid'${scoped ? " AND cv.store_id = ?" : ""}`;
+
+export const orderedCustomerVisit = (customer: "c.id" | "v.customer_id", order: "ASC" | "DESC", scoped: boolean) => `
+  ${customerVisits(customer, scoped)}
+  ORDER BY ${VISITED_AT_JST_ORDER_KEY} ${order}, cv.created_at ${order}, cv.id ${order}
+  LIMIT 1`;
+
 export const listAllCustomers = async (
   db: D1Database,
   limit = 200,
@@ -335,7 +343,7 @@ export const listAllCustomers = async (
   // blank store id must stay scoped rather than fall through to the full view.
   const storeId = opts.storeScope ?? null;
   const scoped = storeId !== null;
-  const visitStore = scoped ? " AND cv.store_id = ?" : "";
+  const visits = customerVisits("c.id", scoped);
   const resvStore = scoped ? " AND r.store_id = ?" : "";
   // c.id (body, aliased table) and id (count, single table) both resolve to
   // customers.id; reuse the shared membership sub-select. THREE storeId binds per
@@ -376,21 +384,15 @@ export const listAllCustomers = async (
           END                  AS phoneNormalizedMasked,
           c.block_status       AS blockStatus,
           c.memo,
-          (SELECT COUNT(*) FROM customer_visits cv
-            WHERE cv.customer_id = c.id AND cv.status = 'valid'${visitStore})        AS visitCount,
-          (SELECT cv.visited_at FROM customer_visits cv
-            WHERE cv.customer_id = c.id AND cv.status = 'valid'${visitStore}
-            ORDER BY ${VISITED_AT_JST_ORDER_KEY} DESC, cv.created_at DESC, cv.id DESC
-            LIMIT 1)                                                               AS lastVisitAt,
+          (SELECT COUNT(*) ${visits})                                             AS visitCount,
+          (SELECT cv.visited_at ${orderedCustomerVisit("c.id", "DESC", scoped)})     AS lastVisitAt,
           (SELECT MIN(r.start_at) FROM reservations r
             WHERE r.customer_id = c.id AND r.status = 'confirmed'
               AND datetime(r.start_at) > datetime('now')${resvStore})              AS nextReservationAt
         FROM customers c
         WHERE c.merged_into_id IS NULL
           AND ${archiveClause}${memberBody}
-        ORDER BY (SELECT MAX(${VISITED_AT_JST_ORDER_KEY})
-                  FROM customer_visits cv
-                  WHERE cv.customer_id = c.id AND cv.status = 'valid'${visitStore}) DESC NULLS LAST,
+        ORDER BY (SELECT MAX(${VISITED_AT_JST_ORDER_KEY}) ${visits}) DESC NULLS LAST,
                  c.created_at DESC, c.id DESC
         LIMIT ? OFFSET ?
         `

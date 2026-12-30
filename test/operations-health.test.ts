@@ -156,6 +156,40 @@ describe("private operations health", () => {
     expect(await check()).toEqual({ calendar: false, import: false, notification: false });
   });
 
+  it("reports a stalled transfer delete for a confirmed reservation even without a destination calendar", async () => {
+    const { sqlite, check } = fixture();
+    sqlite.prepare("INSERT INTO calendar_sync_jobs VALUES (?, 'reservation', 'reservation', 'delete', 'queued', 0, ?, NULL, ?)")
+      .run("ordinary-delete", due, old);
+    expect((await check()).calendar).toBe(false);
+    sqlite.exec("UPDATE calendar_sync_jobs SET id = 'transfer-delete:old:event'");
+    expect((await check()).calendar).toBe(true);
+    sqlite.exec("UPDATE stores SET google_calendar_id = NULL");
+    expect((await check()).calendar).toBe(true);
+    sqlite.prepare("UPDATE calendar_sync_jobs SET status = 'retryable', available_at = ?").run(future);
+    expect((await check()).calendar).toBe(false);
+    sqlite.prepare("UPDATE calendar_sync_jobs SET status = 'processing', locked_until = ?").run(due);
+    expect((await check()).calendar).toBe(true);
+    sqlite.exec("UPDATE calendar_sync_jobs SET google_action = 'upsert'");
+    expect((await check()).calendar).toBe(false);
+    sqlite.exec("UPDATE calendar_sync_jobs SET google_action = 'delete', owner_type = 'external_block', owner_id = 'block'");
+    expect((await check()).calendar).toBe(false);
+  });
+
+  it("reports stalled series until handled even if the first booking was cancelled", async () => {
+    const { sqlite, check } = fixture();
+    sqlite.prepare("INSERT INTO notification_jobs VALUES ('series','reservation','customer','reservation_series_confirmed','queued',0,?,NULL,?)")
+      .run(due, old);
+    expect((await check()).notification).toBe(true);
+    sqlite.exec("UPDATE reservations SET status='cancelled_by_admin'");
+    expect((await check()).notification).toBe(true);
+    sqlite.exec("UPDATE notification_jobs SET recipient_type='owner'");
+    expect((await check()).notification).toBe(false);
+    sqlite.exec("UPDATE notification_jobs SET recipient_type='customer', reservation_id=NULL");
+    expect((await check()).notification).toBe(true);
+    sqlite.exec("INSERT INTO audit_logs VALUES ('notification_jobs','series','admin_sync_job_acknowledged')");
+    expect((await check()).notification).toBe(false);
+  });
+
   it("ignores acknowledged, retired, ineligible and disabled work without replaying it", async () => {
     const { sqlite, check } = fixture();
     sqlite.prepare("INSERT INTO calendar_sync_jobs VALUES (?, 'reservation', 'reservation', 'insert', 'queued', 0, ?, NULL, ?)")

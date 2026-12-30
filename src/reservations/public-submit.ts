@@ -2,7 +2,7 @@ import type { WorkerBindings } from "../bindings";
 import { trackEvent } from "../analytics/metrics";
 import { isGoogleLiveAvailabilityEnabled } from "../runtime-config";
 import { fetchGoogleBusyIntervals } from "../google/availability-live-check";
-import { ensureBusinessTime, MENS_MENU_WINDOW_STORE_ID } from "./business-hours";
+import { businessHoursGuard, ensureBusinessTime, MENS_MENU_WINDOW_STORE_ID } from "./business-hours";
 import {
   buildBookingContext,
   bookingCatalogGuard,
@@ -724,7 +724,8 @@ const buildPublicReservationStatements = (input: {
         input.requestHash,
         input.idempotencyExpiresAt,
         input.checkedAt
-      )
+      ),
+    businessHoursGuard(input.db, input.context.storeId, input.context.timezone, toIso(input.startAt), input.endAtIso)
   ];
 
   if (input.existingLineIdentity) {

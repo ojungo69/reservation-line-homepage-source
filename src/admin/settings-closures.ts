@@ -181,9 +181,10 @@ export const fetchClosure = async (db: D1Database, id: string): Promise<ClosureR
     .bind(id)
     .first<ClosureRow>();
 
-export const CLOSURE_BOOKINGS = `r.store_id = ? AND r.status IN ('pending_approval', 'confirmed')
-  AND r.start_at < ? AND r.end_at > ?`;
-export const CLOSURE_MINIMO = `b.store_id = ? AND b.source = 'minimo' AND b.status = 'active'
+export const ACTIVE_BOOKINGS = "r.store_id = ? AND r.status IN ('pending_approval', 'confirmed')";
+export const ACTIVE_MINIMO = "b.store_id = ? AND b.source = 'minimo' AND b.status = 'active'";
+export const CLOSURE_BOOKINGS = `${ACTIVE_BOOKINGS} AND r.start_at < ? AND r.end_at > ?`;
+export const CLOSURE_MINIMO = `${ACTIVE_MINIMO}
   AND ((b.start_at < ? AND b.end_at > ?) OR EXISTS (
     SELECT 1 FROM slot_locks l WHERE l.owner_type = 'external_block' AND l.owner_id = b.id
       AND l.slot_at < ? AND l.slot_at >= ?

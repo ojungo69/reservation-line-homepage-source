@@ -86,7 +86,7 @@ export type IdempotencyRow = {
 };
 
 // Older operations retain their second boundary.
-const unexpired = (key: string) => /^app:(revise|rehold|profile|withdraw|close|reopen|attendance|visit_note|receive|undo_receipt):/.test(key)
+const unexpired = (key: string) => /^app:(revise|rehold|profile|withdraw|close|reopen|attendance|visit_note|receive|undo_receipt|transfer|series|hours):/.test(key)
   ? "julianday(expires_at) > julianday(?)"
   : "datetime(expires_at) > datetime(?)";
 
@@ -147,7 +147,7 @@ export const expiredSettingsIdempotencyStatement = (input: {
   db: D1Database;
   key: string;
   requestHash: string;
-  targetType: "service" | "store_resource" | "staff_member" | "store_closure" | "store_login" | "reservation" | "external_block" | "customer";
+  targetType: "service" | "store_resource" | "staff_member" | "store_business_hours" | "store_closure" | "store_login" | "reservation" | "external_block" | "customer";
   nowIso: string;
 }): D1PreparedStatement => input.db.prepare(`
   DELETE FROM idempotency_keys

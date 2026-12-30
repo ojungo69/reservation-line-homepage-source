@@ -2776,14 +2776,14 @@ describe("Google Calendar outbound sync", () => {
     expect(JSON.parse(audit.metadata_json).google_event_id).toBe(existingEventId);
   });
 
-  it("treats Google DELETE 410 Gone as success (issue #563)", async () => {
+  it.each([404, 410])("treats ordinary Google DELETE %i as success (issue #563)", async status => {
     const reservationId = await createReservationWithGoogleJob();
     queueReservationDeleteJob(reservationId, "calendar_delete_410_1", { id: "google_event_already_gone_1", etag: "google_etag_already_gone_1" });
 
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       if ((init?.method ?? "GET") === "DELETE") {
         return new Response(JSON.stringify({ error: { message: "Resource has been deleted" } }), {
-          status: 410,
+          status,
           headers: { "Content-Type": "application/json" }
         });
       }

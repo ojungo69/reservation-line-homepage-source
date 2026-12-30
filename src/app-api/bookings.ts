@@ -15,7 +15,7 @@ import { readDelivery, tellFor, type Tell } from "./tell";
 const SEARCH_LIMIT = 20;
 const PAST_LIMIT = 12;
 
-export type Operation = "approve" | "reject" | "move" | "revise" | "cancel";
+export type Operation = "approve" | "reject" | "move" | "revise" | "transfer" | "cancel";
 export type VisitOperation = "attendance" | "visit_note" | "receive" | "undo_receipt";
 
 type FeeRow = {
@@ -77,7 +77,7 @@ const operationsFor = (row: BookingDetailRow, delivery: Tell, nowMs: number): Pa
 };
 
 /** The group of each operation on a booking. While it is switched off, the route refuses it and `can` leaves it out. */
-export const GROUP_OF: Record<Operation, AppApiGroup> = { approve: "answer", reject: "answer", move: "change", revise: "edit", cancel: "change" };
+export const GROUP_OF: Record<Operation, AppApiGroup> = { approve: "answer", reject: "answer", move: "change", revise: "edit", transfer: "transfer", cancel: "change" };
 
 export const readBooking = async ({ c, db, nowMs }: Pick<AppRequest, "c" | "db" | "nowMs">, id: string, withNote = false) => {
   const visits = isAppApiEnabled(c.env, "visit");
@@ -105,6 +105,7 @@ export const readBooking = async ({ c, db, nowMs }: Pick<AppRequest, "c" | "db" 
     if (!isAppApiEnabled(c.env, GROUP_OF[operation])) delete can[operation];
   }
   if (can.move && isAppApiEnabled(c.env, GROUP_OF.revise)) can.revise = can.move;
+  if (can.move && isAppApiEnabled(c.env, GROUP_OF.transfer)) can.transfer = "none";
   const booking = toBooking(row, menus.results as MenuRow[], visits);
   const visit = row.visit_id && row.active_customer
     ? { id: row.visit_id, visitedAt: row.visited_at, note: row.treatment_notes, noteVersion: row.note_version } : null;

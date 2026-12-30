@@ -2,7 +2,13 @@ import type { AdminUser } from "./access";
 import { parseStrictIsoOffsetInstantMs } from "./parse-iso-instant";
 import { isNonEmptyString, toIso, addMinutes, parseStartAt } from "./reservation-time-utils";
 import { IDEMPOTENCY_TTL_MS, sha256Hex } from "./settings-common";
-import { ensureBusinessTime } from "../reservations/business-hours";
+import {
+  ACTIVE_EXTERNAL_BLOCK_OVERLAP_SQL,
+  businessHoursGuard,
+  ensureBusinessTime,
+  OPEN_BOOKING_WINDOW_SQL,
+  openBookingWindowBindings
+} from "../reservations/business-hours";
 import {
   generateSlotTimesForDuration,
   MAX_TOTAL_SERVICE_DURATION_MINUTES,
@@ -509,9 +515,6 @@ const resolvePreviewChange = (
   return { ok: true, startAt, durationMinutes, time } as const;
 };
 
-export const ACTIVE_EXTERNAL_BLOCK_OVERLAP_SQL = `SELECT 1 FROM external_blocks
-  WHERE store_id = ? AND resource_id = ? AND status = 'active' AND start_at < ? AND end_at > ?`;
-
 // Reads only: the overlaps the write path's unique locks reject, plus active external blocks (contract ch.3).
 export const findPreviewConflict = async (
   db: D1Database,
@@ -757,6 +760,7 @@ const buildRescheduleStatements = (input: {
       adminId: input.admin.id,
       nowIso: input.nowIso
     }),
+    businessHoursGuard(input.db, input.reservation.store_id, input.reservation.timezone, toIso(input.startAt), endAtIso),
     minimoSlotGuard({
       db: input.db,
       storeId: input.reservation.store_id,
@@ -1194,10 +1198,11 @@ const buildCommitRescheduleStatements = (
       update: {
         sql: `version = ? AND line_identity_id IS ? AND resource_id = ? AND customer_id = ? AND pending_expires_at IS ?
           AND EXISTS (SELECT 1 FROM reservation_change_operations WHERE ${started.sql})
-          AND NOT EXISTS (${ACTIVE_EXTERNAL_BLOCK_OVERLAP_SQL}) ${undo.sql}`,
+          AND ${OPEN_BOOKING_WINDOW_SQL} ${undo.sql}`,
         bindings: [request.expectedVersion, reservation.line_identity_id, reservation.resource_id,
           reservation.customer_id, reservation.pending_expires_at, ...started.bindings,
-          reservation.store_id, reservation.resource_id, after.endAt, after.startAt, ...undo.bindings],
+          ...openBookingWindowBindings(reservation.store_id, reservation.resource_id, reservation.timezone, after.startAt, after.endAt),
+          ...undo.bindings],
       },
     },
   });

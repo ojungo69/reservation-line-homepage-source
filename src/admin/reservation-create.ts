@@ -1,10 +1,10 @@
 import type { AdminUser } from "./access";
 import { isNonEmptyString, toIso, addMinutes, parseStartAt } from "./reservation-time-utils";
-import { IDEMPOTENCY_TTL_MS, isActorTypeBatchError, sha256Hex } from "./settings-common";
+import { IDEMPOTENCY_TTL_MS, isActorTypeBatchError, sha256Hex, succeededIdempotencyStatement } from "./settings-common";
 import { actingDevice, adminWriteGuard, adminWriteWasRevoked } from "./write-authorization";
-import { isAcceptedPhoneForWrite, normalizePhone } from "./shared";
+import { isAcceptedPhoneForWrite, normalizePhone, UNIQUE_LINE_ID } from "./shared";
 import { OWN_STORE_MEMBERSHIP_ARMS, staffCanAccessCustomer } from "./customers";
-import { ensureBusinessTime } from "../reservations/business-hours";
+import { businessHoursGuard, ensureBusinessTime } from "../reservations/business-hours";
 import { captureBatchWriteFailure } from "../sentry-helpers";
 import {
   buildBookingContext,
@@ -176,7 +176,7 @@ const isValidRequestShape = (request: AdminCreateReservationRequest) => {
   return true;
 };
 
-const fetchBookingContext = async (
+export const fetchBookingContext = async (
   db: D1Database,
   storeId: string,
   serviceIds: string[],
@@ -515,25 +515,28 @@ type CreateOptions = {
   quiet?: boolean;
 };
 
-const buildAdminCreateReservationStatements = (input: CreateOptions & {
+type ReservationInput = CreateOptions & {
   db: D1Database;
   admin: AdminUser;
   lineChannelId?: string;
   request: AdminCreateReservationRequest;
   context: BookingContext;
-  existingCustomer: CustomerRow | null;
-  normalizedPhone: string | null;
-  phoneHash: string | null;
   customerId: string;
   reservationId: string;
-  idempotencyId: string;
-  requestHash: string;
-  idempotencyExpiresAt: string;
   reservationOrigin: ReservationOrigin | null;
   nowIso: string;
   startAt: Date;
   endAtIso: string;
   slotTimes: string[];
+};
+
+const buildAdminCreateReservationStatements = (input: ReservationInput & {
+  existingCustomer: CustomerRow | null;
+  normalizedPhone: string | null;
+  phoneHash: string | null;
+  idempotencyId: string;
+  requestHash: string;
+  idempotencyExpiresAt: string;
 }) => {
   const statements: D1PreparedStatement[] = [
     adminWriteGuard(input.db, input.admin),
@@ -560,7 +563,8 @@ const buildAdminCreateReservationStatements = (input: CreateOptions & {
         input.requestHash,
         input.idempotencyExpiresAt,
         input.nowIso
-      )
+      ),
+    businessHoursGuard(input.db, input.context.storeId, input.context.timezone, toIso(input.startAt), input.endAtIso)
   ];
 
   if (input.existingCustomer) {
@@ -605,6 +609,18 @@ const buildAdminCreateReservationStatements = (input: CreateOptions & {
     );
   }
 
+  statements.push(...reservationStatements(input), succeededIdempotencyStatement({
+    db: input.db, idempotencyId: input.idempotencyId, targetType: "reservation", targetId: input.reservationId, nowIso: input.nowIso
+  }));
+  return statements;
+};
+
+export const reservationStatements = (input: ReservationInput, series = false) => {
+  const statements: D1PreparedStatement[] = [];
+  const createdColumn = series ? ", created_at" : "";
+  const createdValue = series ? ", ?" : "";
+  const created = series ? [input.nowIso] : [];
+
   statements.push(
     input.db
       .prepare(
@@ -626,12 +642,8 @@ const buildAdminCreateReservationStatements = (input: CreateOptions & {
             idempotency_key,
             reservation_origin,
             google_sync_state,
-            updated_at
-          ) VALUES (?, ?, ?, ?, (
-            SELECT MIN(li.id) FROM line_identities li
-            WHERE li.customer_id = ? AND li.provider = 'line' AND li.channel_id = ?
-            HAVING COUNT(*) = 1
-          ), ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+            updated_at${createdColumn}
+          ) VALUES (?, ?, ?, ?, (${UNIQUE_LINE_ID}), ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, 'pending', ?${createdValue})
         `
       )
       .bind(
@@ -650,7 +662,8 @@ const buildAdminCreateReservationStatements = (input: CreateOptions & {
         input.admin.id,
         input.request.idempotencyKey,
         input.reservationOrigin,
-        input.nowIso
+        input.nowIso,
+        ...created
       )
   );
 
@@ -664,8 +677,8 @@ const buildAdminCreateReservationStatements = (input: CreateOptions & {
               service_id,
               display_order,
               name_snapshot,
-              duration_minutes
-            ) VALUES (?, ?, ?, ?, ?)
+              duration_minutes${createdColumn}
+            ) VALUES (?, ?, ?, ?, ?${createdValue})
           `
         )
         .bind(
@@ -673,12 +686,14 @@ const buildAdminCreateReservationStatements = (input: CreateOptions & {
           service.id,
           index,
           service.name,
-          service.durationMinutes
+          service.durationMinutes,
+          ...created
         )
     );
   }
 
-  statements.push(...input.takesPlan?.release({ id: input.reservationId, endAt: input.endAtIso }) ?? [], minimoSlotGuard({
+  // A series checks all active external blocks in the batch before the first insert.
+  if (!series) statements.push(...input.takesPlan?.release({ id: input.reservationId, endAt: input.endAtIso }) ?? [], minimoSlotGuard({
     db: input.db, storeId: input.context.storeId, resourceId: input.context.resourceId,
     startAt: toIso(input.startAt), endAt: input.endAtIso
   }));
@@ -696,11 +711,11 @@ const buildAdminCreateReservationStatements = (input: CreateOptions & {
               owner_type,
               owner_id,
               lock_status,
-              expires_at
-            ) VALUES (?, ?, ?, ?, 'reservation', ?, 'confirmed', NULL)
+              expires_at${createdColumn}
+            ) VALUES (?, ?, ?, ?, 'reservation', ?, 'confirmed', NULL${createdValue})
           `
         )
-        .bind(slotLockId, input.context.storeId, input.context.resourceId, slotAt, input.reservationId),
+        .bind(slotLockId, input.context.storeId, input.context.resourceId, slotAt, input.reservationId, ...created),
       input.db
         .prepare(
           `
@@ -712,11 +727,11 @@ const buildAdminCreateReservationStatements = (input: CreateOptions & {
               owner_id,
               lock_status,
               expires_at,
-              phone_hash
-            ) VALUES (?, ?, ?, 'reservation', ?, 'confirmed', NULL, ${CUSTOMER_TIME_LOCK_PHONE_HASH_SQL})
+              phone_hash${createdColumn}
+            ) VALUES (?, ?, ?, 'reservation', ?, 'confirmed', NULL, ${CUSTOMER_TIME_LOCK_PHONE_HASH_SQL}${createdValue})
           `
         )
-        .bind(crypto.randomUUID(), input.customerId, slotAt, input.reservationId, input.reservationId),
+        .bind(crypto.randomUUID(), input.customerId, slotAt, input.reservationId, input.reservationId, ...created),
       input.db
         .prepare(
           `
@@ -730,8 +745,8 @@ const buildAdminCreateReservationStatements = (input: CreateOptions & {
               action,
               actor_type,
               actor_id,
-              reason
-            ) VALUES (?, ?, ?, ?, ?, ?, 'created', 'staff', ?, 'admin_reservation_create')
+              reason${createdColumn}
+            ) VALUES (?, ?, ?, ?, ?, ?, 'created', 'staff', ?, 'admin_reservation_create'${createdValue})
           `
         )
         .bind(
@@ -741,7 +756,8 @@ const buildAdminCreateReservationStatements = (input: CreateOptions & {
           input.context.resourceId,
           slotAt,
           input.reservationId,
-          input.admin.id
+          input.admin.id,
+          ...created
         )
     );
   }
@@ -772,15 +788,16 @@ const buildAdminCreateReservationStatements = (input: CreateOptions & {
             owner_id,
             google_action,
             status,
-            available_at
-          ) VALUES (?, ?, 'reservation', ?, 'upsert', 'queued', ?)
+            available_at${series ? ", created_at, updated_at" : ""}
+          ) VALUES (?, ?, 'reservation', ?, 'upsert', 'queued', ?${series ? ", datetime(?), ?" : ""})
         `
       )
       .bind(
         crypto.randomUUID(),
         `reservation:${input.reservationId}:google:upsert:revision:1`,
         input.reservationId,
-        input.nowIso
+        input.nowIso,
+        ...created, ...created
       ),
     input.db
       .prepare(
@@ -792,8 +809,8 @@ const buildAdminCreateReservationStatements = (input: CreateOptions & {
             action,
             target_type,
             target_id,
-            metadata_json
-          ) VALUES (?, 'staff', ?, 'admin_reservation_created', 'reservation', ?, ?)
+            metadata_json${createdColumn}
+          ) VALUES (?, 'staff', ?, 'admin_reservation_created', 'reservation', ?, ?${createdValue})
         `
       )
       .bind(
@@ -808,22 +825,10 @@ const buildAdminCreateReservationStatements = (input: CreateOptions & {
           resourceId: input.context.resourceId,
           reservationOrigin: input.reservationOrigin,
           ...actingDevice(input.admin),
-        })
-      ),
-    input.db
-      .prepare(
-        `
-          UPDATE idempotency_keys
-          SET status = 'succeeded',
-              target_type = 'reservation',
-              target_id = ?,
-              updated_at = ?
-          WHERE id = ?
-        `
+        }),
+        ...created
       )
-      .bind(input.reservationId, input.nowIso, input.idempotencyId)
   );
-
   return statements;
 };
 

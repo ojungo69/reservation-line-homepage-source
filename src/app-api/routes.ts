@@ -10,9 +10,12 @@ import { editCustomer, registerCustomer, withdrawCustomer } from "./customers";
 import { readDesk } from "./desk";
 import { pairDevice, updateDevice } from "./devices";
 import { bookingHistory, customerHistory, searchBookings } from "./find";
+import { readHours, setHours } from "./hours";
 import { bookPlan } from "./plans";
+import { createSeries, previewSeries } from "./series";
+import { readMonthStats } from "./stats";
 import { receiveFee, recordAttendance, searchFees, undoReceipt, writeVisitNote } from "./visits";
-import { approveBooking, cancelBooking, createBooking, moveBooking, readSent, rejectBooking, reviseBooking } from "./writes";
+import { approveBooking, cancelBooking, createBooking, moveBooking, readSent, rejectBooking, reviseBooking, transferBooking, previewTransfer } from "./writes";
 
 // The operators' app gets its own short list of routes instead of the admin API's: a phone that is lost can do
 // what is written here and nothing else.
@@ -39,16 +42,23 @@ appApiRoutes.post("/customers/:id/history", signed("find", customerHistory));
 appApiRoutes.post("/customers", signed("register", registerCustomer));
 appApiRoutes.post("/customers/:id/edit", signed("profile", editCustomer));
 appApiRoutes.post("/customers/:id/withdraw", signed("profile", withdrawCustomer));
+appApiRoutes.post("/series/preview", signed("series", previewSeries));
+appApiRoutes.post("/series", signed("series", createSeries));
 appApiRoutes.post("/bookings", signed("answer", createBooking));
 appApiRoutes.post("/bookings/:id/approve", signed(GROUP_OF.approve, approveBooking));
 appApiRoutes.post("/bookings/:id/reject", signed(GROUP_OF.reject, rejectBooking));
 appApiRoutes.post("/bookings/:id/move", signed(GROUP_OF.move, moveBooking));
 appApiRoutes.post("/bookings/:id/revise", signed(GROUP_OF.revise, reviseBooking));
+appApiRoutes.post("/bookings/:id/transfer-preview", signed(GROUP_OF.transfer, previewTransfer));
+appApiRoutes.post("/bookings/:id/transfer", signed(GROUP_OF.transfer, transferBooking));
 appApiRoutes.post("/bookings/:id/cancel", signed(GROUP_OF.cancel, cancelBooking));
 appApiRoutes.post("/blocks", signed("hold", createHold));
 appApiRoutes.post("/blocks/:id/revise", signed("edit", reviseHold));
 appApiRoutes.post("/blocks/:id/cancel", signed("hold", cancelHold));
 appApiRoutes.post("/blocks/:id/book", signed("adopt", bookPlan));
+appApiRoutes.post("/stores/:id/hours/read", signed("hours", readHours));
+appApiRoutes.post("/stores/:id/hours", signed("hours", setHours));
+appApiRoutes.post("/stats/month", signed("stats", readMonthStats));
 appApiRoutes.post("/closures", signed("closure", createClosure));
 appApiRoutes.post("/closures/:id/cancel", signed("closure", cancelClosure));
 appApiRoutes.post("/bookings/:id/attendance", signed("visit", recordAttendance));

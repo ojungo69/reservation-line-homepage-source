@@ -556,6 +556,25 @@ describe("admin reservation menu change commit", () => {
       expect(reservationRow()).toMatchObject({ service_id: CUT, duration_minutes: 65, version: 3 });
     });
 
+    it("keeps the original time when a same-length menu change falls outside current hours", async () => {
+      seedReservation();
+      db.sqlite.exec("UPDATE store_business_hours SET active = 0 WHERE weekday = 1");
+      expect(await commit([TRIM])).toMatchObject({ effects: { locks: { kind: "unchanged" } } });
+      expect(reservationRow()).toMatchObject({ service_id: TRIM, end_at: OLD_END, version: 4 });
+    });
+
+    it("refuses a longer menu when shorter hours exclude cleanup between the checks and the batch", async () => {
+      seedReservation();
+      const before = domainState();
+      const response = await commitWhileHeld([COLOR], () => {
+        db.sqlite.exec("UPDATE store_business_hours SET closes_at = '11:30' WHERE weekday = 1");
+      });
+
+      await expectRefusal(response, 409, { reason: "operation_not_applied" });
+      expect(operations()).toEqual([expect.objectContaining({ status: "not_applied", applied_version: null })]);
+      expect(domainState()).toEqual(before);
+    });
+
     it("rolls the whole batch back with store_closed when a closure covers the new end between the checks and the batch", async () => {
       seedReservation();
       let before: ReturnType<typeof domainState> | undefined;

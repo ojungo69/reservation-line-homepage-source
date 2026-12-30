@@ -14,7 +14,7 @@ import { isRetryableD1Error } from "../outbound-timeout";
 import { captureBatchWriteFailure } from "../sentry-helpers";
 import { answer, refuse, type AppRequest } from "./auth";
 import {
-  BLOCKS, BOOKING_COLUMNS, BOOKING_FROM, ROW_LIMIT, shownRange, subtract, toBlock, toBooking, toClosure,
+  BLOCKS, BOOKING_COLUMNS, BOOKING_FROM, closuresStatement, ROW_LIMIT, shownRange, subtract, toBlock, toBooking, toClosure,
   type BlockRow, type BookingRow, type DeskClosureRow, type MenuRow
 } from "./desk";
 import { closureResult, fail, KEY, numberFor, targetFor, targetHash } from "./writes";
@@ -27,18 +27,17 @@ const parseClosure = ({ storeId, start, end, label, ...rest }: AppRequest["body"
   return fields;
 };
 
-// The database rejects an overlap even if the booking arrived just before the insert.
-const createFailure = async ({ c, db }: AppRequest, { storeId, startsAt, endsAt }: AdminClosureUpdateRequest) => {
-  const where = `WHERE ${CLOSURE_BOOKINGS} ORDER BY r.start_at, r.id LIMIT ${ROW_LIMIT + 1}`;
-  const args = [storeId, endsAt, startsAt];
-  const [booked, menus, minimo, closed] = await db.batch([
+export const conflictStatements = (db: D1Database, bookings: string, blocks: string, args: (string | number)[], blockArgs = args) => {
+  const where = `WHERE ${bookings} ORDER BY r.start_at, r.id LIMIT ${ROW_LIMIT + 1}`;
+  return [
     db.prepare(`SELECT ${BOOKING_COLUMNS} ${BOOKING_FROM} ${where}`).bind(...args),
     db.prepare(`SELECT reservation_id, service_id, name_snapshot FROM reservation_services
       WHERE reservation_id IN (SELECT r.id FROM reservations r ${where}) ORDER BY reservation_id, display_order`).bind(...args),
-    db.prepare(`${BLOCKS} WHERE ${CLOSURE_MINIMO} ORDER BY b.start_at, b.id LIMIT ${ROW_LIMIT + 1}`).bind(...args, endsAt, startsAt),
-    db.prepare(`SELECT id, store_id, starts_at, ends_at, reason FROM store_closures
-      WHERE store_id = ? AND starts_at < ? AND ends_at > ? ORDER BY starts_at LIMIT ${ROW_LIMIT + 1}`).bind(...args)
-  ]);
+    db.prepare(`${BLOCKS} WHERE ${blocks} ORDER BY b.start_at, b.id LIMIT ${ROW_LIMIT + 1}`).bind(...blockArgs)
+  ];
+};
+
+export const bookedFailure = ({ c }: AppRequest, [booked, menus, minimo]: D1Result[]) => {
   if (booked.results.length > ROW_LIMIT || minimo.results.length > ROW_LIMIT) return refuse(c, 500, "incomplete");
   if (booked.results.length || minimo.results.length) {
     const bookings = (booked.results as BookingRow[]).map((row) =>
@@ -46,6 +45,19 @@ const createFailure = async ({ c, db }: AppRequest, { storeId, startsAt, endsAt 
     const blocks = (minimo.results as BlockRow[]).map(toBlock);
     return refuse(c, 409, "booked", { bookings, ...(blocks.length && { blocks }) });
   }
+  return null;
+};
+
+// The database rejects an overlap even if the booking arrived just before the insert.
+const createFailure = async (request: AppRequest, { storeId, startsAt, endsAt }: AdminClosureUpdateRequest) => {
+  const { c, db } = request;
+  const results = await db.batch([
+    ...conflictStatements(db, CLOSURE_BOOKINGS, CLOSURE_MINIMO, [storeId, endsAt, startsAt], [storeId, endsAt, startsAt, endsAt, startsAt]),
+    closuresStatement(db, startsAt, endsAt, storeId)
+  ]);
+  const booked = bookedFailure(request, results);
+  if (booked) return booked;
+  const closed = results[3];
   if (closed.results.length > ROW_LIMIT) return refuse(c, 500, "incomplete");
   const closures = (closed.results as DeskClosureRow[]).map(toClosure);
   const gaps = subtract([[Date.parse(startsAt), Date.parse(endsAt)]], closures.map(({ start, end }) => [Date.parse(start), Date.parse(end)]));

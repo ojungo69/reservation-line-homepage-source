@@ -56,6 +56,7 @@ const SOURCE_LABELS: Record<string, string> = {
 const NOTIFICATION_LABELS: Record<string, string> = {
   reservation_pending_received: "予約受付",
   reservation_confirmed: "予約確定",
+  reservation_series_confirmed: "予約の一括確定",
   reservation_rejected: "予約見送り",
   reservation_time_changed: "予約時間変更",
   reservation_cancelled_by_admin: "店舗によるキャンセル",

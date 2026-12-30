@@ -1,6 +1,5 @@
 import type { AdminUser } from "./access";
 import {
-  ACTIVE_EXTERNAL_BLOCK_OVERLAP_SQL,
   calendarUpsert,
   changeWriteAuthorization,
   fetchAuthorizedRescheduleReservation,
@@ -11,12 +10,13 @@ import {
   validateRescheduleTime,
   isReservationAccessRefused
 } from "./reservation-reschedule";
+import { MEMO_OVERLAP, transferSelection } from "./reservation-transfer";
 import { blockedPhoneSql, getCustomerById, isBookingBlocked } from "./reservation-create";
 import { addMinutes, isNonEmptyString, parseStartAt, toIso } from "./reservation-time-utils";
 import { buildCreateContext, expiredSettingsIdempotencyStatement, fetchAdminActionIdempotency, requireOneChange, sha256Hex, startedIdempotencyStatement, succeededIdempotencyStatement } from "./settings-common";
 import { actingDevice, adminWriteGuard, adminWriteSnapshot, adminWriteWasRevoked } from "./write-authorization";
 import { errorText } from "../logging";
-import { ensureBusinessTime, getStoreLocalParts } from "../reservations/business-hours";
+import { ensureBusinessTime, OPEN_BOOKING_WINDOW_SQL, openBookingWindowBindings } from "../reservations/business-hours";
 import {
   applyPhotoComboDuration,
   generateSlotTimes,
@@ -488,15 +488,15 @@ const finishUnappliedCommit = async (input: MenuChangeCommit, operationId: strin
   return await readAfterOperationWrite(input) ?? { ok: false, reason: "write_failed" };
 };
 
-const replaceMenus = (
+const insertMenus = (
   db: D1Database, id: string, chosen: ServiceRow[], applied: { sql: string; bindings: (string | number)[] }, createdAt?: string
-) => [
-  db.prepare(`DELETE FROM reservation_services WHERE reservation_id = ? AND ${applied.sql}`).bind(id, ...applied.bindings),
-  ...chosen.map((menu, order) => db.prepare(`
-    INSERT INTO reservation_services (reservation_id, service_id, display_order, name_snapshot, duration_minutes${createdAt ? ", created_at" : ""})
-    SELECT ?, ?, ?, ?, ${createdAt ? "(SELECT duration_minutes FROM services WHERE id = ?), ?" : "?"} WHERE ${applied.sql}
-  `).bind(id, menu.id, order, menu.name, ...(createdAt ? [menu.id, createdAt] : [menu.duration_minutes]), ...applied.bindings)),
-];
+) => chosen.map((menu, order) => db.prepare(`
+  INSERT INTO reservation_services (reservation_id, service_id, display_order, name_snapshot, duration_minutes${createdAt ? ", created_at" : ""})
+  SELECT ?, ?, ?, ?, ${createdAt ? "(SELECT duration_minutes FROM services WHERE id = ?), ?" : "?"} WHERE ${applied.sql}
+`).bind(id, menu.id, order, menu.name, ...(createdAt ? [menu.id, createdAt] : [menu.duration_minutes]), ...applied.bindings));
+
+const deleteMenus = (db: D1Database, id: string, applied: { sql: string; bindings: (string | number)[] }) =>
+  db.prepare(`DELETE FROM reservation_services WHERE reservation_id = ? AND ${applied.sql}`).bind(id, ...applied.bindings);
 
 const buildMenuChangeStatements = (
   input: MenuChangeCommit, reservation: ReservationRow, { proposal, chosen }: CheckedMenuChange, operationId: string
@@ -533,11 +533,11 @@ const buildMenuChangeStatements = (
     WHERE id = ? AND store_id = ? AND status = ? AND version = ? AND resource_id = ? AND customer_id = ?
       AND line_identity_id IS ? AND pending_expires_at IS ?
       AND EXISTS (SELECT 1 FROM reservation_menu_change_operations WHERE ${started.sql})
-      ${rewrite ? `AND NOT EXISTS (${ACTIVE_EXTERNAL_BLOCK_OVERLAP_SQL})` : ""}
+      ${rewrite ? `AND ${OPEN_BOOKING_WINDOW_SQL}` : ""}
   `).bind(after.services[0].serviceId, ...(rewrite ? [after.occupancyMinutes, after.endAt] : []), updatedBy, nowIso,
     reservation.id, reservation.store_id, reservation.status, request.expectedVersion, reservation.resource_id,
     reservation.customer_id, reservation.line_identity_id, reservation.pending_expires_at, ...started.bindings,
-    ...(rewrite ? [reservation.store_id, reservation.resource_id, after.endAt, after.startAt] : []));
+    ...(rewrite ? openBookingWindowBindings(reservation.store_id, reservation.resource_id, reservation.timezone, after.startAt, after.endAt) : []));
 
   const mark = db.prepare(`
     INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id, metadata_json)
@@ -567,7 +567,7 @@ const buildMenuChangeStatements = (
     applied,
   }) : [];
 
-  const menus = replaceMenus(db, reservation.id, chosen, applied);
+  const menus = [deleteMenus(db, reservation.id, applied), ...insertMenus(db, reservation.id, chosen, applied)];
 
   // A menu turned off or changed between the checks and this batch rolls it all back through the scope CHECK, as
   // bookingCatalogGuard does (research D13). Each menu must still read as checked: a new one was active, a kept one
@@ -701,42 +701,85 @@ type Edit = {
   expectedVersion: number; startAt: string; serviceIds: string[]; minutes: number; quiet?: boolean;
 };
 
-export async function commitAdminReservationEdit(input: Edit): Promise<string | null> {
-  const { db, admin, nowMs, reservationId: id, idempotencyKey: key, expectedVersion, serviceIds, minutes } = input;
-  const start = parseStartAt(input.startAt, SLOT_LOCK_INTERVAL_MINUTES);
-  if (!start || !isValidRescheduleTreatmentMinutes(minutes)) return "invalid_request";
-  const target = await fetchAuthorizedRescheduleReservation(db, admin, id);
+type EditTarget = Pick<Edit, "db" | "admin" | "nowMs" | "reservationId" | "expectedVersion" | "startAt">;
+type Transfer = Exclude<Awaited<ReturnType<typeof transferSelection>>, string>;
+
+async function editTarget({ db, admin, reservationId, expectedVersion, nowMs, startAt }: EditTarget) {
+  const start = parseStartAt(startAt, SLOT_LOCK_INTERVAL_MINUTES);
+  if (!start) return "invalid_request";
+  const target = await fetchAuthorizedRescheduleReservation(db, admin, reservationId);
   if (!target.ok) return target.reason;
   const { reservation: r } = target;
   if (r.version !== expectedVersion) return "version_conflict";
   if (expectedVersion === Number.MAX_SAFE_INTEGER) return "write_failed";
   if (r.status !== "confirmed" || r.checked_in_at || Date.parse(r.start_at) <= nowMs) return "invalid_transition";
-  const duration = minutes + RESERVATION_INTERVAL_MINUTES;
-  const time = validateRescheduleTime(r, start, duration, nowMs);
-  if (!time.ok) return time.reason;
-  const selection = await readMenuSelection(db, r, serviceIds);
-  if (!selection.ok) return selection.reason;
-  const { current, chosen, sameMenus } = selection;
-  if (!sameMenus && !resolveTotalTreatmentDuration(chosen).ok) return "invalid_request";
-  const rewrite = !time.startUnchanged || duration !== r.duration_minutes;
-  if (!rewrite && sameMenus) return "no_change";
+  return { r, start };
+}
 
-  const storeId = r.store_id, resourceId = r.resource_id, customerId = r.customer_id;
+export async function commitAdminReservationEdit(input: Edit): Promise<string | null> {
+  if (!isValidRescheduleTreatmentMinutes(input.minutes)) return "invalid_request";
+  const target = await editTarget(input);
+  if (typeof target === "string") return target;
+  const { r, start } = target;
+  const time = validateRescheduleTime(r, start, input.minutes + RESERVATION_INTERVAL_MINUTES, input.nowMs);
+  if (!time.ok) return time.reason;
+  const selection = await readMenuSelection(input.db, r, input.serviceIds);
+  if (!selection.ok) return selection.reason;
+  if (!selection.sameMenus && !resolveTotalTreatmentDuration(selection.chosen).ok) return "invalid_request";
+  return applyEdit(input, r, start, time, selection);
+}
+
+export async function transferReservation(input: EditTarget & {
+  storeId: string; resourceId: string; commit?: { idempotencyKey: string; requestHash: string; seen: string }
+}) {
+  const target = await editTarget(input);
+  if (typeof target === "string") return target;
+  const { r, start } = target, { db, storeId, resourceId, commit } = input;
+  if (storeId === r.store_id) return "invalid_request";
+  const [saved, legacy] = await db.batch([...menuStatements(db, r.id)]);
+  const current = pickMenus(saved, legacy);
+  const transfer = await transferSelection(db, r, current, saved.results.length === 0, storeId, resourceId, start);
+  if (typeof transfer === "string") return transfer;
+  const { preview, chosen } = transfer;
+  if (commit && commit.seen !== preview.seen) return "preview_stale";
+  const time = validateRescheduleTime(r, start, preview.minutes + RESERVATION_INTERVAL_MINUTES, input.nowMs);
+  if (!time.ok) return time.reason;
+  const selection = { current, chosen, savedIds: (saved.results as Menu[]).map((m) => m.serviceId), sameMenus: false };
+  if (!commit) return await unavailable(db, r, start, time, true, transfer) ?? preview;
+  return applyEdit({ ...input, ...commit, minutes: preview.minutes, serviceIds: preview.menuIds, quiet: true }, r, start, time, selection, transfer);
+}
+
+type EditTime = Extract<ReturnType<typeof validateRescheduleTime>, { ok: true }>;
+
+async function unavailable(db: D1Database, r: ReservationRow, start: Date, time: EditTime, rewrite: boolean, transfer?: Transfer) {
+  const customer = await getCustomerById(db, r.customer_id);
+  if (!customer || await isBookingBlocked(db, customer, customer.phone_hash)) return "customer_blocked";
+  if (!rewrite) return;
+  const destination = transfer ? { ...r, store_id: transfer.storeId, resource_id: transfer.resourceId, timezone: transfer.timezone } : r;
+  const hours = await ensureBusinessTime(db, destination.store_id, destination.timezone, start, time.endAt);
+  if (hours) return hours.reason;
+  if (transfer && await db.prepare(MEMO_OVERLAP).bind(transfer.storeId, toIso(time.endAt), toIso(start)).first()) return "slot_unavailable";
+  return findPreviewConflict(db, destination, time.slotTimes, start, time.endAt);
+}
+
+async function applyEdit(
+  input: Edit & { requestHash?: string }, r: ReservationRow, start: Date, time: EditTime,
+  selection: { current: Menu[]; chosen: ServiceRow[]; savedIds: string[]; sameMenus: boolean }, transfer?: Transfer
+): Promise<string | null> {
+  const { db, admin, nowMs, reservationId: id, idempotencyKey: key, expectedVersion, serviceIds, minutes } = input;
+  const { current, chosen, sameMenus } = selection;
+  const duration = minutes + RESERVATION_INTERVAL_MINUTES;
+  const rewrite = !!transfer || !time.startUnchanged || duration !== r.duration_minutes;
+  if (!rewrite && sameMenus) return "no_change";
+  const storeId = transfer?.storeId ?? r.store_id, resourceId = transfer?.resourceId ?? r.resource_id, customerId = r.customer_id;
   const startAt = toIso(start), endAt = toIso(time.endAt);
-  const unavailable = async () => {
-    const customer = await getCustomerById(db, customerId);
-    if (!customer || await isBookingBlocked(db, customer, customer.phone_hash)) return "customer_blocked";
-    if (!rewrite) return;
-    const hours = await ensureBusinessTime(db, storeId, r.timezone, start, time.endAt);
-    return hours?.reason ?? await findPreviewConflict(db, r, time.slotTimes, start, time.endAt);
-  };
-  const refusal = await unavailable();
+  const refusal = await unavailable(db, r, start, time, rewrite, transfer);
   if (refusal) return refusal;
 
   const { nowIso, expiresAt, idempotencyId } = buildCreateContext(() => nowMs);
-  const identity = { db, key, requestHash: await sha256Hex(admin.id), nowIso };
+  const identity = { db, key, requestHash: input.requestHash ?? await sha256Hex(admin.id), nowIso };
   const version = expectedVersion + 1;
-  const from = getStoreLocalParts(start, r.timezone), until = getStoreLocalParts(time.endAt, r.timezone);
+  const timezone = transfer?.timezone ?? r.timezone;
   const previous = current.map((menu) => menu.serviceId);
   const durations = applyPhotoComboDuration(chosen.map((menu) => ({ id: menu.id, durationMinutes: menu.duration_minutes })));
   const counted = serviceIds.filter((_, index) => durations[index] > 0);
@@ -746,8 +789,12 @@ export async function commitAdminReservationEdit(input: Edit): Promise<string | 
     adminWriteGuard(db, admin),
     expiredSettingsIdempotencyStatement({ ...identity, targetType: "reservation" }),
     startedIdempotencyStatement({ ...identity, id: idempotencyId, expiresAt }),
+    // The store trigger checks every attached menu, so a transfer must detach them first.
+    ...(transfer ? [transfer.guard(selection.savedIds.length ? current : [], nowIso), deleteMenus(db, id, { sql: "1", bindings: [] })] : []),
     db.prepare(`
-      UPDATE reservations SET ${sameMenus ? "" : "service_id = ?,"}
+      UPDATE reservations SET ${transfer ? "store_id = ?, resource_id = ?," : ""}
+        ${transfer?.remove ? "google_event_id = NULL, google_event_etag = NULL," : ""}
+        ${sameMenus ? "" : "service_id = ?,"}
         ${rewrite ? "start_at = ?, end_at = ?, duration_minutes = ?," : ""}
         google_sync_state = 'pending', version = version + 1, updated_by = ?, updated_at = ?
       WHERE id = ? AND version = ? AND status = 'confirmed' AND checked_in_at IS NULL
@@ -760,26 +807,27 @@ export async function commitAdminReservationEdit(input: Edit): Promise<string | 
           SELECT 1 FROM customers c WHERE c.id = reservations.customer_id AND c.merged_into_id IS NULL
             AND c.archived_at IS NULL AND c.block_status <> 'blocked' AND NOT EXISTS (${blockedPhoneSql("c.phone_hash")})
         )
+        ${transfer ? "AND duration_minutes = ?" : ""}
         AND (SELECT json_group_array(service_id) FROM (
           SELECT service_id FROM reservation_services WHERE reservation_id = ? ORDER BY display_order
         )) = ?
-        AND EXISTS (SELECT COUNT(*) FROM services WHERE store_id = ?
+        ${transfer ? "" : `AND EXISTS (SELECT COUNT(*) FROM services WHERE store_id = ?
           AND (${chosen.map(() => "(id = ? AND name = ?)").join(" OR ")})
           AND (active = 1 OR id IN (SELECT value FROM json_each(?)))
-          HAVING COUNT(*) = ? AND (? OR SUM(duration_minutes) FILTER (WHERE id IN (SELECT value FROM json_each(?))) <= ?))
-        ${rewrite ? `AND EXISTS (
-          SELECT 1 FROM store_business_hours WHERE store_id = ? AND weekday = ? AND active = 1 AND opens_at <= ? AND closes_at >= ?
-        ) AND NOT EXISTS (${ACTIVE_EXTERNAL_BLOCK_OVERLAP_SQL})` : ""}
-    `).bind(...(sameMenus ? [] : [serviceIds[0]]), ...(rewrite ? [startAt, endAt, duration] : []), admin.id, nowIso,
-      id, expectedVersion, storeId, resourceId, customerId, r.line_identity_id, r.start_at, r.end_at, previous[0],
-      id, JSON.stringify(selection.savedIds), storeId, ...chosen.flatMap((menu) => [menu.id, menu.name]), JSON.stringify(previous), serviceIds.length,
-      Number(sameMenus), JSON.stringify(counted), MAX_TOTAL_SERVICE_DURATION_MINUTES,
-      ...(rewrite ? [storeId, from.weekday, from.time, until.time, storeId, resourceId, endAt, startAt] : [])),
+          HAVING COUNT(*) = ? AND (? OR SUM(duration_minutes) FILTER (WHERE id IN (SELECT value FROM json_each(?))) <= ?))`}
+        ${rewrite ? `AND ${OPEN_BOOKING_WINDOW_SQL}` : ""}
+    `).bind(...(transfer ? [storeId, resourceId] : []), ...(sameMenus ? [] : [serviceIds[0]]), ...(rewrite ? [startAt, endAt, duration] : []), admin.id, nowIso,
+      id, expectedVersion, r.store_id, r.resource_id, customerId, r.line_identity_id, r.start_at, r.end_at, previous[0],
+      ...(transfer ? [r.duration_minutes, id, "[]"] : [id, JSON.stringify(selection.savedIds), storeId,
+        ...chosen.flatMap((menu) => [menu.id, menu.name]), JSON.stringify(previous), serviceIds.length,
+        Number(sameMenus), JSON.stringify(counted), MAX_TOTAL_SERVICE_DURATION_MINUTES]),
+      ...(rewrite ? openBookingWindowBindings(storeId, resourceId, timezone, startAt, endAt) : [])),
     requireOneChange(db, nowIso),
     db.prepare(`
       INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id, metadata_json, created_at)
-      VALUES (?, 'staff', ?, 'admin_reservation_edited', 'reservation', ?, ?, ?)
+      VALUES (?, 'staff', ?, '${transfer ? "admin_reservation_transferred" : "admin_reservation_edited"}', 'reservation', ?, ?, ?)
     `).bind(idempotencyId, admin.id, id, JSON.stringify({
+      ...(transfer && { previousStoreId: r.store_id, nextStoreId: storeId }),
       previousServices: previous, nextServices: serviceIds, previousStartAt: toIso(new Date(r.start_at)), nextStartAt: startAt,
       previousMinutes: r.duration_minutes - RESERVATION_INTERVAL_MINUTES, nextMinutes: minutes,
       previousVersion: expectedVersion, version, notify, ...actingDevice(admin)
@@ -787,9 +835,12 @@ export async function commitAdminReservationEdit(input: Edit): Promise<string | 
   ];
   if (rewrite) statements.push(...buildLockRewriteStatements({
     db, reservationId: id, customerId, storeId, resourceId, newStartAt: startAt, newEndAt: endAt, newLockStatus: "confirmed",
-    newLockExpiresAt: null, adminId: admin.id, reason: "admin_reservation_edit", createdAt: nowIso, applied
+    newLockExpiresAt: null, adminId: admin.id, reason: transfer ? "admin_reservation_transfer" : "admin_reservation_edit", createdAt: nowIso, applied
   }));
-  if (!sameMenus) statements.push(...replaceMenus(db, id, chosen, applied, nowIso));
+  if (!sameMenus) {
+    if (!transfer) statements.push(deleteMenus(db, id, applied));
+    statements.push(...insertMenus(db, id, chosen, applied, nowIso));
+  }
   if (notify) statements.push(
     db.prepare(`
       UPDATE notification_jobs SET status = 'succeeded', locked_until = NULL, last_error = 'superseded_by_reservation_state', updated_at = ?
@@ -799,6 +850,7 @@ export async function commitAdminReservationEdit(input: Edit): Promise<string | 
     timeChangedJob(db, r, version, idempotencyId, applied, nowIso), requireOneChange(db, nowIso)
   );
   statements.push(
+    ...(transfer?.calendarStatements(nowIso) ?? []),
     calendarUpsert(db, id, version, crypto.randomUUID(), applied, nowIso, nowIso),
     requireOneChange(db, nowIso),
     db.prepare(`
@@ -817,7 +869,10 @@ export async function commitAdminReservationEdit(input: Edit): Promise<string | 
     return null;
   } catch (error) {
     if (await adminWriteWasRevoked(db, admin, error)) return "forbidden";
-    if (isBookingCatalogGuardError(error)) return await unavailable() ?? "version_conflict";
+    if (isBookingCatalogGuardError(error)) {
+      if (await transfer?.isSyncing()) return "syncing";
+      return await unavailable(db, r, start, time, rewrite, transfer) ?? "version_conflict";
+    }
     const conflict = classifyReservationWriteError(error);
     if (conflict) return conflict;
     if (!await fetchAdminActionIdempotency(db, key, nowIso).catch(() => null)) {

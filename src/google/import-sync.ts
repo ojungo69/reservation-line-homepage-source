@@ -9,9 +9,10 @@ import type { GoogleErrorClass } from "../logging";
 import { parseDateJstToUtcIso } from "../date-parse";
 import { safeCaptureException } from "../sentry-helpers";
 import { cancelUnreadBody, defaultOutboundFetcher, isTransientAbortError, isTransientD1Error } from "../outbound-timeout";
-import { generateSlotTimesForRange, minimoSlotGuard } from "../reservations/slot-times";
+import { businessHoursGuard, ensureBusinessTime } from "../reservations/business-hours";
+import { generateSlotTimesForRange, isBookingCatalogGuardError, minimoSlotGuard } from "../reservations/slot-times";
 import { CUSTOMER_TIME_LOCK_PHONE_HASH_SQL } from "../reservations/transitions";
-import { WEEKDAY_MAP } from "../time-utils";
+import { classifyReservationWriteError } from "../reservations/write-error";
 import { mapConcurrent } from "../concurrency";
 import {
   GOOGLE_IMPORT_CLAIM_EXISTS_SQL as importJobClaimExistsSql,
@@ -1153,73 +1154,6 @@ const fetchReservationForGoogleMove = async (input: {
     .first<ReservationForGoogleMoveRow>();
 };
 
-const getLocalParts = (date: Date, timezone: string) => {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    weekday: "short",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23"
-  }).formatToParts(date);
-  const value = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? "";
-
-  return {
-    dateKey: `${value("year")}-${value("month")}-${value("day")}`,
-    weekday: WEEKDAY_MAP[value("weekday")],
-    time: `${value("hour")}:${value("minute")}`
-  };
-};
-
-const ensureBusinessTime = async (input: {
-  db: D1Database;
-  reservation: ReservationForGoogleMoveRow;
-  startAt: Date;
-  endAt: Date;
-}) => {
-  const startParts = getLocalParts(input.startAt, input.reservation.timezone);
-  const endParts = getLocalParts(input.endAt, input.reservation.timezone);
-  if (startParts.weekday === undefined || startParts.dateKey !== endParts.dateKey) {
-    return false;
-  }
-
-  const businessHour = await input.db
-    .prepare(
-      `
-        SELECT id
-        FROM store_business_hours
-        WHERE store_id = ?
-          AND weekday = ?
-          AND active = 1
-          AND opens_at <= ?
-          AND closes_at >= ?
-        LIMIT 1
-      `
-    )
-    .bind(input.reservation.store_id, startParts.weekday, startParts.time, endParts.time)
-    .first<{ id: string }>();
-  if (!businessHour) {
-    return false;
-  }
-
-  const closure = await input.db
-    .prepare(
-      `
-        SELECT id
-        FROM store_closures
-        WHERE store_id = ?
-          AND starts_at < ?
-          AND ends_at > ?
-        LIMIT 1
-      `
-    )
-    .bind(input.reservation.store_id, input.endAt.toISOString(), input.startAt.toISOString())
-    .first<{ id: string }>();
-  return !closure;
-};
-
 // One sequential D1 query PER 5-MINUTE SLOT was the root cause of the chronic
 // full_reconcile timeout (an all-day block = 288 probes before any write, so a
 // block-heavy calendar ran at seconds per event). Both conflict probes below
@@ -1734,7 +1668,7 @@ const googleEventConflictStatements = (input: GoogleEventConflict): D1PreparedSt
   ];
 };
 
-const recordGoogleEventConflict = async (input: GoogleEventConflict) => {
+const logGoogleEventConflict = (input: GoogleEventConflict) => {
   const isOverlap = isOverlapConflict(input);
   logGoogleEvent({
     event_type: "import_conflict_detected",
@@ -1747,25 +1681,56 @@ const recordGoogleEventConflict = async (input: GoogleEventConflict) => {
     conflict_type: input.conflictType,
     error_class: isOverlap ? undefined : "conflict_detected"
   });
-  await input.db.batch(googleEventConflictStatements(input));
 };
 
-const recordReservationMarkerMismatch = async (input: {
-  db: D1Database;
-  job: ImportJobRow;
-  event: GoogleEvent;
-  safeSnapshot: SafeGoogleSnapshot;
-  reservationId: string;
-}) => {
+const recordGoogleEventConflict = async (input: GoogleEventConflict & IncomingEvent) => {
+  if (await saveReservationImport(input, googleEventConflictStatements(input))) logGoogleEventConflict(input);
+};
+
+type IncomingEvent = Omit<ExternalBlockImportInput, "resourceId">;
+const TRANSFER_DELETE_SQL = `
+  SELECT 1 FROM calendar_sync_jobs j
+  WHERE j.owner_type = 'reservation' AND j.owner_id = google_calendar_events.reservation_id AND j.google_action = 'delete'
+    AND instr(j.dedupe_key, 'transfer-delete:' || google_calendar_events.id || ':') = 1`;
+
+// A page fetched before the delete can arrive after it. A later Google edit is a real conflict.
+const TRANSFERRED_EVENT_SQL = `
+  SELECT id FROM google_calendar_events
+  WHERE calendar_id = ? AND google_event_id = ?
+    AND EXISTS (${TRANSFER_DELETE_SQL}
+      AND (j.status <> 'succeeded' OR (google_calendar_events.status = 'deleted'
+        AND (? = 'cancelled' OR julianday(?) <= julianday(j.updated_at)))))`;
+
+const transferBindings = ({ job, safeSnapshot, event, nowIso }: IncomingEvent) => {
+  const { googleUpdatedAt } = getGoogleEventMetadata(event);
+  return [job.calendar_id, safeSnapshot.google_event_id, safeSnapshot.status, googleUpdatedAt ?? nowIso];
+};
+
+const observeTransferredEvent = async (input: IncomingEvent) => {
+  const [seen] = await input.db.batch([input.db.prepare(`
+    UPDATE google_calendar_events SET last_seen_at = ? WHERE id = (${TRANSFERRED_EVENT_SQL})
+  `).bind(input.nowIso, ...transferBindings(input))]);
+  return hasChangedRows(seen);
+};
+
+// A transfer can commit between the ownership lookup and any of the ledger, conflict or restore writes.
+const saveReservationImport = async (input: IncomingEvent, statements: D1PreparedStatement[]) => {
+  const guard = input.db.prepare(`
+    INSERT INTO idempotency_keys (id, scope, idempotency_key, status, expires_at)
+    SELECT ?, 'reservation_transferred', 'transfer_guard', 'started', ? WHERE EXISTS (${TRANSFERRED_EVENT_SQL})
+  `).bind(crypto.randomUUID(), input.nowIso, ...transferBindings(input));
+  try {
+    await input.db.batch([guard, ...statements]);
+    return true;
+  } catch (error) {
+    if (isBookingCatalogGuardError(error) && await observeTransferredEvent(input)) return false;
+    throw error;
+  }
+};
+
+const recordReservationMarkerMismatch = async (input: IncomingEvent & { reservationId: string }) => {
   const reservation = await fetchReservationMarker(input.db, input.reservationId);
-  await recordGoogleEventConflict({
-    db: input.db,
-    job: input.job,
-    event: input.event,
-    safeSnapshot: input.safeSnapshot,
-    conflictType: "reservation_marker_mismatch",
-    reservationId: reservation?.id ?? null
-  });
+  await recordGoogleEventConflict({ ...input, conflictType: "reservation_marker_mismatch", reservationId: reservation?.id ?? null });
 };
 
 const hasExternalBlockSlotConflict = async (input: {
@@ -1788,17 +1753,10 @@ const hasExternalBlockSlotConflict = async (input: {
   return conflict !== null;
 };
 
-const recordExternalBlockInvalidTime = async (input: {
-  db: D1Database;
-  job: ImportJobRow;
-  event: GoogleEvent;
-  safeSnapshot: SafeGoogleSnapshot;
-}) => {
+const recordExternalBlockInvalidTime = async (input: IncomingEvent) => {
   await recordGoogleEventConflict({
-    db: input.db,
-    job: input.job,
+    ...input,
     event: await eventForEarlyConflict(input.db, input.job.store_id, input.safeSnapshot.google_event_id, input.event),
-    safeSnapshot: input.safeSnapshot,
     conflictType: "external_block_invalid_time"
   });
 };
@@ -1943,10 +1901,7 @@ const prepareExternalBlockImport = async (
   }
   if (slots.length > MAX_EXTERNAL_BLOCK_SLOTS) {
     await recordGoogleEventConflict({
-      db: input.db,
-      job: input.job,
-      event: input.event,
-      safeSnapshot: input.safeSnapshot,
+      ...input,
       conflictType: "external_block_too_long",
       sourceType: existing ? "external_block" : "unknown",
       externalBlockId: existing?.id ?? null
@@ -1964,10 +1919,7 @@ const prepareExternalBlockImport = async (
     })
   ) {
     await recordGoogleEventConflict({
-      db: input.db,
-      job: input.job,
-      event: input.event,
-      safeSnapshot: input.safeSnapshot,
+      ...input,
       conflictType: "external_block_slot_conflict",
       sourceType: existing ? "external_block" : "unknown",
       externalBlockId: existing?.id ?? null
@@ -1984,11 +1936,7 @@ const prepareExternalBlockImport = async (
 // stalling this calendar's incremental sync. Match the UNIQUE message specifically
 // (not the bare table name) so any other slot_locks error still surfaces. Extracted
 // from importExternalBlock to keep its cognitive complexity in range.
-const handleExternalBlockBatchError = async (input: {
-  db: D1Database;
-  job: ImportJobRow;
-  event: GoogleEvent;
-  safeSnapshot: SafeGoogleSnapshot;
+const handleExternalBlockBatchError = async (input: IncomingEvent & {
   existing: Awaited<ReturnType<typeof fetchExternalBlock>>;
   externalBlockId: string;
   googleEventId: string;
@@ -1997,10 +1945,7 @@ const handleExternalBlockBatchError = async (input: {
   const message = input.error instanceof Error ? input.error.message : String(input.error);
   if (message.includes("UNIQUE constraint failed: slot_locks")) {
     await recordGoogleEventConflict({
-      db: input.db,
-      job: input.job,
-      event: input.event,
-      safeSnapshot: input.safeSnapshot,
+      ...input,
       conflictType: "external_block_slot_conflict",
       sourceType: input.existing ? "external_block" : "unknown",
       externalBlockId: input.existing?.id ?? null
@@ -2110,13 +2055,10 @@ const importExternalBlock = async (input: ExternalBlockImportInput) => {
   }
 
   try {
-    await input.db.batch(statements);
+    if (!await saveReservationImport(input, statements)) return undefined;
   } catch (error) {
     return handleExternalBlockBatchError({
-      db: input.db,
-      job: input.job,
-      event: input.event,
-      safeSnapshot: input.safeSnapshot,
+      ...input,
       existing,
       externalBlockId,
       googleEventId,
@@ -2132,9 +2074,7 @@ const importExternalBlock = async (input: ExternalBlockImportInput) => {
   return undefined;
 };
 
-type BlockDeletionInput = Omit<ExternalBlockImportInput, "resourceId">;
-
-const retireManagedBlockLink = async (input: BlockDeletionInput, existing: ExternalBlockRow) => {
+const retireManagedBlockLink = async (input: IncomingEvent, existing: ExternalBlockRow) => {
   const googleEventId = input.safeSnapshot.google_event_id;
   const { googleEtag, googleUpdatedAt } = getGoogleEventMetadata(input.event);
   const current = [existing.id, input.job.store_id, input.job.calendar_id, googleEventId, googleUpdatedAt];
@@ -2213,7 +2153,7 @@ const retireManagedBlockLink = async (input: BlockDeletionInput, existing: Exter
   });
 };
 
-const cancelExternalBlock = async (input: BlockDeletionInput, verifiedOwner?: ExternalBlockRow) => {
+const cancelExternalBlock = async (input: IncomingEvent, verifiedOwner?: ExternalBlockRow) => {
   const googleEventId = input.safeSnapshot.google_event_id;
   const existing = verifiedOwner ?? await fetchExternalBlock(input.db, input.job.store_id, googleEventId);
   if (existing && existing.source !== "google_calendar") return retireManagedBlockLink(input, existing);
@@ -2261,7 +2201,7 @@ const cancelExternalBlock = async (input: BlockDeletionInput, verifiedOwner?: Ex
     })
   );
 
-  await input.db.batch(statements);
+  await saveReservationImport(input, statements);
 };
 
 const recordReservationEventDeletion = async (input: {
@@ -2351,11 +2291,11 @@ const recordReservationEventDeletion = async (input: {
     // approved_as_cancel: no reservation update, no restore job, no conflict.
     // Just record the google_calendar_events status='deleted'.
 
-    await input.db.batch(statements);
+    await saveReservationImport(input, statements);
     return;
   }
 
-  await input.db.batch([
+  await saveReservationImport(input, [
     ...upsertGoogleEvent({
       db: input.db,
       storeId: input.job.store_id,
@@ -2682,7 +2622,7 @@ const rejectReservationGoogleMove = async (input: {
         )
     );
   }
-  await input.db.batch(statements);
+  await saveReservationImport(input, statements);
 };
 
 const buildGoogleMoveNotificationStatement = async (input: {
@@ -2923,7 +2863,8 @@ const classifyReservationMoveBatchError = async (input: {
   // the outer "google-import-unhandled" catch still surfaces unrelated
   // batch failures.
   const message = input.error instanceof Error ? input.error.message : String(input.error);
-  if (message.includes("store_closed")) {
+  const reason = classifyReservationWriteError(input.error);
+  if (reason === "store_closed" || reason === "outside_business_hours") {
     await rejectReservationMoveConflict({
       db: input.db,
       job: input.job,
@@ -3053,6 +2994,8 @@ const acceptReservationGoogleMove = async (input: {
       endAt: input.safeSnapshot.end_at!,
       afterUpdate: true
     }),
+    businessHoursGuard(input.db, input.reservation.store_id, input.reservation.timezone,
+      input.safeSnapshot.start_at!, input.safeSnapshot.end_at!, { sql: acceptedReservationGoogleMoveExistsSql, bindings: moveGuardBindings }),
     input.db
       .prepare(
         `
@@ -3251,17 +3194,8 @@ const rejectReservationMoveConflict = async (input: {
   });
 };
 
-const recordSuppressedReservationEcho = async (input: {
-  db: D1Database;
-  job: ImportJobRow;
-  event: GoogleEvent;
-  safeSnapshot: SafeGoogleSnapshot;
-  reservationId: string;
-  nowIso?: string;
-}) => {
-  // Refactored from .run() to .batch() so the event UPSERT and the history
-  // INSERT land in the same atomic call (snapshot history depends on this).
-  await input.db.batch([...buildActiveReservationGoogleEventStatements(input)]);
+const recordSuppressedReservationEcho = async (input: IncomingEvent & { reservationId: string }) => {
+  await saveReservationImport(input, [...buildActiveReservationGoogleEventStatements(input)]);
 };
 
 const recordUnchangedReservationGoogleEvent = async (input: {
@@ -3288,7 +3222,7 @@ const recordUnchangedReservationGoogleEvent = async (input: {
       })
     );
   }
-  await input.db.batch(statements);
+  await saveReservationImport(input, statements);
 };
 
 type ReservationMoveValidation =
@@ -3329,13 +3263,7 @@ const validateReservationMoveCandidate = async (input: {
     };
   }
 
-  const businessTime = await ensureBusinessTime({
-    db: input.db,
-    reservation: input.reservation,
-    startAt,
-    endAt
-  });
-  if (!businessTime) {
+  if (await ensureBusinessTime(input.db, input.reservation.store_id, input.reservation.timezone, startAt, endAt)) {
     return {
       ok: false,
       conflictType: "reservation_outside_business_hours"
@@ -3500,13 +3428,7 @@ const handleNonActiveReservationGoogleEvent = async (input: {
     }
   }
 
-  await recordSuppressedReservationEcho({
-    db: input.db,
-    job: input.job,
-    event: input.event,
-    safeSnapshot: input.safeSnapshot,
-    reservationId: reservation.id
-  });
+  await recordSuppressedReservationEcho({ ...input, reservationId: reservation.id });
 };
 
 const processReservationGoogleEvent = async (input: {
@@ -3526,13 +3448,7 @@ const processReservationGoogleEvent = async (input: {
     googleEventId: input.safeSnapshot.google_event_id
   });
   if (!reservation) {
-    await recordReservationMarkerMismatch({
-      db: input.db,
-      job: input.job,
-      event: input.event,
-      safeSnapshot: input.safeSnapshot,
-      reservationId: input.reservationId
-    });
+    await recordReservationMarkerMismatch({ ...input, nowIso });
     return undefined;
   }
 
@@ -3568,13 +3484,7 @@ const processReservationGoogleEvent = async (input: {
     reservation,
     safeSnapshot: input.safeSnapshot
   })) {
-    await recordSuppressedReservationEcho({
-      db: input.db,
-      job: input.job,
-      event: input.event,
-      safeSnapshot: input.safeSnapshot,
-      reservationId: reservation.id
-    });
+    await recordSuppressedReservationEcho({ ...input, nowIso });
     return undefined;
   }
 
@@ -3648,14 +3558,9 @@ const processReservationGoogleEvent = async (input: {
   return undefined;
 };
 
-const recordIgnoredGoogleEvent = async (input: {
-  db: D1Database;
-  job: ImportJobRow;
-  event: GoogleEvent;
-  safeSnapshot: SafeGoogleSnapshot;
+const recordIgnoredGoogleEvent = async (input: IncomingEvent & {
   status: "ignored" | "conflict";
   conflictType?: string;
-  nowIso?: string;
 }) => {
   const googleEventId = input.safeSnapshot.google_event_id;
   const googleEtag = isNonEmptyString(input.event.etag, 512) ? input.event.etag : null;
@@ -3714,7 +3619,7 @@ const recordIgnoredGoogleEvent = async (input: {
       );
   }
 
-  await input.db.batch(statements);
+  await saveReservationImport(input, statements);
 };
 
 // A delete we issued ourselves comes back through the full walk as a tombstone
@@ -3780,13 +3685,7 @@ const recordReservationTombstoneOrMarkerMismatch = async (input: {
     .first<{ found: number }>();
 
   if (!ownDeletion) {
-    await recordReservationMarkerMismatch({
-      db: input.db,
-      job: input.job,
-      event: input.event,
-      safeSnapshot: input.safeSnapshot,
-      reservationId: input.reservationId
-    });
+    await recordReservationMarkerMismatch(input);
     return;
   }
 
@@ -3794,7 +3693,7 @@ const recordReservationTombstoneOrMarkerMismatch = async (input: {
   // recordReservationEventDeletion: refresh the ledger row so the orphan sweep
   // keeps seeing it via last_seen_at, and create no conflict, no restore job and
   // no reservation update.
-  await input.db.batch([
+  if (!await saveReservationImport(input, [
     ...upsertGoogleEvent({
       db: input.db,
       storeId: input.job.store_id,
@@ -3808,7 +3707,7 @@ const recordReservationTombstoneOrMarkerMismatch = async (input: {
       safeSnapshot: input.safeSnapshot,
       nowIso: input.nowIso
     })
-  ]);
+  ])) return;
 
   // After the write, not before: an outcome:"success" logged ahead of the batch
   // would still read as success if D1 rejected it, inflating the suppression
@@ -4012,6 +3911,7 @@ const processGoogleEvent = async (input: {
   editModeEnabled: boolean;
   nowMs: number;
   legacyIds: Set<string>;
+  transferIds: Set<string>;
 }) => {
   const safeSnapshot = createSafeSnapshot(input.event);
   if (!safeSnapshot) {
@@ -4020,6 +3920,7 @@ const processGoogleEvent = async (input: {
 
   const nowIso = toIso(input.nowMs);
   const incoming = { db: input.db, job: input.job, event: input.event, safeSnapshot, nowIso };
+  if (input.transferIds.has(safeSnapshot.google_event_id) && await observeTransferredEvent(incoming)) return undefined;
   if (await processMinimoEvent(incoming, input.legacyIds)) return undefined;
   const reservationId = getReservationMarker(input.event);
   if (safeSnapshot.status === "cancelled") {
@@ -4056,10 +3957,8 @@ const processGoogleEvent = async (input: {
 
   if (safeSnapshot.all_day || safeSnapshot.recurring) {
     await recordIgnoredGoogleEvent({
-      db: input.db,
-      job: input.job,
+      ...incoming,
       event: await eventForEarlyConflict(input.db, input.job.store_id, safeSnapshot.google_event_id, input.event),
-      safeSnapshot,
       status: "conflict",
       conflictType: safeSnapshot.all_day ? "google_all_day_event" : "google_recurring_event"
     });
@@ -4319,20 +4218,24 @@ const processEventsListItems = async (input: {
   // Older linked IDs have no prefix, and a staff copy may have stripped its marker.
   // Check those IDs by page instead of adding a round trip to each ordinary event.
   // The event may have come from another store's calendar, so any store's booking counts.
-  const legacyIds = new Set<string>();
+  const legacyIds = new Set<string>(), transferIds = new Set<string>();
   const ids = input.events.flatMap(({ id }) => isNonEmptyString(id, 1024) && !MINIMO_EVENT_ID.test(id) ? [id] : []);
   for (const chunk of chunkBindValues(ids)) {
     const rows = await input.db.prepare(`
       WITH candidates(id) AS (VALUES ${chunk.map(() => "(?)").join(",")})
-      SELECT google_event_id FROM external_blocks
+      SELECT google_event_id, 0 AS transferred FROM external_blocks
       WHERE source = 'minimo' AND google_event_id IN (SELECT id FROM candidates)
       UNION ALL
-      SELECT g.google_event_id FROM google_calendar_events g
+      SELECT g.google_event_id, 0 FROM google_calendar_events g
       JOIN external_blocks b ON b.id = g.external_block_id AND b.store_id = g.store_id
       WHERE g.calendar_id IN (SELECT google_calendar_id FROM stores) AND g.source_type = 'external_block' AND b.source = 'minimo'
         AND g.google_event_id IN (SELECT id FROM candidates)
-    `).bind(...chunk).all<{ google_event_id: string }>();
-    for (const row of rows.results) legacyIds.add(row.google_event_id);
+      UNION ALL
+      SELECT google_event_id, 1 FROM google_calendar_events
+      WHERE calendar_id = ? AND google_event_id IN (SELECT id FROM candidates)
+        AND EXISTS (${TRANSFER_DELETE_SQL})
+    `).bind(...chunk, input.job.calendar_id).all<{ google_event_id: string; transferred: number }>();
+    for (const row of rows.results) (row.transferred ? transferIds : legacyIds).add(row.google_event_id);
   }
   for (const event of input.events) {
     const failure = await processGoogleEvent({
@@ -4341,6 +4244,7 @@ const processEventsListItems = async (input: {
       resourceId: input.resourceId,
       event,
       legacyIds,
+      transferIds,
       editModeEnabled: input.editModeEnabled,
       nowMs: input.nowMs
     });
@@ -4696,7 +4600,8 @@ const runFullReconcileOrphanSweep = async (input: FullReconcilePostWalkInput) =>
              WHERE store_id = ?
                AND calendar_id = ?
                AND status != 'deleted'
-               AND datetime(last_seen_at) < datetime(?, 'unixepoch')`
+               AND datetime(last_seen_at) < datetime(?, 'unixepoch')
+               AND NOT EXISTS (${TRANSFER_DELETE_SQL} AND j.status <> 'succeeded')`
         )
         .bind(input.job.store_id, input.job.calendar_id, orphanCutoffSeconds)]);
       const sweptCount = Number(sweepResult.meta?.changes ?? 0);

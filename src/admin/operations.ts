@@ -15,6 +15,7 @@ import {
   VISITED_AT_JST_ORDER_KEY
 } from "./shared";
 import { RESERVATION_INTERVAL_MINUTES } from "../reservations/slot-times";
+import { getStoreLocalParts } from "../reservations/business-hours";
 import { SERVICE_ORDER_SQL } from "../reservations/service-order";
 
 export type AdminReservationListRange = "today" | "tomorrow" | "date";
@@ -2029,6 +2030,7 @@ export type AvailableSlot = {
   resourceName: string;
   startAt: string;
   available: boolean;
+  reason?: "closed" | "taken" | "double";
 };
 
 // Slot grid stepping (minutes) and the lock granularity each booking occupies.
@@ -2040,6 +2042,30 @@ const LOCK_GRANULARITY_MS = LOCK_GRANULARITY_MINUTES * 60_000;
 const parseMinutesOfDay = (hm: string): number => {
   const [h, m] = hm.split(":").map(Number);
   return h * 60 + m;
+};
+
+// Split at local midnight and clock changes so a repeated or skipped minute needs no UTC guess.
+export const storeClockRanges = (start: number, end: number, timezone: string) => {
+  const clock = (at: number) => {
+    const { dateKey, weekday, time } = getStoreLocalParts(new Date(at), timezone);
+    return { dateKey, weekday, midnight: at - parseMinutesOfDay(time) * 60_000 };
+  };
+  const ranges = [];
+  while (start < end) {
+    const local = clock(start);
+    let until = Math.min(end, local.midnight + DAY_MS);
+    if (clock(until - 60_000).midnight !== local.midnight) {
+      let low = start;
+      while (until - low > 60_000) {
+        const mid = low + Math.floor((until - low) / 120_000) * 60_000;
+        if (clock(mid).midnight === local.midnight) low = mid;
+        else until = mid;
+      }
+    }
+    ranges.push({ ...local, start, end: until });
+    start = until;
+  }
+  return ranges;
 };
 
 type BusinessHourRange = {
@@ -2139,20 +2165,22 @@ const queryCustomerTimeLocks = (
   db: D1Database,
   range: { startAt: string; endAt: string },
   customerId?: string,
-  excludeReservationId?: string
+  excludeReservationId?: string,
+  phoneHash?: string | null
 ): Promise<{ results?: { slot_at: string }[] }> => {
   if (!customerId) {
     return Promise.resolve({ results: [] });
   }
-  const base =
-    "SELECT slot_at FROM customer_time_locks WHERE customer_id = ? AND slot_at >= ? AND slot_at < ?";
+  const owner = phoneHash ? "(customer_id = ? OR phone_hash = ?)" : "customer_id = ?";
+  const base = `SELECT slot_at FROM customer_time_locks WHERE ${owner} AND slot_at >= ? AND slot_at < ?`;
+  const params = [customerId, ...(phoneHash ? [phoneHash] : []), range.startAt, range.endAt];
   if (excludeReservationId) {
     return db
       .prepare(base + EXCLUDE_OWN_RESERVATION_SQL)
-      .bind(customerId, range.startAt, range.endAt, excludeReservationId)
+      .bind(...params, excludeReservationId)
       .all<{ slot_at: string }>();
   }
-  return db.prepare(base).bind(customerId, range.startAt, range.endAt).all<{ slot_at: string }>();
+  return db.prepare(base).bind(...params).all<{ slot_at: string }>();
 };
 
 export async function getAvailableSlots(input: {
@@ -2163,18 +2191,26 @@ export async function getAvailableSlots(input: {
   resourceId?: string;
   excludeReservationId?: string;
   customerId?: string;
+  series?: { nowMs: number; phoneHash: string | null; timezone: string };
 }): Promise<{ ok: true; slots: AvailableSlot[] } | { ok: false; reason: string }> {
   const range = jstDayRangeFromKey(input.date);
   if (!range) return { ok: false, reason: "invalid_date" };
+  const zone = input.series?.timezone !== "Asia/Tokyo" ? input.series?.timezone : undefined;
+  const dateMs = Date.parse(input.date);
+  const local = zone ? storeClockRanges(dateMs - DAY_MS, dateMs + 2 * DAY_MS, zone).filter((part) => part.dateKey === input.date) : [];
+  if (zone) {
+    if (!local.length) return { ok: true, slots: [] };
+    range.startAt = new Date(local[0].start).toISOString();
+    range.endAt = new Date(local[local.length - 1].end).toISOString();
+  }
 
-  const [y, m, d] = input.date.split("-").map(Number);
-  const dayOfWeek = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  const dayOfWeek = new Date(dateMs).getUTCDay();
 
   // NOTE: expired pending locks stay busy here on purpose. The public picker
   // filters them out because public-submit deletes expired rows before its
   // INSERT; the admin create/reschedule batches do NOT, so offering those
   // slots would fail on the UNIQUE constraint at submit time.
-  // NOTE: customer conflicts are matched by customer_id only. Cross-customer
+  // The web picker matches by customer_id only. Cross-customer
   // collisions via a shared phone_hash are left to the write side's
   // (phone_hash, slot_at) UNIQUE — rare merged/paper-chart edge, fail-closed
   // at submit, deliberately out of this display-precision pass.
@@ -2209,16 +2245,15 @@ export async function getAvailableSlots(input: {
         )
         .bind(input.storeId, range.endAt, range.startAt)
         .all<{ resource_id: string; start_at: string; end_at: string }>(),
-      queryCustomerTimeLocks(input.db, range, input.customerId, input.excludeReservationId),
+      queryCustomerTimeLocks(input.db, range, input.customerId, input.excludeReservationId, input.series?.phoneHash),
       input.db
         .prepare("SELECT starts_at, ends_at FROM store_closures WHERE store_id = ? AND starts_at < ? AND ends_at > ?")
         .bind(input.storeId, range.endAt, range.startAt)
         .all<{ starts_at: string; ends_at: string }>(),
     ]);
 
-  const activeHours = normalizeBusinessHours(
-    (hoursResult.results ?? []).filter((hours) => hours.active)
-  );
+  const dayStartMs = Date.parse(range.startAt);
+  const activeHours = normalizeBusinessHours((hoursResult.results ?? []).filter((hours) => hours.active));
   if (activeHours.length === 0) return { ok: true, slots: [] };
 
   const lockedSet = new Set(
@@ -2237,30 +2272,33 @@ export async function getAvailableSlots(input: {
   const duration =
     (input.durationMinutes ?? DEFAULT_SLOT_DURATION_MINUTES) + RESERVATION_INTERVAL_MINUTES;
   const slotsPerBooking = Math.max(1, Math.ceil(duration / LOCK_GRANULARITY_MINUTES));
-  const dayStartMs = new Date(range.startAt).getTime();
   // Both admin write paths require a future start; use one instant for the whole response.
-  const nowMs = Date.now();
+  const nowMs = input.series?.nowMs ?? Date.now();
+  const step = input.series ? LOCK_GRANULARITY_MINUTES : SLOT_STEP_MINUTES;
+  const windows = zone ? [{ opensAt: 0, closesAt: (Date.parse(range.endAt) - dayStartMs) / 60_000 }] : activeHours;
 
   const slots = new Map<string, AvailableSlot>();
   for (const resource of resources) {
-    for (const hours of activeHours) {
+    for (const hours of windows) {
       const firstMinute = Math.ceil(hours.opensAt / LOCK_GRANULARITY_MINUTES) * LOCK_GRANULARITY_MINUTES;
-      for (let minute = firstMinute; minute + duration <= hours.closesAt; minute += SLOT_STEP_MINUTES) {
+      for (let minute = firstMinute; minute + duration <= hours.closesAt; minute += step) {
         const slotStartMs = dayStartMs + minute * 60_000;
+        const slotEndMs = slotStartMs + duration * 60_000;
+        if (zone && !activeHours.some(({ opensAt, closesAt }) => local.every(({ start, end, midnight }) =>
+          slotStartMs >= end || slotEndMs < start ||
+          (Math.max(start, slotStartMs) >= midnight + opensAt * 60_000 && Math.min(end, slotEndMs) <= midnight + closesAt * 60_000)
+        ))) continue;
         const startIso = new Date(slotStartMs).toISOString();
-        const endIso = new Date(slotStartMs + duration * 60_000).toISOString();
-        const available =
-          slotStartMs > nowMs &&
-          !isBookingWindowLocked(lockedSet, resource.id, slotStartMs, slotsPerBooking) &&
-          !isSlotBlocked(blocks, resource.id, startIso, endIso) &&
-          // Closures apply to every resource and the whole occupied window, including its buffer.
-          !closures.some((closure) => closure.starts_at < endIso && closure.ends_at > startIso) &&
-          !isCustomerWindowBusy(customerBusySet, slotStartMs, slotsPerBooking);
+        const endIso = new Date(slotEndMs).toISOString();
+        const reason = slotStartMs <= nowMs || closures.some((c) => c.starts_at < endIso && c.ends_at > startIso) ? "closed"
+          : isBookingWindowLocked(lockedSet, resource.id, slotStartMs, slotsPerBooking) || isSlotBlocked(blocks, resource.id, startIso, endIso) ? "taken"
+          : isCustomerWindowBusy(customerBusySet, slotStartMs, slotsPerBooking) ? "double" : undefined;
         slots.set(`${resource.id}:${startIso}`, {
           resourceId: resource.id,
           resourceName: resource.name,
           startAt: startIso,
-          available,
+          available: !reason,
+          ...(input.series && reason && { reason }),
         });
       }
     }

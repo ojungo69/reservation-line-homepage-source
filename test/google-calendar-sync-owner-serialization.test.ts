@@ -5,7 +5,8 @@ import { createAdminReservation } from "../src/admin/reservation-create";
 import { rescheduleAdminReservation } from "../src/admin/reservation-reschedule";
 import { runAdminReservationAction } from "../src/admin/reservations";
 import * as cryptoUtils from "../src/crypto-utils";
-import { LOCK_TTL_MS, processDueCalendarSyncJobs } from "../src/google/calendar-sync";
+import { LOCK_TTL_MS, processDueCalendarSyncJobs, transferDeleteKey } from "../src/google/calendar-sync";
+import { seedLockOwnerBlock, seedLockOwnerReservation } from "./helpers/lock-owner";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
 const NOW_MS = Date.parse("2026-05-09T23:00:00.000Z");
@@ -51,6 +52,194 @@ describe("Google sync owner serialization", () => {
 
   const process = (fetcher: typeof fetch, jobIdsFilter?: string[], maxJobs = 1) => processDueCalendarSyncJobs({
     db: db as unknown as D1Database, env, fetcher, jobIdsFilter, maxJobs, now: () => NOW_MS, accessTokenProvider: async () => "fixture_token"
+  });
+
+  describe("transfer", () => {
+    const queue = async () => {
+      const { reservationId, jobId } = await createReservation("transfer");
+      const old = { id: "ledger:1", store_id: "source", calendar_id: "old", google_event_id: "same-id", reservation_id: reservationId };
+      db.sqlite.exec(`
+        INSERT INTO stores (id,name,google_calendar_id) VALUES ('source','source','old');
+        INSERT INTO store_resources (id,store_id,name) VALUES ('source-chair','source','chair');
+        INSERT INTO services (id,store_id,name,duration_minutes) VALUES ('source-menu','source','menu',5);
+        UPDATE stores SET google_calendar_id='new' WHERE id IN (SELECT store_id FROM reservations);
+        UPDATE reservations SET google_event_id = NULL, google_sync_state = 'pending';
+      `);
+      db.sqlite.prepare(`INSERT INTO google_calendar_events
+        (id,store_id,calendar_id,google_event_id,reservation_id,source_type,status)
+        VALUES (?,?,?,?,?,'reservation','active')`).run(...Object.values(old));
+      db.sqlite.prepare(`INSERT INTO calendar_sync_jobs
+        (id,dedupe_key,owner_type,owner_id,google_action,status,available_at)
+        VALUES ('remove',?,'reservation',?,'delete','queued',?)`)
+        .run(await transferDeleteKey(old), reservationId, new Date(NOW_MS).toISOString());
+      const owner = { app: "reservation-line-homepage", owner_type: "reservation", store_id: old.store_id, reservation_id: reservationId };
+      const event = { id: old.google_event_id, status: "confirmed", etag: '"v1"', visibility: "private", extendedProperties: { private: owner } };
+      return { event, owner, jobId };
+    };
+
+    it("removes only the old private event before creating the new one and never unlinks it on replay", async () => {
+      const { event, jobId } = await queue();
+      const requests: string[] = [];
+      let gone = false;
+      const fetcher: typeof fetch = async (url, init) => {
+        const path = new URL(String(url)).pathname.split("/calendars/")[1];
+        requests.push(`${init?.method} ${path} ${new Headers(init?.headers).get("If-Match") ?? ""}`.trim());
+        if (path === "old/events/same-id") {
+          if (gone) return new Response(null, { status: 410 });
+          if (init?.method === "GET") return Response.json(event);
+          gone = true;
+          return new Response(null, { status: 204 });
+        }
+        return Response.json(init?.method === "GET" ? { items: [] } : { id: event.id, etag: "new-tag" });
+      };
+      expect((await process(fetcher, [jobId])).processed).toBe(0);
+      expect((await process(fetcher)).succeeded).toBe(1);
+      expect(db.sqlite.prepare("SELECT google_sync_state FROM reservations").get()?.google_sync_state).toBe("pending");
+      expect((await process(fetcher)).succeeded).toBe(1);
+      db.sqlite.exec("UPDATE calendar_sync_jobs SET status='queued' WHERE id='remove'");
+      expect((await process(fetcher)).succeeded).toBe(1);
+      expect(requests).toEqual(["GET old/events/same-id", 'DELETE old/events/same-id "v1"', "GET new/events", "POST new/events", "GET old/events/same-id"]);
+      expect(db.sqlite.prepare("SELECT google_event_id, google_event_etag, google_sync_state FROM reservations").get())
+        .toEqual({ google_event_id: event.id, google_event_etag: "new-tag", google_sync_state: "synced" });
+      expect(db.sqlite.prepare("SELECT calendar_id, status FROM google_calendar_events ORDER BY calendar_id").all())
+        .toEqual([{ calendar_id: "new", status: "active" }, { calendar_id: "old", status: "deleted" }]);
+    });
+
+    it("holds even cancellations through failed deletes and finishes after an uncertain DELETE", async () => {
+      const { event } = await queue();
+      db.sqlite.exec(`
+        UPDATE reservations SET status='cancelled_by_admin';
+        INSERT INTO calendar_sync_jobs (id,dedupe_key,owner_type,owner_id,google_action,status,available_at)
+        SELECT 'cancel','cancel','reservation',owner_id,'delete','queued',available_at FROM calendar_sync_jobs WHERE id='remove';
+      `);
+      const calls: string[] = [];
+      const fetcher: typeof fetch = async (_, init) => {
+        calls.push(init!.method!);
+        if (init?.method === "DELETE") throw new Error("timeout");
+        return Response.json(calls.length === 1 ? event : { id: event.id, status: "cancelled" });
+      };
+      expect((await process(fetcher)).failed).toBe(1);
+      for (const status of ["retryable", "dead", "failed"]) {
+        db.sqlite.prepare("UPDATE calendar_sync_jobs SET status=? WHERE id='remove'").run(status);
+        expect((await process(fetcher)).processed).toBe(0);
+      }
+      db.sqlite.exec("UPDATE calendar_sync_jobs SET status='queued',available_at='2026-01-01' WHERE id='remove'");
+      expect((await process(fetcher)).succeeded).toBe(1);
+      expect(calls).toEqual(["GET", "DELETE", "GET"]);
+      expect((await process(async () => Response.json({ items: [] }), ["cancel"])).succeeded).toBe(1);
+    });
+
+    it.each(["GET", "DELETE"])("verifies access after a %s 404 even if the destination has no calendar", async method => {
+      const { event } = await queue();
+      db.sqlite.exec("UPDATE stores SET google_calendar_id=NULL WHERE id IN (SELECT store_id FROM reservations)");
+      const calls: string[] = [];
+      const result = await process(async (url, init) => {
+        const path = new URL(String(url)).pathname.split("/calendars/")[1];
+        calls.push(`${init?.method} ${path}`);
+        if (path === "old/events") return Response.json({ accessRole: method === "GET" ? "owner" : "writer" });
+        return init?.method === method ? new Response(null, { status: 404 }) : Response.json(event);
+      });
+      expect(result.succeeded).toBe(1);
+      expect(calls).toEqual(["GET old/events/same-id", ...(method === "DELETE" ? ["DELETE old/events/same-id"] : []), "GET old/events"]);
+      expect(db.sqlite.prepare("SELECT status FROM google_calendar_events").get()?.status).toBe("deleted");
+    });
+
+    it.each([
+      ["GET", 404], ["DELETE", 404], ["GET", 200], ["DELETE", "timeout"]
+    ] as const)("blocks the new event after %s 404 when access is unverified (%s)", async (method, status) => {
+      const { event, jobId } = await queue();
+      const fetcher: typeof fetch = async (url, init) => {
+        if (new URL(String(url)).pathname.endsWith("/old/events")) {
+          if (status === "timeout") throw new Error("timeout");
+          return Response.json({ accessRole: status === 200 ? "reader" : "writer" }, { status });
+        }
+        return init?.method === method ? new Response(null, { status: 404 }) : Response.json(event);
+      };
+      expect((await process(fetcher)).failed).toBe(1);
+      expect(db.sqlite.prepare("SELECT status FROM calendar_sync_jobs WHERE id='remove'").get()?.status).toBe("retryable");
+      expect(db.sqlite.prepare("SELECT status FROM google_calendar_events").get()?.status).toBe("active");
+      expect((await process(fetcher, [jobId])).processed).toBe(0);
+    });
+
+    it("keeps the gate closed if the ledger changes while DELETE is in flight", async () => {
+      const { event, jobId } = await queue();
+      const result = await process(async (_, init) => {
+        if (init?.method === "GET") return Response.json(event);
+        db.sqlite.exec("UPDATE google_calendar_events SET id='replacement'");
+        return new Response(null, { status: 204 });
+      });
+      expect(result.failed).toBe(1);
+      expect(db.sqlite.prepare("SELECT status FROM google_calendar_events").get()?.status).toBe("active");
+      expect((await process(async () => Response.json({}), [jobId])).processed).toBe(0);
+    });
+
+    it.each(["id='replacement'", "store_id=(SELECT store_id FROM reservations)", "status='conflict'"])(
+      "rolls back the deletion record if the old ledger changes before saving (%s)", async change => {
+        const { jobId } = await queue();
+        db.sqlite.exec(`CREATE TEMP TRIGGER replace_ledger AFTER INSERT ON audit_logs
+          WHEN NEW.action='google_calendar_event_delete_skipped' BEGIN UPDATE google_calendar_events SET ${change}; END`);
+        const absent = async () => new Response(null, { status: 410 });
+        expect((await process(absent)).failed).toBe(1);
+        expect(db.sqlite.prepare("SELECT id,store_id,status FROM google_calendar_events").get())
+          .toEqual({ id: "ledger:1", store_id: "source", status: "active" });
+        expect((await process(absent, [jobId])).processed).toBe(0);
+      });
+
+    it.each(["reservation", "block", "owner"])("rejects another local %s", async kind => {
+      await queue();
+      const other = { id: "other", storeId: "source", resourceId: "source-chair" };
+      if (kind === "block") {
+        seedLockOwnerBlock(db.sqlite, other);
+        db.sqlite.exec("UPDATE external_blocks SET google_event_id='same-id' WHERE id='other'");
+      } else {
+        seedLockOwnerReservation(db.sqlite, { ...other, customerId: "other", serviceId: "source-menu", startAt: OLD_START, endAt: NEW_START });
+        db.sqlite.exec(kind === "owner" ? "UPDATE calendar_sync_jobs SET owner_id='other' WHERE id='remove'"
+          : "UPDATE reservations SET google_event_id='same-id' WHERE id='other'");
+      }
+      let calls = 0;
+      expect((await process(async () => { calls++; return Response.json({}); }, ["remove"])).failed).toBe(1);
+      expect(calls).toBe(0);
+    });
+
+    it.each([
+      "UPDATE stores SET google_calendar_id='old' WHERE id IN (SELECT store_id FROM reservations)",
+      "UPDATE stores SET google_calendar_id='different' WHERE id='source'",
+      "UPDATE google_calendar_events SET google_event_id='other'",
+      "UPDATE google_calendar_events SET status='conflict'",
+      "UPDATE google_calendar_events SET source_type='unknown',reservation_id=NULL",
+      "UPDATE google_calendar_events SET id='replacement'",
+      "UPDATE calendar_sync_jobs SET dedupe_key=dedupe_key || 'bad' WHERE id='remove'"
+    ])("rejects a changed target before contacting Google (%s)", async sql => {
+      await queue();
+      db.sqlite.exec(sql);
+      let calls = 0;
+      expect((await process(async () => { calls++; return Response.json({}); })).failed).toBe(1);
+      expect(calls).toBe(0);
+    });
+
+    it.each(["handwritten", "app", "owner_type", "reservation_id", "store_id", "id", "status", "visibility", "etag", "no tag",
+      "ledger", "claim", "expired", "key", "replay", "unavailable"])(
+      "never deletes on an unverified Google response or changed ownership (%s)", async change => {
+        const { event, owner } = await queue();
+        const methods: string[] = [];
+        let now = NOW_MS;
+        const fetcher: typeof fetch = async (_, init) => {
+          methods.push(init!.method!);
+          if (change === "unavailable") return new Response(null, { status: 503 });
+          if (change === "expired") now += LOCK_TTL_MS;
+          if (change === "ledger") db.sqlite.exec("UPDATE google_calendar_events SET google_event_id='replacement'");
+          if (change === "claim") db.sqlite.exec("UPDATE calendar_sync_jobs SET status='queued' WHERE id='remove'");
+          if (change === "key") db.sqlite.exec("UPDATE calendar_sync_jobs SET dedupe_key='transfer-delete:changed' WHERE id='remove'");
+          if (change === "replay") db.sqlite.exec("UPDATE google_calendar_events SET status='deleted'");
+          if (change === "handwritten") return Response.json({ ...event, extendedProperties: undefined });
+          if (change === "no tag") return Response.json({ ...event, etag: undefined });
+          return Response.json({ ...event, [change]: "*", extendedProperties: { private: { ...owner, [change]: "*" } } });
+        };
+        const result = await processDueCalendarSyncJobs({ db: db as unknown as D1Database, env, fetcher,
+          now: () => now, maxJobs: 1, accessTokenProvider: async () => "test" });
+        expect(result.succeeded).toBe(0);
+        expect(methods).toEqual(["GET"]);
+      });
   });
 
   const pauseJobRead = (jobId: string) => {

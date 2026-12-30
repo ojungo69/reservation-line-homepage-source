@@ -28,7 +28,6 @@ SELECT
     JOIN stores AS s ON s.id = COALESCE(r.store_id, b.store_id)
     WHERE j.status IN ('queued', 'retryable', 'processing')
       AND j.google_action IN ('upsert', 'delete')
-      AND s.google_calendar_id IS NOT NULL
       AND CAST(strftime('%s', j.updated_at) AS INTEGER) <= (SELECT stale_seconds FROM clock)
       AND (
         (j.status IN ('queued', 'retryable')
@@ -38,15 +37,18 @@ SELECT
           AND CAST(strftime('%s', j.locked_until) AS INTEGER) < (SELECT now_seconds FROM clock))
       )
       AND (
-        (j.owner_type = 'reservation' AND r.id IS NOT NULL AND
-          ((j.google_action = 'upsert' AND r.status IN
-            ('pending_approval', 'confirmed', 'completed', 'no_show', 'rejected',
-             'expired', 'cancelled_by_customer', 'cancelled_by_admin'))
-           OR (j.google_action = 'delete' AND r.status IN
-            ('rejected', 'expired', 'cancelled_by_customer', 'cancelled_by_admin'))))
-        OR (j.owner_type = 'external_block' AND b.id IS NOT NULL AND
-          ((j.google_action = 'upsert' AND b.status IN ('active', 'cancelled'))
-           OR (j.google_action = 'delete' AND b.status = 'cancelled')))
+        (j.owner_type = 'reservation' AND j.google_action = 'delete' AND j.dedupe_key GLOB 'transfer-delete:*')
+        OR (s.google_calendar_id IS NOT NULL AND (
+          (j.owner_type = 'reservation' AND r.id IS NOT NULL AND
+            ((j.google_action = 'upsert' AND r.status IN
+              ('pending_approval', 'confirmed', 'completed', 'no_show', 'rejected',
+               'expired', 'cancelled_by_customer', 'cancelled_by_admin'))
+             OR (j.google_action = 'delete' AND r.status IN
+              ('rejected', 'expired', 'cancelled_by_customer', 'cancelled_by_admin'))))
+          OR (j.owner_type = 'external_block' AND b.id IS NOT NULL AND
+            ((j.google_action = 'upsert' AND b.status IN ('active', 'cancelled'))
+             OR (j.google_action = 'delete' AND b.status = 'cancelled')))
+        ))
       )
     LIMIT 1
   ) AS calendar,
@@ -98,6 +100,7 @@ SELECT
             OR (j.template_key = 'reservation_cancelled_by_admin'
               AND r.status = 'cancelled_by_admin')
           ))
+        OR (j.template_key = 'reservation_series_confirmed' AND j.recipient_type = 'customer')
         OR (? = 1 AND j.reservation_id IS NULL AND j.recipient_type = 'owner'
           AND j.template_key IN ('google_drift_alert', 'google_conflict_burst_alert', 'daily_ops_summary'))
       )

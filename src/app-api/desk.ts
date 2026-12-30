@@ -1,6 +1,6 @@
 import { normalizeBusinessHours, SLOT_STEP_MINUTES } from "../admin/operations";
 import type { ClosureRow } from "../admin/settings-closures";
-import { jstDayKey, jstDayRange } from "../admin/shared";
+import { jstDayKey, jstDayRange, type JstDayRange } from "../admin/shared";
 import { appMemosStatement, bookingOfPlanSql, googleEventUrl, type AppMemo } from "../google/calendar-memos";
 import { normalizeForPii, redactEmailsAndPhones } from "../pii-normalize";
 import { applyPhotoComboDuration, RESERVATION_INTERVAL_MINUTES, SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
@@ -17,7 +17,7 @@ export const shownRange = (nowMs: number) => ({ from: jstDayRange(nowMs, -PAST_D
 export const ROW_LIMIT = 1000;
 const MINUTE = 60_000;
 
-type Interval = readonly [start: number, end: number];
+export type Interval = readonly [start: number, end: number];
 const span = ([start, end]: Interval) => ({ start: new Date(start).toISOString(), end: new Date(end).toISOString() });
 
 /** What is left of the open hours after everything that takes them, which comes sorted. No minimum length: the app joins neighbours. */
@@ -107,6 +107,24 @@ const masked = (text: string) => {
 
 export type DeskClosureRow = Pick<ClosureRow, "id" | "store_id" | "starts_at" | "ends_at" | "reason">;
 
+export type WeekHour = { store_id: string; weekday: number; opens_at: string; closes_at: string };
+export const STORES = "SELECT id, name, timezone FROM stores ORDER BY name";
+export const WEEK_HOURS = "SELECT store_id, weekday, opens_at, closes_at FROM store_business_hours WHERE active = 1";
+
+export const closuresStatement = (db: D1Database, from: string, to: string, storeId?: string) =>
+  db.prepare(`SELECT id, store_id, starts_at, ends_at, reason FROM store_closures
+    WHERE ${storeId === undefined ? "" : "store_id = ? AND"} starts_at < ? AND ends_at > ? ORDER BY starts_at`)
+    .bind(...(storeId === undefined ? [] : [storeId]), to, from);
+
+export const openOn = (day: JstDayRange, week: WeekHour[], closed: DeskClosureRow[]) => {
+  const dayMs = Date.parse(day.startAt), weekday = new Date(dayMs + 12 * 60 * MINUTE).getUTCDay();
+  const planned = normalizeBusinessHours(week.filter((row) => row.weekday === weekday))
+    .map(({ opensAt, closesAt }): Interval => [dayMs + opensAt * MINUTE, dayMs + closesAt * MINUTE]);
+  const closing = closed.filter((closure) => closure.starts_at < day.endAt && closure.ends_at > day.startAt);
+  const open = subtract(planned, closing.map(({ starts_at, ends_at }): Interval => [Date.parse(starts_at), Date.parse(ends_at)]));
+  return { dayMs, open, closing };
+};
+
 export const toClosure = (row: DeskClosureRow) => ({
   id: row.id, storeId: row.store_id, start: row.starts_at, end: row.ends_at, label: row.reason && masked(row.reason)
 });
@@ -154,12 +172,11 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
   const shown = "r.status IN ('pending_approval', 'confirmed', 'completed', 'no_show')";
   const inRange = `(r.start_at >= ? AND r.start_at < ? AND ${shown})`;
   const [delivery, results] = await Promise.all([readDelivery(db, c.env), db.batch([
-    db.prepare("SELECT id, name FROM stores ORDER BY name"),
+    db.prepare(STORES),
     db.prepare("SELECT id, store_id FROM store_resources WHERE active = 1"),
     db.prepare("SELECT id, store_id, name, duration_minutes FROM services WHERE active = 1 ORDER BY name"),
-    db.prepare("SELECT store_id, weekday, opens_at, closes_at FROM store_business_hours WHERE active = 1"),
-    db.prepare(`SELECT id, store_id, starts_at, ends_at, reason FROM store_closures
-      WHERE starts_at < ? AND ends_at > ? ORDER BY starts_at`).bind(to, from),
+    db.prepare(WEEK_HOURS),
+    closuresStatement(db, from, to),
     db.prepare(`SELECT ${BOOKING_COLUMNS} ${BOOKING_FROM} WHERE ${inRange} ORDER BY r.start_at LIMIT ${ROW_LIMIT + 1}`).bind(from, to),
     db.prepare(`SELECT ${BOOKING_COLUMNS} ${BOOKING_FROM} WHERE r.status = 'pending_approval' LIMIT ${ROW_LIMIT + 1}`),
     db.prepare(`
@@ -179,7 +196,7 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
   ])]);
   const [stores, resources, services, weekHours, closures, booked, pending, menuRows, blocks, locks, memos] = results.map(({ results: rows }) => rows ?? []) as [
     { id: string; name: string }[], { id: string; store_id: string }[], { id: string; store_id: string; name: string; duration_minutes: number }[],
-    { store_id: string; weekday: number; opens_at: string; closes_at: string }[], DeskClosureRow[],
+    WeekHour[], DeskClosureRow[],
     BookingRow[], BookingRow[], MenuRow[],
     (BlockRow & { resource_id: string })[],
     { resource_id: string; slot_at: string }[], AppMemo[]
@@ -204,13 +221,9 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
     const own = resources.filter((resource) => resource.store_id === storeId);
     // Which chair a booking takes is only clear when there is one; otherwise nothing is offered.
     const busy = own.length === 1 ? busyOf.get(own[0].id) ?? [] : null;
-    const closed = closures.filter((closure) => closure.store_id === storeId);
+    const week = weekHours.filter((row) => row.store_id === storeId), closed = closures.filter((closure) => closure.store_id === storeId);
     return Array.from({ length: PAST_DAYS + FUTURE_DAYS + 1 }, (_, index) => {
-      const day = jstDayRange(nowMs, index - PAST_DAYS), dayMs = Date.parse(day.startAt), weekday = new Date(dayMs + 12 * 60 * MINUTE).getUTCDay();
-      const planned = normalizeBusinessHours(weekHours.filter((row) => row.store_id === storeId && row.weekday === weekday))
-        .map(({ opensAt, closesAt }): Interval => [dayMs + opensAt * MINUTE, dayMs + closesAt * MINUTE]);
-      const closing = closed.filter((closure) => closure.starts_at < day.endAt && closure.ends_at > day.startAt);
-      const open = subtract(planned, closing.map(({ starts_at, ends_at }): Interval => [Date.parse(starts_at), Date.parse(ends_at)]));
+      const { dayMs, open, closing } = openOn(jstDayRange(nowMs, index - PAST_DAYS), week, closed);
       const reason = closing.map((closure) => closure.reason?.trim()).filter(Boolean).join("、");
       return {
         storeId, date: jstDayKey(dayMs), open: open.map(span),
@@ -222,7 +235,7 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
 
   return answer(c, {
     now: new Date(nowMs).toISOString(), from: jstDayKey(Date.parse(from)), to: jstDayKey(Date.parse(to) - 1),
-    stores,
+    stores: stores.map(({ id, name }) => ({ id, name })),
     menus: services
       .map((menu) => {
         const within = absorbedBy(menu, services.filter((other) => other.store_id === menu.store_id));
@@ -242,6 +255,10 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
     closures: isAppApiEnabled(c.env, "closure"),
     visits,
     finds: isAppApiEnabled(c.env, "find"),
+    transfers: isAppApiEnabled(c.env, "transfer") && isAppApiEnabled(c.env, "change"),
+    series: isAppApiEnabled(c.env, "series") && isAppApiEnabled(c.env, "answer"),
+    canSetHours: isAppApiEnabled(c.env, "hours"),
+    stats: isAppApiEnabled(c.env, "stats"),
     // They hold no time, so `free` above does not know them.
     memos: memos.map((memo) => ({
       id: memo.id, storeId: memo.storeId, start: memo.startAt, end: memo.endAt, label: masked(memo.title), url: googleEventUrl(memo.calendarId, memo.eventId),
