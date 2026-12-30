@@ -17,9 +17,10 @@
 
 import type { WorkerBindings } from "../bindings";
 import { NOTIFICATION_ACKNOWLEDGEMENT_SQL } from "../admin/sync-recovery";
-import { freeNotices } from "../line/service-message";
+import { freeNotices, freeReminderPayload } from "../line/service-message";
 import { isDailyOpsSummaryDispatchEnabled } from "../runtime-config";
 import { OWNER_EMAIL_RECIPIENT_ID } from "./operations-email";
+import { FREE_BOOKING_SQL, freeReminderVisits, otherCustomerNoticeSql } from "./reminder-dispatcher";
 import { JST_OFFSET_MS } from "../time-utils";
 import {
   AUTO_COMPLETE_GRACE_MS,
@@ -48,6 +49,7 @@ export type DailyOpsStats = {
   daily_cleanup_last_run_at: string | null;
   /** Absent while no notice goes out as LINE's free service message. */
   service_messages_24h?: { sent: number; unsent: number };
+  free_reminders_24h?: { sent: number; unsent: number };
 };
 
 export type DailyOpsPayload = {
@@ -139,15 +141,46 @@ const collectServiceMessages = async (db: D1Database, templateKeys: string[], si
          ) AS free
          FROM notification_jobs j JOIN reservations r ON r.id = j.reservation_id
          WHERE j.recipient_type = 'customer' AND r.line_service_token IS NOT NULL
-           AND j.status IN ('succeeded', 'dead') AND datetime(j.updated_at) >= datetime(?)
+           AND (j.status IN ('succeeded', 'dead') OR
+             (j.template_key = 'reservation_reminder' AND j.status = 'processing'
+               AND j.email_inflight_at LIKE 'free:%' AND datetime(j.locked_until) < datetime(?, '+1 day')))
+           -- Reclaiming an expired job tomorrow must not report today's miss again.
+           AND CASE
+             WHEN j.template_key <> 'reservation_reminder' THEN datetime(j.updated_at)
+             WHEN j.email_inflight_at LIKE 'free:%' THEN datetime(substr(j.email_inflight_at, 6))
+             ELSE MIN(datetime(j.updated_at), datetime(r.start_at, '-22 hours'))
+           END >= datetime(?)
            AND j.last_error IS NOT 'superseded_by_reservation_state'
            AND j.template_key IN (SELECT value FROM json_each(?))
+           AND (j.template_key <> 'reservation_reminder' OR j.payload_json IS NOT NULL)
            AND (j.template_key <> 'reservation_rejected' OR TRIM(COALESCE(r.rejection_reason, '')) = '')
        )`
     )
-    .bind(sinceIso, JSON.stringify(templateKeys))
+    .bind(sinceIso, sinceIso, JSON.stringify(templateKeys))
     .first<{ sent: number; unsent: number }>();
   return row ?? { sent: 0, unsent: 0 };
+};
+
+// Count a closed window once, whether the cron made no job or the sender never took it.
+const countMissedFreeReminders = async (db: D1Database, nowMs: number): Promise<number> => {
+  const [from] = freeReminderVisits(nowMs - MILLISECONDS_PER_DAY);
+  const [to] = freeReminderVisits(nowMs);
+  const row = await db.prepare(`
+    SELECT COUNT(*) AS missed FROM reservations r
+    WHERE r.start_at >= ? AND r.start_at < ? AND r.status IN ('confirmed', 'completed', 'no_show')
+      AND r.line_identity_id IS NOT NULL AND ${FREE_BOOKING_SQL}
+      AND NOT EXISTS (
+        SELECT 1 FROM notification_jobs heard
+        WHERE heard.template_key <> 'reservation_reminder' AND ${otherCustomerNoticeSql("julianday(r.start_at, '-22 hours')")}
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM notification_jobs j WHERE j.reservation_id = r.id AND j.recipient_type = 'customer'
+          AND j.template_key = 'reservation_reminder' AND j.status IN ('succeeded', 'dead')
+          AND j.last_error IS NOT 'superseded_by_reservation_state'
+          AND julianday(j.updated_at) >= julianday(r.start_at, '-24 hours')
+      )
+  `).bind(from, to).first<{ missed: number }>();
+  return row?.missed ?? 0;
 };
 
 /**
@@ -265,7 +298,7 @@ const collectDailyStats = async (
 
 export async function dispatchDailyOpsSummary(input: {
   db: D1Database;
-  env: Partial<Pick<WorkerBindings, "DAILY_OPS_SUMMARY_DISPATCH_ENABLED" | "ENVIRONMENT">>;
+  env: Partial<Pick<WorkerBindings, "DAILY_OPS_SUMMARY_DISPATCH_ENABLED" | "ENVIRONMENT" | "RESERVATION_REMINDER_DISPATCH_ENABLED">>;
   nowMs: number;
 }): Promise<DailyOpsSummaryResult> {
   // Module-level flag-off guard (caller also checks, this is defence-in-depth)
@@ -301,9 +334,16 @@ export async function dispatchDailyOpsSummary(input: {
     nowIso,
     sweepCutoffIso
   );
-  const templateKeys = freeNotices(input.env.ENVIRONMENT);
+  const notices = freeNotices(input.env.ENVIRONMENT);
+  const templateKeys = notices.filter((key) => key !== "reservation_reminder");
   if (templateKeys.length > 0) {
     stats.service_messages_24h = await collectServiceMessages(input.db, templateKeys, dead24hStartIso);
+  }
+  if (notices.includes("reservation_reminder")) {
+    const reminders = await collectServiceMessages(input.db, ["reservation_reminder"], dead24hStartIso);
+    const active = freeReminderPayload(input.env);
+    if (active) reminders.unsent += await countMissedFreeReminders(input.db, input.nowMs);
+    if (active || reminders.sent || reminders.unsent) stats.free_reminders_24h = reminders;
   }
   const dateJst = formatJstDate(todayJstStartUtcMs);
   const payload: DailyOpsPayload = { stats, date_jst: dateJst };

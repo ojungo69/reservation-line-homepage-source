@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { retryAdminSyncJob } from "../src/admin/sync-recovery";
 import { processDueLineNotificationJobs } from "../src/line/notifications";
+import { freeReminderPayload } from "../src/line/service-message";
+import { dispatchReservationReminders } from "../src/notifications/reminder-dispatcher";
 import { insertAdminUser } from "./helpers/admin-access";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
@@ -205,7 +207,6 @@ describe("LINE's free service message", () => {
 
   it.each([
     ["a refusal with a reason", "reservation_rejected", { status: "rejected", reason: "満席のため" }],
-    ["a reminder", "reservation_reminder", {}],
     ["a booking without the column", "reservation_confirmed", { key: null }]
   ])("pushes what has no template: %s", async (_name, template, booking) => {
     seedBooking(db, booking);
@@ -214,6 +215,206 @@ describe("LINE's free service message", () => {
     expect(steps()).toEqual(["push"]);
     expect(readKey()).toBe("key" in booking ? null : "mini:key-1");
     expect(readMark() === null).toBe("key" in booking);
+  });
+
+  describe("the free reminder", () => {
+    const hour = 3_600_000;
+    const at = (hours: number) => new Date(clock + hours * hour).toISOString();
+    const push = { RESERVATION_REMINDER_DISPATCH_ENABLED: "true" };
+    const enqueue = async (id: string) => {
+      const result = await dispatchReservationReminders(db as unknown as D1Database, clock, { freePayload: freeReminderPayload(env) });
+      if (result.enqueued) {
+        db.sqlite.prepare("UPDATE notification_jobs SET id = ?, available_at = ?, created_at = ? WHERE rowid = last_insert_rowid()")
+          .run(id, at(0), at(0));
+      }
+      return result.enqueued;
+    };
+    const reminder = async () => {
+      seedBooking(db, { startAt: at(23) });
+      expect(await enqueue("j1")).toBe(1);
+    };
+    const move = () => db.sqlite.prepare("UPDATE reservations SET start_at = ?, end_at = ?, version = version + 1").run(at(71), at(72));
+
+    it("follows a move during preparation and sends once for the new time, even at the push limit", async () => {
+      useUpTheMonth(db);
+      await reminder();
+      const held = hold("channel_token");
+      const first = run("j1");
+      await held.reached;
+      move();
+      held.release();
+      await first;
+      expect(readKey()).toBe("mini:key-1");
+      clock += 48 * hour;
+      expect(await enqueue("j2")).toBe(1);
+      await run("j2", { ENVIRONMENT: "staging" });
+      expect(steps()).toEqual(["channel_token", "channel_token", "send"]);
+      expect(JSON.parse(asked[2].body)).toMatchObject({
+        templateName: "remind_d_b_ja", notificationToken: "key-1", params: { daytime: "1日", date: "2027/03/13 11:00" }
+      });
+      expect(db.sqlite.prepare("SELECT sent_count FROM notification_logs").all()).toEqual([{ sent_count: 0 }]);
+    });
+
+    it("keeps the attempt with the booking through another key rotation and a later move", async () => {
+      await reminder();
+      await run("j1");
+      move();
+      seedJob(db, "change", "reservation_time_changed");
+      db.sqlite.exec("UPDATE notification_jobs SET dedupe_key = 'change:revision:2' WHERE id = 'change'");
+      await run("change");
+      expect(JSON.parse(asked[3].body)).toMatchObject({ templateName: "changereservation_d_ja", notificationToken: "key-2" });
+      clock += 48 * hour;
+      expect(await enqueue("j2")).toBe(0);
+      expect(steps()).toEqual(["channel_token", "send", "channel_token", "send"]);
+    });
+
+    it.each([
+      ["cancelled", "UPDATE reservations SET status = 'cancelled_by_customer'"],
+      ["unlinked", "UPDATE reservations SET line_identity_id = NULL"],
+      ["key gone", "UPDATE reservations SET line_service_token = ''"],
+      ["booked too late", "UPDATE reservations SET created_at = start_at"],
+      ["outside the window", "UPDATE reservations SET start_at = '2027-03-11T00:59:59.999Z'"]
+    ])("does not send when the booking changes during preparation: %s", async (_name, sql) => {
+      await reminder();
+      meanwhile("channel_token", () => db.sqlite.exec(sql));
+      await run("j1");
+      expect(steps()).toEqual(["channel_token"]);
+      expect(readJob("j1")).toMatchObject({ status: "succeeded", email_inflight_at: null });
+    });
+
+    it.each([
+      ["succeeded", null, -23, "customer", 0],
+      ["succeeded", null, -24, "customer", 0],
+      ["succeeded", null, -25, "customer", 1],
+      ["succeeded", null, 0, "owner", 1],
+      ["succeeded", "superseded_by_reservation_state", 0, "customer", 1],
+      ["dead", "line-service-unknown", -48, "customer", 0],
+      ["dead", "line-monthly-quota-exhausted", 0, "customer", 1],
+      ["queued", null, -48, "customer", 0],
+      ["processing", null, -48, "customer", 0],
+      ["retryable", null, -48, "customer", 0]
+    ])("checks other notices at the gate: %s %s at %i for %s", async (state, error, hours, recipient, sends) => {
+      await reminder();
+      meanwhile("channel_token", () => {
+        seedJob(db, "other");
+        db.sqlite.prepare("UPDATE notification_jobs SET status = ?, last_error = ?, updated_at = ?, recipient_type = ? WHERE id = 'other'")
+          .run(state, error, at(hours), recipient);
+      });
+      await run("j1");
+      expect(count("send")).toBe(sends);
+      expect(count("push")).toBe(0);
+      if (!sends) expect(readKey()).toBe("mini:key-1");
+    });
+
+    it("sees another booking's notice to the same customer before the reminder was queued", async () => {
+      seedBooking(db, { id: "other", status: "cancelled_by_admin" });
+      seedJob(db, "cancel", "reservation_cancelled_by_admin", "other");
+      await run("cancel");
+      await reminder();
+      await run("j1");
+      expect(count("send")).toBe(1);
+      expect(readKey()).toBe("mini:key-1");
+    });
+
+    it("ends a keyless job without a push", async () => {
+      seedBooking(db, { startAt: at(23), key: "" });
+      expect(await enqueue("j1")).toBe(1);
+      await run("j1");
+      expect(steps()).toEqual([]);
+      expect(readJob("j1")).toMatchObject({ status: "succeeded", last_error: "line-service-undelivered" });
+    });
+
+    it("does not repurpose a waiting job when the template name changes", async () => {
+      await reminder();
+      db.sqlite.exec("UPDATE notification_jobs SET payload_json = json_set(payload_json, '$.template', 'old')");
+      await run("j1");
+      expect(steps()).toEqual([]);
+      expect(readJob("j1")?.last_error).toBe("reminder_settings_changed");
+    });
+
+    it("sees a confirmation retried while the reminder waited", async () => {
+      seedBooking(db, { startAt: at(23) });
+      seedJob(db, "j1");
+      db.sqlite.exec("UPDATE notification_jobs SET status = 'dead', attempts = 5, last_error = 'line-service-not-ready'");
+      expect(await enqueue("j2")).toBe(1);
+      expect(await retryAsAdmin()).toMatchObject({ ok: true });
+      await run("j1");
+      clock += 60_000;
+      await run("j2");
+      expect(count("send")).toBe(1);
+      expect(JSON.parse(asked[1].body).templateName).toBe("book_request_d_b_ja");
+      expect(readJob("j2")?.status).toBe("succeeded");
+      expect(readKey()).toBe("mini:key-2");
+    });
+
+    it.each([
+      ["preparation", "channel_token", status(500), "line-service-not-ready"],
+      ["refusal", "send", status(403), "line-service-undelivered"],
+      ["unknown", "send", noAnswer, "line-service-unknown"]
+    ] as const)("ends after one attempt without a push or manual retry: %s", async (_name, step, answer, reason) => {
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      await reminder();
+      answers[step] = answer;
+      await run("j1");
+      clock += LOCK_MS;
+      await run("j1");
+      expect(steps()).toEqual(step === "send" ? ["channel_token", "send"] : ["channel_token"]);
+      expect(readJob("j1")).toMatchObject({ status: "succeeded", attempts: 1, last_error: reason });
+      expect((await retryAsAdmin()).ok).toBe(false);
+      if (step === "channel_token") expect(readKey()).toBe("mini:key-1");
+      else {
+        move();
+        clock += 48 * hour;
+        expect(await enqueue("j2")).toBe(0);
+      }
+    });
+
+    it("does not send again when a second worker takes the expired claim during the send", async () => {
+      await reminder();
+      const held = hold("send");
+      const first = run("j1");
+      await held.reached;
+      clock += LOCK_MS;
+      expect(await retryAsAdmin()).toEqual({ ok: false, reason: "invalid_transition" });
+      await run("j1");
+      held.release();
+      await first;
+      expect(steps()).toEqual(["channel_token", "send"]);
+      expect(readJob("j1")).toMatchObject({ status: "succeeded", last_error: "line-service-unknown" });
+    });
+
+    it.each([push, { ENVIRONMENT: "production" }])("ends a free job when the route changes and stays done on return: %o", async (settings) => {
+      await reminder();
+      await run("j1", settings);
+      await run("j1");
+      expect(await enqueue("j2")).toBe(0);
+      expect(steps()).toEqual([]);
+      expect(readJob("j1")?.status).toBe("succeeded");
+      expect(readKey()).toBe("mini:key-1");
+    });
+
+    it.each([{}, { ENVIRONMENT: "production", RESERVATION_REMINDER_DISPATCH_ENABLED: "false" }])(
+      "ends a push job when push is turned off: %o", async (settings) => {
+        seedBooking(db, { startAt: at(23) });
+        seedJob(db, "j1", "reservation_reminder");
+        await run("j1", settings);
+        await run("j1", push);
+        expect(steps()).toEqual([]);
+        expect(readJob("j1")?.status).toBe("succeeded");
+      });
+
+    it.each([null, "", "mini:key-1"])("keeps the usual push and retry at the store's time with key %s", async (key) => {
+      seedBooking(db, { key, startAt: at(0.5) });
+      seedJob(db, "j1", "reservation_reminder");
+      answers.push = noAnswer;
+      await run("j1", push);
+      clock += LOCK_MS;
+      answers.push = () => Response.json({ sentMessages: [{ id: "m1" }] });
+      await run("j1", push);
+      expect(steps()).toEqual(["push", "push"]);
+      expect(readKey()).toBe(key);
+      expect(readJob("j1")).toMatchObject({ status: "succeeded", last_error: null });
+    });
   });
 
   it("stays with the push when its template comes back between two tries", async () => {
@@ -261,12 +462,12 @@ describe("LINE's free service message", () => {
     expect(readJob("j1")).toMatchObject({ status: "dead", last_error: "line-service-unknown" });
   });
 
-  it("names four templates for staging and none for production", async () => {
+  it("names five templates for staging and none for production", async () => {
     const { SERVICE_MESSAGE_TEMPLATES } = await vi.importActual<typeof import("../src/line/service-message-templates")>(
       "../src/line/service-message-templates");
     expect(SERVICE_MESSAGE_TEMPLATES.production).toEqual({});
     expect(Object.values(SERVICE_MESSAGE_TEMPLATES.staging ?? {})).toEqual(
-      ["book_request_d_b_ja", "book_failed_d_b_ja", "changereservation_d_ja", "auto_cancel_d_ja"]);
+      ["book_request_d_b_ja", "book_failed_d_b_ja", "changereservation_d_ja", "auto_cancel_d_ja", "remind_d_b_ja"]);
   });
 
   it.each([
@@ -575,7 +776,7 @@ describe("LINE's free service message", () => {
       ["a free send ends as unknown", "reservation_confirmed", `free:${at}`, "line-service-unknown"],
       ["one without the mark can be retried", "reservation_confirmed", null, "exhausted_after_repeated_crash"],
       ["a push with a matching template can be retried", "reservation_confirmed", at, "exhausted_after_repeated_crash"],
-      ["a notice outside the table can be retried", "reservation_reminder", at, "exhausted_after_repeated_crash"],
+      ["a push reminder can be retried", "reservation_reminder", at, "exhausted_after_repeated_crash"],
       ["a refusal with a reason can be retried", "reservation_rejected", at, "exhausted_after_repeated_crash"]
     ])("after the fifth sender stopped, %s", async (_name, template, mark, lastError) => {
       vi.spyOn(console, "error").mockImplementation(() => undefined);

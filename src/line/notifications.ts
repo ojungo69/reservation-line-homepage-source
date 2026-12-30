@@ -18,9 +18,11 @@ import {
   type LineQuotaStatus
 } from "./quota";
 import { readMiniAppChannel, type LineEntranceEnv, type MiniAppChannel } from "../auth/line-entrances";
-import { fetchChannelAccessToken, freeNotices, sendServiceMessage, serviceMessageTemplateFor } from "./service-message";
+import { fetchChannelAccessToken, freeNotices, freeReminderPayload, sendServiceMessage, serviceMessageTemplateFor } from "./service-message";
 import { sendOperationsNotificationEmail } from "../notifications/operations-email";
-import { reminderStartUnchangedSql } from "../notifications/reminder-dispatcher";
+import {
+  FREE_BOOKING_SQL, freeReminderVisits, otherCustomerNoticeSql, REMINDED_PREFIX, reminderStartUnchangedSql
+} from "../notifications/reminder-dispatcher";
 
 export type LineNotificationResult = {
   processed: number;
@@ -37,6 +39,7 @@ type LineNotificationEnv = Pick<WorkerBindings, "LINE_MESSAGING_CHANNEL_ACCESS_T
   GOOGLE_DRIFT_ALERT_LIVE?: string;
   GOOGLE_CONFLICT_BURST_ALERT_LIVE?: string;
   DAILY_OPS_SUMMARY_DISPATCH_ENABLED?: string;
+  RESERVATION_REMINDER_DISPATCH_ENABLED?: string;
   // Durable Object rate limiter. Optional so unit tests that do not need
   // cross-handler rate limiting can omit it; when absent the dispatcher
   // falls back to chunk-level throttle only (pre-PR#131 behaviour).
@@ -87,8 +90,6 @@ type LineNotificationJobRow = {
   // On a customer's notice it says that LINE's free route is closed for this job (tryServiceMessage).
   // On a series it is the time of the first push, kept across retries.
   email_inflight_at: string | null;
-  // Step 3 — system-level payload (e.g. google_drift_alert counts). NULL for
-  // reservation-backed rows.
   payload_json: string | null;
 };
 
@@ -453,7 +454,8 @@ const parseDailyOpsPayload = (payload_json: string | null): DailyOpsPayload | nu
     unswept_past_grace: Array.isArray(s.unswept_past_grace) ? s.unswept_past_grace : [],
     auto_completed_today: typeof s.auto_completed_today === "number" ? s.auto_completed_today : 0,
     daily_cleanup_last_run_at: typeof s.daily_cleanup_last_run_at === "string" ? s.daily_cleanup_last_run_at : null,
-    service_messages_24h: readSentCounts(s.service_messages_24h)
+    service_messages_24h: readSentCounts(s.service_messages_24h),
+    free_reminders_24h: readSentCounts(s.free_reminders_24h)
   };
   return { stats: safeStats, date_jst: p.date_jst };
 };
@@ -504,6 +506,7 @@ const renderDailyOpsSummaryMessage = (row: LineNotificationJobRow): string => {
   ];
   const cleanupHm = dailyCleanupRunLabel(stats.daily_cleanup_last_run_at, date_jst);
   const free = stats.service_messages_24h;
+  const reminders = stats.free_reminders_24h;
 
   lines.push(
     ...renderReservationSection("【本日の予約】", stats.today_reservations),
@@ -519,7 +522,8 @@ const renderDailyOpsSummaryMessage = (row: LineNotificationJobRow): string => {
       ? `日次クリーンアップ（01:05 JST）: 実行済み ${cleanupHm}`
       : "日次クリーンアップ（01:05 JST）: 記録なし",
     // While free notices are on, both numbers always: 0 and 0 says that none was even tried.
-    ...(free ? [`無料の知らせ (24h): 無料で送れた ${free.sent} 件 / 無料で送れなかった ${free.unsent} 件`] : [])
+    ...(free ? [`無料の知らせ (24h): 無料で送れた ${free.sent} 件 / 無料で送れなかった ${free.unsent} 件`] : []),
+    ...(reminders ? [`無料のリマインダー (24h): 送れた ${reminders.sent} 件 / 送れなかった ${reminders.unsent} 件`] : [])
   );
 
   // Attention items
@@ -538,6 +542,9 @@ const renderDailyOpsSummaryMessage = (row: LineNotificationJobRow): string => {
   }
   if (free && free.unsent > free.sent) {
     attentionItems.push(`無料で送れなかった知らせのほうが多くなっています (24h): ${free.unsent}件`);
+  }
+  if (reminders && reminders.unsent > reminders.sent) {
+    attentionItems.push(`送れなかったリマインダーのほうが多くなっています (24h): ${reminders.unsent}件`);
   }
   if (attentionItems.length > 0) {
     lines.push("", "【注意事項】");
@@ -596,7 +603,7 @@ const buildLineMessageText = async (db: D1Database, row: LineNotificationJobRow)
   return buildReservationBodyLines(row, lead).join("\n");
 };
 
-// Reservation payloads are read at the send gate.
+// Only reminders need their route before the send gate.
 const BRANCH_A_SQL = `
   SELECT
     notification_jobs.id AS job_id,
@@ -617,7 +624,7 @@ const BRANCH_A_SQL = `
     reservations.rejection_reason AS rejection_reason,
     resv_customer.display_name AS customer_display_name,
     notification_jobs.email_inflight_at AS email_inflight_at,
-    NULL AS payload_json,
+    CASE WHEN notification_jobs.template_key = 'reservation_reminder' THEN notification_jobs.payload_json END AS payload_json,
     notification_jobs.available_at AS sort_available_at,
     notification_jobs.created_at AS sort_created_at,
     notification_jobs.rowid AS sort_rowid
@@ -749,8 +756,11 @@ const fetchNextLineNotificationJob = async (
 const MARKED_SERVICE_NOTICE_SQL = `recipient_type = 'customer' AND email_inflight_at LIKE 'free:%'`;
 
 // The admin list and retry must agree with the sweep even between lock expiry and the sweep.
-export const NOTIFICATION_RETRY_ERROR_SQL = `CASE WHEN status = 'processing' AND attempts >= ${MAX_ATTEMPTS}
-  AND ${MARKED_SERVICE_NOTICE_SQL} THEN '${LINE_SERVICE_UNKNOWN}' ELSE last_error END`;
+export const NOTIFICATION_RETRY_ERROR_SQL = `CASE
+  WHEN template_key = 'reservation_reminder' AND payload_json IS NOT NULL
+    THEN CASE WHEN email_inflight_at IS NULL THEN '${LINE_SERVICE_UNDELIVERED}' ELSE '${LINE_SERVICE_UNKNOWN}' END
+  WHEN status = 'processing' AND attempts >= ${MAX_ATTEMPTS}
+    AND ${MARKED_SERVICE_NOTICE_SQL} THEN '${LINE_SERVICE_UNKNOWN}' ELSE last_error END`;
 
 // Dead-letter any stale `processing` rows whose attempt counter is already at the
 // retry cap (codex #9 follow-up). Without this sweep, repeated worker crashes
@@ -1691,6 +1701,7 @@ const withCustomerNotificationPartition = async (
       const checkedAtMs = now();
       const checkedAt = toIso(checkedAtMs);
       const series = row.template_key === "reservation_series_confirmed";
+      const reminder = row.template_key === "reservation_reminder";
       const ownsPartition = `SELECT 1 FROM idempotency_keys
         WHERE id = ? AND scope = 'line_notification' AND idempotency_key = ?
           AND EXISTS (${lineNotificationClaimExistsSql})`;
@@ -1706,8 +1717,14 @@ const withCustomerNotificationPartition = async (
             ...lineNotificationClaimBindings(row, claim), checkedAt, row.job_id),
         // changes() is 1 for the next statement only when the gate passed, and after the first of the two only when the key was still there.
         ...(serviceToken ? [
-          db.prepare("UPDATE reservations SET line_service_token = '' WHERE id = ? AND line_service_token = ? AND changes() = 1")
-            .bind(row.reservation_id, serviceToken)
+          db.prepare(`UPDATE reservations AS r SET line_service_token = ?
+            WHERE r.id = ? AND r.line_service_token = ? AND changes() = 1
+              ${reminder ? `AND r.start_at >= ? AND r.start_at < ? AND ${FREE_BOOKING_SQL}
+                AND r.line_identity_id IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM notification_jobs heard
+                  WHERE heard.id <> ? AND ${otherCustomerNoticeSql("julianday(?)")})` : ""}`)
+            .bind(reminder || serviceToken.startsWith(REMINDED_PREFIX) ? REMINDED_PREFIX : "", row.reservation_id, serviceToken,
+              ...(reminder ? [...freeReminderVisits(checkedAtMs), row.job_id, checkedAt] : []))
         ] : []),
         // From here on LINE may have it, by either route: a mini app booking's notice never goes back to the free one (tryServiceMessage).
         db.prepare(`UPDATE notification_jobs
@@ -1730,8 +1747,8 @@ const withCustomerNotificationPartition = async (
       const [snapshot, lease] = checked.slice(-2);
       if (series ? !hasChangedRows(lease) : lease.results.length === 0) return { outcome: "claim_lost" };
       if (!hasChangedRows(checked[0])) return { outcome: "ineligible" };
-      // The key was there when this job read it and is gone now. Give the job back: its next claim reads the column again.
-      if (serviceToken && !hasChangedRows(checked[1])) return { outcome: "claim_lost" };
+      // A reminder ends here. Other notices can read a changed key on their next claim.
+      if (serviceToken && !hasChangedRows(checked[1])) return { outcome: reminder ? "ineligible" : "claim_lost" };
       if (series) return checkSeries(row, snapshot.results as SeriesSnapshot[]);
       const current = snapshot.results[0] as Pick<LineNotificationJobRow,
         "line_user_id" | "store_name" | "store_timezone" | "start_at" | "status" |
@@ -1996,8 +2013,9 @@ const settleClosedSendGate = async (
 };
 
 const SERVICE_TEXT_MAX = 36;
+const unmarkedServiceToken = (token: string) => token.startsWith(REMINDED_PREFIX) ? token.slice(REMINDED_PREFIX.length) : token;
 
-// An `outcome` settles the job. Without one the push is next, and the job ends with `stopReason` if the month's pushes are used up.
+// A free reminder ends at stopReason. Other notices can continue to the push.
 type ServiceMessageTry = { outcome: LineNotificationJobOutcome } | { stopReason: string };
 
 const sendWithServiceToken = async (
@@ -2020,15 +2038,17 @@ const sendWithServiceToken = async (
     params: {
       date: formatOptionalReservationStart(gate.row),
       shop_name: truncateForLine(gate.row.store_name ?? "", SERVICE_TEXT_MAX),
-      btn1_url: `https://miniapp.line.me/${channel.liffId}/customer/reservations`
+      btn1_url: `https://miniapp.line.me/${channel.liffId}/customer/reservations`,
+      ...(row.template_key === "reservation_reminder" && { daytime: "1日" })
     },
-    notificationToken: serviceToken.slice(channel.name.length + 1)
+    notificationToken: unmarkedServiceToken(serviceToken).slice(channel.name.length + 1)
   }, input.fetcher);
   if (!sent.ok) return { stopReason: sent.stopReason };
 
   // The next key joins the batch that ends the job: on its own first, a crash would leave a usable key and an unfinished job.
   const settle = async () => markJobSuccess(db, row, null, claim, now(), 0, undefined, [
-    db.prepare(`UPDATE reservations SET line_service_token = ? WHERE id = ? AND EXISTS (${lineNotificationClaimExistsSql})`)
+    db.prepare(`UPDATE reservations SET line_service_token = line_service_token || ?
+      WHERE id = ? AND line_service_token IN ('', '${REMINDED_PREFIX}') AND EXISTS (${lineNotificationClaimExistsSql})`)
       .bind(sent.nextKey && `${channel.name}:${sent.nextKey}`, row.reservation_id, ...lineNotificationClaimBindings(row, claim))
   ]);
   // Once more when the write fails: the customer has the notice, and the next claim could only push it again.
@@ -2048,6 +2068,7 @@ const sendWithServiceToken = async (
 const tryServiceMessage = async (input: ClaimedLineNotificationInput): Promise<ServiceMessageTry> => {
   const { db, env, row } = input;
   if (row.recipient_type !== "customer" || !row.line_user_id ||
+    (row.template_key === "reservation_reminder" && !row.payload_json) ||
     (freeNotices(env.ENVIRONMENT).length === 0 && !row.email_inflight_at?.startsWith("free:"))) {
     return { stopReason: LINE_MONTHLY_QUOTA_EXHAUSTED };
   }
@@ -2064,12 +2085,13 @@ const tryServiceMessage = async (input: ClaimedLineNotificationInput): Promise<S
   if (held?.mark) return { stopReason: LINE_SERVICE_UNKNOWN };
   const templateName = serviceMessageTemplateFor(env.ENVIRONMENT, row);
   if (!templateName) return { stopReason: LINE_MONTHLY_QUOTA_EXHAUSTED };
-  if (serviceToken === "") return { stopReason: LINE_SERVICE_UNDELIVERED };
+  const token = unmarkedServiceToken(serviceToken);
+  if (!token) return { stopReason: LINE_SERVICE_UNDELIVERED };
 
-  const channel = readMiniAppChannel(env, serviceToken.split(":", 1)[0]);
+  const channel = readMiniAppChannel(env, token.split(":", 1)[0]);
   const accessToken = channel ? await fetchChannelAccessToken(channel, input.fetcher) : "";
   if (channel && accessToken) return sendWithServiceToken(input, templateName, channel, accessToken, serviceToken);
-  // Nothing was sent and the key is as it was. When no push can follow, the job waits and tries this again (FR-012).
+  // Only the four replies can try a failed preparation again (FR-012).
   return { stopReason: LINE_SERVICE_NOT_READY };
 };
 
@@ -2137,8 +2159,20 @@ const processClaimedLineNotificationJob = async (input: ClaimedLineNotificationI
     return markIneligible(input, eligibilityMs);
   }
 
+  const reminder = input.row.template_key === "reservation_reminder";
+  if (reminder && (input.row.payload_json !== freeReminderPayload(input.env) ||
+      (!input.row.payload_json && input.env.RESERVATION_REMINDER_DISPATCH_ENABLED === "false"))) {
+    await markJobSuperseded(input.db, input.row, "reminder_settings_changed", input.claim, eligibilityMs);
+    return "skipped";
+  }
+
   const service = await tryServiceMessage(input);
   if ("outcome" in service) return service.outcome;
+  if (reminder && input.row.payload_json) {
+    const reason = service.stopReason === LINE_MONTHLY_QUOTA_EXHAUSTED ? LINE_SERVICE_UNDELIVERED : service.stopReason;
+    await markJobSuperseded(input.db, input.row, reason, input.claim, input.now());
+    return "skipped";
+  }
 
   const serviceEndMs = service.stopReason === LINE_MONTHLY_QUOTA_EXHAUSTED ? eligibilityMs : input.now();
   const sharedChannel = LINE_SHARED_CHANNEL_ENVIRONMENTS.has(input.env.ENVIRONMENT ?? "");

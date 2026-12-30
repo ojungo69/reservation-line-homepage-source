@@ -1,4 +1,6 @@
-type FreeNotice = "reservation_confirmed" | "reservation_rejected" | "reservation_time_changed" | "reservation_cancelled_by_admin";
+type FreeNotice =
+  | "reservation_confirmed" | "reservation_rejected" | "reservation_time_changed" | "reservation_cancelled_by_admin"
+  | "reservation_reminder";
 
 // The notices that go out as LINE's free service message, per environment, each with the "Template name for API use" of
 // LINE's Console (specs/032-line-mini-app). In code, as APP_API_GROUPS is, so that turning one on is a reviewed change.
@@ -9,7 +11,8 @@ export const SERVICE_MESSAGE_TEMPLATES: Partial<Record<string, Partial<Record<Fr
     reservation_confirmed: "book_request_d_b_ja",
     reservation_rejected: "book_failed_d_b_ja",
     reservation_time_changed: "changereservation_d_ja",
-    reservation_cancelled_by_admin: "auto_cancel_d_ja"
+    reservation_cancelled_by_admin: "auto_cancel_d_ja",
+    reservation_reminder: "remind_d_b_ja"
   },
   production: {}
 };
