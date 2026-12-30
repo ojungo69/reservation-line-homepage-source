@@ -109,23 +109,24 @@ export const CUSTOMER_MATCH_LIMIT = 20;
 const nameWithoutSpaces = [
   9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279
 ].reduce((name, code) => `replace(${name}, char(${code}), '')`, "display_name");
-const MATCHING_CUSTOMERS = `FROM customers WHERE merged_into_id IS NULL AND archived_at IS NULL
+type MatchFields = { displayName?: string | null; phoneNormalized?: string | null; excludeId?: string };
+const MATCHING_CUSTOMERS = `FROM customers WHERE merged_into_id IS NULL AND archived_at IS NULL AND id IS NOT ?
   AND (${nameWithoutSpaces} = ? OR phone_normalized IN (SELECT value FROM json_each(?)))`;
-const matchValues = ({ displayName, phoneNormalized }: ParsedCreateCustomerFields) =>
-  [displayName.replace(/\s/g, ""), JSON.stringify(phoneNormalized ? phoneExactSearchVariants(phoneNormalized) : [])];
+const matchValues = ({ displayName, phoneNormalized, excludeId }: MatchFields) =>
+  [excludeId ?? null, displayName?.replace(/\s/g, "") ?? null, JSON.stringify(phoneNormalized ? phoneExactSearchVariants(phoneNormalized) : [])];
 
-export const findMatchingCustomers = async (db: D1Database, fields: ParsedCreateCustomerFields) => {
+export const findMatchingCustomers = async (db: D1Database, fields: MatchFields) => {
   const { results } = await db.prepare(`
     SELECT id, display_name AS name, display_name_kana AS kana, substr(phone_normalized, -4) AS phoneTail
     ${MATCHING_CUSTOMERS}
-    ORDER BY CASE WHEN phone_normalized IN (SELECT value FROM json_each(?2)) THEN 0 ELSE 1 END, id
+    ORDER BY CASE WHEN phone_normalized IN (SELECT value FROM json_each(?3)) THEN 0 ELSE 1 END, id
     LIMIT ${CUSTOMER_MATCH_LIMIT + 1}
   `).bind(...matchValues(fields)).all<{ id: string; name: string; kana: string | null; phoneTail: string | null }>();
   return results;
 };
 
 // An invalid scope aborts the whole batch if a new match appeared after the list was read.
-const unseenCustomerGuard = (db: D1Database, fields: ParsedCreateCustomerFields, seen: readonly string[], nowIso: string) =>
+export const unseenCustomerGuard = (db: D1Database, fields: MatchFields, seen: readonly string[], nowIso: string) =>
   db.prepare(`
     INSERT INTO idempotency_keys (id, scope, idempotency_key, status, expires_at, created_at, updated_at)
     SELECT ?1, 'unseen_customer', 'customer_guard', 'started', ?2, ?2, ?2

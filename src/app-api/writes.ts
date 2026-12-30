@@ -1,4 +1,5 @@
 import type { ContentfulStatusCode } from "hono/utils/http-status";
+import { commitAdminReservationEdit } from "../admin/reservation-menu-change";
 import { createAdminReservation } from "../admin/reservation-create";
 import {
   commitAdminRescheduleReservation, previewAdminRescheduleReservation, RESCHEDULE_PREVIEW_CONTRACT, type AdminReschedulePreviewRequest
@@ -12,7 +13,7 @@ import { sha256Hex } from "../crypto-utils";
 import { getString, getStringArray, scheduleQueueKicks, triggerReservationWorkflow } from "../routes/shared";
 import { isWorkflowEnabled } from "../runtime-config";
 import { answer, refuse, type AppRequest } from "./auth";
-import { isAnswerable, readBooking, type Operation } from "./bookings";
+import { customerDetails, isAnswerable, readBooking, type Operation } from "./bookings";
 import { readBlock, type BookingRow } from "./desk";
 import type { Tell } from "./tell";
 
@@ -21,7 +22,9 @@ import type { Tell } from "./tell";
 
 export const KEY = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-const OPERATIONS = ["approve", "reject", "move", "cancel", "create", "adopt", "hold", "unhold", "register"] as const satisfies readonly (Operation | "create" | "adopt" | "hold" | "unhold" | "register")[];
+const OPERATIONS = [
+  "approve", "reject", "move", "cancel", "create", "adopt", "hold", "unhold", "register", "revise", "rehold", "profile", "withdraw"
+] as const satisfies readonly (Operation | "create" | "adopt" | "hold" | "unhold" | "register" | "rehold" | "profile" | "withdraw")[];
 
 /** The number as it is stored. With the operation in it, a number cannot report another operation's success. */
 export const numberFor = (operation: (typeof OPERATIONS)[number], key: string) => `app:${operation}:${key}`;
@@ -36,9 +39,9 @@ const REFUSALS: Record<string, readonly [ContentfulStatusCode, string]> = {
   not_found: [404, "gone"], write_failed: [500, "failed"], missing_database: [500, "failed"]
 };
 
-const succeed = async (request: AppRequest, id: string): Promise<Response> => {
+const succeed = async (request: AppRequest, id: string, revision?: string): Promise<Response> => {
   const found = await readBooking(request, id);
-  return found ? answer(request.c, { booking: found.booking, tell: found.tell }) : refuse(request.c, 404, "gone");
+  return found ? answer(request.c, { booking: found.booking, tell: revision ? await toldOf(request, id, found.tell, revision) : found.tell }) : refuse(request.c, 404, "gone");
 };
 
 /** A write was forbidden: because the device was stopped meanwhile, or because of the person? */
@@ -50,6 +53,7 @@ export const refuseWriter = async ({ c, db, deviceId }: AppRequest, extra?: Para
 /** Tells the app why, with the booking as it is now when there is one. */
 export const fail = async (request: AppRequest, reason: string, id?: string): Promise<Response> => {
   const found = id ? await readBooking(request, id) : null, extra = found ? { booking: found.booking } : undefined;
+  if (reason === "overlapping_reservations" && found) return refuse(request.c, 409, "overlap", { ...extra, clashes: found.clashes });
   if (reason === "forbidden") return refuseWriter(request, extra);
   const [status, error] = REFUSALS[reason] ?? [400, "invalid"];
   return refuse(request.c, status, error, extra);
@@ -72,11 +76,34 @@ export const settledBy = async ({ db, admin }: AppRequest, number: string): Prom
   return row?.target_id;
 };
 
+export const editResult = async ({ db, admin, nowMs }: AppRequest, number: string): Promise<{ id?: string; reason?: string }> => {
+  const row = await fetchAdminActionIdempotency(db, number, new Date(nowMs).toISOString());
+  if (!row) return {};
+  const target = number.startsWith("app:revise:") ? "reservation" : "external_block";
+  if (row.request_hash === await sha256Hex(admin.id)) {
+    if (row.status === "started") return { reason: "idempotency_in_progress" };
+    if (row.status === "succeeded" && row.target_type === target && row.target_id) return { id: row.target_id };
+  }
+  return { reason: "idempotency_conflict" };
+};
+
 export const registrationFor = async ({ db, nowMs }: AppRequest, number: string) => {
   const row = await fetchAdminActionIdempotency(db, number, new Date(nowMs).toISOString());
   if (!row) return null;
   if (row.status === "succeeded" && row.target_type === "customer" && row.target_id) return { customerId: row.target_id };
   return { reason: row.status === "started" ? "idempotency_in_progress" : "idempotency_conflict" };
+};
+
+export const profileHash = (request: AppRequest, number: string, id: string) =>
+  sha256Hex(JSON.stringify([number, request.admin.id, id]));
+
+export const profileFor = async (request: AppRequest, number: string) => {
+  const row = await fetchAdminActionIdempotency(request.db, number, new Date(request.nowMs).toISOString());
+  if (!row) return null;
+  if (row.status === "started") return { reason: "idempotency_in_progress" };
+  if (row.status !== "succeeded" || row.target_type !== "customer" || !row.target_id ||
+      row.request_hash !== await profileHash(request, number, row.target_id)) return { reason: "idempotency_conflict" };
+  return { customerId: row.target_id };
 };
 
 /**
@@ -87,31 +114,43 @@ export const readSent = async (request: AppRequest): Promise<Response> => {
   const { c } = request, operation = OPERATIONS.find((name) => name === c.req.param("operation")), key = c.req.param("key") ?? "";
   if (!operation || !KEY.test(key)) return refuse(c, 400, "invalid");
   const number = numberFor(operation, key);
-  if (operation === "register") {
+  if (operation === "register" || operation === "profile" || operation === "withdraw") {
     try {
-      const result = await registrationFor(request, number);
+      const result = operation === "register" ? await registrationFor(request, number) : await profileFor(request, number);
+      if (operation === "profile" && result?.customerId) {
+        const details = await customerDetails(request, result.customerId);
+        if (details) return answer(c, { done: true, ...details });
+      }
       return answer(c, result?.customerId ? { done: true, customerId: result.customerId } : { done: false });
     } catch {
       console.error("[app-api] reading a registration failed");
       return refuse(c, 500, "failed");
     }
   }
-  const id = await settledBy(request, number);
+  const id = operation === "revise" || operation === "rehold" ? (await editResult(request, number)).id : await settledBy(request, number);
   if (!id) return answer(c, { done: false });
-  if (operation === "hold" || operation === "unhold") return answer(c, { done: true, block: await readBlock(request, id) });
+  if (operation === "hold" || operation === "unhold" || operation === "rehold") return answer(c, { done: true, block: await readBlock(request, id) });
   const found = await readBooking(request, id);
-  return found ? answer(c, { done: true, booking: found.booking, tell: operation === "adopt" ? await toldOf(request, id, found.tell) : found.tell }) : refuse(c, 404, "gone");
+  if (!found) return refuse(c, 404, "gone");
+  const tell = operation === "adopt" || operation === "create" || operation === "revise"
+    ? await toldOf(request, id, found.tell, operation === "revise" ? number : undefined) : found.tell;
+  return answer(c, { done: true, booking: found.booking, tell });
 };
 
-/** A plan is made a booking without a word to the customer, unless that was asked for. */
-const toldOf = async ({ db }: AppRequest, id: string, tell: Tell): Promise<Tell> =>
-  (await db.prepare("SELECT 1 FROM notification_jobs WHERE reservation_id = ? AND template_key = 'reservation_confirmed' LIMIT 1").bind(id).first() ? tell : "none");
+// A time change shares its job ID with its own operation so a later move cannot make a quiet edit look noisy.
+const toldOf = async ({ db }: AppRequest, id: string, tell: Tell, revision?: string): Promise<Tell> => {
+  const job = revision ? db.prepare(`
+    SELECT 1 FROM notification_jobs n JOIN idempotency_keys k ON k.id = n.id
+    WHERE k.scope = 'admin_action' AND k.idempotency_key = ? AND n.reservation_id = ? AND n.template_key = 'reservation_time_changed'
+  `).bind(revision, id) : db.prepare("SELECT 1 FROM notification_jobs WHERE reservation_id = ? AND template_key = 'reservation_confirmed' LIMIT 1").bind(id);
+  return await job.first() ? tell : "none";
+};
 
 /** Signals are safe to repeat; a first request cut off after its commit never sent them. */
 const kick = ({ c }: AppRequest, id: string, freesOrTakesTime: boolean) =>
   scheduleQueueKicks(c, { google: true, line: true, minimoReservationId: freesOrTakesTime ? id : undefined });
 
-type Change = { id: string; number: string; version: number };
+type Change = { id: string; number: string; version: number; seenClashIds?: string[] };
 
 /** Why the booking does not take this operation now. */
 const notOffered = (operation: Operation, row: BookingRow, nowMs: number) => {
@@ -129,28 +168,37 @@ const change = (operation: Operation, apply: (request: AppRequest, change: Chang
   if (!id || !key || !KEY.test(key) || typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) return refuse(c, 400, "invalid");
   if (await isAdminMutationRateLimited(c, db, admin.id)) return refuse(c, 429, "wait");
 
-  const number = numberFor(operation, key), again = await settledBy(request, number);
+  const number = numberFor(operation, key), revision = operation === "revise" ? number : undefined;
+  const previous = async () => revision ? editResult(request, revision) : { id: await settledBy(request, number), reason: undefined };
+  const { id: again, reason: refusal } = await previous();
+  if (refusal) return fail(request, refusal);
   if (again) {
-    if (again !== id) return refuse(c, 400, "invalid");
+    if (again !== id) return revision ? fail(request, "idempotency_conflict") : refuse(c, 400, "invalid");
     kick(request, id, operation !== "reject" && operation !== "cancel");
-    return succeed(request, id);
+    return succeed(request, id, revision);
   }
   const found = await readBooking(request, id);
   if (!found) return refuse(c, 404, "gone");
-  const isOffered = operation in found.can, seen: unknown[] = Array.isArray(body.clashes) ? body.clashes : [];
+  const isOffered = operation in found.can;
+  const seen = Array.isArray(body.clashes) ? body.clashes.filter((item) => typeof item === "string") : [];
   // Something else sits on that time, and the person was not shown it before deciding.
   if (isOffered && operation === "approve" && found.clashes.some((clash) => !seen.includes(clash.id))) return refuse(c, 409, "overlap", { booking: found.booking, clashes: found.clashes });
-  const reason = isOffered ? await apply(request, { id, number, version }) : notOffered(operation, found.row, nowMs);
-  if (reason === null) return succeed(request, id);
+  const reason = isOffered ? await apply(request, { id, number, version, seenClashIds: operation === "approve" ? seen : undefined }) : notOffered(operation, found.row, nowMs);
+  if (reason === null) return succeed(request, id, revision);
   if (operation === "move") await closeMoves(request, number);
   // The same number may have succeeded in an overlapping request, or before the answer could be built.
-  return await settledBy(request, number) === id ? succeed(request, id) : fail(request, reason, id);
+  const late = await previous();
+  if (late.id === id) {
+    if (revision) kick(request, id, true);
+    return succeed(request, id, revision);
+  }
+  return fail(request, revision && late.id ? "idempotency_conflict" : late.reason ?? reason, id);
 };
 
-const act = (action: "approve" | "reject" | "cancel") => change(action, async (request, { id, number, version }) => {
+const act = (action: "approve" | "reject" | "cancel") => change(action, async (request, { id, number, version, seenClashIds }) => {
   const { c, db, admin, body } = request;
   const result = await runAdminReservationAction({
-    db, env: c.env, admin, reservationId: id, action,
+    db, env: c.env, admin, reservationId: id, action, seenClashIds,
     request: { idempotencyKey: number, expectedVersion: version, reason: action === "reject" ? getString(body, "reason", REASON_LIMIT) : undefined }
   });
   if (!result.ok) return result.reason;
@@ -205,15 +253,28 @@ export const moveBooking = change("move", async (request, { id, number, version 
   return null;
 });
 
+export const reviseBooking = change("revise", async (request, { id, number, version }) => {
+  const { db, admin, body, nowMs } = request, { minutes, quiet } = body;
+  const serviceIds = getStringArray(body, "menuIds", 12, 128), startAt = getString(body, "start", 40);
+  if (Object.keys(body).some((field) => !["key", "version", "start", "menuIds", "minutes", "quiet"].includes(field)) ||
+      !serviceIds || serviceIds.length !== (body.menuIds as unknown[]).length || !startAt || parseStrictIsoOffsetInstantMs(startAt) === null ||
+      typeof minutes !== "number" || (quiet !== undefined && typeof quiet !== "boolean")) return "invalid_request";
+  const reason = await commitAdminReservationEdit({
+    db, admin, nowMs, reservationId: id, idempotencyKey: number, expectedVersion: version, startAt, serviceIds, minutes, quiet
+  });
+  if (!reason) kick(request, id, true);
+  return reason;
+});
+
 /**
  * The booking that a number has made, now or before. The number has it, whatever has happened to it since, and whatever was
  * corrected before sending it again. The app compares it with what it asked for.
  */
-export const answerMade = async (request: AppRequest, id: string, customerId: string, isQuiet = false): Promise<Response> => {
+export const answerMade = async (request: AppRequest, id: string, customerId: string): Promise<Response> => {
   kick(request, id, true);
   const found = await readBooking(request, id);
   if (found?.booking.customer.id !== customerId) return fail(request, "idempotency_conflict", id);
-  return answer(request.c, { booking: found.booking, tell: isQuiet ? await toldOf(request, id, found.tell) : found.tell });
+  return answer(request.c, { booking: found.booking, tell: await toldOf(request, id, found.tell) });
 };
 
 /** Only for a customer who is already registered, and only where one chair makes clear which one is meant. */
@@ -221,6 +282,7 @@ export const createBooking = async (request: AppRequest): Promise<Response> => {
   const { c, db, admin, body } = request;
   const key = getString(body, "key", 36), customerId = getString(body, "customerId", 64), storeId = getString(body, "storeId", 64);
   const serviceIds = getStringArray(body, "menuIds", 12, 128), start = getString(body, "start", 40);
+  if (body.quiet !== undefined && typeof body.quiet !== "boolean") return refuse(c, 400, "invalid");
   if (!key || !KEY.test(key) || !customerId || !storeId || !start || parseStrictIsoOffsetInstantMs(start) === null) return refuse(c, 400, "invalid");
   // The helper leaves out what it cannot read, and the booking would come out shorter than what was asked for.
   if (!serviceIds || serviceIds.length !== (body.menuIds as unknown[]).length) return refuse(c, 400, "invalid");
@@ -232,13 +294,12 @@ export const createBooking = async (request: AppRequest): Promise<Response> => {
   const resourceId = await onlyChair(request, storeId);
   if (!resourceId) return refuse(c, 400, "invalid");
   const result = await createAdminReservation({
-    db, admin, lineChannelId: c.env.LINE_CHANNEL_ID,
+    db, admin, lineChannelId: c.env.LINE_CHANNEL_ID, quiet: body.quiet, now: () => request.nowMs,
     request: { idempotencyKey: number, source: "phone_admin", origin: "walk_in", storeId, serviceIds, resourceId, startAt: start, customerId }
   });
   if (!result.ok) {
     const late = await settledBy(request, number);
     return late ? answerMade(request, late, customerId) : fail(request, result.reason);
   }
-  kick(request, result.reservationId, true);
-  return succeed(request, result.reservationId);
+  return answerMade(request, result.reservationId, customerId);
 };

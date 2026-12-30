@@ -215,6 +215,8 @@ export const readDesk = async ({ c, db, nowMs }: AppRequest): Promise<Response> 
     holds: isAppApiEnabled(c.env, "hold"),
     adopts: isAppApiEnabled(c.env, "adopt"),
     registers: isAppApiEnabled(c.env, "register"),
+    edits: isAppApiEnabled(c.env, "edit"),
+    profiles: isAppApiEnabled(c.env, "profile"),
     // They hold no time, so `free` above does not know them.
     memos: memos.map((memo) => ({
       id: memo.id, storeId: memo.storeId, start: memo.startAt, end: memo.endAt, label: masked(memo.title), url: googleEventUrl(memo.calendarId, memo.eventId),

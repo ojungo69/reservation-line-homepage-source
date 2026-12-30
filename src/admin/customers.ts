@@ -239,7 +239,7 @@ export async function searchAdminCustomers(input: {
         WHERE merged_into_id IS NULL
           AND archived_at IS NULL
           AND (${conditions.join(" OR ")})${scope.clause}
-        ORDER BY updated_at DESC
+        ORDER BY julianday(updated_at) DESC
         LIMIT ?
       `
     )

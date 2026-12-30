@@ -2,11 +2,17 @@ import { actingDevice, adminWriteGuard, adminWriteWasRevoked } from "./write-aut
 import type { AdminUser } from "./access";
 import {
   IDEMPOTENCY_TTL_MS,
+  buildCreateContext,
+  expiredSettingsIdempotencyStatement,
   fetchAdminActionIdempotency,
+  requireOneChange,
   sha256Hex,
   startedIdempotencyStatement,
+  succeededIdempotencyStatement,
 } from "./settings-common";
-import { generateSlotTimesForRange, minimoSlotGuard } from "../reservations/slot-times";
+import { ACTIVE_EXTERNAL_BLOCK_OVERLAP_SQL } from "./reservation-reschedule";
+import { generateSlotTimesForRange, isBookingCatalogGuardError, minimoSlotGuard } from "../reservations/slot-times";
+import { classifyReservationWriteError } from "../reservations/write-error";
 import { captureBatchWriteFailure } from "../sentry-helpers";
 import { isNonEmptyString, parseStartAt, toIso } from "./reservation-time-utils";
 
@@ -257,6 +263,117 @@ const resolveExternalBlockBatchFailure = async (
   return mapBatchError(error);
 };
 
+type BlockSnapshot = ExternalBlockRow & { source: string; title_snapshot: string | null; closes_the_day: number };
+
+export const blockForChange = async (db: D1Database, id: string, keepsClosure = false): Promise<BlockSnapshot | AdminExternalBlockFailure> => {
+  const block = await db.prepare(`
+    SELECT id, store_id, resource_id, source, status, start_at, end_at, title_snapshot, ${LINKED_CLOSURE} AS closes_the_day
+    FROM external_blocks WHERE id = ?
+  `).bind(id).first<BlockSnapshot>();
+  if (!block) return { ok: false, reason: "not_found" };
+  if (block.source !== "admin_block" || block.status !== "active") return { ok: false, reason: "invalid_transition" };
+  if (keepsClosure && block.closes_the_day) return { ok: false, reason: "closure_linked" };
+  return block;
+};
+
+const blockPeriod = (start: string, end: string) => {
+  const startAt = parseStartAt(start, SLOT_INTERVAL_MINUTES), endAt = parseStartAt(end, SLOT_INTERVAL_MINUTES);
+  if (!startAt || !endAt) return;
+  const slotTimes = generateSlotTimesForRange(startAt, endAt, SLOT_INTERVAL_MINUTES, { maxDurationMs: MAX_EXTERNAL_BLOCK_DURATION_MS });
+  return slotTimes && { startAt, endAt, slotTimes };
+};
+
+type BlockWrite = {
+  db: D1Database; admin: AdminUser; externalBlockId: string; storeId: string; resourceId: string;
+  startAt: Date; endAt: Date; nowIso: string;
+};
+
+const clearExpiredBlockLocks = ({ db, storeId, resourceId, startAt, endAt, nowIso }: BlockWrite, clock: "datetime" | "julianday") => db.prepare(`
+  DELETE FROM slot_locks
+  WHERE store_id = ? AND resource_id = ? AND slot_at >= ? AND slot_at < ?
+    AND lock_status = 'pending' AND expires_at IS NOT NULL AND ${clock}(expires_at) <= ${clock}(?)
+`).bind(storeId, resourceId, toIso(startAt), toIso(endAt), nowIso);
+
+const takeBlockLocks = (
+  { db, admin, externalBlockId, storeId, resourceId, startAt, endAt, slotTimes, nowMs, nowIso }: BlockWrite & { slotTimes: string[]; nowMs: number },
+  reason: "admin_external_block_created" | "admin_external_block_edited"
+) => {
+  const edited = reason === "admin_external_block_edited";
+  const createdColumn = edited ? ", created_at" : "", createdValue = edited ? ", ?" : "", createdBindings = edited ? [nowIso] : [];
+  const statements = [
+    // A Minimo booking that came in over something else has no locks yet, so the ones below would not meet it.
+    minimoSlotGuard({ db, storeId, resourceId, startAt: toIso(startAt), endAt: toIso(endAt) }),
+    // Completed visits have given their locks back, but none can span an entire day.
+    ...(startAt.getTime() < nowMs ? [db.prepare(`
+      INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+      SELECT ?, store_id, resource_id, NULL, 'reservation', id, 'confirmed' FROM reservations
+      WHERE store_id = ? AND resource_id = ? AND status = 'completed' AND start_at > ? AND start_at < ? AND end_at > ? LIMIT 1
+    `).bind(crypto.randomUUID(), storeId, resourceId, toIso(new Date(startAt.getTime() - 24 * 60 * 60_000)), toIso(endAt), toIso(startAt))] : [])
+  ];
+
+  if (edited) {
+    statements.push(db.prepare(`
+      INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
+      SELECT ?, ?, ?, NULL, 'external_block', ?, 'confirmed'
+      WHERE EXISTS (${ACTIVE_EXTERNAL_BLOCK_OVERLAP_SQL} AND id <> ? AND source <> 'minimo')
+    `).bind(crypto.randomUUID(), storeId, resourceId, externalBlockId, storeId, resourceId, toIso(endAt), toIso(startAt), externalBlockId));
+  }
+
+  for (const slotAt of slotTimes) {
+    const slotLockId = crypto.randomUUID();
+    statements.push(
+      db.prepare(`
+        INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status, expires_at${createdColumn})
+        VALUES (?, ?, ?, ?, 'external_block', ?, 'confirmed', NULL${createdValue})
+      `).bind(slotLockId, storeId, resourceId, slotAt, externalBlockId, ...createdBindings),
+      db.prepare(`
+        INSERT INTO slot_lock_history (id, slot_lock_id, store_id, resource_id, new_slot_at, new_owner_id, action, actor_type, actor_id, reason${createdColumn})
+        VALUES (?, ?, ?, ?, ?, ?, 'created', 'staff', ?, ?${createdValue})
+      `).bind(crypto.randomUUID(), slotLockId, storeId, resourceId, slotAt, externalBlockId, admin.id, reason, ...createdBindings)
+    );
+  }
+
+  if (edited) statements.push(db.prepare(`
+    INSERT INTO idempotency_keys (id, scope, idempotency_key, status, expires_at)
+    SELECT ?, 'incomplete_edit', 'block_guard', 'started', ?
+    WHERE (SELECT COUNT(*) FROM slot_locks WHERE owner_type = 'external_block' AND owner_id = ?) <> ?
+  `).bind(crypto.randomUUID(), nowIso, externalBlockId, slotTimes.length));
+  return statements;
+};
+
+const releaseBlockLocks = (db: D1Database, adminId: string, blockId: string, editAt: string | null, cancel?: { sql: string; id: string }) => {
+  const where = `FROM slot_locks WHERE owner_type = 'external_block' AND owner_id = ?${cancel ? ` AND EXISTS (${cancel.sql})` : ""}`;
+  const bindings = cancel ? [blockId, cancel.id, blockId] : [blockId];
+  return [
+    db.prepare(`
+      INSERT INTO slot_lock_history (id, slot_lock_id, store_id, resource_id, old_slot_at, old_owner_id, action, actor_type, actor_id, reason${editAt ? ", created_at" : ""})
+      SELECT lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-' || lower(hex(randomblob(2))) || '-' || lower(hex(randomblob(2))) || '-' || lower(hex(randomblob(6))),
+        id, store_id, resource_id, slot_at, owner_id, 'released', 'staff', ?, ?${editAt ? ", ?" : ""} ${where}
+    `).bind(adminId, cancel ? "admin_external_block_cancelled" : "admin_external_block_edited", ...(editAt ? [editAt] : []), ...bindings),
+    db.prepare(`DELETE ${where}`).bind(...bindings)
+  ];
+};
+
+const recordBlockWrite = (
+  { db, admin, externalBlockId, storeId, resourceId, startAt, endAt, nowIso, idempotencyId }: BlockWrite & { idempotencyId: string },
+  before?: BlockSnapshot
+) => [
+  db.prepare(`
+    INSERT INTO calendar_sync_jobs (id, dedupe_key, owner_type, owner_id, google_action, status, available_at${before ? ", created_at, updated_at" : ""})
+    VALUES (?, ?, 'external_block', ?, 'upsert', 'queued', ?${before ? ", datetime(?), ?" : ""})
+  `).bind(crypto.randomUUID(), `external_block:${externalBlockId}:google:upsert:${before ? idempotencyId : "created"}`, externalBlockId, nowIso, ...(before ? [nowIso, nowIso] : [])),
+  ...(before ? [requireOneChange(db, nowIso)] : []),
+  db.prepare(`
+    INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id, metadata_json${before ? ", created_at" : ""})
+    VALUES (?, 'staff', ?, ?, 'external_block', ?, ?${before ? ", ?" : ""})
+  `).bind(before ? idempotencyId : crypto.randomUUID(), admin.id, before ? "admin_external_block_edited" : "admin_external_block_created", externalBlockId, JSON.stringify({
+    storeId, resourceId, startAt: toIso(startAt), endAt: toIso(endAt),
+    ...(before && { oldStartAt: before.start_at, oldEndAt: before.end_at }), ...actingDevice(admin)
+  }), ...(before ? [nowIso] : [])),
+  ...(before ? [requireOneChange(db, nowIso)] : []),
+  succeededIdempotencyStatement({ db, idempotencyId, targetType: "external_block", targetId: externalBlockId, nowIso })
+];
+
 export async function createAdminExternalBlock(input: {
   db: D1Database;
   admin: AdminUser;
@@ -286,24 +403,9 @@ export async function createAdminExternalBlock(input: {
     };
   }
 
-  const startAt = parseStartAt(input.request.startAt, SLOT_INTERVAL_MINUTES);
-  const endAt = parseStartAt(input.request.endAt, SLOT_INTERVAL_MINUTES);
-  if (!startAt || !endAt || startAt.getTime() < (input.earliestMs ?? now())) {
-    return {
-      ok: false,
-      reason: "invalid_time"
-    };
-  }
-
-  const slotTimes = generateSlotTimesForRange(startAt, endAt, SLOT_INTERVAL_MINUTES, {
-    maxDurationMs: MAX_EXTERNAL_BLOCK_DURATION_MS
-  });
-  if (!slotTimes) {
-    return {
-      ok: false,
-      reason: "invalid_time"
-    };
-  }
+  const period = blockPeriod(input.request.startAt, input.request.endAt);
+  if (!period || period.startAt.getTime() < (input.earliestMs ?? now())) return { ok: false, reason: "invalid_time" };
+  const { startAt, endAt } = period;
 
   const context = await fetchContext(input.db, input.request.storeId, input.request.resourceId);
   if ("ok" in context) {
@@ -328,6 +430,7 @@ export async function createAdminExternalBlock(input: {
   const externalBlockId = crypto.randomUUID();
   const expiresAt = toIso(new Date(nowMs + IDEMPOTENCY_TTL_MS));
   const titleSnapshot = input.request.title?.trim() ?? "Admin block";
+  const write = { db: input.db, admin: input.admin, ...context, ...period, externalBlockId, nowMs, nowIso, idempotencyId };
   const statements: D1PreparedStatement[] = [
     adminWriteGuard(input.db, input.admin),
     startedIdempotencyStatement({
@@ -338,18 +441,7 @@ export async function createAdminExternalBlock(input: {
       expiresAt,
       nowIso
     }),
-    input.db
-      .prepare(
-        `DELETE FROM slot_locks
-         WHERE store_id = ?
-           AND resource_id = ?
-           AND slot_at >= ?
-           AND slot_at < ?
-           AND lock_status = 'pending'
-           AND expires_at IS NOT NULL
-           AND datetime(expires_at) <= datetime(?)`
-      )
-      .bind(context.storeId, context.resourceId, toIso(startAt), toIso(endAt), nowIso),
+    clearExpiredBlockLocks(write, "datetime"),
     input.db
       .prepare(
         `
@@ -380,120 +472,9 @@ export async function createAdminExternalBlock(input: {
         context.resourceId,
         context.storeId
       ),
-    // A Minimo booking that came in over something else has no locks yet, so the ones below would not meet it.
-    minimoSlotGuard({ db: input.db, storeId: context.storeId, resourceId: context.resourceId, startAt: toIso(startAt), endAt: toIso(endAt) }),
-    // Nor would they meet a visit that is over: it has given its locks back. Only a start in the past can go over one,
-    // and no visit lasts a day, so the history before that is not read.
-    ...(startAt.getTime() < nowMs ? [input.db.prepare(`
-      INSERT INTO slot_locks (id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status)
-      SELECT ?, store_id, resource_id, NULL, 'reservation', id, 'confirmed' FROM reservations
-      WHERE store_id = ? AND resource_id = ? AND status = 'completed' AND start_at > ? AND start_at < ? AND end_at > ? LIMIT 1
-    `).bind(crypto.randomUUID(), context.storeId, context.resourceId, toIso(new Date(startAt.getTime() - 24 * 60 * 60_000)), toIso(endAt), toIso(startAt))] : [])
+    ...takeBlockLocks(write, "admin_external_block_created"),
+    ...recordBlockWrite(write)
   ];
-
-  for (const slotAt of slotTimes) {
-    const slotLockId = crypto.randomUUID();
-    statements.push(
-      input.db
-        .prepare(
-          `
-            INSERT INTO slot_locks (
-              id,
-              store_id,
-              resource_id,
-              slot_at,
-              owner_type,
-              owner_id,
-              lock_status,
-              expires_at
-            ) VALUES (?, ?, ?, ?, 'external_block', ?, 'confirmed', NULL)
-          `
-        )
-        .bind(slotLockId, context.storeId, context.resourceId, slotAt, externalBlockId),
-      input.db
-        .prepare(
-          `
-            INSERT INTO slot_lock_history (
-              id,
-              slot_lock_id,
-              store_id,
-              resource_id,
-              new_slot_at,
-              new_owner_id,
-              action,
-              actor_type,
-              actor_id,
-              reason
-            ) VALUES (?, ?, ?, ?, ?, ?, 'created', 'staff', ?, 'admin_external_block_created')
-          `
-        )
-        .bind(
-          crypto.randomUUID(),
-          slotLockId,
-          context.storeId,
-          context.resourceId,
-          slotAt,
-          externalBlockId,
-          input.admin.id
-        )
-    );
-  }
-
-  statements.push(
-    input.db
-      .prepare(
-        `
-          INSERT INTO calendar_sync_jobs (
-            id,
-            dedupe_key,
-            owner_type,
-            owner_id,
-            google_action,
-            status,
-            available_at
-          ) VALUES (?, ?, 'external_block', ?, 'upsert', 'queued', ?)
-        `
-      )
-      .bind(crypto.randomUUID(), `external_block:${externalBlockId}:google:upsert:created`, externalBlockId, nowIso),
-    input.db
-      .prepare(
-        `
-          INSERT INTO audit_logs (
-            id,
-            actor_type,
-            actor_id,
-            action,
-            target_type,
-            target_id,
-            metadata_json
-          ) VALUES (?, 'staff', ?, 'admin_external_block_created', 'external_block', ?, ?)
-        `
-      )
-      .bind(
-        crypto.randomUUID(),
-        input.admin.id,
-        externalBlockId,
-        JSON.stringify({
-          storeId: context.storeId,
-          resourceId: context.resourceId,
-          startAt: toIso(startAt),
-          endAt: toIso(endAt),
-          ...actingDevice(input.admin)
-        })
-      ),
-    input.db
-      .prepare(
-        `
-          UPDATE idempotency_keys
-          SET status = 'succeeded',
-              target_type = 'external_block',
-              target_id = ?,
-              updated_at = ?
-          WHERE id = ?
-        `
-      )
-      .bind(externalBlockId, nowIso, idempotencyId)
-  );
 
   try {
     await input.db.batch(statements);
@@ -503,6 +484,50 @@ export async function createAdminExternalBlock(input: {
   }
 
   return readExternalBlockResult(input.db, externalBlockId, false);
+}
+
+export async function editAdminExternalBlock(input: {
+  db: D1Database; admin: AdminUser; block: BlockSnapshot; key: string; nowMs: number;
+  start: string; end: string; title?: string;
+}): Promise<AdminExternalBlockFailure["reason"] | "stale_snapshot" | null> {
+  const { db, admin, block, key, nowMs, title } = input;
+  if (admin.role === "staff") return "forbidden";
+  const period = blockPeriod(input.start, input.end);
+  if (!period) return "invalid_time";
+  const startAt = toIso(period.startAt), endAt = toIso(period.endAt);
+  const moved = startAt !== block.start_at || endAt !== block.end_at;
+  if (!moved && (title === undefined || title === block.title_snapshot)) return "invalid_request";
+  if ("ok" in await fetchContext(db, block.store_id, block.resource_id)) return "invalid_request";
+
+  const { nowIso, expiresAt, idempotencyId } = buildCreateContext(() => nowMs);
+  const identity = { db, key, requestHash: await sha256Hex(admin.id), nowIso };
+  const write = { db, admin, externalBlockId: block.id, storeId: block.store_id, resourceId: block.resource_id, ...period, nowIso, nowMs, idempotencyId };
+  try {
+    await db.batch([
+      adminWriteGuard(db, admin),
+      expiredSettingsIdempotencyStatement({ ...identity, targetType: "external_block" }),
+      startedIdempotencyStatement({ ...identity, id: idempotencyId, expiresAt }),
+      db.prepare(`
+        UPDATE external_blocks SET start_at = ?, end_at = ?, title_snapshot = ?, updated_at = ?
+        WHERE id = ? AND source = 'admin_block' AND status = 'active' AND NOT ${LINKED_CLOSURE}
+          AND store_id = ? AND resource_id = ? AND start_at = ? AND end_at = ? AND title_snapshot IS ?
+          AND EXISTS (SELECT 1 FROM store_resources r WHERE r.id = external_blocks.resource_id AND r.store_id = external_blocks.store_id AND r.active = 1)
+      `).bind(startAt, endAt, title ?? block.title_snapshot, nowIso, block.id, block.store_id, block.resource_id, block.start_at, block.end_at, block.title_snapshot),
+      requireOneChange(db, nowIso),
+      ...(moved ? [...releaseBlockLocks(db, admin.id, block.id, nowIso), clearExpiredBlockLocks(write, "julianday"), ...takeBlockLocks(write, "admin_external_block_edited")] : []),
+      ...recordBlockWrite(write, block),
+      requireOneChange(db, nowIso)
+    ]);
+    return null;
+  } catch (error) {
+    if (await adminWriteWasRevoked(db, admin, error)) return "forbidden";
+    if (isBookingCatalogGuardError(error)) return "stale_snapshot";
+    if (classifyReservationWriteError(error) === "slot_unavailable") return "slot_unavailable";
+    if (!await fetchAdminActionIdempotency(db, key, nowIso).catch(() => null)) {
+      captureBatchWriteFailure(error, { component: "external-blocks", op: "batch_write_failed", helper: "editAdminExternalBlock" });
+    }
+    return "write_failed";
+  }
 }
 
 export async function cancelAdminExternalBlock(input: {
@@ -546,36 +571,8 @@ export async function cancelAdminExternalBlock(input: {
     return idempotencyResult;
   }
 
-  const block = await input.db
-    .prepare(
-      `
-        SELECT id, store_id, resource_id, source, status, start_at, end_at, ${LINKED_CLOSURE} AS closes_the_day
-        FROM external_blocks
-        WHERE id = ?
-        LIMIT 1
-      `
-    )
-    .bind(input.externalBlockId)
-    .first<ExternalBlockRow & { source: string; closes_the_day: number }>();
-
-  if (!block) {
-    return {
-      ok: false,
-      reason: "not_found"
-    };
-  }
-  if (block.source !== "admin_block" || block.status !== "active") {
-    return {
-      ok: false,
-      reason: "invalid_transition"
-    };
-  }
-  if (input.keepsClosure && block.closes_the_day) {
-    return {
-      ok: false,
-      reason: "closure_linked"
-    };
-  }
+  const block = await blockForChange(input.db, input.externalBlockId, input.keepsClosure);
+  if ("reason" in block) return block;
 
   const idempotencyId = crypto.randomUUID();
   const expiresAt = toIso(new Date(nowMs + IDEMPOTENCY_TTL_MS));
@@ -622,49 +619,7 @@ export async function cancelAdminExternalBlock(input: {
         `
       )
       .bind(block.id, nowIso, idempotencyId),
-    input.db
-      .prepare(
-        `
-          INSERT INTO slot_lock_history (
-            id,
-            slot_lock_id,
-            store_id,
-            resource_id,
-            old_slot_at,
-            old_owner_id,
-            action,
-            actor_type,
-            actor_id,
-            reason
-          )
-          SELECT
-            lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-' || lower(hex(randomblob(2))) || '-' || lower(hex(randomblob(2))) || '-' || lower(hex(randomblob(6))),
-            id,
-            store_id,
-            resource_id,
-            slot_at,
-            owner_id,
-            'released',
-            'staff',
-            ?,
-            'admin_external_block_cancelled'
-          FROM slot_locks
-          WHERE owner_type = 'external_block'
-            AND owner_id = ?
-            AND EXISTS (${transitionMarkerGuardSql})
-        `
-      )
-      .bind(input.admin.id, block.id, idempotencyId, block.id),
-    input.db
-      .prepare(
-        `
-          DELETE FROM slot_locks
-          WHERE owner_type = 'external_block'
-            AND owner_id = ?
-            AND EXISTS (${transitionMarkerGuardSql})
-        `
-      )
-      .bind(block.id, idempotencyId, block.id),
+    ...releaseBlockLocks(input.db, input.admin.id, block.id, null, { sql: transitionMarkerGuardSql, id: idempotencyId }),
     input.db
       .prepare(
         `

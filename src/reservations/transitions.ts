@@ -60,6 +60,7 @@ const buildSlotLockReleaseHistoryStatement = (input: {
   reservationId: string;
   adminId: string;
   reason: string;
+  createdAt?: string;
   condition?: RescheduleCondition;
 }): D1PreparedStatement =>
   input.db
@@ -75,7 +76,7 @@ const buildSlotLockReleaseHistoryStatement = (input: {
           action,
           actor_type,
           actor_id,
-          reason
+          reason${input.createdAt ? ", created_at" : ""}
         )
         SELECT
           lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-' || lower(hex(randomblob(2))) || '-' || lower(hex(randomblob(2))) || '-' || lower(hex(randomblob(6))),
@@ -87,14 +88,14 @@ const buildSlotLockReleaseHistoryStatement = (input: {
           'released',
           'staff',
           ?,
-          ?
+          ?${input.createdAt ? ", ?" : ""}
         FROM slot_locks
         WHERE owner_type = 'reservation'
           AND owner_id = ?
           ${andCondition(input.condition)}
       `
     )
-    .bind(input.adminId, input.reason, input.reservationId, ...conditionBindings(input.condition));
+    .bind(input.adminId, input.reason, ...(input.createdAt ? [input.createdAt] : []), input.reservationId, ...conditionBindings(input.condition));
 
 const buildSlotLocksDeleteStatement = (
   db: D1Database,
@@ -256,7 +257,7 @@ const validateRescheduleSlots = (
 type LockRewriteInput = Pick<
   RescheduleCommon,
   "db" | "reservationId" | "customerId" | "storeId" | "resourceId" | "newLockExpiresAt" | "newLockStatus"
-> & { adminId: string; reason: string };
+> & { adminId: string; reason: string; createdAt?: string };
 
 // Release history, both DELETEs, then a (slot lock, customer time lock, created history) triple per slot.
 // Kept private: only the legacy /reschedule path may omit `applied`.
@@ -266,12 +267,16 @@ const buildLockRewrite = (
   applied?: RescheduleCondition
 ): D1PreparedStatement[] => {
   const insertCondition = applied ? `WHERE ${applied.sql}` : "";
+  const createdColumn = input.createdAt ? ", created_at" : "";
+  const createdValue = input.createdAt ? ", ?" : "";
+  const createdBindings = input.createdAt ? [input.createdAt] : [];
   const statements: D1PreparedStatement[] = [
     buildSlotLockReleaseHistoryStatement({
       db: input.db,
       reservationId: input.reservationId,
       adminId: input.adminId,
       reason: input.reason,
+      createdAt: input.createdAt,
       condition: applied
     }),
     buildSlotLocksDeleteStatement(input.db, input.reservationId, applied),
@@ -285,8 +290,8 @@ const buildLockRewrite = (
         .prepare(
           `
             INSERT INTO slot_locks (
-              id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status, expires_at
-            ) SELECT ?, ?, ?, ?, 'reservation', ?, ?, ? ${insertCondition}
+              id, store_id, resource_id, slot_at, owner_type, owner_id, lock_status, expires_at${createdColumn}
+            ) SELECT ?, ?, ?, ?, 'reservation', ?, ?, ?${createdValue} ${insertCondition}
           `
         )
         .bind(
@@ -297,14 +302,15 @@ const buildLockRewrite = (
           input.reservationId,
           input.newLockStatus,
           input.newLockExpiresAt,
+          ...createdBindings,
           ...conditionBindings(applied)
         ),
       input.db
         .prepare(
           `
             INSERT INTO customer_time_locks (
-              id, customer_id, slot_at, owner_type, owner_id, lock_status, expires_at, phone_hash
-            ) SELECT ?, ?, ?, 'reservation', ?, ?, ?, ${CUSTOMER_TIME_LOCK_PHONE_HASH_SQL} ${insertCondition}
+              id, customer_id, slot_at, owner_type, owner_id, lock_status, expires_at, phone_hash${createdColumn}
+            ) SELECT ?, ?, ?, 'reservation', ?, ?, ?, ${CUSTOMER_TIME_LOCK_PHONE_HASH_SQL}${createdValue} ${insertCondition}
           `
         )
         .bind(
@@ -315,14 +321,15 @@ const buildLockRewrite = (
           input.newLockStatus,
           input.newLockExpiresAt,
           input.reservationId,
+          ...createdBindings,
           ...conditionBindings(applied)
         ),
       input.db
         .prepare(
           `
             INSERT INTO slot_lock_history (
-              id, slot_lock_id, store_id, resource_id, new_slot_at, new_owner_id, action, actor_type, actor_id, reason
-            ) SELECT ?, ?, ?, ?, ?, ?, 'created', 'staff', ?, ? ${insertCondition}
+              id, slot_lock_id, store_id, resource_id, new_slot_at, new_owner_id, action, actor_type, actor_id, reason${createdColumn}
+            ) SELECT ?, ?, ?, ?, ?, ?, 'created', 'staff', ?, ?${createdValue} ${insertCondition}
           `
         )
         .bind(
@@ -334,6 +341,7 @@ const buildLockRewrite = (
           input.reservationId,
           input.adminId,
           input.reason,
+          ...createdBindings,
           ...conditionBindings(applied)
         )
     );

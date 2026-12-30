@@ -1,8 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdminUser } from "../src/admin/access";
+import { blockForChange, createAdminExternalBlock, editAdminExternalBlock } from "../src/admin/external-blocks";
 import { createAdminReservation } from "../src/admin/reservation-create";
 import { rescheduleAdminReservation } from "../src/admin/reservation-reschedule";
 import { runAdminReservationAction } from "../src/admin/reservations";
+import * as cryptoUtils from "../src/crypto-utils";
 import { LOCK_TTL_MS, processDueCalendarSyncJobs } from "../src/google/calendar-sync";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
@@ -24,7 +26,7 @@ describe("Google sync owner serialization", () => {
     db = createMigratedSqliteD1();
     db.sqlite.exec("INSERT INTO admin_users (id,email,access_subject,role,active) VALUES ('calendar_owner','calendar@example.invalid','calendar_owner','owner',1)");
   });
-  afterEach(() => db.sqlite.close());
+  afterEach(() => { vi.restoreAllMocks(); db.sqlite.close(); });
 
   const createReservation = async (key: string, startAt = OLD_START) => {
     const created = await createAdminReservation({
@@ -159,6 +161,64 @@ describe("Google sync owner serialization", () => {
       .toEqual({ start_at: NEW_START, google_event_id: sentId });
     expect(db.sqlite.prepare("SELECT status FROM calendar_sync_jobs WHERE id='retry'").get()?.status).toBe("queued");
     expect(db.sqlite.prepare("SELECT 1 FROM minimo_calendar_creations").get()).toBeUndefined();
+  });
+
+  it.each(["before", "during", "during failure", "POST lookup", "PATCH lookup", "known ID fingerprint"])("sends the new private hold time after an edit (%s)", async (when) => {
+    const database = db as unknown as D1Database;
+    const created = await createAdminExternalBlock({
+      db: database, admin, now: () => NOW_MS,
+      request: { idempotencyKey: "create", storeId: "kyoto", resourceId: "resource_kyoto_calendar", startAt: OLD_START, endAt: NEW_START }
+    });
+    if (!created.ok) throw new Error(created.reason);
+    let editOnLookup = when === "POST lookup" || when === "PATCH lookup";
+    if (!editOnLookup) db.sqlite.exec("UPDATE external_blocks SET google_event_id='event'");
+    const block = await blockForChange(database, created.externalBlockId, true);
+    if ("reason" in block) throw new Error(block.reason);
+    const edit = async () => {
+      expect(await editAdminExternalBlock({
+        db: database, admin, block, key: "move", nowMs: NOW_MS, start: NEW_START, end: "2026-06-01T04:00:00.000Z", title: "非公開"
+      })).toBeNull();
+      expect(await process(fetcher)).toEqual({ processed: 0, succeeded: 0, failed: 0 });
+    };
+    const writes: string[] = [];
+    const editDuringWrite = when === "during" || when === "during failure";
+    const fetcher: typeof fetch = async (_url, init) => {
+      if (init?.method === "GET") {
+        if (editOnLookup) {
+          editOnLookup = false;
+          await edit();
+        }
+        return Response.json({ items: when === "PATCH lookup" ? [{ id: "event" }] : [] });
+      }
+      expect(init?.method).toBe(when === "POST lookup" ? "POST" : "PATCH");
+      const payload = JSON.parse(String(init?.body));
+      expect(payload.visibility).toBe("private");
+      expect(init?.body).not.toContain("非公開");
+      writes.push(payload.start.dateTime);
+      if (editDuringWrite && payload.start.dateTime === OLD_START) {
+        await edit();
+        if (when === "during failure") return new Response("", { status: 503 });
+      }
+      return Response.json({ id: "event" });
+    };
+    if (when === "known ID fingerprint") {
+      const { sha256Hex } = cryptoUtils;
+      vi.spyOn(cryptoUtils, "sha256Hex").mockImplementationOnce(async (value) => {
+        await edit();
+        return sha256Hex(value);
+      });
+    }
+    const result = await processDueCalendarSyncJobs({
+      db: database, env, fetcher, now: () => NOW_MS, maxJobs: 1,
+      accessTokenProvider: async () => { if (when === "before") await edit(); return "test"; }
+    });
+    expect(result.succeeded).toBe(1);
+    if (!editDuringWrite) expect(writes).toEqual([]);
+    if (when !== "during") expect(db.sqlite.prepare("SELECT last_error FROM calendar_sync_jobs WHERE status='succeeded'").get())
+      .toEqual({ last_error: "superseded_by_external_block_edit" });
+    expect(db.sqlite.prepare("SELECT status FROM calendar_sync_jobs WHERE status='queued'").all()).toEqual([{ status: "queued" }]);
+    expect((await process(fetcher)).succeeded).toBe(1);
+    expect(writes).toEqual(editDuringWrite ? [OLD_START, NEW_START] : [NEW_START]);
   });
 
   it("keeps a moved reservation queued while the old upsert runs, then writes the latest time", async () => {

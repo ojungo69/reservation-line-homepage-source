@@ -11,7 +11,7 @@ import { sha256Hex } from "../crypto-utils";
 import { captureBatchWriteFailure } from "../sentry-helpers";
 import { cancelUnreadBody, withOutboundTimeout } from "../outbound-timeout";
 import { isNonEmptyString } from "./reservation-time-utils";
-import { SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
+import { RESERVATION_INTERVAL_MINUTES, SLOT_LOCK_INTERVAL_MINUTES } from "../reservations/slot-times";
 
 const ACTION_TO_EVENT: Record<AdminReservationAction, ReservationEventType> = {
   approve: "approved",
@@ -67,6 +67,7 @@ type AdminReservationFailure = {
     | "not_found"
     | "invalid_transition"
     | "stale_snapshot"
+    | "overlapping_reservations"
     | "idempotency_conflict"
     | "idempotency_in_progress"
     | "line_not_reachable"
@@ -716,11 +717,23 @@ const resolveAdminActionIdempotency = async (input: {
   };
 };
 
-// Recovery for a failed reservation-action db.batch(): a concurrent in-flight
-// request replays its cached/in-progress result; otherwise the swallowed batch
-// failure is captured and the terminal write_failed returned.
+// The app shows and checks only the treatment itself, excluding the final cleanup interval.
+export const APPROVAL_CLASHES_SQL = `
+  FROM reservations r
+  JOIN external_blocks b ON b.resource_id = r.resource_id AND b.status = 'active' AND b.start_at < r.end_at AND b.end_at > r.start_at
+  WHERE r.id = ? AND r.status = 'pending_approval'
+    AND CAST(strftime('%s', b.start_at) AS INTEGER) < CAST(strftime('%s', r.end_at) AS INTEGER) - ${RESERVATION_INTERVAL_MINUTES * 60}
+`;
+
+const UNSEEN_APPROVAL_CLASH_SQL = `
+  SELECT 1 ${APPROVAL_CLASHES_SQL}
+    AND NOT EXISTS (SELECT 1 FROM json_each(?) WHERE value = b.id)
+`;
+
 const recoverReservationActionBatchFailure = async (input: {
   db: D1Database;
+  reservationId: string;
+  seenClashIds?: readonly string[];
   key: string;
   requestHash: string;
   expectedStatus: AdminReservationSuccess["status"];
@@ -732,6 +745,7 @@ const recoverReservationActionBatchFailure = async (input: {
   if (message.includes("store_closed")) {
     return { ok: false, reason: "store_closed" };
   }
+  let op = "idempotency_lookup_failed";
   try {
     const concurrent = await resolveAdminActionIdempotency({
       db: input.db,
@@ -742,8 +756,14 @@ const recoverReservationActionBatchFailure = async (input: {
       allowStatusDrift: isCorrectionAction(input.action)
     });
     if (concurrent) return concurrent;
+    if (input.action === "approve" && input.seenClashIds !== undefined) {
+      op = "approval_clash_lookup_failed";
+      const clash = await input.db.prepare(UNSEEN_APPROVAL_CLASH_SQL)
+        .bind(input.reservationId, JSON.stringify(input.seenClashIds)).first();
+      if (clash) return { ok: false, reason: "overlapping_reservations" };
+    }
   } catch (lookupError) {
-    captureBatchWriteFailure(lookupError, { component: "admin-reservations", op: "idempotency_lookup_failed", helper: input.action });
+    captureBatchWriteFailure(lookupError, { component: "admin-reservations", op, helper: input.action });
   }
   captureBatchWriteFailure(input.error, { component: "admin-reservations", op: "batch_write_failed", helper: input.action });
   return { ok: false, reason: "write_failed" };
@@ -855,6 +875,7 @@ const buildApproveStatements = (input: {
   db: D1Database;
   admin: AdminUser;
   reservation: ReservationActionRow;
+  seenClashIds?: readonly string[];
   nowIso: string;
   nextVersion: number;
 }) => {
@@ -871,6 +892,7 @@ const buildApproveStatements = (input: {
               updated_at = ?
           WHERE id = ?
             AND status = 'pending_approval'
+            ${input.seenClashIds === undefined ? "" : `AND version = ? AND NOT EXISTS (${UNSEEN_APPROVAL_CLASH_SQL})`}
             AND (pending_expires_at IS NULL OR julianday(pending_expires_at) > julianday(?))
             AND (
               SELECT COUNT(*) FROM slot_locks sl
@@ -888,7 +910,11 @@ const buildApproveStatements = (input: {
             ) * ${SLOT_LOCK_INTERVAL_MINUTES} = reservations.duration_minutes
         `
       )
-      .bind(input.admin.id, input.nowIso, input.reservation.id, input.nowIso, input.nowIso, input.nowIso),
+      .bind(
+        input.admin.id, input.nowIso, input.reservation.id,
+        ...(input.seenClashIds === undefined ? [] : [input.reservation.version, input.reservation.id, JSON.stringify(input.seenClashIds)]),
+        input.nowIso, input.nowIso, input.nowIso
+      ),
     input.db
       .prepare(
         `
@@ -1274,6 +1300,7 @@ const buildAdminActionStatements = (input: {
   admin: AdminUser;
   action: AdminReservationAction;
   reservation: ReservationActionRow;
+  seenClashIds?: readonly string[];
   nowIso: string;
   nextVersion: number;
   expectedStatus: AdminReservationSuccess["status"];
@@ -1456,6 +1483,7 @@ export async function runAdminReservationAction(input: {
   reservationId: string;
   action: AdminReservationAction;
   request: AdminActionRequest;
+  seenClashIds?: readonly string[];
   fetcher?: typeof fetch;
   now?: () => number;
 }): Promise<AdminReservationActionResult> {
@@ -1548,6 +1576,7 @@ export async function runAdminReservationAction(input: {
     admin: input.admin,
     action: input.action,
     reservation,
+    seenClashIds: input.seenClashIds,
     nowIso,
     nextVersion,
     expectedStatus,
@@ -1592,6 +1621,8 @@ export async function runAdminReservationAction(input: {
     }
     const recovered = await recoverReservationActionBatchFailure({
       db: input.db,
+      reservationId: reservation.id,
+      seenClashIds: input.seenClashIds,
       key: input.request.idempotencyKey,
       requestHash,
       expectedStatus,

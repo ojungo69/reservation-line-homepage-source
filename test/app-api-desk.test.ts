@@ -13,7 +13,7 @@ vi.mock("../src/runtime-config", async (original) => {
 
 type Span = { start: string; end: string };
 type Desk = {
-  registers: boolean;
+  registers: boolean; edits: boolean; profiles: boolean;
   now: string; from: string; to: string; stores: { id: string; name: string }[];
   menus: { id: string; storeId: string; name: string; minutes: number; within?: string[] }[];
   rules: { cleaning: number; step: number };
@@ -48,14 +48,15 @@ afterEach(() => {
 });
 
 describe("GET /desk", () => {
-  it("reports registration separately from booking, without adding an alert", async () => {
+  it.each(["register", "edit", "profile"] as const)("reports %s independently, without adding an alert", async (group) => {
+    const flag = `${group}s` as const;
     const before = await desk();
-    expect(before.registers).toBe(false);
-    groups.add("register");
+    expect(before[flag]).toBe(false);
+    groups.add(group);
     try {
-      expect(await desk()).toEqual({ ...before, registers: true });
+      expect(await desk()).toEqual({ ...before, [flag]: true });
     } finally {
-      groups.delete("register");
+      groups.delete(group);
     }
   });
 

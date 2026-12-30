@@ -7,10 +7,7 @@
  * reservation id + template + version so:
  *
  *   1. Repeated cron ticks are idempotent (INSERT OR IGNORE on dedupe_key).
- *   2. A reservation edit (version bump) re-triggers a fresh reminder, unless
- *      only succeeded menu changes raised the version (spec 011): the reminder
- *      reads the date and store, which a menu change keeps, so the earlier
- *      revision's job stays the one to send, as if the menu had not changed.
+ *   2. Menu changes and app edits that keep the start reuse the reminder. Web reschedules can send another even for a resize.
  *
  * The dispatcher is gated by RESERVATION_REMINDER_DISPATCH_ENABLED and by the
  * per-store offset being non-null / > 0.
@@ -41,19 +38,21 @@ type ReminderCandidateRow = {
   store_id: string;
 };
 
-/**
- * True when succeeded menu changes alone raised the reservation from version
- * `revisionSql` to `versionSql` (spec 011, research.md D7), so a reminder job of
- * that earlier revision is still the one to send. The sender's eligibility and
- * this dispatcher share it. DISTINCT keeps two rows of one version from hiding
- * a time change. The arguments are SQL expressions from code, never request
- * input; the fragment binds nothing, so it fits statements with fixed binds.
- */
-export const raisedOnlyByMenuChangesSql = (reservationIdSql: string, revisionSql: string, versionSql: string): string => `
+const unchangedStartVersionsSql = (reservationIdSql: string) => `
+  SELECT menu_change.applied_version FROM reservation_menu_change_operations menu_change
+  WHERE menu_change.reservation_id = ${reservationIdSql} AND menu_change.status = 'succeeded'
+  UNION ALL
+  SELECT json_extract(edit.metadata_json, '$.version') FROM audit_logs edit
+  WHERE edit.target_type = 'reservation' AND edit.target_id = ${reservationIdSql}
+    AND edit.action = 'admin_reservation_edited'
+    AND json_valid(edit.metadata_json) AND json_type(edit.metadata_json, '$.version') = 'integer'
+    AND json_extract(edit.metadata_json, '$.previousStartAt') = json_extract(edit.metadata_json, '$.nextStartAt')`;
+
+// Count each version once across both histories so a duplicate cannot hide a reschedule.
+export const reminderStartUnchangedSql = (reservationIdSql: string, revisionSql: string, versionSql: string): string => `
   (${revisionSql} < ${versionSql}
-    AND (SELECT COUNT(DISTINCT menu_only.applied_version) FROM reservation_menu_change_operations menu_only
-      WHERE menu_only.reservation_id = ${reservationIdSql} AND menu_only.status = 'succeeded'
-        AND menu_only.applied_version > ${revisionSql} AND menu_only.applied_version <= ${versionSql})
+    AND (SELECT COUNT(DISTINCT applied_version) FROM (${unchangedStartVersionsSql(reservationIdSql)})
+      WHERE applied_version > ${revisionSql} AND applied_version <= ${versionSql})
       = ${versionSql} - ${revisionSql})`;
 
 // A reminder's dedupe_key is this prefix followed by the version it was made for.
@@ -71,13 +70,8 @@ const EARLIER_REVISION_SQL = `CAST(substr(earlier.dedupe_key, length(${REMINDER_
  *   - No notification_jobs row already exists for this reservation+template+version
  *     (NOT EXISTS pre-filter avoids re-touching rows already enqueued by
  *     prior cron ticks; INSERT OR IGNORE is the second line of defense).
- *   - No reminder job of an earlier revision is still the one to send: one
- *     that only succeeded menu changes separate from the current version and
- *     that was not closed as superseded. A delivered, suppressed or dead job
- *     counts too, so a menu change neither repeats nor revives a reminder.
- *     Reservations without a succeeded menu change skip this through the
- *     menu-change index; the earlier jobs are read through the dedupe_key
- *     index range (';' sorts right after ':'), never a notification_jobs scan.
+ *   - An unchanged start also preserves delivered, suppressed or dead reminders.
+ *     The dedupe_key range ends at ';' because it sorts right after ':'.
  *
  * `r` is the reservation and `ss` its store_settings row. The candidate SELECT
  * and the INSERT share this text, so the INSERT checks again what the SELECT saw.
@@ -94,17 +88,14 @@ const ELIGIBLE_RESERVATION_SQL = `
       WHERE nj.dedupe_key = ${REMINDER_KEY_PREFIX_SQL} || r.version
     )
     AND NOT (
-      EXISTS (
-        SELECT 1 FROM reservation_menu_change_operations menu_change
-        WHERE menu_change.reservation_id = r.id AND menu_change.status = 'succeeded'
-      )
+      EXISTS (${unchangedStartVersionsSql("r.id")})
       AND EXISTS (
         SELECT 1 FROM notification_jobs earlier
         WHERE earlier.dedupe_key >= ${REMINDER_KEY_PREFIX_SQL}
           AND earlier.dedupe_key < 'reservation:' || r.id || ':template:reservation_reminder:revision;'
           AND earlier.template_key = 'reservation_reminder'
           AND NOT (earlier.status = 'succeeded' AND earlier.last_error IS 'superseded_by_reservation_state')
-          AND ${raisedOnlyByMenuChangesSql("r.id", EARLIER_REVISION_SQL, "r.version")}
+          AND ${reminderStartUnchangedSql("r.id", EARLIER_REVISION_SQL, "r.version")}
       )
     )
 `;
@@ -134,7 +125,7 @@ const FIND_ELIGIBLE_SQL = `
  * INSERT OR IGNORE ensures idempotency: if the same dedupe_key already exists
  * (from a prior cron tick or a test double-invoke), the row is silently
  * skipped. The `:revision:` segment in the dedupe_key means that if the
- * reservation is edited (version bumps), a new reminder will be enqueued.
+ * reservation is rescheduled, a new reminder will be enqueued.
  *
  * The key's version and the recipient come from the reservation as this
  * statement reads it, and the eligibility is checked again in the same

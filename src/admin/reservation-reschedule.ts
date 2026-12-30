@@ -313,7 +313,7 @@ type RescheduleRequestValidation =
     }
   | AdminRescheduleReservationFailure;
 
-const isValidRescheduleTreatmentMinutes = (minutes: number) =>
+export const isValidRescheduleTreatmentMinutes = (minutes: number) =>
   Number.isInteger(minutes) &&
   minutes >= SLOT_LOCK_INTERVAL_MINUTES &&
   minutes <= MAX_TOTAL_SERVICE_DURATION_MINUTES &&
@@ -379,7 +379,7 @@ export const isReschedulableReservation = (reservation: {
   !reservation.checked_in_at &&
   (reservation.status === "pending_approval" || reservation.status === "confirmed");
 
-const validateRescheduleTime = (reservation: ReservationRow, startAt: Date, durationMinutes: number, nowMs: number) => {
+export const validateRescheduleTime = (reservation: ReservationRow, startAt: Date, durationMinutes: number, nowMs: number) => {
   // Changing only the duration is allowed after the reservation has started.
   const startUnchanged = startAt.getTime() === new Date(reservation.start_at).getTime();
   if (!startUnchanged && startAt.getTime() <= nowMs) {
@@ -397,7 +397,7 @@ const validateRescheduleTime = (reservation: ReservationRow, startAt: Date, dura
   return { ok: true, startUnchanged, endAt: addMinutes(startAt, durationMinutes), slotTimes } as const;
 };
 
-const planRescheduleNotification = (reservation: ReservationRow, suppressNotification: boolean) => {
+export const planRescheduleNotification = (reservation: ReservationRow, suppressNotification: boolean) => {
   if (reservation.status !== "confirmed") return { kind: "none", reason: "pending_approval" } as const;
   if (suppressNotification) return { kind: "none", reason: "start_unchanged" } as const;
   if (!reservation.line_identity_id) return { kind: "none", reason: "no_line_identity" } as const;
@@ -420,6 +420,23 @@ const notificationJobKey = (reservationId: string, version: number) =>
 
 export const calendarJobKey = (reservationId: string, version: number) =>
   `reservation:${reservationId}:google:upsert:revision:${version}`;
+
+type Applied = { sql: string; bindings: (string | number)[] };
+
+export const timeChangedJob = (
+  db: D1Database, reservation: ReservationRow, version: number, jobId: string, applied: Applied, nowIso?: string
+) => db.prepare(`
+  INSERT INTO notification_jobs (id, dedupe_key, template_key, recipient_type, recipient_id, reservation_id, status${nowIso ? ", available_at, updated_at" : ""})
+  SELECT ?, ?, 'reservation_time_changed', 'customer', ?, ?, 'queued'${nowIso ? ", ?, ?" : ""} WHERE ${applied.sql}
+`).bind(jobId, notificationJobKey(reservation.id, version), reservation.customer_id, reservation.id,
+  ...(nowIso ? [nowIso, nowIso] : []), ...applied.bindings);
+
+export const calendarUpsert = (
+  db: D1Database, id: string, version: number, jobId: string, applied: Applied, nowIso: string, createdAt?: string
+) => db.prepare(`
+  INSERT INTO calendar_sync_jobs (id, dedupe_key, owner_type, owner_id, google_action, status, available_at${createdAt ? ", created_at, updated_at" : ""})
+  SELECT ?, ?, 'reservation', ?, 'upsert', 'queued', ?${createdAt ? ", datetime(?), ?" : ""} WHERE ${applied.sql}
+`).bind(jobId, calendarJobKey(id, version), id, nowIso, ...(createdAt ? [createdAt, createdAt] : []), ...applied.bindings);
 
 type AdminReschedulePreviewResult = {
   ok: true;
@@ -1207,18 +1224,8 @@ const buildCommitRescheduleStatements = (
   };
   const statements = [adminWriteGuard(db, admin), updateReservation, mark, ...locks];
 
-  if (notificationJobId) {
-    statements.push(db.prepare(`
-      INSERT INTO notification_jobs (id, dedupe_key, template_key, recipient_type, recipient_id, reservation_id, status)
-      SELECT ?, ?, 'reservation_time_changed', 'customer', ?, ?, 'queued' WHERE ${applied.sql}
-    `).bind(notificationJobId, notificationJobKey(reservation.id, nextVersion),
-      reservation.customer_id, reservation.id, ...applied.bindings));
-  }
-
-  const calendarJob = db.prepare(`
-    INSERT INTO calendar_sync_jobs (id, dedupe_key, owner_type, owner_id, google_action, status, available_at)
-    SELECT ?, ?, 'reservation', ?, 'upsert', 'queued', ? WHERE ${applied.sql}
-  `).bind(effects.calendar.jobId, calendarJobKey(reservation.id, nextVersion), reservation.id, nowIso, ...applied.bindings);
+  if (notificationJobId) statements.push(timeChangedJob(db, reservation, nextVersion, notificationJobId, applied));
+  const calendarJob = calendarUpsert(db, reservation.id, nextVersion, effects.calendar.jobId, applied, nowIso);
 
   const succeedOperation = db.prepare(`
     UPDATE reservation_change_operations

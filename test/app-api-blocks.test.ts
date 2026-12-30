@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createAppFixture, watchDatabase } from "./helpers/app-device";
+import { accessToken, createAppFixture, createDeviceKey, watchDatabase } from "./helpers/app-device";
 import { createShop, jst } from "./helpers/app-shop";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 import { createAdminExternalBlock } from "../src/admin/external-blocks";
+import { sha256Hex } from "../src/crypto-utils";
+import * as sentry from "../src/sentry-helpers";
 import type { AdminUser } from "../src/admin/access";
 
 const off = vi.hoisted(() => new Set<string>());
@@ -33,9 +35,11 @@ const say = async ({ phone }: Shop, path: string, body: Record<string, unknown>)
 };
 const hold = (shop: Shop, body: Record<string, unknown> = {}) => say(shop, "/blocks", { key: randomUUID(), storeId: "kyoto", start: START, end: END, label: "山田 全身", ...body });
 const unhold = (shop: Shop, id: string, key: string = randomUUID()) => say(shop, `/blocks/${id}/cancel`, { key });
+const revise = (shop: Shop, { id, start, end, label }: Pick<Block, "id" | "start" | "end" | "label">, body: Record<string, unknown> = {}) =>
+  say(shop, `/blocks/${id}/revise`, { key: randomUUID(), seen: { start, end, label }, start, end, label: "変更後", ...body });
 const ask = async ({ phone }: Shop, operation: string, key: string) => (await phone.send("GET", `/sent/${operation}/${key}`)).json;
 const count = ({ db }: Shop, sql: string) => Number(Object.values(db.sqlite.prepare(`SELECT COUNT(*) FROM ${sql}`).get() ?? {})[0]);
-const desk = async ({ phone }: Shop) => (await phone.send("GET", "/desk")).json as { holds: boolean; alerts: { kind: string }[]; blocks: Block[]; hours: { free: { start: string; end: string }[] }[] };
+const desk = async ({ phone }: Shop) => (await phone.send("GET", "/desk")).json as { holds: boolean; edits: boolean; alerts: { kind: string }[]; blocks: Block[]; hours: { free: { start: string; end: string }[] }[] };
 const frees = async (shop: Shop) => (await desk(shop)).hours.flatMap(({ free }) => free).some(({ start, end }) => start <= START && END <= end);
 
 /** Everything a hold writes to. */
@@ -161,6 +165,262 @@ describe("holding time under a name", () => {
   });
 });
 
+describe("revising a hold", () => {
+  const original = async (label = "変更前") => (await hold(current, { label })).json.block!;
+  const move = { start: jst("2027-01-08", "15:40"), end: jst("2027-01-08", "16:00") };
+  const beforeBatch = (interrupt: () => void | Promise<void>) => {
+    const batch = current.db.batch.bind(current.db);
+    vi.spyOn(current.db, "batch").mockImplementationOnce(async (statements) => {
+      await interrupt();
+      return batch(statements);
+    });
+  };
+
+  it("replaces even partly overlapping locks in one edit, with one clock and no customer message", async () => {
+    const block = await original(), { sqlite } = current.db, key = randomUUID(), now = new Date(NOW).toISOString();
+    beforeBatch(() => { vi.setSystemTime(NOW + 60_000); });
+    const first = await revise(current, block, { key, ...move });
+    expect(first).toEqual({ status: 200, json: { ok: true, block: { ...block, ...move, label: "変更後" } } });
+    expect(await ask(current, "rehold", key)).toEqual({ ...first.json, done: true });
+    expect(sqlite.prepare("SELECT slot_at, owner_id, created_at FROM slot_locks ORDER BY slot_at").all())
+      .toEqual(["15:40", "15:45", "15:50", "15:55"].map((time) => ({ slot_at: jst("2027-01-08", time), owner_id: block.id, created_at: now })));
+    expect(sqlite.prepare("SELECT action, COUNT(*) AS n, created_at FROM slot_lock_history WHERE reason='admin_external_block_edited' GROUP BY action, created_at ORDER BY action").all())
+      .toEqual([{ action: "created", n: 4, created_at: now }, { action: "released", n: 9, created_at: now }]);
+    const audit = sqlite.prepare("SELECT * FROM audit_logs WHERE action='admin_external_block_edited'").get()!;
+    expect(audit).toMatchObject({ target_id: block.id, actor_id: "operator", created_at: now });
+    expect(JSON.parse(String(audit.metadata_json))).toMatchObject({ deviceId: "device-1", oldStartAt: START, oldEndAt: END, startAt: move.start, endAt: move.end });
+    expect(JSON.stringify(audit)).not.toMatch(/変更前|変更後/);
+    expect(sqlite.prepare("SELECT created_at, updated_at, expires_at FROM idempotency_keys WHERE idempotency_key = ?").get(`app:rehold:${key}`))
+      .toEqual({ created_at: now, updated_at: now, expires_at: new Date(NOW + DAY).toISOString() });
+    expect(sqlite.prepare("SELECT owner_id, available_at, created_at, updated_at FROM calendar_sync_jobs WHERE google_action='upsert' ORDER BY rowid").all())
+      .toEqual([expect.anything(), { owner_id: block.id, available_at: now, created_at: "2027-01-07 03:00:00", updated_at: now }]);
+    expect(count(current, "notification_jobs")).toBe(0);
+    expect(await hold(current, { end: move.start })).toMatchObject({ status: 200 });
+    expect(await hold(current, { start: move.end, end: jst("2027-01-08", "16:05") })).toMatchObject({ status: 200 });
+  });
+
+  it.each(["連絡先", "゛", "㍿".repeat(55)])("keeps the private title on a move and the locks on a rename (%#)", async (prefix) => {
+    const title = `${prefix} private@example.invalid`, block = await original(title);
+    expect(block.label).not.toBe(title);
+    const next = (await revise(current, block, { ...move, label: block.label })).json.block!;
+    expect(next).toEqual({ ...block, ...move });
+    const { sqlite } = current.db;
+    expect(sqlite.prepare("SELECT title_snapshot FROM external_blocks").get()).toEqual({ title_snapshot: title });
+    current.shop.block("minimo", move.start, move.end);
+    const locks = () => ["slot_locks", "slot_lock_history"].map((table) => sqlite.prepare(`SELECT * FROM ${table}`).all());
+    const before = locks();
+    expect(await revise(current, next)).toMatchObject({ status: 200, json: { block: { ...next, label: "変更後" } } });
+    expect(locks()).toEqual(before);
+    expect(count(current, "calendar_sync_jobs WHERE google_action = 'upsert'")).toBe(3);
+  });
+
+  it("refuses the same private title retyped in full without recording an edit", async () => {
+    const label = "連絡先 private@example.invalid", block = await original(label), before = records(current);
+    expect(block.label).not.toBe(label);
+    expect(await revise(current, block, { label })).toMatchObject({ status: 400, json: { error: "invalid" } });
+    expect(records(current)).toBe(before);
+  });
+
+  it("accepts a past move outside hours for exactly two days and refuses malformed or unchanged edits", async () => {
+    const block = await original(), before = records(current), start = jst("2026-12-24", "00:00"), end = jst("2026-12-26", "00:00");
+    for (const bad of [
+      { key: "x" }, { label: block.label }, { ...move, label: undefined }, { ...move, label: "\u200B" },
+      { ...move, label: "a\nb" }, { ...move, label: "あ".repeat(121) },
+      { start: "2027-01-08T15:00:00" }, { end: START }, { end: jst("2027-01-08", "15:46") }, { start, end: jst("2026-12-26", "00:05") },
+      { start: jst("2026-12-23", "23:55"), end: start }, { start: jst("2027-03-25", "00:00"), end: jst("2027-03-25", "00:05") },
+      { seen: undefined }, { seen: { start, end } }, { seen: { start, end, label: "x", other: true } }, { storeId: "other" },
+      { seen: { start: "bad", end, label: "x" } }, { seen: { start, end: "bad", label: "x" } }
+    ]) expect(await revise(current, block, bad)).toEqual({ status: 400, json: { ok: false, error: "invalid" } });
+    expect(records(current)).toBe(before);
+    expect(await revise(current, block, { start, end, label: "あ".repeat(120) })).toMatchObject({ status: 200 });
+    expect(count(current, "slot_locks")).toBe(576);
+  });
+
+  it("checks the actual source and closure link, even when the plan says desk", async () => {
+    for (const source of ["google_calendar", "minimo", "system_revert", "admin_block"]) current.shop.block(source, START, END, "仮");
+    current.shop.close(START, END, null);
+    current.db.sqlite.exec("UPDATE store_closures SET external_block_id = (SELECT id FROM external_blocks WHERE source='admin_block')");
+    const before = records(current);
+    for (const block of (await desk(current)).blocks) {
+      const closure = count(current, `store_closures WHERE external_block_id='${block.id}'`);
+      expect(await revise(current, block)).toMatchObject(closure ? { status: 409, json: { error: "closure" } } : { status: 400, json: { error: "invalid" } });
+    }
+    expect(records(current)).toBe(before);
+  });
+
+  it("returns the current block on any difference from the displayed values", async () => {
+    const block = await original(), before = records(current);
+    for (const old of [{ start: jst("2027-01-08", "14:50") }, { end: move.end }, { label: "古い題" }]) {
+      expect(await revise(current, { ...block, ...old })).toEqual({ status: 409, json: { ok: false, error: "changed", block } });
+    }
+    expect(records(current)).toBe(before);
+  });
+
+  it("refuses edits on an already retired seat without asking for the same snapshot again", async () => {
+    const block = await original(), before = records(current);
+    current.db.sqlite.exec("UPDATE store_resources SET active=0");
+    for (const change of [{}, move]) {
+      expect(await revise(current, block, change)).toEqual({ status: 400, json: { ok: false, error: "invalid" } });
+    }
+    expect(records(current)).toBe(before);
+    expect((await unhold(current, block.id)).status).toBe(200);
+  });
+
+  it.each([
+    ["start", "UPDATE external_blocks SET start_at='2027-01-08T05:55:00.000Z'"],
+    ["end", "UPDATE external_blocks SET end_at='2027-01-08T06:50:00.000Z'"],
+    ["label", "UPDATE external_blocks SET title_snapshot='他の題'"],
+    ["source", "UPDATE external_blocks SET source='system_revert'"],
+    ["cancel", "UPDATE external_blocks SET status='cancelled'"],
+    ["seat", "INSERT INTO store_resources (id, store_id, name) SELECT 'other',store_id,'Other' FROM external_blocks; UPDATE external_blocks SET resource_id='other'"],
+    ["retired seat", "UPDATE store_resources SET active=0"],
+    ["closure", "UPDATE store_closures SET external_block_id=(SELECT id FROM external_blocks)"]
+  ])("rechecks the %s at commit", async (_name, change) => {
+    const capture = vi.spyOn(sentry, "captureBatchWriteFailure");
+    const block = await original();
+    current.shop.close(START, END, null);
+    let before = "";
+    beforeBatch(() => { current.db.sqlite.exec(change); before = records(current); });
+    const result = await revise(current, block, move);
+    expect(result).toEqual({ status: 409, json: { ok: false, error: "changed", block: (await desk(current)).blocks[0] ?? null } });
+    expect(capture).not.toHaveBeenCalled();
+    expect(records(current)).toBe(before);
+  });
+
+  it.each([
+    ["booking", () => current.shop.book({ start: END, minutes: 15 })],
+    ["minimo", () => current.shop.block("minimo", END, move.end)],
+    ["google", () => current.shop.block("google_calendar", END, move.end)],
+    ["visit", () => current.shop.book({ status: "completed", start: END, minutes: 15, locks: false })]
+  ] as const)("restores the old time when a %s takes the destination just before commit", async (_name, occupy) => {
+    const capture = vi.spyOn(sentry, "captureBatchWriteFailure");
+    const block = await original();
+    vi.setSystemTime(NOW + 2 * DAY);
+    let before = "";
+    beforeBatch(() => { occupy(); before = records(current); });
+    expect(await revise(current, block, move)).toEqual({ status: 409, json: { ok: false, error: "taken" } });
+    expect(capture).not.toHaveBeenCalled();
+    expect(records(current)).toBe(before);
+    expect(await hold(current)).toMatchObject({ status: 409, json: { error: "taken" } });
+  });
+
+  it("keeps the old time for the first device if a second one takes the destination", async () => {
+    const block = await original(), device = createDeviceKey(), { phone } = current;
+    phone.addDevice("device-2", { paired: true, publicKey: device.publicKey });
+    const take = (start: string, end: string) => phone.send("POST", "/blocks",
+      { key: randomUUID(), storeId: block.storeId, label: "別の予定", start, end },
+      { access: accessToken("device-2.access"), proof: { key: device.privateKey } });
+    beforeBatch(async () => {
+      expect((await take(START, END)).json).toEqual({ ok: false, error: "taken" });
+      expect((await take(END, move.end)).status).toBe(200);
+    });
+    expect(await revise(current, block, move)).toMatchObject({ status: 409, json: { error: "taken" } });
+    expect((await desk(current)).blocks).toContainEqual(block);
+    expect((await take(START, END)).status).toBe(409);
+  });
+
+  it.each([[0, 200], [1, 409], [1000, 409]])("takes only locks expired at request time (expiry offset %i)", async (offset, status) => {
+    const block = await original();
+    beforeBatch(() => {
+      vi.setSystemTime(NOW + 60_000);
+      const expires = new Date(NOW + offset).toISOString();
+      const id = current.shop.book({ status: "pending_approval", start: END, minutes: 15, expires });
+      current.db.sqlite.prepare("UPDATE slot_locks SET lock_status='pending', expires_at=? WHERE owner_id=?").run(expires, id);
+    });
+    expect((await revise(current, block, move)).status).toBe(status);
+  });
+
+  it.each([
+    "INSERT ON slot_locks WHEN NEW.slot_at='2027-01-08T06:55:00.000Z'", "INSERT ON slot_lock_history WHEN NEW.action='released'",
+    "INSERT ON slot_lock_history WHEN NEW.action='created'", "INSERT ON audit_logs", "INSERT ON calendar_sync_jobs", "UPDATE ON idempotency_keys"
+  ])("rolls back every row on failed %s", async (operation) => {
+    const capture = vi.spyOn(sentry, "captureBatchWriteFailure").mockImplementation(() => {});
+    const block = await original(), before = records(current);
+    current.db.sqlite.exec(`CREATE TRIGGER interrupt BEFORE ${operation} BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
+    expect(await revise(current, block, move)).toMatchObject({ status: 500, json: { error: "failed" } });
+    expect(records(current)).toBe(before);
+    expect(capture).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: expect.stringContaining("interrupted") }),
+      expect.objectContaining({ component: "external-blocks", op: "batch_write_failed" }));
+  });
+
+  it.each(["UPDATE ON external_blocks", "UPDATE ON idempotency_keys", "INSERT ON slot_locks", "INSERT ON audit_logs", "INSERT ON calendar_sync_jobs"])("rolls back on a missed %s", async (operation) => {
+    const block = await original(), before = records(current);
+    current.db.sqlite.exec(`CREATE TRIGGER missed BEFORE ${operation} BEGIN SELECT RAISE(IGNORE); END`);
+    expect((await revise(current, block, move)).status).toBe(409);
+    expect(records(current)).toBe(before);
+  });
+
+  it.each([
+    ["UPDATE app_devices SET stopped_at='2027-01-07T03:00:00.000Z'", 401, "stopped"],
+    ["UPDATE admin_users SET active=0 WHERE id='operator'", 401, "stopped"],
+    ["UPDATE admin_users SET role='owner' WHERE id='operator'", 401, "stopped"],
+    ["UPDATE admin_users SET staff_member_id=(SELECT id FROM staff_members LIMIT 1) WHERE id='operator'", 403, "forbidden"]
+  ] as const)("rechecks the writer at commit after %s", async (change, status, error) => {
+    const block = await original(), before = records(current);
+    beforeBatch(() => current.db.sqlite.exec(change));
+    expect(await revise(current, block, move)).toMatchObject({ status, json: { error } });
+    expect(records(current)).toBe(before);
+  });
+
+  it("answers the same number with today's block, even after a second edit or release, until expiry", async () => {
+    const block = await original(), key = randomUUID();
+    vi.setSystemTime(NOW + 750);
+    const first = (await revise(current, block, { ...move, key })).json.block!;
+    const second = await revise(current, first, { label: "最新" });
+    const before = records(current);
+    vi.setSystemTime(NOW + DAY + 749);
+    expect(await revise(current, block, { key, label: "再送" })).toEqual(second);
+    expect(await ask(current, "rehold", key)).toEqual({ ...second.json, done: true });
+    expect(await revise(current, { ...block, id: "other" }, { key })).toMatchObject({ status: 409, json: { error: "done" } });
+    expect(records(current)).toBe(before);
+    vi.setSystemTime(NOW + DAY + 750);
+    expect(await ask(current, "rehold", key)).toEqual({ ok: true, done: false });
+    expect(await revise(current, second.json.block!, { key })).toMatchObject({ status: 200 });
+    await unhold(current, block.id);
+    expect(await revise(current, block, { key })).toEqual({ status: 200, json: { ok: true, block: null } });
+    expect(await ask(current, "rehold", key)).toEqual({ ok: true, done: true, block: null });
+  });
+
+  it("keeps a concurrent edit number live through its last millisecond without reporting a failure", async () => {
+    const block = await original(), key = randomUUID(), capture = vi.spyOn(sentry, "captureBatchWriteFailure");
+    beforeBatch(async () => {
+      current.db.sqlite.prepare(`INSERT INTO idempotency_keys (id, scope, idempotency_key, status, request_hash, expires_at)
+        VALUES ('live', 'admin_action', ?, 'started', ?, '2027-01-07T03:00:00.001Z')`).run(`app:rehold:${key}`, await sha256Hex("operator"));
+    });
+    expect(await revise(current, block, { key })).toMatchObject({ status: 503, json: { error: "running" } });
+    expect((await desk(current)).blocks).toContainEqual(block);
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  it("replays the edit before checking whether the day is still shown", async () => {
+    const block = await original(), body = { key: randomUUID(), start: jst("2026-12-24", "08:00"), end: jst("2026-12-24", "09:00") };
+    const first = await revise(current, block, body);
+    expect(first.status).toBe(200);
+    vi.setSystemTime(NOW + DAY - 1000);
+    expect(await revise(current, block, body)).toEqual(first);
+  });
+
+  it("checks the operator and pending status of an edit number", async () => {
+    const block = await original(), key = randomUUID();
+    await revise(current, block, { key });
+    current.db.sqlite.exec("UPDATE idempotency_keys SET status='started' WHERE idempotency_key LIKE 'app:rehold:%'");
+    expect(await revise(current, block, { key })).toMatchObject({ status: 503, json: { error: "running" } });
+    current.db.sqlite.exec("UPDATE idempotency_keys SET status='succeeded',request_hash='different' WHERE idempotency_key LIKE 'app:rehold:%'");
+    expect(await revise(current, block, { key })).toMatchObject({ status: 409, json: { error: "done" } });
+    expect(await ask(current, "rehold", key)).toEqual({ ok: true, done: false });
+  });
+
+  it("leaves old hold actions and sent available when editing is off", async () => {
+    const block = await original(), key = randomUUID(), first = await revise(current, block, { key });
+    off.add("edit");
+    expect((await desk(current)).edits).toBe(false);
+    expect(await revise(current, block)).toMatchObject({ status: 404, json: { error: "off" } });
+    expect(await ask(current, "rehold", key)).toEqual({ ...first.json, done: true });
+    expect((await unhold(current, block.id)).status).toBe(200);
+    expect((await hold(current)).status).toBe(200);
+  });
+});
+
 describe("letting go of a hold", () => {
   it("frees the time, whichever screen made it", async () => {
     const { json: { block } } = await hold(current), key = randomUUID();
@@ -226,15 +486,17 @@ it("still refuses the past to the web, and there too sees a Minimo booking that 
 });
 
 // As with bookings: whatever was reached before the first request died, sending the same thing again settles it, once.
+const existingHold = ({ db }: Shop) => {
+  db.sqlite.prepare("INSERT INTO external_blocks (id, store_id, resource_id, source, title_snapshot, start_at, end_at, status) VALUES ('set', 'kyoto', 'resource_kyoto_calendar', 'admin_block', '仮', ?, ?, 'active')").run(START, END);
+};
 const presses: [string, (shop: Shop, key: string) => ReturnType<typeof say>, (shop: Shop) => void, number][] = [
   ["hold", (shop, key) => hold(shop, { key }), () => {}, 1],
-  ["unhold", (shop, key) => unhold(shop, "set", key), ({ db }) => {
-    db.sqlite.prepare("INSERT INTO external_blocks (id, store_id, resource_id, source, title_snapshot, start_at, end_at, status) VALUES ('set', 'kyoto', 'resource_kyoto_calendar', 'admin_block', '山田', ?, ?, 'active')").run(START, END);
-  }, 0]
+  ["unhold", (shop, key) => unhold(shop, "set", key), existingHold, 0],
+  ["rehold", (shop, key) => revise(shop, { id: "set", start: START, end: END, label: "仮" }, { key, end: jst("2027-01-08", "16:00") }), existingHold, 1]
 ];
 describe.each(presses)("%s, cut off", (name, press, prepare, left) => {
   const fresh = (hook?: Parameters<typeof watchDatabase>[1]) => { const shop = open(hook); prepare(shop); return shop; };
-  const active = (shop: Shop) => count(shop, "external_blocks WHERE status = 'active'");
+  const active = (shop: Shop) => count(shop, "external_blocks WHERE status = 'active'" + (name === "rehold" ? " AND title_snapshot='変更後'" : ""));
   const steps = async () => {
     let calls = 0;
     await press(fresh((call) => { calls = call + 1; }), randomUUID());

@@ -18,7 +18,7 @@ afterEach(() => {
 });
 
 // Written out, so that adding a route, moving it to another group or opening a group in production is seen in review.
-it("has these routes and no other, each in its group, and all but registering a customer are open in production", async () => {
+it("has only these routes, each in its group and with its production setting", async () => {
   const phone = createAppFixture(db, { ENVIRONMENT: "production" }), routes: Record<string, string> = {};
   for (const { method, path } of appApiRoutes.routes) {
     asked.length = 0;
@@ -35,21 +35,37 @@ it("has these routes and no other, each in its group, and all but registering a 
     "GET /customers/:id": "read open",
     "GET /sent/:operation/:key": "read open",
     "POST /customers": "register off",
+    "POST /customers/:id/edit": "profile off",
+    "POST /customers/:id/withdraw": "profile off",
     "POST /bookings": "answer open",
     "POST /bookings/:id/approve": "answer open",
     "POST /bookings/:id/reject": "answer open",
     "POST /bookings/:id/move": "change open",
+    "POST /bookings/:id/revise": "edit off",
     "POST /bookings/:id/cancel": "change open",
     "POST /blocks": "hold open",
+    "POST /blocks/:id/revise": "edit off",
     "POST /blocks/:id/cancel": "hold open",
     "POST /blocks/:id/book": "adopt open"
   });
-  const { status, json } = await phone.send("GET", "/desk");
-  expect({ status, alerts: json.alerts, holds: json.holds, adopts: json.adopts, registers: json.registers }).toEqual({ status: 200, alerts: [expect.objectContaining({ kind: "push" })], holds: true, adopts: true, registers: false });
+  expect(await phone.send("GET", "/desk")).toMatchObject({
+    status: 200, json: { alerts: [{ kind: "push" }], holds: true, adopts: true, registers: false, edits: false, profiles: false }
+  });
 });
 
-it.each(["local", "staging", "production", undefined])("opens registration only in local and staging (%s)", (ENVIRONMENT) => {
-  expect(isAppApiEnabled({ ENVIRONMENT }, "register")).toBe(ENVIRONMENT === "local" || ENVIRONMENT === "staging");
+it.each(["local", "staging", "production", "preview", undefined])("opens registration, edits and profile changes only in local and staging (%s)", (ENVIRONMENT) => {
+  const open = ENVIRONMENT === "local" || ENVIRONMENT === "staging";
+  expect(isAppApiEnabled({ ENVIRONMENT }, "register")).toBe(open);
+  expect(isAppApiEnabled({ ENVIRONMENT }, "edit")).toBe(open);
+  expect(isAppApiEnabled({ ENVIRONMENT }, "profile")).toBe(open);
+});
+
+it.each(["local", "staging"])("offers profile changes only with a device signature (%s)", async (ENVIRONMENT) => {
+  const phone = createAppFixture(db, { ENVIRONMENT });
+  expect(await phone.send("GET", "/desk")).toMatchObject({ status: 200, json: { edits: true, profiles: true } });
+  for (const action of ["edit", "withdraw"]) {
+    expect(await phone.send("POST", `/customers/x/${action}`, {}, { proof: null })).toMatchObject({ status: 401, json: { error: "device" } });
+  }
 });
 
 // Also written out: the app must be able to ask for permission and the key must be in place before the first notice.
