@@ -205,6 +205,23 @@ describe("admin settings — business hours endpoints", () => {
     }
   });
 
+  it("refuses a full week replacement if one weekday has multiple windows", async () => {
+    const db = createMigratedSqliteD1();
+    try {
+      insertAdminUser(db);
+      seedStore(db);
+      db.sqlite.exec(`INSERT INTO store_business_hours (id, store_id, weekday, opens_at, closes_at)
+        VALUES ('first', 'store_test', 1, '09:00', '12:00'), ('second', 'store_test', 1, '13:00', '17:00')`);
+      const access = createBizHoursAccessFixture();
+      vi.stubGlobal("fetch", createFetchMock(access.jwk));
+      const path = "/api/admin/settings/business-hours/store_test";
+      const response = await adminRequest(db, access.token, "PUT", path, { hours: defaultHours });
+      expect(response.status).toBe(400);
+      expect(db.sqlite.prepare("SELECT id FROM store_business_hours WHERE store_id='store_test' ORDER BY id").all())
+        .toEqual([{ id: "first" }, { id: "second" }]);
+    } finally { db.sqlite.close(); }
+  });
+
   it("preserves partial stored hours and treats missing weekdays as closed without filling them", async () => {
     const db = createMigratedSqliteD1();
     try {

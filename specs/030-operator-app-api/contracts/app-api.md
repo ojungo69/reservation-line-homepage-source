@@ -45,6 +45,10 @@
   closures: boolean,                                             // 組 `closure` が開いているか（042。無ければ作成・取消は不可）
   visits: boolean,                                               // 組 `visit` が開いているか（043。無ければ来店操作は不可）
   finds: boolean,                                                // 組 `find` が開いているか（044。無ければ予約検索・変更履歴は不可）
+  transfers: boolean,                                            // 店替えが使えるか（045。無ければ不可）
+  series: boolean,                                               // まとめ予約が使えるか（046。無ければ不可）
+  canSetHours: boolean,                                          // 曜日の営業時間を変更できるか（047。無ければ不可）
+  stats: boolean,                                                // 月別の集計を読めるか（047。無ければ不可）
   closureList: Closure[],                                        // 表示期間と重なる休業（042）
   alerts: { kind: "line" | "answer" | "change" | "push", text }[] }   // line は月の送信を使い切ったとき。ほかは、その組を切ってある間
 
@@ -67,7 +71,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 
 `Customer = { id, name, kana, phoneTail, visits, last: { start, storeId, menuIds, menuText } | null, next: { start, storeId } | null }`
 
-予約の `can` は、いまできる操作と、そのときの知らせ: 承認待ちなら `approve`（友だちで、`answerBy` の前だけ）と `reject`、確定した先の予約で来店前なら `move` と `cancel`。`move` ができ、組 `edit` が開いているときは `revise` も付く。値は開始を変えた場合の見込みで、`move` と同じ。知らせは `"line"`、`"none"`（届かない）、`"unlikely"`（月の送信数が目安を超えた）。切ってある組の操作は入れない。
+予約の `can` は、いまできる操作と、そのときの知らせ: 承認待ちなら `approve`（友だちで、`answerBy` の前だけ）と `reject`、確定した先の予約で来店前なら `move` と `cancel`。`move` ができ、組 `edit` が開いているときは `revise` も付く。値は開始を変えた場合の見込みで、`move` と同じ。知らせは `"line"`、`"none"`（届かない）、`"unlikely"`（月の送信数が目安を超えた）。`move` ができ、組 `transfer` が開いていれば `transfer: "none"` が付く。切ってある組の操作は入れない。
 
 `clashes` は、承認待ちの施術の時間に重なる外の予定（最後の `rules.cleaning` 分だけの重なりは含めない）。アプリからの承認は、見せた番号を更新時にも照合する。
 
@@ -97,15 +101,17 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 
 `tell` の決め方は、どの環境でも同じ。本番のほかでは送信そのものを止めているので、`line` と答えても届かない。
 
-答えが届かなかった操作は、`GET /sent/:operation/:key`（組 `read`。`operation` は `approve`・`reject`・`move`・`cancel`・`create`・`adopt`・`hold`・`unhold`・`register`・`revise`・`rehold`・`profile`・`withdraw`・`close`・`reopen`・`attendance`・`visit_note`・`receive`・`undo_receipt`）で、済んだかを聞ける。`{ ok, done: false }` か、予約なら `{ ok, done: true, booking, tell }`。何も変えない。予約の姿だけでは、ほかの人が後から変えたのか、よく似た別の予約なのかが分からないので、番号で答える。要求がまだ動いている間は `false` になりうるので、最後に送ってから 30 秒より後に聞く。番号は 24 時間残る。
+答えが届かなかった操作は、`GET /sent/:operation/:key`（組 `read`。`operation` は `approve`・`reject`・`move`・`cancel`・`create`・`adopt`・`hold`・`unhold`・`register`・`revise`・`rehold`・`profile`・`withdraw`・`close`・`reopen`・`attendance`・`visit_note`・`receive`・`undo_receipt`・`transfer`・`series`・`hours`）で、済んだかを聞ける。`{ ok, done: false }` か、予約なら `{ ok, done: true, booking, tell }`。何も変えない。予約の姿だけでは、ほかの人が後から変えたのか、よく似た別の予約なのかが分からないので、番号で答える。要求がまだ動いている間は `false` になりうるので、最後に送ってから 30 秒より後に聞く。番号は 24 時間残る。
 
 | 経路 | 組 | ほかの本文 |
 |---|---|---|
 | `POST /bookings/:id/approve` | `answer` | `clashes?`（人に見せた重なりの `id`） |
 | `POST /bookings/:id/reject` | `answer` | `reason?`（300 字まで） |
 | `POST /bookings` | `answer` | `customerId`、`storeId`、`menuIds`（1〜12）、`start`、`quiet?` |
+| `POST /series` | `series` と `answer` | 確認の本文と `seen`（046） |
 | `POST /bookings/:id/move` | `change` | `start` |
 | `POST /bookings/:id/revise` | `edit` | `start`、`menuIds`、`minutes`、`quiet?` |
+| `POST /bookings/:id/transfer` | `transfer` と `change` | `storeId`、`start`、`seen`（045） |
 | `POST /bookings/:id/cancel` | `change` | — |
 
 - 040 の組 `edit` は `local` と `staging` だけ。予約の `revise` は、変えない欄も含めて開始・メニュー・施術時間を全部送る。店とお客様は固定。変更が無ければ 400 `invalid`。
@@ -165,7 +171,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 
 ### 初めてのお客様を登録する（039）
 
-`POST /customers`（組 `register`）の本文は `{ key, name, kana?, phone?, seen? }` だけ。`key` は小文字の UUID。名前は前後の空白を除いて 1〜120 字、よみは 120 字まで。よみと電話番号は空欄可。電話番号は管理画面と同じ規則で確かめる。成功は `200 { ok: true, customerId }`。予約は別の番号で行う。登録ではだれにも知らせない。
+`POST /customers`（組 `register`）の本文は `{ key, name, kana?, phone?, seen? }` だけ。`key` は小文字の UUID。名前は前後の空白を除いて 1〜120 字、よみは 120 字まで（どちらも UTF-16 の単位で数える）。よみと電話番号は空欄可。電話番号は管理画面と同じ規則で確かめる。成功は `200 { ok: true, customerId }`。予約は別の番号で行う。登録ではだれにも知らせない。
 
 - 未統合・未アーカイブの方で、空白を除いた名前か正規化した電話番号が一致し、未確認の方がいれば `409 { ok: false, error: "similar", matches: [{ id, name, kana, phoneTail }], more }`。電話番号は末尾 4 桁だけ。よみ・番号がなければそれぞれ `null`。
 - 別の方として登録するときは、新しい `key` と、確認した全員の顧客番号の配列 `seen`（20 件まで）を送る。一致が増えたら再確認。20 件を超えると先頭 20 件と `more: true` を返し、登録できない。
@@ -182,7 +188,7 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 | `POST /customers/:id/withdraw` | `{ key }` | `{ ok: true, customerId }` |
 
 - `was` は開いたときの値そのまま、`set` は保存する値。同じ 1〜5 欄を入れる。名前とよみは `customer.name`・`customer.kana`、電話は `phone`、メモとアレルギーは `notes.memo`・`notes.allergy` から取る。例は `{"was":{"memo":null},"set":{"memo":"追記"}}`（`key` は省略）。
-- `name` は 1〜120 字、`kana` は 120 字、`memo` は 1,000 字まで。前後の空白を除く。`allergy` は空白を除く前に 2,000 字まで。`phone` は登録と同じ規則で、伏せ字は不可。名前以外は `null` で消せる。空欄も `null`。保存値が変わらない欄や未知の欄は 400 `invalid`。特定できるときは `field` を付ける。
+- `name` は 1〜120 字、`kana` は 120 字、`memo` は 1,000 字まで（UTF-16 の単位で数える）。前後の空白を除く。`allergy` は空白を除く前に 2,000 字まで。`phone` は登録と同じ規則で、伏せ字は不可。名前以外は `null` で消せる。空欄も `null`。保存値が変わらない欄や未知の欄は 400 `invalid`。特定できるときは `field` を付ける。
 - 1 欄でも `was` と違えば全体を止め、409 `changed` に競合した欄名の配列 `fields` と `current: { name, kana, phone, memo, allergy }` を付ける。変える名前・電話がほかの方と一致したときは 039 と同じ 409 `similar` と `seen`。電話の変更で予約時間が重なると 409 `double`。
 - 取消できるのはアプリで登録して 24 時間未満の有効な方。登録した人以外でもよい。予約・来店・LINE 連携・統合先のいずれかに該当すると 409 `linked` に `reason`（`booking`・`visit`・`line`・`merge`）が付く。取消済みの予約、無効な来店、ブロック済みの連携も数える。対象外の登録は 403 `forbidden`、期限は 409 `too_late`、利用停止中は 409 `blocked`、アーカイブ済みは 409 `done`。復元は管理画面で行う。
 - `GET /sent/profile/:key`・`GET /sent/withdraw/:key` は、本人の成功に限り上表の答えに `done: true` を加える。編集後の詳細は照会時点のもの。取消や統合などで詳細が非表示なら `{ ok: true, done: true, customerId }` だけを返す。未確認は `{ ok: true, done: false }`。同じ操作番号の再送は 039 と同じ。別人・別の対象への使い回しは 409 `done`。取消後も登録番号の成功は残る。
@@ -231,3 +237,58 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 - 照会は順に `attendance`、`visit_note`、一覧は対象外、`receive`、`undo_receipt`。本人の成功は表の答えに `done: true` を足す。`appliedVersion` と `receiptId` は操作時のもの。予約・来店・未納は現在の状態。組を閉じても照会できる。
 - 再送・照会で有効な来店がなければ `visitId` と `noteVersion` は `null`。予約の完全削除後も成功した操作の `bookingId` と適用版・受取番号は残り、表の `booking`、`attendance`、`fee` は `null` になる。
 - 時刻前は 400 `closed`、来店前の記録は 409 `no_visit`、無効な来店は 404 `gone`、処理済みは 409 `done`。競合は 409 `changed` と現在の `booking, attendance, fee`、記録なら `visit` も返す。受取を戻せない場合は 409 `receipt_changed`。
+
+### 店替え（045）
+
+組 `transfer` は `local` と `staging` だけ。確認にも確定にも `change` が必要。来店前で開始が未来の確定予約を、別の店へ移す。
+
+| 経路 | 本文 | 成功 |
+|---|---|---|
+| `POST /bookings/:id/transfer-preview` | `{ version, storeId, start }` | `{ ok, menuIds, currentMinutes, minutes, end, release, prices, seen, tell: "none" }` |
+| `POST /bookings/:id/transfer` | `{ key, version, storeId, start, seen }` | `{ ok, booking, tell: "none" }` |
+
+- `start` は UTC の `YYYY-MM-DDTHH:mm:ss.sssZ`、未来の 5 分きざみ。確認では枠を取らない。移動先の有効な枠が一つに決まらない場合や、同店または同じ Google カレンダーを使う店への移動は、確認・確定ともに 400 `invalid`。
+- 予約時の分類込みの名前を順に照合する。写しがない予約は主施術を使う。対応する有効な施術がない、複数ある、同じ施術に重複する、時間の上限を超える場合は 409 `menu`。
+- `currentMinutes` は元の予約の施術分、`minutes` は移動先の組合せの標準分。どちらも片付けを含まない。短くなる場合も `minutes` で確定する。`end` は `start` から `minutes` 分後、`release` はその 5 分後。
+- `prices` は `menuIds` と同順の `{ from: string | null, to: string | null }[]`。両店の現在の表示で、登録した料金表示を優先し、なければ組合せを反映した金額、未登録は `null`。移す前に料金を確認する。
+- `seen` は確認内容の照合値（小文字 16 進 64 字）。そのまま確定に渡す。版や照合値が違えば 409 `changed` と現在の予約。旧予定の同期中や台帳の不一致は 409 `syncing`。片付けまでの枠・メモとの重なりは 409 `taken`、同じお客様は 409 `double`、利用停止は 409 `blocked`、時間外と休業は 400 `closed`。
+- 予約番号は同じ。店替えの LINE は送らない。`quiet: true` と同じく、前の操作で送信待ちの知らせは残り、送信時点の店と開始時刻が載る。事前の案内は新しい予約内容で続く。
+- 送り直しと `GET /sent/transfer/:key` は本人の成功だけを現在の予約と `tell: "none"` で返す。別人や別の予約への番号の使い回しは 409 `done`。組を閉じても `read` で照会できる。
+
+### 次回をまとめて予約する（046）
+
+確認と確定には組 `series` と `answer` が必要。`series` は `local` と `staging` だけで開く。
+
+| 経路 | 本文 | 成功 |
+|---|---|---|
+| `POST /series/preview` | `{ customerId, storeId, menuIds, first, weeks, count, changes?, quiet? }` | `{ ok, items, tell, seen }` |
+| `POST /series` | 確認の本文に `key` と `seen` を追加 | `{ ok, bookings, tell }` |
+| `GET /sent/series/:key` | なし。組 `read` | `{ ok, done: false }` または `{ ok, done: true, bookings, tell }` |
+
+- 登録済みの顧客、枠が一つに決まる店、有効な施術 1〜12 個を全回で共用。`first` から `weeks`（整数 1〜8）週ごとに初回を含め `count`（整数 2〜4）件。2 週ごとに 3 件なら `weeks: 2, count: 3`。
+- `changes` は `{ index, start }[]`。初回が 1。同じ回の重複指定は不可。指定した回だけを替え、後の回は元の `first` を基準にする。開始は UTC の `YYYY-MM-DDTHH:mm:ss.sssZ`、未来の 5 分きざみ。日本の今日から 26 週後の当日まで。逆順と片付けまでの重なりは不可。
+- 確認では枠を取らない。`items` は順に `{ index, start, end, release, reason?, alternatives }`。入る回の候補は空配列。入らない回は `closed`（時間外・休業）、`taken`（枠の重なり）、`double`（顧客・電話の重なり）。候補は同日、前日、翌日の順で元の時刻に近い開始を計 3 件まで。同差なら早い順。
+- `seen` は小文字 16 進 64 字の照合値。条件や知らせ方が変われば 409 `changed`、利用停止は 409 `blocked`。409 `taken`・`double` と営業時間外・休業の 400 `closed` には調べ直した `items` を付ける。1 件でも入らなければ全件を戻す。
+- 確定の LINE は一意の連携先に一覧を 1 通。`quiet: true` または `tell: "none"` なら作らない。事前のお知らせは各回に残る。`tell` は確定時の見込みで、到達を表さない。
+- 同じ本人・顧客・店での再送と、本人の照会は、確定順の現在の `Booking` 配列と確定時の `tell` を返す。別人・別顧客・別店舗への番号の使い回しは 409 `done`。組を閉じても照会できる。
+
+### 営業時間と月別集計（047）
+
+組 `hours` と `stats` はそれぞれ `local` と `staging` だけで開く。
+
+| 経路 | 組 | 本文 | 成功 |
+|---|---|---|---|
+| `POST /stores/:id/hours/read` | `hours` | `{ date }` | `{ ok, week, override: null, closures: Closure[] }` |
+| `POST /stores/:id/hours` | `hours` | `{ key, weekday, was, set }` | `{ ok, storeId, weekday, current }` |
+| `GET /sent/hours/:key` | `read` | なし | `{ ok, done: false }` または `{ ok, done: true, storeId, weekday, current }` |
+| `POST /stats/month` | `stats` | `{ month: "YYYY-MM" }` | `{ ok, month, asOf, stores }` |
+
+- `week` は日曜 0 から土曜 6 までの 7 要素。各要素は開店順の時間帯の配列。未登録は空配列。時間帯は `{ opensAt, closesAt, closed }`。時刻は同日内の `HH:mm` で開店が閉店より前。`closed` は真偽値。休みにしても登録済みの時刻は保つ。
+- `date` は休業を調べる日。指定した店でその日に重なる休業を返す。日付で営業時間を変更することはできない。
+- `weekday` は整数。`was` は見たときの `week[weekday]`、`set` は時間帯 1 件、`current` は現在のその曜日の配列。複数時間帯なら 409 `multiple`、見た値と違えば 409 `changed`。どちらにも `current` を付ける。
+- まだ終わっていない承認待ち・確定の予約やミニモの確定枠が、片付けを含めて新たにはみ出せば 409 `booked`。042 と同じ `bookings` と、該当すれば `blocks` を返す。休業や競合の一覧が 1,000 件を超えると 500 `incomplete`。店が無ければ 404 `gone`。
+- 同じ本人・店・曜日の再送と本人の照会は現在の時間帯を返す。別人・別店舗・別曜日への番号の使い回しは 409 `done`。`hours` を閉じても照会できる。
+- `asOf` は要求時刻。`stores` は各店の `{ storeId, bookings, visits, noShows, cancelled, newCustomers, returningCustomers, openMinutes, usedMinutes, estimated }` の配列。日本時間の開始月で、確定・来店済み・来店なしを予約数に含める。来店なしは別にも数える。
+- `cancelled` は `{ shop, customer }`。日本時間の予約開始予定月で店側と顧客側のキャンセル件数をそれぞれ返す。該当なしは 0。却下・期限切れの申込みは含めない。
+- 来店数は手入力を含む有効な来店記録の件数。チェックインだけの予約と無効な記録は含めない。人数は同店同月に 1 人 1 回。全店を通じた初回の来店を含めば新規、ほかは再来。
+- 営業分数は現在の曜日設定から休業を引く。当月以前は `estimated: true`。使用分数は未来分を含む確定・来店済みの開始から片付け終了までのうち営業中の部分。重なりは 1 回だけ。稼働率は使用分数を営業分数で割って表示し、営業 0 分は「—」。

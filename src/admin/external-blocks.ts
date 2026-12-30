@@ -10,7 +10,7 @@ import {
   startedIdempotencyStatement,
   succeededIdempotencyStatement,
 } from "./settings-common";
-import { ACTIVE_EXTERNAL_BLOCK_OVERLAP_SQL } from "./reservation-reschedule";
+import { ACTIVE_EXTERNAL_BLOCK_OVERLAP_SQL } from "../reservations/business-hours";
 import { generateSlotTimesForRange, isBookingCatalogGuardError, minimoSlotGuard } from "../reservations/slot-times";
 import { classifyReservationWriteError } from "../reservations/write-error";
 import { captureBatchWriteFailure } from "../sentry-helpers";

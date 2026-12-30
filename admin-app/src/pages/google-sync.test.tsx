@@ -113,6 +113,12 @@ describe("notification acknowledgement in GoogleSyncPage", () => {
     expect(screen.getByRole("button", { name: "確認済み" })).toBeTruthy();
   });
 
+  it("shows the series confirmation label in the acknowledgement dialog", async () => {
+    await renderJob({ templateKey: "reservation_series_confirmed" });
+    await userEvent.click(screen.getByRole("button", { name: "確認済み" }));
+    expect(within(screen.getByRole("dialog")).getByText("通知: 予約の一括確定")).toBeTruthy();
+  });
+
   it("does not assume an unclassified historical 429 was a monthly quota failure", async () => {
     await renderJob({ lastError: "line-http-429" });
     expect(screen.getByRole("button", { name: "リトライ" })).toBeTruthy();

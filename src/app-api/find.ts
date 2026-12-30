@@ -146,7 +146,7 @@ const changes = ({ action, metadata_json }: HistoryRow) => {
     const ids = menuIds(data.serviceIds ?? [data.serviceId]);
     if (ids) after.menuIds = ids;
     if (validStatus(data.status)) after.status = data.status;
-  } else if (action === "admin_reservation_edited" || action === "admin_reservation_menu_changed" ||
+  } else if (action === "admin_reservation_transferred" || action === "admin_reservation_edited" || action === "admin_reservation_menu_changed" ||
              action === "admin_reservation_rescheduled" || action === "google_reservation_time_changed") {
     const google = action === "google_reservation_time_changed";
     const start = google ? data.old_start_at : data.previousStartAt, next = google ? data.new_start_at : data.nextStartAt;
@@ -155,7 +155,10 @@ const changes = ({ action, metadata_json }: HistoryRow) => {
     if (instant(release) && instant(until)) pair("release", release, until);
     const old = menuIds(data.previousServices), menus = menuIds(data.nextServices);
     if (old && menus) pair("menuIds", old, menus);
-    const edit = action === "admin_reservation_edited";
+    const edit = action === "admin_reservation_edited" || action === "admin_reservation_transferred";
+    if (action === "admin_reservation_transferred" && validId(data.previousStoreId) && validId(data.nextStoreId)) {
+      pair("storeId", data.previousStoreId, data.nextStoreId);
+    }
     const from = edit ? minutes(data.previousMinutes, 0) : minutes(data.previousDurationMinutes, RESERVATION_INTERVAL_MINUTES);
     const to = edit ? minutes(data.nextMinutes, 0) : minutes(data.nextDurationMinutes, RESERVATION_INTERVAL_MINUTES);
     if (from && to) pair("minutes", from, to);
@@ -204,7 +207,7 @@ const history = async ({ c, db, body }: AppRequest, customer: boolean) => {
           (kind = 'reservation' AND action IN (
             'public_reservation_created', 'admin_reservation_created', 'admin_reservation_approved', 'admin_reservation_reject',
             'admin_reservation_cancel', 'admin_reservation_complete', 'admin_reservation_no_show', 'admin_reservation_correct_no_show',
-            'admin_reservation_restore_completed', 'admin_reservation_edited', 'admin_reservation_rescheduled', 'admin_reservation_menu_changed',
+            'admin_reservation_restore_completed', 'admin_reservation_transferred', 'admin_reservation_edited', 'admin_reservation_rescheduled', 'admin_reservation_menu_changed',
             'system_reservation_auto_completed', 'system_reservation_expired', 'google_reservation_time_changed', 'reservation.cancellation_fee_update'))
           OR (kind = 'customer_visit' AND action IN ('customer.visit_notes_update', 'customer.visit_manual_add',
             'customer.visit_manual_update', 'customer.visit_manual_delete'))

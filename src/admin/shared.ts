@@ -216,6 +216,13 @@ export const LINE_IDENTITY_RECENCY_ORDER_BY =
 export const VISITED_AT_JST_ORDER_KEY =
   "CASE WHEN length(visited_at) = 10 THEN visited_at ELSE datetime(visited_at, '+9 hours') END";
 
+export const ONLY_CHAIR_SQL = `SELECT id FROM store_resources WHERE store_id = ? AND active = 1 GROUP BY store_id HAVING COUNT(*) = 1`;
+
+export const UNIQUE_LINE_ID = `
+  SELECT MIN(li.id) FROM line_identities li
+  WHERE li.customer_id = ? AND li.provider = 'line' AND li.channel_id = ?
+  HAVING COUNT(*) = 1`;
+
 export const RESERVATION_LINE_FRIEND_STATUS_SUBQUERY = `(
   SELECT li.official_friend_status
   FROM line_identities li

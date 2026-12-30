@@ -1,21 +1,23 @@
 import type { ContentfulStatusCode } from "hono/utils/http-status";
-import { commitAdminReservationEdit } from "../admin/reservation-menu-change";
+import { commitAdminReservationEdit, transferReservation } from "../admin/reservation-menu-change";
 import { createAdminReservation } from "../admin/reservation-create";
 import {
   commitAdminRescheduleReservation, previewAdminRescheduleReservation, RESCHEDULE_PREVIEW_CONTRACT, type AdminReschedulePreviewRequest
 } from "../admin/reservation-reschedule";
-import { parseStrictIsoOffsetInstantMs } from "../admin/parse-iso-instant";
-import { runAdminReservationAction } from "../admin/reservations";
+import { parseIsoInstantToCanonical, parseStrictIsoOffsetInstantMs } from "../admin/parse-iso-instant";
+import { menusJson, runAdminReservationAction } from "../admin/reservations";
+import { businessHoursStatement, weekdayHours, type StoredHour } from "../admin/settings-business-hours";
 import { fetchClosure } from "../admin/settings-closures";
 import { fetchAdminActionIdempotency } from "../admin/settings-common";
 import { isAdminMutationRateLimited } from "../admin/settings-route-helpers";
 import { adminWriteSnapshot } from "../admin/write-authorization";
 import { sha256Hex } from "../crypto-utils";
+import { errorText } from "../logging";
 import { getString, getStringArray, scheduleQueueKicks, triggerReservationWorkflow } from "../routes/shared";
-import { isWorkflowEnabled } from "../runtime-config";
+import { isAppApiEnabled, isWorkflowEnabled } from "../runtime-config";
 import { answer, refuse, type AppRequest } from "./auth";
 import { customerDetails, isAnswerable, readBooking, visitResult, type Operation, type VisitOperation } from "./bookings";
-import { readBlock, toClosure, type BookingRow } from "./desk";
+import { BOOKING_COLUMNS, BOOKING_FROM, readBlock, toBooking, toClosure, type BookingRow } from "./desk";
 import type { Tell } from "./tell";
 
 // Every write carries one number per press of a button. When no answer comes back the app sends the same thing again,
@@ -24,15 +26,16 @@ import type { Tell } from "./tell";
 export const KEY = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 const OPERATIONS = [
-  "approve", "reject", "move", "cancel", "create", "adopt", "hold", "unhold", "register", "revise", "rehold", "profile", "withdraw", "close", "reopen",
-  "attendance", "visit_note", "receive", "undo_receipt"
-] as const satisfies readonly (Operation | "create" | "adopt" | "hold" | "unhold" | "register" | "rehold" | "profile" | "withdraw" | "close" | "reopen" | VisitOperation)[];
+  "approve", "reject", "move", "transfer", "cancel", "create", "series", "adopt", "hold", "unhold", "register", "revise", "rehold", "profile", "withdraw", "close", "reopen",
+  "hours", "attendance", "visit_note", "receive", "undo_receipt"
+] as const satisfies readonly (Operation | "create" | "series" | "adopt" | "hold" | "unhold" | "register" | "rehold" | "profile" | "withdraw" | "close" | "reopen" | "hours" | VisitOperation)[];
 
 /** The number as it is stored. With the operation in it, a number cannot report another operation's success. */
 export const numberFor = (operation: (typeof OPERATIONS)[number], key: string) => `app:${operation}:${key}`;
 const REASON_LIMIT = 300;
 
 const REFUSALS: Record<string, readonly [ContentfulStatusCode, string]> = {
+  transfer_menu: [409, "menu"], syncing: [409, "syncing"],
   stale_snapshot: [409, "changed"], version_conflict: [409, "changed"], preview_stale: [409, "changed"],
   invalid_transition: [409, "done"], idempotency_conflict: [409, "done"],
   slot_unavailable: [409, "taken"], customer_time_conflict: [409, "double"], customer_blocked: [409, "blocked"],
@@ -99,7 +102,7 @@ export const registrationFor = async ({ db, nowMs }: AppRequest, number: string)
 export const targetHash = (request: AppRequest, number: string, id: string) =>
   sha256Hex(JSON.stringify([number, request.admin.id, id]));
 
-export const targetFor = async (request: AppRequest, number: string, type: "customer" | "store_closure" | "reservation") => {
+export const targetFor = async (request: AppRequest, number: string, type: "customer" | "store_closure" | "store_business_hours" | "reservation") => {
   const row = await fetchAdminActionIdempotency(request.db, number, new Date(request.nowMs).toISOString());
   if (!row) return null;
   if (row.status === "started") return { reason: "idempotency_in_progress" };
@@ -114,6 +117,37 @@ export const closureResult = async ({ db }: AppRequest, operation: "close" | "re
   return { closureId, closure: row && toClosure(row), keptCount: 0 };
 };
 
+export const hoursResult = async ({ db }: AppRequest, id: string) => {
+  const [storeId, day] = id.split(":"), weekday = Number(day);
+  const rows = await businessHoursStatement(db, storeId).all<StoredHour>();
+  return { storeId, weekday, current: weekdayHours(rows.results, weekday) };
+};
+
+export const seriesResult = async (request: AppRequest, number: string, target?: { customerId: string; storeId: string }) => {
+  const { db, c } = request, saved = await targetFor(request, number, "customer");
+  if (!saved) return null;
+  if (saved.id === undefined) return target ? fail(request, saved.reason) : null;
+  const audit = await db.prepare(`
+    SELECT metadata_json FROM audit_logs WHERE id = ? AND actor_id = ? AND action = 'admin_reservation_series_created'
+      AND target_type = 'customer' AND target_id = ?
+  `).bind(saved.auditId, request.admin.id, saved.id).first<{ metadata_json: string }>();
+  if (!audit) return refuse(c, 500, "failed");
+  const { bookingIds, storeId, tell }: { bookingIds: string[]; storeId: string; tell: Tell } = JSON.parse(audit.metadata_json);
+  if (target && (target.customerId !== saved.id || target.storeId !== storeId)) return refuse(c, 409, "done");
+  const { results } = await db.prepare(`
+    SELECT ${BOOKING_COLUMNS}, ${menusJson("r")} AS menus ${BOOKING_FROM}
+    JOIN json_each(?) ids ON ids.value = r.id ORDER BY ids.key
+  `).bind(JSON.stringify(bookingIds)).all<BookingRow & { menus: string }>();
+  if (results.length !== bookingIds.length) return refuse(c, 404, "gone");
+  if (target && results.some((row) => row.customer_id !== target.customerId)) return refuse(c, 409, "done");
+  const visits = isAppApiEnabled(c.env, "visit");
+  const bookings = results.map((row) => {
+    const menus = JSON.parse(row.menus) as { id: string; name: string }[];
+    return toBooking(row, menus.map(({ id, name }) => ({ reservation_id: row.id, service_id: id, name_snapshot: name })), visits);
+  });
+  return answer(c, { ...(!target && { done: true }), bookings, tell });
+};
+
 /**
  * What became of a number whose answer never arrived. The booking alone cannot tell: someone else may have changed it
  * since, or made one just like it. Only reads; the app asks once its last request can no longer be on its way.
@@ -122,24 +156,30 @@ export const readSent = async (request: AppRequest): Promise<Response> => {
   const { c } = request, operation = OPERATIONS.find((name) => name === c.req.param("operation")), key = c.req.param("key") ?? "";
   if (!operation || !KEY.test(key)) return refuse(c, 400, "invalid");
   const number = numberFor(operation, key);
-  if (operation === "attendance" || operation === "visit_note" || operation === "receive" || operation === "undo_receipt") {
+  if (operation === "transfer" || operation === "attendance" || operation === "visit_note" || operation === "receive" || operation === "undo_receipt") {
     try {
       const saved = await targetFor(request, number, "reservation");
-      return saved?.id ? await visitResult(request, operation, saved.id, saved.auditId, true) : answer(c, { done: false });
+      if (!saved?.id) return answer(c, { done: false });
+      return operation === "transfer" ? await transferResult(request, saved.id, true) : await visitResult(request, operation, saved.id, saved.auditId, true);
     } catch {
       return refuse(c, 500, "failed");
     }
   }
-  if (operation === "close" || operation === "reopen") {
+  if (operation === "hours" || operation === "close" || operation === "reopen") {
     try {
+      if (operation === "hours") {
+        const result = await targetFor(request, number, "store_business_hours");
+        return answer(c, result?.id ? { done: true, ...await hoursResult(request, result.id) } : { done: false });
+      }
       const result = await targetFor(request, number, "store_closure");
       return answer(c, result?.id ? { done: true, ...await closureResult(request, operation, result.id) } : { done: false });
     } catch {
       return refuse(c, 500, "failed");
     }
   }
-  if (operation === "register" || operation === "profile" || operation === "withdraw") {
+  if (operation === "register" || operation === "profile" || operation === "withdraw" || operation === "series") {
     try {
+      if (operation === "series") return await seriesResult(request, number) ?? answer(c, { done: false });
       const customerId = operation === "register" ? (await registrationFor(request, number))?.customerId : (await targetFor(request, number, "customer"))?.id;
       if (operation === "profile" && customerId) {
         const details = await customerDetails(request, customerId);
@@ -289,6 +329,50 @@ export const reviseBooking = change("revise", async (request, { id, number, vers
   if (!reason) kick(request, id, true);
   return reason;
 });
+
+const transferResult = async (request: AppRequest, id: string, sent = false) => {
+  if (!sent) scheduleQueueKicks(request.c, { google: true, minimoReservationId: id });
+  const found = await readBooking(request, id);
+  return found ? answer(request.c, { ...(sent && { done: true }), booking: found.booking, tell: "none" }) : refuse(request.c, 404, "gone");
+};
+
+const transfer = async (request: AppRequest, preview: boolean): Promise<Response> => {
+  const { c, db, admin, body, nowMs } = request, { key, version, storeId, start, seen } = body;
+  if (!isAppApiEnabled(c.env, "change")) return refuse(c, 404, "off");
+  const id = getString({ id: c.req.param("id") }, "id", 128);
+  if (!id || typeof version !== "number" || !Number.isSafeInteger(version) || version < 1 ||
+      typeof storeId !== "string" || !storeId.trim() || storeId.length > 64 ||
+      typeof start !== "string" || parseIsoInstantToCanonical(start) !== start ||
+      Object.keys(body).length !== (preview ? 3 : 5)) return refuse(c, 400, "invalid");
+  if (!preview && (typeof key !== "string" || !KEY.test(key) || typeof seen !== "string" || !/^[0-9a-f]{64}$/.test(seen))) {
+    return refuse(c, 400, "invalid");
+  }
+  const number = preview ? null : numberFor("transfer", key as string);
+  const previous = async () => {
+    if (!number) return null;
+    const saved = await targetFor(request, number, "reservation");
+    if (!saved) return null;
+    if (saved.reason) return fail(request, saved.reason);
+    return saved.id === id ? transferResult(request, id) : refuse(c, 409, "done");
+  };
+  try {
+    if (number && await isAdminMutationRateLimited(c, db, admin.id)) return refuse(c, 429, "wait");
+    const replay = await previous();
+    if (replay) return replay;
+    const resourceId = await onlyChair(request, storeId);
+    if (!resourceId) return refuse(c, 400, "invalid");
+    const commit = number ? { idempotencyKey: number, requestHash: await targetHash(request, number, id), seen: seen as string } : undefined;
+    const result = await transferReservation({ db, admin, nowMs, reservationId: id, expectedVersion: version, startAt: start, storeId, resourceId, commit });
+    if (typeof result === "string") return await previous() ?? await fail(request, result, id);
+    return result ? answer(c, result) : await transferResult(request, id);
+  } catch (error) {
+    console.error("[app-api] transfer failed", { error: errorText(error) });
+    return refuse(c, 500, "failed");
+  }
+};
+
+export const previewTransfer = (request: AppRequest) => transfer(request, true);
+export const transferBooking = (request: AppRequest) => transfer(request, false);
 
 /**
  * The booking that a number has made, now or before. The number has it, whatever has happened to it since, and whatever was

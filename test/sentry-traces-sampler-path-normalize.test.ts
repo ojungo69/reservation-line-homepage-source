@@ -719,6 +719,9 @@ describe("ADMIN_PATH_TEMPLATES table integrity", () => {
   });
 
   it("matchPathnameTemplate maps API + SPA paths to ID-free buckets and returns null only for genuinely untemplated paths", () => {
+    for (const path of ["/api/admin/app/v1/series", "/api/admin/app/v1/series/preview", "/api/admin/app/v1/stats/month"]) {
+      expect(matchPathnameTemplate(path)).toBe(path);
+    }
     // Known API routes resolve to their template…
     expect(matchPathnameTemplate("/api/admin/customers/abc-123-uuid")).toBe(
       "/api/admin/customers/:id"

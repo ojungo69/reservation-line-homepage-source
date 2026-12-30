@@ -11,6 +11,8 @@ import { logGoogleEvent } from "../logging";
 import { cancelUnreadBody, defaultOutboundFetcher } from "../outbound-timeout";
 import { CONTROL_CHARS_PATTERN, sanitizeCustomerNameForCalendarSummary } from "../pii-normalize";
 import { sha256Hex } from "../crypto-utils";
+import { requireOneChange } from "../admin/settings-common";
+import { isBookingCatalogGuardError } from "../reservations/slot-times";
 import { safeCaptureException } from "../sentry-helpers";
 import {
   isReservationStillUpsertable,
@@ -194,6 +196,27 @@ const MAX_ATTEMPTS = 5;
 
 const toIso = (ms: number) => new Date(ms).toISOString();
 
+const TRANSFER_DELETE = "transfer-delete:";
+const transferLedgerId = (key: string) => key.slice(TRANSFER_DELETE.length, key.lastIndexOf(":"));
+type TransferEvent = {
+  id: string;
+  store_id: string;
+  calendar_id: string;
+  google_event_id: string;
+  reservation_id: string;
+};
+
+export async function transferDeleteKey(row: TransferEvent): Promise<string> {
+  const fingerprint = await sha256Hex(JSON.stringify([row.store_id, row.calendar_id, row.google_event_id, row.reservation_id]));
+  return `${TRANSFER_DELETE}${row.id}:${fingerprint}`;
+}
+
+export const OTHER_EVENT_OWNER_SQL = `
+  EXISTS (SELECT 1 FROM reservations x JOIN stores s ON s.id = x.store_id
+    WHERE s.google_calendar_id = e.calendar_id AND x.google_event_id = e.google_event_id AND x.id <> e.reservation_id)
+  OR EXISTS (SELECT 1 FROM external_blocks b JOIN stores s ON s.id = b.store_id
+    WHERE s.google_calendar_id = e.calendar_id AND b.google_event_id = e.google_event_id)`;
+
 const isReservationSyncJob = (row: CalendarSyncJobRow): row is ReservationCalendarSyncJobRow => {
   return row.owner_type === "reservation" && row.reservation_id !== null && row.version !== null;
 };
@@ -347,14 +370,15 @@ function buildExternalBlockCalendarEvent(row: ExternalBlockCalendarSyncJobRow, s
 export const BULK_BACKFILL_DEDUPE_MARKER = ":title-backfill-";
 export const MAX_BULK_BACKFILL_JOBS_PER_RUN = 3;
 
-// Serialize provider writes per owner across cron, queue and Workflow invocations.
-const OTHER_ACTIVE_OWNER_CLAIM_SQL = `
+// A failed transfer deletion must also hold later writes and cancellations until recovery.
+const BLOCKING_OWNER_JOB_SQL = `
   SELECT 1 FROM calendar_sync_jobs active_owner
   WHERE active_owner.owner_type = calendar_sync_jobs.owner_type
     AND active_owner.owner_id = calendar_sync_jobs.owner_id
     AND active_owner.id <> calendar_sync_jobs.id
-    AND active_owner.status = 'processing'
-    AND active_owner.locked_until >= ?
+    AND ((active_owner.status = 'processing' AND active_owner.locked_until >= ?)
+      OR (active_owner.owner_type = 'reservation' AND active_owner.status <> 'succeeded'
+        AND active_owner.dedupe_key GLOB '${TRANSFER_DELETE}*'))
 `;
 
 const fetchNextCalendarSyncJob = async (
@@ -444,8 +468,10 @@ const fetchNextCalendarSyncJob = async (
         JOIN stores ON stores.id = COALESCE(reservations.store_id, external_blocks.store_id)
         WHERE calendar_sync_jobs.google_action IN ('upsert', 'delete')
           AND (${claimCondition})
-          AND stores.google_calendar_id IS NOT NULL
           AND (
+            (calendar_sync_jobs.owner_type = 'reservation' AND calendar_sync_jobs.google_action = 'delete'
+              AND calendar_sync_jobs.dedupe_key GLOB '${TRANSFER_DELETE}*')
+            OR stores.google_calendar_id IS NOT NULL AND (
             (
               calendar_sync_jobs.owner_type = 'reservation'
               AND reservations.id IS NOT NULL
@@ -493,8 +519,9 @@ const fetchNextCalendarSyncJob = async (
               AND calendar_sync_jobs.google_action = 'delete'
               AND (external_blocks.status = 'cancelled' OR external_blocks.source = 'minimo')
             )
+            )
           )
-          AND NOT EXISTS (${OTHER_ACTIVE_OWNER_CLAIM_SQL})
+          AND NOT EXISTS (${BLOCKING_OWNER_JOB_SQL})
       ${idFilterClause}
       ${bulkBackfillClause}
         ORDER BY calendar_sync_jobs.available_at ASC, calendar_sync_jobs.created_at ASC
@@ -614,7 +641,7 @@ const markJobProcessing = async (db: D1Database, row: CalendarSyncJobRow, nowMs:
             locked_until = ?,
             updated_at = ?
         WHERE id = ? AND attempts = ?
-          AND NOT EXISTS (${OTHER_ACTIVE_OWNER_CLAIM_SQL})
+          AND NOT EXISTS (${BLOCKING_OWNER_JOB_SQL})
           AND (
             (status IN ('queued', 'retryable') AND datetime(available_at) <= datetime(?))
             OR
@@ -723,8 +750,7 @@ const markCalendarSyncJobSuperseded = async (
 // the 30s default and push calendar_sync's worst case to 30 + 5×(30+30) = 330s,
 // over the 270s CLAIM_TASK_TIMEOUT_MS budget that cron-watchdog.ts sizes as
 // "calendar ≤5 × (10s owner-marker lookup + 30s write|delete)". Write and
-// delete each do at most one lookup + one mutation. A Minimo title can add 3s
-// per job, so the HTTP budget is at most 30 + 5×(3+10+30) = 245s (#563).
+// delete can add 3s for a Minimo title or a transfer access check, keeping the HTTP budget at 245s.
 const OWNER_MARKER_LOOKUP_TIMEOUT_MS = 10_000;
 // Runaway guard only. The shared deadline above is what actually bounds this;
 // a calendar would need thousands of matching events to reach it.
@@ -1040,8 +1066,85 @@ type GoogleMutation = {
   now: () => number;
 };
 
+const readTransferEvent = async ({ db, row, claim, now }: GoogleMutation) => {
+  const id = transferLedgerId(row.dedupe_key);
+  const event = await db.prepare(`
+    SELECT e.id, e.store_id, e.calendar_id, e.google_event_id, e.reservation_id, e.status, e.google_etag
+    FROM google_calendar_events e
+    JOIN stores old ON old.id = e.store_id AND old.google_calendar_id = e.calendar_id
+    JOIN reservations r ON r.id = e.reservation_id
+    JOIN stores current ON current.id = r.store_id
+    JOIN calendar_sync_jobs j ON j.owner_type = 'reservation' AND j.owner_id = e.reservation_id
+    WHERE e.id = ? AND e.source_type = 'reservation' AND e.status IN ('active','deleted')
+      AND current.google_calendar_id IS NOT e.calendar_id
+      AND j.id = ? AND j.attempts = ? AND j.locked_until = ? AND j.locked_until > ?
+      AND j.status = 'processing' AND j.google_action = 'delete' AND j.dedupe_key = ?
+      AND NOT (${OTHER_EVENT_OWNER_SQL})
+  `).bind(id, ...calendarSyncJobClaimBindings(row, claim), toIso(now()), row.dedupe_key)
+    .first<TransferEvent & { status: string; google_etag: string | null }>();
+  return event && event.reservation_id === row.owner_id && await transferDeleteKey(event) === row.dedupe_key ? event : null;
+};
+
+const unverifiedTransfer = { ok: false, reason: "transfer-event-unverified" } as const;
+
+async function googleDeleteError({ row, accessToken, fetcher }: GoogleMutation, status: number) {
+  if (status === 410) return;
+  if (status !== 404) return { ok: false as const, reason: `google-http-${status}` };
+  if (!row.dedupe_key.startsWith(TRANSFER_DELETE)) return;
+  // A lost share also returns 404. The calendar.events token can check access to private events via events.list.
+  const url = `${GOOGLE_CALENDAR_API_BASE}/${encodeURIComponent(row.calendar_id)}/events?maxResults=1&fields=accessRole`;
+  try {
+    const response = await fetcher(url, {
+      method: "GET", headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(3_000)
+    });
+    if (!response.ok) {
+      await cancelUnreadBody(response);
+      return { ok: false as const, reason: `google-http-${response.status}` };
+    }
+    const { accessRole } = await response.json() as { accessRole?: string };
+    if (accessRole !== "owner" && accessRole !== "writer") return unverifiedTransfer;
+  } catch {
+    return { ok: false as const, reason: "google-fetch-failed" };
+  }
+}
+
+async function inspectTransferEvent(input: GoogleMutation): Promise<OwnerMarkerLookup> {
+  const { row, accessToken, fetcher } = input;
+  const id = row.google_event_id;
+  if (!id) return unverifiedTransfer;
+  const target = { ok: true as const, eventId: id, tombstoneIds: [], hasMore: false };
+  const url = `${GOOGLE_CALENDAR_API_BASE}/${encodeURIComponent(row.calendar_id)}/events/${encodeURIComponent(id)}`;
+  const fields = "id,etag,status,visibility,extendedProperties(private)";
+  try {
+    const response = await fetcher(url + "?" + new URLSearchParams({ fields }), {
+      method: "GET", headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(OWNER_MARKER_LOOKUP_TIMEOUT_MS)
+    });
+    if (!response.ok) {
+      await cancelUnreadBody(response);
+      return await googleDeleteError(input, response.status) ?? { ...target, alreadyDeleted: true };
+    }
+    const event = await response.json() as GoogleEventResponse & Partial<GoogleCalendarEventPayload> & { status?: string };
+    if (event?.id !== id) return unverifiedTransfer;
+    if (event.status === "cancelled") return { ...target, alreadyDeleted: true };
+    const owner = event.extendedProperties?.private;
+    const tag = event.etag;
+    if (event.status !== "confirmed" || event.visibility !== "private" || owner?.app !== "reservation-line-homepage"
+      || owner.owner_type !== "reservation" || owner.reservation_id !== row.owner_id || owner.store_id !== row.store_id
+      || typeof tag !== "string" || !/^(?!\*$)[^\s,]{1,512}$/.test(tag)) return unverifiedTransfer;
+    return { ...target, alreadyDeleted: false, tag };
+  } catch {
+    return { ok: false, reason: "google-fetch-failed" };
+  }
+}
+
 const resolveGoogleEventId = async (input: GoogleMutation, includeDeleted: boolean): Promise<OwnerMarkerLookup> => {
   const { row, accessToken, fetcher } = input;
+  if (row.dedupe_key.startsWith(TRANSFER_DELETE)) {
+    const target = await inspectTransferEvent(input);
+    if (!target.ok) return target;
+    const current = await readTransferEvent(input);
+    return current && (current.status === "active" || target.alreadyDeleted) ? target : unverifiedTransfer;
+  }
   if (row.owner_type === "external_block" && row.block_source === "minimo") {
     const target = await prepareMinimoTarget({
       ...input, calendarPath: `${GOOGLE_CALENDAR_API_BASE}/${encodeURIComponent(row.calendar_id)}/events`,
@@ -1212,17 +1315,10 @@ const deleteGoogleEvent = async (input: GoogleMutation) => {
 
   await cancelUnreadBody(response);
 
-  // 404 Not Found and 410 Gone both mean the event is already absent — the
-  // delete goal is met. Google Calendar returns 410 for already-deleted events
-  // ("Resource has been deleted"); this is unrelated to import-sync's 410,
-  // which signals sync-token invalidation.
-  if (!response.ok && response.status !== 404 && response.status !== 410) {
+  if (!response.ok) {
     if (row.block_source === "minimo" && response.status >= 500) await noteUncertainMinimoDelete(input.db, row, targetEventId);
-    // I2: DELETE failure reason beats duplicates-remaining.
-    return {
-      ok: false as const,
-      reason: `google-http-${response.status}`
-    };
+    const error = await googleDeleteError(input, response.status);
+    if (error) return error;
   }
 
   return {
@@ -1602,7 +1698,8 @@ const persistGoogleDeleteSuccess = async (
 
   // Owner clear (+ google_sync_state='synced') only on the final attempt.
   // Intermediate moreRemaining deletes still have orphans; writing 'synced' would lie.
-  if (!moreRemaining) {
+  const transfer = row.dedupe_key.startsWith(TRANSFER_DELETE);
+  if (!moreRemaining && !transfer) {
     // Codex #10: only clear reservations.google_event_id when the stored value still
     // matches what this delete job thought it was deleting. The previous
     // UPDATE was unconditional and clobbered a freshly-written google_event_id
@@ -1697,10 +1794,13 @@ const persistGoogleDeleteSuccess = async (
             WHERE calendar_id = ?
               AND google_event_id = ?
               AND reservation_id = ?
+              ${transfer ? "AND id = ? AND store_id = ? AND status IN ('active', 'deleted')" : ""}
               AND EXISTS (${calendarSyncJobClaimExistsSql})
           `
         )
-        .bind(nowIso, nowIso, row.calendar_id, deletedEventId, row.reservation_id, ...calendarSyncJobClaimBindings(row, claim)),
+        .bind(nowIso, nowIso, row.calendar_id, deletedEventId, row.reservation_id,
+          ...(transfer ? [transferLedgerId(row.dedupe_key), row.store_id] : []), ...calendarSyncJobClaimBindings(row, claim)),
+      ...(transfer ? [requireOneChange(db, nowIso)] : []),
       deleteHistoryInsert(db, row, deletedEventId, nowIso, claim)
     );
   }
@@ -1746,7 +1846,12 @@ const persistGoogleDeleteSuccess = async (
     );
   }
 
-  return finalizeDeleteBatch(db, row, claim, nowMs, moreRemaining, statements);
+  try {
+    return await finalizeDeleteBatch(db, row, claim, nowMs, moreRemaining, statements);
+  } catch (error) {
+    if (!transfer || !isBookingCatalogGuardError(error)) throw error;
+    return markCalendarSyncJobFailed(db, row, unverifiedTransfer.reason, claim, nowMs);
+  }
 };
 
 const persistExternalBlockGoogleEventSuccess = async (
@@ -2241,6 +2346,10 @@ const processGoogleDeleteJob = async (input: GoogleMutation): Promise<CalendarSy
   // Fail-closed on lookup failure: the staff cancel is already committed
   // locally, so retry until the marker search can prove presence or absence.
   const googleDelete = await deleteGoogleEvent(input);
+  if (googleDelete.ok && googleDelete.mutationIssued && input.row.dedupe_key.startsWith(TRANSFER_DELETE)
+    && !await readTransferEvent(input)) {
+    return markCalendarSyncJobFailed(input.db, input.row, unverifiedTransfer.reason, input.claim, input.now());
+  }
   // Re-read the clock like processGoogleWriteJob does: the marker lookup plus
   // the DELETE can burn ~40s, and a stale timestamp back-dates audit rows and
   // shortens the retry backoff computed from it.
@@ -2424,6 +2533,15 @@ const processCalendarSyncJob = async (input: {
     return markCalendarSyncJobFailed(input.db, input.row, "google-token-failed", input.claim, input.nowMs);
   }
 
+  if (input.row.dedupe_key.startsWith(TRANSFER_DELETE)) {
+    const old = await readTransferEvent({ ...input, accessToken });
+    if (!old) return markCalendarSyncJobFailed(input.db, input.row, unverifiedTransfer.reason, input.claim, input.now());
+    return processGoogleDeleteJob({
+      ...input, accessToken,
+      row: { ...input.row, store_id: old.store_id, calendar_id: old.calendar_id,
+        google_event_id: old.google_event_id, google_event_etag: old.google_etag }
+    });
+  }
   if (input.row.google_action === "delete") {
     return processGoogleDeleteJob({
       db: input.db,

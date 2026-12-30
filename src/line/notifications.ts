@@ -1,4 +1,6 @@
 import type { WorkerBindings } from "../bindings";
+import { UNIQUE_LINE_ID } from "../admin/shared";
+import { sha256Hex } from "../crypto-utils";
 import type { LineRateLimiter } from "./rate-limiter-do";
 import type { DailyOpsPayload, DailyOpsStats } from "../notifications/daily-ops-summary";
 import { safeCaptureException } from "../sentry-helpers";
@@ -50,6 +52,7 @@ type LineNotificationEnv = Pick<WorkerBindings, "LINE_MESSAGING_CHANNEL_ACCESS_T
   // self-service button. Optional so test fixtures may omit it; when absent
   // the card is rendered without the button.
   LINE_LIFF_ID?: string;
+  LINE_CHANNEL_ID?: string;
 };
 
 // Optional LINE templates. New owner rows use email and bypass this set; the
@@ -74,6 +77,7 @@ type LineNotificationJobRow = {
   store_name: string | null;
   store_timezone: string | null;
   start_at: string | null;
+  series_starts?: string[];
   status: string | null;
   // 顧客向け reservation_rejected 通知に含める却下理由 (BRANCH_A のみ実値、他は NULL)。
   rejection_reason: string | null;
@@ -81,6 +85,7 @@ type LineNotificationJobRow = {
   // Set just before an owner email send starts. A claimed row that
   // already carries it had a send whose outcome is unknown — see migration 0048.
   // On a customer's notice it says that LINE's free route is closed for this job (tryServiceMessage).
+  // On a series it is the time of the first push, kept across retries.
   email_inflight_at: string | null;
   // Step 3 — system-level payload (e.g. google_drift_alert counts). NULL for
   // reservation-backed rows.
@@ -555,6 +560,11 @@ const buildReservationBodyLines = (row: LineNotificationJobRow, lead: string): s
 ];
 
 const buildLineMessageText = async (db: D1Database, row: LineNotificationJobRow): Promise<string> => {
+  if (row.series_starts && row.store_timezone) {
+    const timezone = row.store_timezone;
+    return [lineMessageLeads.reservation_confirmed, `店舗: ${row.store_name}`,
+      ...row.series_starts.map((start) => formatReservationStart(start, timezone))].join("\n");
+  }
   // System-level owner alerts dispatch first; they depend on D1 store
   // lookup, not on reservation/store columns of the row.
   if (row.template_key === "google_drift_alert") {
@@ -586,10 +596,7 @@ const buildLineMessageText = async (db: D1Database, row: LineNotificationJobRow)
   return buildReservationBodyLines(row, lead).join("\n");
 };
 
-// Branch A: existing reservation-backed templates. Always-on. payload_json is
-// projected as `NULL` so this branch never references the 0013 migration
-// column — the dispatcher remains operable on a worker rolled forward before
-// `npm run d1:migrations:apply:<env>` adds notification_jobs.payload_json.
+// Reservation payloads are read at the send gate.
 const BRANCH_A_SQL = `
   SELECT
     notification_jobs.id AS job_id,
@@ -615,11 +622,12 @@ const BRANCH_A_SQL = `
     notification_jobs.created_at AS sort_created_at,
     notification_jobs.rowid AS sort_rowid
   FROM notification_jobs
-  JOIN reservations ON reservations.id = notification_jobs.reservation_id
-  JOIN stores ON stores.id = reservations.store_id
+  LEFT JOIN reservations ON reservations.id = notification_jobs.reservation_id
+  LEFT JOIN stores ON stores.id = reservations.store_id
   LEFT JOIN line_identities ON line_identities.id = reservations.line_identity_id
   LEFT JOIN customers resv_customer ON resv_customer.id = reservations.customer_id
   WHERE notification_jobs.recipient_type IN ('customer', 'owner')
+    AND (stores.id IS NOT NULL OR notification_jobs.template_key = 'reservation_series_confirmed')
     AND (
       (notification_jobs.status IN ('queued', 'retryable')
         AND datetime(notification_jobs.available_at) <= datetime(?))
@@ -631,6 +639,7 @@ const BRANCH_A_SQL = `
     AND notification_jobs.template_key IN (
       'reservation_pending_received',
       'reservation_confirmed',
+      'reservation_series_confirmed',
       'reservation_rejected',
       'reservation_time_changed',
       'reservation_cancelled_by_admin',
@@ -654,8 +663,7 @@ const BRANCH_A_SQL = `
 // DAILY_OPS_SUMMARY_DISPATCH_ENABLED) gate enqueue, so when a flag is
 // off no rows of that template exist to dispatch. Branch B itself is
 // only included in the SQL when at least one of the consumer-side flags
-// is set, so the dispatcher stays column-safe on a worker rolled forward
-// before the 0013 migration is applied.
+// is set.
 const BRANCH_B_SQL = `
   SELECT
     notification_jobs.id AS job_id,
@@ -696,14 +704,6 @@ const fetchNextLineNotificationJob = async (
   branchBEnabled: boolean,
   jobIdsFilter?: string[]
 ) => {
-  // Step 3 — split into two UNION ALL branches:
-  //   Branch A: existing reservation-backed templates (unchanged semantics,
-  //             always-on, column-safe).
-  //   Branch B: google_drift_alert. Gated by GOOGLE_DRIFT_ALERT_LIVE so that
-  //             worker code rolled forward before the 0013 migration is
-  //             applied does not crash on the unknown payload_json column —
-  //             the flag stays at its 'false' default until the migration
-  //             plus runtime:apply are paired on each env.
   // Both branches expose `sort_available_at` + `sort_created_at` aliases so
   // the outer ORDER BY can reference them (SQLite compound SELECT semantics).
   //
@@ -736,8 +736,8 @@ const fetchNextLineNotificationJob = async (
   `;
   const filterIds = jobIdsFilter && jobIdsFilter.length > 0 ? jobIdsFilter : [];
   const binds = branchBEnabled
-    ? [nowIso, nowIso, MAX_ATTEMPTS, nowIso, ...filterIds, nowIso, nowIso, MAX_ATTEMPTS, ...filterIds]
-    : [nowIso, nowIso, MAX_ATTEMPTS, nowIso, ...filterIds];
+    ? [nowIso, nowIso, MAX_ATTEMPTS, nowIso, nowIso, ...filterIds, nowIso, nowIso, MAX_ATTEMPTS, ...filterIds]
+    : [nowIso, nowIso, MAX_ATTEMPTS, nowIso, nowIso, ...filterIds];
   return await db
     .prepare(sql)
     .bind(...binds)
@@ -939,7 +939,8 @@ const customerNotificationEligibilitySql = (jobIdSql: string): string => `
         AND eligible_reservation.status = 'pending_approval'
         AND (eligible_reservation.pending_expires_at IS NULL
           OR eligible_reservation.pending_expires_at > eligibility_clock.now_iso))
-      OR (eligible_job.template_key = 'reservation_confirmed' AND eligible_reservation.status = 'confirmed')
+      OR (eligible_job.template_key IN ('reservation_confirmed', 'reservation_series_confirmed')
+        AND eligible_reservation.status = 'confirmed')
       OR (eligible_job.template_key = 'reservation_rejected' AND eligible_reservation.status = 'rejected')
       OR (eligible_job.template_key = 'reservation_time_changed'
         AND eligible_reservation.status IN ('pending_approval', 'confirmed'))
@@ -964,11 +965,32 @@ const customerNotificationEligibilitySql = (jobIdSql: string): string => `
 const earlierEligibleCustomerNotificationSql = (currentAlias: string): string => `
   SELECT 1 FROM notification_jobs earlier
   WHERE earlier.recipient_type = 'customer' AND earlier.reservation_id = ${currentAlias}.reservation_id
+    AND earlier.template_key != 'reservation_series_confirmed'
     AND (earlier.status IN ('queued', 'retryable')
       OR (earlier.status = 'processing' AND earlier.locked_until IS NOT NULL))
     AND (earlier.created_at < ${currentAlias}.created_at
       OR (earlier.created_at = ${currentAlias}.created_at AND earlier.rowid < ${currentAlias}.rowid))
     AND EXISTS (${customerNotificationEligibilitySql("earlier.id")})
+  UNION ALL
+  -- A change invalidates a waiting list, but cannot recall a push already in flight.
+  SELECT 1 FROM notification_jobs series
+  WHERE series.rowid IN (
+      SELECT rowid FROM notification_jobs
+      WHERE template_key = 'reservation_series_confirmed' AND recipient_type = 'customer'
+        AND status IN ('queued', 'retryable', 'processing')
+    )
+    AND series.rowid < ${currentAlias}.rowid
+    AND EXISTS (
+      SELECT COUNT(*) FROM json_each(CASE WHEN json_valid(series.payload_json) THEN series.payload_json END) item
+      LEFT JOIN reservations member ON member.id = json_extract(CASE WHEN item.type = 'object' THEN item.value END, '$.id')
+      HAVING MAX(member.id = ${currentAlias}.reservation_id)
+        AND (COUNT(*) = COUNT(*) FILTER (WHERE member.status = 'confirmed'
+            AND member.version = json_extract(CASE WHEN item.type = 'object' THEN item.value END, '$.version'))
+          OR (series.status = 'processing' AND EXISTS (
+            SELECT 1 FROM idempotency_keys WHERE scope = 'line_notification'
+              AND idempotency_key = 'customer-line-partition:' || series.reservation_id AND expires_at >= ?
+          )))
+    )
 `;
 
 /**
@@ -1099,6 +1121,8 @@ const isLineNotificationStillEligible = async (
 };
 
 const LINE_RECIPIENT_MISSING = "line-recipient-missing";
+const LINE_SERIES_CHANGED = "line-series-changed";
+const LINE_RETRY_KEY_EXPIRED = "line-retry-key-expired";
 const LINE_HTTP_BAD_REQUEST = "line-http-400";
 // The free service message could not be prepared and no push could follow. Not one of LINE_NO_RESEND_REASONS: nothing was
 // sent and the key is still there, so the job tries again, and an admin may retry it after the last try.
@@ -1113,11 +1137,14 @@ const markJobFailure = async (
   quotaReservation?: { key?: string; token?: string }
 ): Promise<"failed" | "skipped"> => {
   const nextAttempts = claim.attempts;
+  const series = row.template_key === "reservation_series_confirmed";
   const terminal = LINE_NO_RESEND_REASONS.has(reason) ||
-    reason === LINE_RECIPIENT_MISSING || reason === LINE_HTTP_BAD_REQUEST;
+    reason === LINE_RECIPIENT_MISSING || reason === LINE_HTTP_BAD_REQUEST || reason === LINE_SERIES_CHANGED || reason === LINE_RETRY_KEY_EXPIRED;
   const status = terminal || nextAttempts >= MAX_ATTEMPTS ? "dead" : "retryable";
   const availableAt = status === "dead" ? toIso(nowMs) : toIso(nowMs + RETRY_DELAY_MS);
   const nothingSent = reason === LINE_SERVICE_NOT_READY;
+  const keepsMark = series ? row.email_inflight_at !== null || !/^line-http-4\d\d$/.test(reason)
+    : row.recipient_type === "customer" && !nothingSent;
 
   const results = await db.batch([
     ...(quotaReservation?.key && quotaReservation.token && (
@@ -1141,9 +1168,9 @@ const markJobFailure = async (
             attempt,
             status,
             error,
-            sent_count
+            sent_count${series ? ", created_at" : ""}
           )
-          SELECT ?, ?, ?, ?, ?, ?, ?, 'failed', ?, 0
+          SELECT ?, ?, ?, ?, ?, ?, ?, 'failed', ?, 0${series ? ", ?" : ""}
           WHERE EXISTS (${lineNotificationClaimExistsSql})
         `
       )
@@ -1156,6 +1183,7 @@ const markJobFailure = async (
         row.reservation_id,
         nextAttempts,
         reason,
+        ...(series ? [toIso(nowMs)] : []),
         ...lineNotificationClaimBindings(row, claim)
       ),
     db
@@ -1173,7 +1201,8 @@ const markJobFailure = async (
               -- next claim would read as "outcome unknown" and terminally skip
               -- (migration 0048). A customer's notice keeps it: a push may have
               -- followed, so the free route stays closed (tryServiceMessage).
-              email_inflight_at = ${row.recipient_type === "customer" && !nothingSent ? "email_inflight_at" : "NULL"},
+              -- A series keeps the time of its first push, also when a retry loses its response.
+              email_inflight_at = ${keepsMark ? "email_inflight_at" : "NULL"},
               updated_at = ?
           WHERE id = ?
             AND EXISTS (${lineNotificationClaimExistsSql})
@@ -1576,6 +1605,55 @@ const stampEmailInflight = async (
   return hasChangedRows(result);
 };
 
+type SeriesSnapshot = {
+  payload_json: string;
+  id: string;
+  version: number;
+  start_at: string;
+  store_id: string;
+  store_name: string;
+  store_timezone: string;
+  identity_id: string;
+  channel_id: string;
+  line_user_id: string;
+};
+
+// Reading at most four distinct reservations keeps a malformed list from expanding the send.
+const seriesSnapshot = (db: D1Database, row: LineNotificationJobRow, channelId?: string) =>
+  db.prepare(`
+    SELECT j.payload_json, r.id, r.version, r.start_at, r.store_id, s.name AS store_name, s.timezone AS store_timezone,
+      li.id AS identity_id, li.channel_id, li.line_user_id
+    FROM notification_jobs j
+    JOIN reservations r ON r.id IN (
+      SELECT json_extract(CASE WHEN type = 'object' THEN value END, '$.id')
+      FROM json_each(CASE WHEN json_valid(j.payload_json) THEN j.payload_json END) LIMIT 4
+    )
+    JOIN stores s ON s.id = r.store_id
+    JOIN line_identities li ON li.id = r.line_identity_id
+    WHERE j.id = ? AND j.template_key = 'reservation_series_confirmed' AND j.recipient_type = 'customer'
+      AND j.reservation_id = ? AND j.recipient_id = ? AND j.dedupe_key = ?
+      AND r.customer_id = j.recipient_id AND r.status = 'confirmed'
+      AND li.official_friend_status = 'friend' AND li.id = (${UNIQUE_LINE_ID})
+    ORDER BY r.start_at
+  `).bind(row.job_id, row.reservation_id, row.recipient_id, row.dedupe_key, row.recipient_id, channelId ?? null);
+
+const checkSeries = async (row: LineNotificationJobRow, items: SeriesSnapshot[]): Promise<LineNotificationSendGate> => {
+  const first = items[0];
+  if (items.length < 2 || first.id !== row.reservation_id || items.some((item) => item.store_id !== first.store_id)) {
+    return { outcome: "ineligible" };
+  }
+  // Rebuilding the ordered list detects missing, repeated or changed reservations without trusting queued JSON.
+  const payload = JSON.stringify(items.map(({ id, version }) => ({ id, version })));
+  const hash = await sha256Hex(JSON.stringify([first.identity_id, first.channel_id, first.line_user_id, payload]));
+  if (payload !== first.payload_json || row.dedupe_key !== `series:${row.job_id}:${hash}`) {
+    return { outcome: "ineligible" };
+  }
+  return { outcome: "ready", row: {
+    ...row, line_user_id: first.line_user_id, store_name: first.store_name, store_timezone: first.store_timezone,
+    series_starts: items.map((item) => item.start_at)
+  } };
+};
+
 // A reservation can enter through cron, Queue and Workflow simultaneously.
 // Customer IDs and LINE identity IDs are both used by producers, so order by
 // reservation rather than the producer's recipient_id representation.
@@ -1584,6 +1662,7 @@ const withCustomerNotificationPartition = async (
   row: LineNotificationJobRow,
   claim: LineNotificationJobClaim,
   now: () => number,
+  channelId: string | undefined,
   dispatch: (row: LineNotificationJobRow, beforeSend: LineNotificationSendGateCheck) => Promise<LineNotificationJobOutcome>
 ): Promise<LineNotificationJobOutcome> => {
   if (row.recipient_type !== "customer" || !row.reservation_id) {
@@ -1602,7 +1681,7 @@ const withCustomerNotificationPartition = async (
       id = excluded.id, status = 'started', expires_at = excluded.expires_at, updated_at = excluded.updated_at
     WHERE idempotency_keys.expires_at < ?
   `).bind(token, key, toIso(now() + LOCK_TTL_MS), nowIso,
-    ...lineNotificationClaimBindings(row, claim), nowIso, nowIso).run();
+    ...lineNotificationClaimBindings(row, claim), nowIso, nowIso, nowIso).run();
   if (!hasChangedRows(acquired)) {
     await releaseLineNotificationClaimsBatch(db, [{ row, claim }], now());
     return "skipped";
@@ -1611,6 +1690,11 @@ const withCustomerNotificationPartition = async (
     return await dispatch(row, async (serviceToken) => {
       const checkedAtMs = now();
       const checkedAt = toIso(checkedAtMs);
+      const series = row.template_key === "reservation_series_confirmed";
+      const ownsPartition = `SELECT 1 FROM idempotency_keys
+        WHERE id = ? AND scope = 'line_notification' AND idempotency_key = ?
+          AND EXISTS (${lineNotificationClaimExistsSql})`;
+      const owner = [token, key, ...lineNotificationClaimBindings(row, claim)];
       // Eligibility, ownership and the payload snapshot share one transaction
       // after quota reservation. No database await follows this gate before send.
       const checked = await db.batch([
@@ -1631,7 +1715,7 @@ const withCustomerNotificationPartition = async (
           WHERE id = ? AND changes() = 1
           AND EXISTS (SELECT 1 FROM reservations r WHERE r.id = notification_jobs.reservation_id AND r.line_service_token IS NOT NULL)`)
           .bind(serviceToken ? `free:${checkedAt}` : checkedAt, row.job_id),
-        db.prepare(`
+        series ? seriesSnapshot(db, row, channelId) : db.prepare(`
           SELECT li.line_user_id, s.name AS store_name, s.timezone AS store_timezone,
             r.start_at, r.status, r.rejection_reason, c.display_name AS customer_display_name
           FROM reservations r JOIN stores s ON s.id = r.store_id
@@ -1639,16 +1723,16 @@ const withCustomerNotificationPartition = async (
           LEFT JOIN customers c ON c.id = r.customer_id
           WHERE r.id = ?
         `).bind(row.reservation_id),
-        db.prepare(`SELECT 1 FROM idempotency_keys
-          WHERE id = ? AND scope = 'line_notification' AND idempotency_key = ?
-            AND EXISTS (${lineNotificationClaimExistsSql})`)
-          .bind(token, key, ...lineNotificationClaimBindings(row, claim))
+        series ? db.prepare(`UPDATE notification_jobs SET email_inflight_at = COALESCE(email_inflight_at, ?)
+          WHERE id = ? AND EXISTS (${ownsPartition})`).bind(checkedAt, row.job_id, ...owner)
+          : db.prepare(ownsPartition).bind(...owner)
       ]);
       const [snapshot, lease] = checked.slice(-2);
-      if (lease.results.length === 0) return { outcome: "claim_lost" };
+      if (series ? !hasChangedRows(lease) : lease.results.length === 0) return { outcome: "claim_lost" };
       if (!hasChangedRows(checked[0])) return { outcome: "ineligible" };
       // The key was there when this job read it and is gone now. Give the job back: its next claim reads the column again.
       if (serviceToken && !hasChangedRows(checked[1])) return { outcome: "claim_lost" };
+      if (series) return checkSeries(row, snapshot.results as SeriesSnapshot[]);
       const current = snapshot.results[0] as Pick<LineNotificationJobRow,
         "line_user_id" | "store_name" | "store_timezone" | "start_at" | "status" |
         "rejection_reason" | "customer_display_name">;
@@ -1893,14 +1977,20 @@ type ClaimedLineNotificationInput = {
 
 type ReservedLineQuotaSlot = Extract<Awaited<ReturnType<typeof reserveLineQuotaSlot>>, { outcome: "reserved" }>;
 
+const markIneligible = async (input: ClaimedLineNotificationInput, nowMs: number): Promise<LineNotificationJobOutcome> => {
+  // A later change to one booking cannot replace the confirmation for the rest of the series.
+  if (input.row.template_key === "reservation_series_confirmed") {
+    return markJobFailure(input.db, input.row, LINE_SERIES_CHANGED, input.claim, nowMs);
+  }
+  return (await markJobSuperseded(input.db, input.row, "superseded_by_reservation_state", input.claim, nowMs))
+    ? "succeeded" : "skipped";
+};
+
 const settleClosedSendGate = async (
   input: ClaimedLineNotificationInput,
   outcome: "ineligible" | "claim_lost"
 ): Promise<LineNotificationJobOutcome> => {
-  if (outcome === "ineligible") {
-    return (await markJobSuperseded(input.db, input.row, "superseded_by_reservation_state", input.claim, input.now()))
-      ? "succeeded" : "skipped";
-  }
+  if (outcome === "ineligible") return markIneligible(input, input.now());
   await releaseLineNotificationClaimsBatch(input.db, [{ row: input.row, claim: input.claim }], input.now());
   return "skipped";
 };
@@ -2005,6 +2095,11 @@ const dispatchPreparedLineNotification = async (
   }
 
   const recipient = sendGate.row.line_user_id;
+  if (input.row.template_key === "reservation_series_confirmed" && input.row.email_inflight_at &&
+      input.now() - Date.parse(input.row.email_inflight_at) >= 86_400_000) {
+    await releaseUnusedLineQuotaSlot(input.db, input.row, input.claim, quotaReservation);
+    return markJobFailure(input.db, input.row, LINE_RETRY_KEY_EXPIRED, input.claim, input.now());
+  }
   if (!recipient) {
     return markJobFailure(input.db, input.row, LINE_RECIPIENT_MISSING, input.claim, input.now(), quotaReservation);
   }
@@ -2039,15 +2134,7 @@ const dispatchPreparedLineNotification = async (
 const processClaimedLineNotificationJob = async (input: ClaimedLineNotificationInput): Promise<LineNotificationJobOutcome> => {
   const eligibilityMs = input.now();
   if (!(await isLineNotificationStillEligible(input.db, input.row, toIso(eligibilityMs)))) {
-    return (await markJobSuperseded(
-      input.db,
-      input.row,
-      "superseded_by_reservation_state",
-      input.claim,
-      eligibilityMs
-    ))
-      ? "succeeded"
-      : "skipped";
+    return markIneligible(input, eligibilityMs);
   }
 
   const service = await tryServiceMessage(input);
@@ -2111,6 +2198,10 @@ const processClaimedLineNotificationJob = async (input: ClaimedLineNotificationI
   // its own DO budget before suppressing — a staging-only cost, deliberately
   // preferred over restructuring the dispatch loop.
   if (sharedChannel) {
+    if (input.row.template_key === "reservation_series_confirmed") {
+      const gate = await input.beforeLineSend();
+      if (gate.outcome !== "ready") return settleClosedSendGate(input, gate.outcome);
+    }
     await markJobSuperseded(
       input.db,
       input.row,
@@ -2228,9 +2319,6 @@ export async function processDueLineNotificationJobs(input: {
   // Branch B (system-level owner notifications) is included when ANY
   // producer-side flag is on. Each flag controls its own enqueue path;
   // the dispatcher just decides whether to look for those rows at all.
-  // With all flags off the dispatcher SQL stays column-safe
-  // (no payload_json reference) for workers rolled forward before 0013
-  // is applied.
   //
   // Note: enabling any single flag exposes the Branch B SELECT which
   // covers ALL system-level templates. If stale queued rows exist for
@@ -2370,7 +2458,7 @@ export async function processDueLineNotificationJobs(input: {
         const outcomes: Array<{ status: "fulfilled"; value: LineNotificationJobOutcome } | { status: "rejected"; reason: unknown }> = [];
         for (const job of partition) {
           try {
-            const outcome = await withCustomerNotificationPartition(input.db, job.row, job.claim, now,
+            const outcome = await withCustomerNotificationPartition(input.db, job.row, job.claim, now, input.env.LINE_CHANNEL_ID,
               (currentRow, beforeLineSend) => processClaimedLineNotificationJob({
               db: input.db,
               env: input.env,

@@ -42,12 +42,19 @@ const ID = "[^/]+";
 
 export const ADMIN_PATH_TEMPLATES: readonly PathTemplate[] = [
   // ── the operators' app (src/app-api/routes.ts) ──
+  { pattern: /^\/api\/admin\/app\/v1\/stores\/[^/]+\/hours\/read$/, template: "/api/admin/app/v1/stores/:id/hours/read" },
+  { pattern: /^\/api\/admin\/app\/v1\/stores\/[^/]+\/hours$/,     template: "/api/admin/app/v1/stores/:id/hours" },
+  { pattern: /^\/api\/admin\/app\/v1\/stats\/month$/,             template: "/api/admin/app/v1/stats/month" },
+  { pattern: /^\/api\/admin\/app\/v1\/series\/preview$/,         template: "/api/admin/app/v1/series/preview" },
+  { pattern: /^\/api\/admin\/app\/v1\/series$/,                  template: "/api/admin/app/v1/series" },
   { pattern: /^\/api\/admin\/app\/v1\/bookings\/search$/,        template: "/api/admin/app/v1/bookings/search" },
   { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/history$/, template: "/api/admin/app/v1/bookings/:id/history" },
   { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/approve$/, template: "/api/admin/app/v1/bookings/:id/approve" },
   { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/reject$/,  template: "/api/admin/app/v1/bookings/:id/reject" },
   { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/move$/,    template: "/api/admin/app/v1/bookings/:id/move" },
   { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/revise$/,  template: "/api/admin/app/v1/bookings/:id/revise" },
+  { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/transfer-preview$/,  template: "/api/admin/app/v1/bookings/:id/transfer-preview" },
+  { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/transfer$/,  template: "/api/admin/app/v1/bookings/:id/transfer" },
   { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/cancel$/,  template: "/api/admin/app/v1/bookings/:id/cancel" },
   { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/attendance$/,  template: "/api/admin/app/v1/bookings/:id/attendance" },
   { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/visit-note$/,  template: "/api/admin/app/v1/bookings/:id/visit-note" },

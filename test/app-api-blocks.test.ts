@@ -1006,3 +1006,360 @@ describe("closure guards", () => {
     expect(await post({ key })).toMatchObject({ status: 500, json: { error: "failed" } });
   });
 });
+
+describe("weekday hours", () => {
+  const { storeId } = closeBody, path = `/stores/${storeId}/hours`, date = "2027-01-08";
+  const morning = { opensAt: "10:00", closesAt: "13:00", closed: false };
+  const afternoon = { opensAt: "14:00", closesAt: "19:00", closed: false };
+  const set = { ...afternoon, opensAt: "15:00", closesAt: "17:00" };
+  const body = { weekday: 5, was: [afternoon], set };
+  const read = (fields: unknown = { date }) => current.phone.send("POST", path + "/read", fields);
+  const post = (fields = {}) => current.phone.send("POST", path, { key: randomUUID(), ...body, ...fields });
+  const hours = () => current.db.sqlite.prepare("SELECT * FROM store_business_hours ORDER BY id").all();
+  const state = () => [hours(), records(current)];
+  beforeEach(() => { current.db.sqlite.exec("DELETE FROM store_business_hours WHERE id='a5'"); });
+
+  it("reads every window, only this shop's overlapping day closures, and no date override", async () => {
+    const { shop, db } = current;
+    shop.close(jst(date, "00:00"), START, "test@example.invalid");
+    shop.close(jst("2027-01-07", "16:00"), jst(date, "00:00"), null);
+    shop.close(jst("2027-01-09", "00:00"), jst("2027-01-09", "12:00"), null);
+    shop.close(START, END, null);
+    db.sqlite.exec("UPDATE store_closures SET store_id=(SELECT id FROM stores WHERE id!=store_id LIMIT 1) WHERE id='c3'");
+    db.sqlite.exec("UPDATE store_business_hours SET active=0 WHERE id='b1'");
+    const before = state(), { status, headers, json } = await read(), both = [morning, afternoon];
+    expect(status).toBe(200);
+    expect(headers.get("Cache-Control")).toContain("no-store");
+    expect(json).toEqual({ ok: true, week: [both, [morning, { ...afternoon, closed: true }], both, [], both, [afternoon], both],
+      override: null, closures: [{ id: "c0", storeId, start: jst(date, "00:00"), end: START, label: "[メール]" }] });
+    expect(state()).toEqual(before);
+    for (let i = 0; i < 1000; i++) shop.close(START, END, null);
+    expect(await read()).toMatchObject({ status: 500, json: { error: "incomplete" } });
+  });
+
+  it("changes one weekday without touching matching windows on other days or at another store", async () => {
+    current.db.sqlite.prepare(`INSERT INTO store_business_hours (id, store_id, weekday, opens_at, closes_at)
+      SELECT 'other', id, 5, '14:00', '19:00' FROM stores WHERE id != ? LIMIT 1`).run(storeId);
+    current.db.sqlite.exec("DELETE FROM store_business_hours WHERE id='a4'");
+    const untouched = () => hours().filter((h) => h.id !== "b5");
+    const others = untouched();
+    expect(await post()).toMatchObject({ status: 200, json: { ok: true, storeId, weekday: 5, current: [set] } });
+    expect(untouched()).toEqual(others);
+    const closed = { ...morning, closed: true };
+    current.db.sqlite.exec("UPDATE store_business_hours SET weekday=3 WHERE id='other'");
+    expect((await post({ weekday: 3, was: [], set: closed })).json.current).toEqual([closed]);
+  });
+
+  it("keeps the original times when closed and inserts a missing day", async () => {
+    expect((await post()).status).toBe(200);
+    const closed = { ...set, closed: true };
+    expect((await post({ was: [set], set: { ...morning, closed: true } })).json.current).toEqual([closed]);
+    expect(await frees(current)).toBe(false);
+    expect((await post({ was: [closed], set: afternoon })).json.current).toEqual([afternoon]);
+    expect(await frees(current)).toBe(true);
+    expect((await post({ weekday: 3, was: [], set: morning })).json.current).toEqual([morning]);
+    expect(((await read()).json.week as unknown[])[3]).toEqual([morning]);
+    expect([count(current, "calendar_sync_jobs"), count(current, "notification_jobs")]).toEqual([0, 0]);
+  });
+
+  it("rejects malformed dates, IDs, keys and windows, including unknown and date-specific fields", async () => {
+    const before = state();
+    for (const fields of [{}, { date: [date] }, { date: "2027-02-29" }, { date, extra: true }]) {
+      expect(await read(fields)).toMatchObject({ status: 400, json: { error: "invalid" } });
+    }
+    for (const [id, status] of [["unknown", 404], ["x".repeat(129), 400]] as const) {
+      for (const [suffix, fields] of [["/read", { date }], ["", { key: randomUUID(), ...body }]] as const) {
+        expect(await current.phone.send("POST", `/stores/${id}/hours${suffix}`, fields))
+          .toMatchObject({ status, json: { error: status === 404 ? "gone" : "invalid" } });
+      }
+    }
+    for (const fields of [
+      { date }, { force: true }, { key: "bad" }, { key: [randomUUID()] }, { key: undefined },
+      { weekday: "5" }, { weekday: 1.5 }, { weekday: -1 }, { weekday: 7 }, { weekday: undefined },
+      { was: afternoon }, { was: null }, { was: [null] }, { was: [{ ...afternoon, weekday: 5 }] },
+      { was: [{ ...afternoon, opensAt: "14:60" }] }, { set: null }, { set: [set] }, { set: { ...set, extra: "x" } },
+      { set: { ...set, closed: 1 } }, { set: { ...set, opensAt: "09:0" } }, { set: { ...set, closesAt: "24:00" } },
+      { set: { ...set, opensAt: ["09:00"] } }, { set: { ...set, closesAt: ["18:00"] } },
+      { set: { ...set, opensAt: set.closesAt } }, { set: { ...set, opensAt: "20:00", closed: true } }
+    ]) expect(await post(fields), JSON.stringify(fields)).toMatchObject({ status: 400, json: { error: "invalid" } });
+    expect(state()).toEqual(before);
+  });
+
+  it("checks all old fields, absence and multiple windows at commit, even with another weekday split", async () => {
+    for (const [sql, expected] of [
+      ["UPDATE store_business_hours SET opens_at='14:10' WHERE id='b5'", [{ ...afternoon, opensAt: "14:10" }]],
+      ["UPDATE store_business_hours SET closes_at='19:10' WHERE id='b5'", [{ ...afternoon, closesAt: "19:10" }]],
+      ["UPDATE store_business_hours SET active=0 WHERE id='b5'", [{ ...afternoon, closed: true }]],
+      ["DELETE FROM store_business_hours WHERE weekday=5", []],
+      ["INSERT INTO store_business_hours SELECT 'new',store_id,5,opens_at,closes_at,active FROM store_business_hours WHERE id='a1'", [morning, afternoon]]
+    ] as const) {
+      current = open();
+      current.db.sqlite.exec("DELETE FROM store_business_hours WHERE id='a5'");
+      beforeBatch(() => current.db.sqlite.exec(sql));
+      expect(await post()).toMatchObject({ status: 409, json: { error: expected.length > 1 ? "multiple" : "changed", current: expected } });
+      expect((await read()).json.week).toHaveProperty("5", expected);
+    }
+    expect((await post({ weekday: 2, was: [morning, afternoon] })).json.error).toBe("multiple");
+    current.db.sqlite.exec("DELETE FROM store_business_hours WHERE id='new'");
+    for (const was of [[], [afternoon, morning]]) expect((await post({ was })).json).toEqual({ ok: false, error: "changed", current: [afternoon] });
+    expect([count(current, "audit_logs"), count(current, "idempotency_keys")]).toEqual([0, 0]);
+  });
+
+  it("returns newly displaced pending, confirmed cleanup and Minimo beyond the desk, even when they arrive at commit", async () => {
+    const { shop, phone } = current, at = (clock: string) => jst("2027-06-04", clock);
+    const first = shop.book({ start: at("14:55"), minutes: 15, status: "pending_approval", expires: START });
+    const second = shop.book({ start: at("16:00"), minutes: 60, menus: ["menu-60"] });
+    let before;
+    beforeBatch(() => {
+      shop.block("minimo", at("17:00"), at("19:00"), "private");
+      before = state();
+    });
+    const { status, json } = await post();
+    const bookings = await Promise.all([first, second].map(async (id) => (await phone.send("GET", `/bookings/${id}`)).json.booking));
+    expect([status, json]).toEqual([409, { ok: false, error: "booked", bookings, blocks: [
+      { id: expect.any(String), storeId, start: at("17:00"), end: at("19:00"), source: "minimo", label: "ミニモの予約" }
+    ] }]);
+    expect(state()).toEqual(before);
+  });
+
+  it.each(["pending_approval", "confirmed", "minimo"])("blocks %s on its own at commit, including just cleanup", async (status) => {
+    const { shop } = current;
+    beforeBatch(() => {
+      if (status === "minimo") shop.block("minimo", START, END);
+      else shop.book({ status, start: jst(date, "16:00"), minutes: 60, expires: START });
+    });
+    const change = status === "minimo" ? { ...afternoon, closed: true } : set;
+    expect(await post({ set: change })).toMatchObject({ status: 409, json: { error: "booked" } });
+    expect([count(current, "audit_logs"), count(current, "idempotency_keys")]).toEqual([0, 0]);
+  });
+
+  it("checks Friday in the store's timezone, including a booking and a block that arrive at commit", async () => {
+    const { shop, db } = current;
+    db.sqlite.exec("UPDATE stores SET timezone='UTC'");
+    shop.book({ start: START, minutes: 60 });
+    const start = "2027-01-08T17:00:00.000Z", end = "2027-01-08T18:05:00.000Z";
+    let before;
+    beforeBatch(() => {
+      shop.book({ start, minutes: 60 });
+      shop.block("minimo", end, "2027-01-08T19:00:00.000Z");
+      before = state();
+    });
+    expect(await post()).toMatchObject({ status: 409, json: {
+      error: "booked", bookings: [{ start, release: end }], blocks: [{ start: end }]
+    } });
+    expect(state()).toEqual(before);
+    expect((await post({ set: { ...afternoon, opensAt: "16:00" } })).status).toBe(200);
+  });
+
+  it("uses each booking's local offset, including summer time beyond the desk", async () => {
+    current.db.sqlite.exec("UPDATE stores SET timezone='America/New_York'");
+    const start = "2027-06-04T20:00:00.000Z";
+    current.shop.book({ start, minutes: 60 });
+    current.shop.book({ start: "2027-01-08T20:00:00.000Z", minutes: 60 });
+    expect(await post()).toMatchObject({ status: 409, json: { error: "booked", bookings: [{ start }] } });
+  });
+
+  it("rechecks a harmless arrival and refuses an interval moved into the shortened part", async () => {
+    const { shop, db } = current;
+    db.sqlite.exec("UPDATE stores SET timezone='UTC'");
+    const start = "2027-01-08T15:00:00.000Z";
+    beforeBatch(() => { shop.book({ start, minutes: 55 }); });
+    expect((await post()).status).toBe(200);
+    beforeBatch(() => db.sqlite.exec("UPDATE reservations SET end_at='2027-01-08T16:30:00.000Z'"));
+    expect(await post({ was: [set], set: { ...set, closesAt: "16:00" } }))
+      .toMatchObject({ status: 409, json: { error: "booked", bookings: [{ start }] } });
+    expect([count(current, "audit_logs"), count(current, "idempotency_keys")]).toEqual([1, 1]);
+  });
+
+  it("does not reuse a check after the store's timezone changes", async () => {
+    current.shop.book({ start: "2027-01-08T17:00:00.000Z", minutes: 60 });
+    const before = state();
+    beforeBatch(() => current.db.sqlite.exec("UPDATE stores SET timezone='UTC'"));
+    expect(await post()).toMatchObject({ status: 409, json: { error: "changed", current: [afternoon] } });
+    expect(state()).toEqual(before);
+  });
+
+  it("leaves the key usable if new intervals arrive at both attempts", async () => {
+    const { shop, db } = current, key = randomUUID(), batch = db.batch.bind(db);
+    const spy = vi.spyOn(db, "batch");
+    for (const time of ["15:00", "16:00"]) spy.mockImplementationOnce(async (statements) => {
+      shop.book({ start: jst(date, time), minutes: 15 });
+      return batch(statements);
+    });
+    expect(await post({ key })).toMatchObject({ status: 500, json: { error: "failed" } });
+    expect([count(current, "audit_logs"), count(current, "idempotency_keys")]).toEqual([0, 0]);
+    expect((await post({ key })).status).toBe(200);
+  });
+
+  it("ignores past, unrelated, already outside and boundary intervals and checks the new opening time in Japan", async () => {
+    const { shop, db } = current, at = (time: string) => jst(date, time);
+    for (const status of ["no_show", "completed", "cancelled_by_admin", "rejected", "expired"]) {
+      shop.book({ status, start: at("14:00"), minutes: 20, locks: false });
+    }
+    shop.block("minimo", at("14:00"), START);
+    db.sqlite.exec("UPDATE external_blocks SET status='cancelled'");
+    shop.block("minimo", at("14:00"), START);
+    db.sqlite.exec("UPDATE external_blocks SET (store_id, resource_id)=(SELECT store_id,id FROM store_resources WHERE store_id!=external_blocks.store_id LIMIT 1) WHERE status='active'");
+    shop.block("google_calendar", at("14:00"), START);
+    shop.block("admin_block", at("14:00"), START);
+    shop.block("minimo", at("14:30"), jst("2027-01-09", "00:30"));
+    const other = shop.book({ start: at("14:00"), minutes: 10, locks: false });
+    db.sqlite.prepare(`INSERT INTO services (id, store_id, name, duration_minutes)
+      SELECT 'other', store_id, 'Other', 10 FROM store_resources WHERE store_id != ? LIMIT 1`).run(storeId);
+    db.sqlite.prepare(`UPDATE reservations SET service_id='other', (store_id, resource_id)=
+      (SELECT store_id, id FROM store_resources WHERE store_id=(SELECT store_id FROM services WHERE id='other') LIMIT 1) WHERE id=?`).run(other);
+    shop.book({ start: jst("2027-01-01", "14:00"), minutes: 60 });
+    shop.block("minimo", jst("2027-01-01", "17:00"), jst("2027-01-01", "18:00"));
+    shop.book({ start: jst("2027-01-09", "14:00"), minutes: 60 });
+    const previouslyOutside = shop.book({ start: at("13:55"), minutes: 10 });
+    shop.book({ start: at("18:00"), minutes: 60 });
+    shop.book({ start: START, minutes: 115 });
+    expect((await post()).status).toBe(200);
+    const early = { ...set, opensAt: "06:00" };
+    expect((await post({ was: [set], set: early })).status).toBe(200);
+    const id = shop.book({ start: at("06:00"), minutes: 30 });
+    expect(await post({ was: [early] })).toMatchObject({ status: 409, json: { error: "booked", bookings: [{ id }, { id: previouslyOutside }] } });
+  });
+
+  it("reopens a closed day without displacing a block already outside business hours", async () => {
+    const closed = { ...afternoon, closed: true };
+    expect((await post({ set: closed })).status).toBe(200);
+    current.shop.block("minimo", jst(date, "14:00"), START);
+    expect((await post({ was: [closed] })).status).toBe(200);
+  });
+
+  it("checks store permission and the write rate limit, leaving reads open", async () => {
+    const before = state();
+    vi.spyOn(settings, "isAdminAllowedForStoreSettings").mockReturnValueOnce(false);
+    expect(await post()).toMatchObject({ status: 403, json: { error: "forbidden" } });
+    const hash = await hashRateLimitKey("admin_mutation", admin.id);
+    const insert = current.db.sqlite.prepare("INSERT INTO rate_limit_events (id, action, rate_limit_key, occurred_at) VALUES (?, 'admin_mutation', ?, ?)");
+    for (let i = 0; i < 300; i++) insert.run(String(i), hash, new Date(NOW).toISOString());
+    expect(await post()).toMatchObject({ status: 429, json: { error: "wait" } });
+    expect((await read()).status).toBe(200);
+    expect(state()).toEqual(before);
+  });
+
+  it.each([
+    ["UPDATE app_devices SET stopped_at='2027-01-07T03:00:00.000Z'", 401, "stopped"],
+    ["UPDATE admin_users SET active=0", 401, "stopped"],
+    ["UPDATE admin_users SET role='owner'", 401, "stopped"],
+    ["UPDATE admin_users SET staff_member_id=(SELECT id FROM staff_members LIMIT 1)", 403, "forbidden"]
+  ] as const)("rechecks the hours writer in the batch after %s", async (sql, status, error) => {
+    const before = state();
+    beforeBatch(() => current.db.sqlite.exec(sql));
+    expect(await post()).toMatchObject({ status, json: { error } });
+    expect(state()).toEqual(before);
+  });
+
+  it("aborts on the first missed write and rolls back each failed step", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const before = state(), { sqlite } = current.db;
+    for (const step of ["INSERT ON idempotency_keys", "UPDATE ON store_business_hours", "INSERT ON store_business_hours", "INSERT ON audit_logs", "UPDATE ON idempotency_keys"]) {
+      for (const failure of ["IGNORE", "ABORT, 'private'"]) {
+        sqlite.exec(`CREATE TRIGGER miss BEFORE ${step} BEGIN SELECT RAISE(${failure}); END`);
+        expect(await post(step === "INSERT ON store_business_hours" ? { weekday: 3, was: [] } : {}), step)
+          .toMatchObject({ status: 500, json: { error: "failed" } });
+        if (failure !== "IGNORE") expect(log).toHaveBeenLastCalledWith("[app-api] hours write failed", { error: "private" });
+        if (step === "INSERT ON idempotency_keys") {
+          expect(await post({ weekday: 3, was: [] })).toMatchObject({ status: 500, json: { error: "failed" } });
+        }
+        expect(state()).toEqual(before);
+        sqlite.exec("DROP TRIGGER miss");
+      }
+    }
+  });
+
+  it("answers a lost reply with the current hours for exactly one day, even after switching off", async () => {
+    const { db, phone } = current, { sqlite } = db, key = randomUUID(), at = NOW + 456;
+    const other = anotherOperator(db);
+    vi.setSystemTime(at);
+    const lookup = settings.storeExists;
+    vi.spyOn(settings, "storeExists").mockImplementationOnce((database, id) => {
+      vi.setSystemTime(at + 60_000);
+      return lookup(database, id);
+    });
+    const batch = db.batch.bind(db);
+    vi.spyOn(db, "batch").mockImplementationOnce(async (statements) => {
+      await batch(statements);
+      throw new Error("reply lost");
+    });
+    const reply = { ok: true, storeId, weekday: 5, current: [set] };
+    expect((await post({ key })).json).toEqual(reply);
+    const now = new Date(at).toISOString();
+    expect(sqlite.prepare("SELECT * FROM idempotency_keys").get()).toMatchObject({
+      scope: "admin_action", idempotency_key: `app:hours:${key}`, created_at: now, updated_at: now, expires_at: new Date(at + DAY).toISOString()
+    });
+    const audit = sqlite.prepare("SELECT * FROM audit_logs").get()!;
+    expect(audit).toMatchObject({ actor_type: "staff", actor_id: admin.id, action: "business_hours.update", created_at: now, target_type: "store", target_id: storeId });
+    expect(JSON.parse(String(audit.metadata_json))).toEqual({
+      before: [{ ...afternoon, weekday: 5 }], after: [{ ...set, weekday: 5 }], adminRole: admin.role, deviceId: "device-1"
+    });
+    const before = state();
+    const batches = vi.spyOn(db, "batch");
+    expect((await post({ key, set: morning })).json).toEqual(reply);
+    expect(batches).toHaveBeenCalledTimes(1);
+    expect((await post({ key, weekday: 4 })).json.error).toBe("done");
+    expect((await phone.send("POST", "/stores/other/hours", { ...body, key })).json.error).toBe("done");
+    expect((await phone.send("POST", path, { ...body, key }, other)).json.error).toBe("done");
+    expect((await phone.send("GET", `/sent/hours/${key}`, undefined, other)).json).toEqual({ ok: true, done: false });
+    expect(await ask(current, "close", key)).toEqual({ ok: true, done: false });
+    expect(state()).toEqual(before);
+    for (const change of ["status='failed'", "target_type='store_closure'", "target_id=NULL", "target_id='other:5'", "request_hash='other'"]) {
+      sqlite.exec(`SAVEPOINT original; UPDATE idempotency_keys SET ${change}`);
+      expect(await ask(current, "hours", key)).toEqual({ ok: true, done: false });
+      expect((await post({ key })).json.error).toBe("done");
+      sqlite.exec("ROLLBACK TO original; RELEASE original");
+    }
+    sqlite.exec("UPDATE store_business_hours SET active=0 WHERE weekday=5");
+    vi.setSystemTime(at + DAY - 1);
+    const latest = { ...reply, current: [{ ...set, closed: true }] };
+    expect((await post({ key })).json).toEqual(latest);
+    off.add("hours");
+    const saved = state();
+    expect((await read()).status).toBe(404);
+    expect((await post()).status).toBe(404);
+    expect((await phone.send("GET", "/desk")).json).toMatchObject({ canSetHours: false, stats: true });
+    expect(await ask(current, "hours", key)).toEqual({ ...latest, done: true });
+    expect(state()).toEqual(saved);
+    vi.setSystemTime(at + DAY);
+    expect(await ask(current, "hours", key)).toEqual({ ok: true, done: false });
+    off.delete("hours");
+    expect((await post({ key, was: latest.current })).status).toBe(200);
+  });
+
+  it("replays concurrent claims, protects an in-flight number and lets only one editor win", async () => {
+    const { db, phone } = current, other = anotherOperator(db), key = randomUUID();
+    beforeBatch(async () => { expect((await post({ key })).status).toBe(200); });
+    expect(await post({ key })).toMatchObject({ status: 200, json: { current: [set] } });
+    const next = { ...body, was: [set], set: afternoon };
+    const results = await Promise.all([post(next), phone.send("POST", path, { ...next, key: randomUUID() }, other)]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(results.find((r) => r.status === 409)?.json.error).toBe("changed");
+    expect([count(current, "audit_logs"), count(current, "idempotency_keys")]).toEqual([2, 2]);
+    const live = randomUUID();
+    beforeBatch(() => {
+      db.sqlite.prepare(`INSERT INTO idempotency_keys (id,scope,idempotency_key,status,expires_at)
+        VALUES ('live','admin_action',?,'started','2027-01-07T03:00:00.001Z')`).run(`app:hours:${live}`);
+    });
+    expect(await post({ key: live })).toMatchObject({ status: 503, json: { error: "running" } });
+    expect(await ask(current, "hours", live)).toEqual({ ok: true, done: false });
+  });
+
+  it("refuses an incomplete conflict list and keeps read failures distinct from unfinished writes", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const key = randomUUID(), { db } = current;
+    for (let i = 0; i < 1001; i++) current.shop.block("minimo", jst(date, "14:00"), START);
+    expect(await post({ key })).toMatchObject({ status: 500, json: { error: "incomplete" } });
+    const prepare = db.prepare.bind(db);
+    vi.spyOn(db, "prepare").mockImplementation((sql) => {
+      if (sql.includes("FROM idempotency_keys") || sql.includes("FROM store_business_hours")) throw new Error("private");
+      return prepare(sql);
+    });
+    expect((await read()).json).toEqual({ ok: false, error: "failed" });
+    expect(log).toHaveBeenLastCalledWith("[app-api] hours read failed", { error: "private" });
+    expect((await post({ key })).json).toEqual({ ok: false, error: "failed" });
+    expect(log).toHaveBeenLastCalledWith("[app-api] setting hours failed", { error: "private" });
+    expect(await ask(current, "hours", key)).toEqual({ ok: false, error: "failed" });
+  });
+});

@@ -40,16 +40,23 @@ it("has only these routes, each in its group and with its production setting", a
     "POST /customers": "register off",
     "POST /customers/:id/edit": "profile off",
     "POST /customers/:id/withdraw": "profile off",
+    "POST /series/preview": "series off",
+    "POST /series": "series off",
     "POST /bookings": "answer open",
     "POST /bookings/:id/approve": "answer open",
     "POST /bookings/:id/reject": "answer open",
     "POST /bookings/:id/move": "change open",
     "POST /bookings/:id/revise": "edit off",
+    "POST /bookings/:id/transfer-preview": "transfer off",
+    "POST /bookings/:id/transfer": "transfer off",
     "POST /bookings/:id/cancel": "change open",
     "POST /blocks": "hold open",
     "POST /blocks/:id/revise": "edit off",
     "POST /blocks/:id/cancel": "hold open",
     "POST /blocks/:id/book": "adopt open",
+    "POST /stores/:id/hours/read": "hours off",
+    "POST /stores/:id/hours": "hours off",
+    "POST /stats/month": "stats off",
     "POST /closures": "closure off",
     "POST /closures/:id/cancel": "closure off",
     "POST /bookings/:id/attendance": "visit off",
@@ -59,11 +66,11 @@ it("has only these routes, each in its group and with its production setting", a
     "POST /bookings/:id/undo-receipt": "visit off"
   });
   expect(await phone.send("GET", "/desk")).toMatchObject({
-    status: 200, json: { alerts: [{ kind: "push" }], holds: true, adopts: true, registers: false, edits: false, profiles: false, closures: false, visits: false, finds: false }
+    status: 200, json: { alerts: [{ kind: "push" }], holds: true, adopts: true, registers: false, edits: false, profiles: false, closures: false, visits: false, finds: false, transfers: false, series: false, canSetHours: false, stats: false }
   });
 });
 
-it.each(["local", "staging", "production", "preview", undefined])("opens registration, edits, profile changes, closures, visits and find only in local and staging (%s)", (ENVIRONMENT) => {
+it.each(["local", "staging", "production", "preview", undefined])("opens registration, edits, profile changes, closures, visits, find, transfer, series, hours and stats only in local and staging (%s)", (ENVIRONMENT) => {
   const open = ENVIRONMENT === "local" || ENVIRONMENT === "staging";
   expect(isAppApiEnabled({ ENVIRONMENT }, "register")).toBe(open);
   expect(isAppApiEnabled({ ENVIRONMENT }, "edit")).toBe(open);
@@ -71,15 +78,20 @@ it.each(["local", "staging", "production", "preview", undefined])("opens registr
   expect(isAppApiEnabled({ ENVIRONMENT }, "closure")).toBe(open);
   expect(isAppApiEnabled({ ENVIRONMENT }, "visit")).toBe(open);
   expect(isAppApiEnabled({ ENVIRONMENT }, "find")).toBe(open);
+  expect(isAppApiEnabled({ ENVIRONMENT }, "transfer")).toBe(open);
+  expect(isAppApiEnabled({ ENVIRONMENT }, "series")).toBe(open);
+  expect(isAppApiEnabled({ ENVIRONMENT }, "hours")).toBe(open);
+  expect(isAppApiEnabled({ ENVIRONMENT }, "stats")).toBe(open);
 });
 
-it.each(["local", "staging"])("offers profile changes, closures, visits and find only with a device signature (%s)", async (ENVIRONMENT) => {
+it.each(["local", "staging"])("offers profile changes, closures, visits, find, transfer, series, hours and stats only with a device signature (%s)", async (ENVIRONMENT) => {
   const phone = createAppFixture(db, { ENVIRONMENT });
-  expect(await phone.send("GET", "/desk")).toMatchObject({ status: 200, json: { edits: true, profiles: true, closures: true, visits: true, finds: true } });
+  expect(await phone.send("GET", "/desk")).toMatchObject({ status: 200, json: { edits: true, profiles: true, closures: true, visits: true, finds: true, transfers: true, series: true, canSetHours: true, stats: true } });
   const other = createDeviceKey();
   for (const path of ["/customers/x/edit", "/customers/x/withdraw", "/closures", "/closures/x/cancel",
     "/bookings/x/attendance", "/bookings/x/visit-note", "/fees/search", "/bookings/x/receive", "/bookings/x/undo-receipt",
-    "/bookings/search", "/bookings/x/history", "/customers/x/history"]) {
+    "/bookings/search", "/bookings/x/history", "/customers/x/history", "/bookings/x/transfer-preview", "/bookings/x/transfer", "/series/preview", "/series",
+    "/stores/x/hours/read", "/stores/x/hours", "/stats/month"]) {
     expect(await phone.send("POST", path, {}, { proof: { key: other.privateKey } })).toMatchObject({ status: 401, json: { error: "device" } });
     expect(await phone.send("POST", path, {}, { proof: null })).toMatchObject({ status: 401, json: { error: "device" } });
   }
