@@ -17,6 +17,13 @@ import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-
 const NOW = Date.parse("2027-01-07T03:00:00.000Z");
 const AT = jst("2027-01-08", "10:00"), LATER = jst("2027-01-08", "15:00");
 
+/** The groups a test has switched off, as an environment does that has not opened them yet. */
+const closed = vi.hoisted(() => new Set<string>());
+vi.mock("../src/runtime-config", async (original) => {
+  const real = await original<typeof import("../src/runtime-config")>();
+  return { ...real, isAppApiEnabled: (...[env, group]: Parameters<typeof real.isAppApiEnabled>) => !closed.has(group) && real.isAppApiEnabled(env, group) };
+});
+
 type Shop = { db: SqliteD1Database; phone: ReturnType<typeof createAppFixture>; shop: ReturnType<typeof createShop> };
 let line: () => Response | Promise<Response>;
 let current: Shop;
@@ -70,6 +77,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  closed.clear();
   for (const db of opened.splice(0)) db.sqlite.close();
 });
 
@@ -597,7 +605,7 @@ describe("revising a booking", () => {
 
   it("uses the first booking or revision's own notice on replay, also after later moves", async () => {
     const createKey = randomUUID(), quiet = randomUUID(), loud = randomUUID(), noMove = randomUUID();
-    current.phone.bindings.ENVIRONMENT = "production";
+    closed.add("edit");
     expect((await revise()).json.error).toBe("off");
     const create = (value: unknown) => send(current, "/bookings", { ...booking, key: createKey, quiet: value });
     expect(await create("true")).toMatchObject({ status: 400, json: { error: "invalid" } });
@@ -605,7 +613,7 @@ describe("revising a booking", () => {
     expect(created).toMatchObject({ status: 200, json: { tell: "none" } });
     expect((await create(false)).json).toEqual(created.json);
     expect(await ask(current, "create", createKey)).toMatchObject({ done: true, tell: "none" });
-    current.phone.bindings.ENVIRONMENT = "staging";
+    closed.clear();
     const id = (created.json.booking as { id: string }).id;
     expect((await revise({ key: quiet, start: AT, quiet: true })).json.error).toBe("taken");
     expect(await revise({ key: quiet, start: jst("2027-01-08", "16:05"), quiet: true }, id)).toMatchObject({ status: 200, json: { tell: "none" } });
@@ -617,7 +625,7 @@ describe("revising a booking", () => {
     expect((await revise({ key: loud, quiet: true }, id)).json.tell).toBe("unlikely");
     expect((await revise({ key: loud })).json.error).toBe("done");
     expect(messages(current)).toBe(1);
-    current.phone.bindings.ENVIRONMENT = "production";
+    closed.add("edit");
     for (const [key, tell] of [[quiet, "none"], [loud, "unlikely"], [noMove, "none"]]) {
       expect(await ask(current, "revise", key)).toMatchObject({ done: true, tell, booking: { id, version: 4 } });
     }
@@ -1075,7 +1083,7 @@ describe("visit writes", () => {
     expect((await mark(complete)).status).toBe(409);
     expect(await ask(current, "visit_note", save.key)).toMatchObject({ done: true, visitId });
     expect(await ask(current, "attendance", key)).toMatchObject({ done: true, booking: { hasVisitNote: true } });
-    phone.bindings.ENVIRONMENT = "production";
+    closed.add("visit");
     expect((await phone.send("GET", "/bookings/visit")).status).toBe(200);
     expect(JSON.stringify(await Promise.all(batch.mock.results.map((result) => result.value)))).not.toContain("private-note");
   });
@@ -1377,14 +1385,14 @@ describe("visit writes", () => {
     expect((await phone.send("GET", `/sent/attendance/${key}`, undefined, other)).json).toEqual({ ok: true, done: false });
     expect(await ask(current, "receive", key)).toEqual({ ok: true, done: false });
     const before = records(current);
-    phone.bindings.ENVIRONMENT = "production";
+    closed.add("visit");
     expect(await mark(retry)).toMatchObject({ status: 404, json: { error: "off" } });
     vi.setSystemTime(at + 86_399_999);
     expect(await ask(current, "attendance", key)).toEqual({ done: true, ...result.json });
     expect(records(current)).toEqual(before);
     vi.setSystemTime(at + 86_400_000);
     expect(await ask(current, "attendance", key)).toEqual({ done: false, ok: true });
-    phone.bindings.ENVIRONMENT = "staging";
+    closed.clear();
     expect(await mark({ ...restore, key })).toMatchObject({ status: 200, json: { attendance: "completed" } });
   });
 
@@ -1902,7 +1910,7 @@ describe("transfer", () => {
     expect((await phone.send("POST", path, body, other)).json.error).toBe("done");
     expect((await phone.send("GET", "/sent/transfer/" + body.key, undefined, other)).json.done).toBe(false);
     expect((await ask(current, "move", body.key)).done).toBe(false);
-    phone.bindings.ENVIRONMENT = "production";
+    closed.add("transfer");
     expect((await send(current, path, body)).json.error).toBe("off");
     expect((await preview()).json.error).toBe("off");
     vi.setSystemTime(NOW + 500 + 86_399_999);
@@ -2067,7 +2075,7 @@ describe("series", () => {
     }
     expect((await phone.send("POST", "/series", body, other)).json.error).toBe("done");
     expect((await phone.send("GET", `/sent/series/${key}`, undefined, other)).json).toEqual({ ok: true, done: false });
-    phone.bindings.ENVIRONMENT = "production";
+    closed.add("series");
     expect(await ask(current, "series", key)).toMatchObject({ done: true, bookings });
     expect((await commit(body)).json.error).toBe("off");
     expect((await preview()).json.error).toBe("off");
