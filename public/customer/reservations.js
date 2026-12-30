@@ -40,6 +40,8 @@ const FAILURE_LABEL = {
 // `window.status`, which static analysis flags as a deprecated-API use.
 const statusBanner = document.getElementById("status-banner");
 const list = document.getElementById("reservations");
+// Every way out of this page is the shop's talk, so the link is also there when the list cannot be read.
+const shopTalk = [document.getElementById("shop-talk")].filter(Boolean);
 const retryButton = document.createElement("button");
 retryButton.type = "button";
 retryButton.className = "back-button";
@@ -61,7 +63,7 @@ const setStatus = (text, tone) => {
 const showError = (reason) => {
   const label = FAILURE_LABEL[reason] ?? "通信に失敗しました";
   list?.removeAttribute("aria-busy");
-  list?.replaceChildren();
+  list?.replaceChildren(...shopTalk);
   setStatus(label, "error");
   retryButton.hidden = false;
 };
@@ -194,18 +196,7 @@ const formatJst = (iso) => {
   }
 };
 
-const talkLink = (url) => {
-  if (!url) return [];
-  const nav = document.createElement("p");
-  nav.className = "page-nav";
-  const link = document.createElement("a");
-  link.href = url;
-  link.textContent = "公式LINEのトークを開く";
-  nav.append(link);
-  return [nav];
-};
-
-const renderReservations = (reservations, lineTalkUrl) => {
+const renderReservations = (reservations) => {
   if (!list) return;
   list.removeAttribute("aria-busy");
   list.replaceChildren();
@@ -218,14 +209,14 @@ const renderReservations = (reservations, lineTalkUrl) => {
     notice.className = "muted";
     notice.textContent =
       "お申し込みから24時間以内（それより前にご予約の時間が終わる場合は、その時点まで）に店舗で確認できない場合、お申し込みは自動的に取り消されます。承認されなかったお申し込みや期限切れのお申し込みは、「予約の確認」の一覧には表示されません。ご不明な点は、公式LINEのトークからお問い合わせください。";
-    list.append(empty, notice, ...talkLink(lineTalkUrl));
+    list.append(empty, notice, ...shopTalk);
     return;
   }
   const guidance = document.createElement("p");
   guidance.className = "muted change-guidance";
   guidance.textContent =
     "ご予約の変更・キャンセルをご希望の場合は、お手数ですが当店公式LINEのトークからご連絡くださいませ。";
-  list.append(guidance, ...talkLink(lineTalkUrl));
+  list.append(guidance, ...shopTalk);
   for (const reservation of reservations) {
     list.append(renderReservation(reservation));
   }
@@ -291,7 +282,7 @@ const bootstrap = async (tokensInput) => {
       return;
     }
     setStatus("", null);
-    renderReservations(body.reservations, body.lineTalkUrl);
+    renderReservations(body.reservations);
     retryButton.hidden = true;
     listsShown += 1;
   } catch (error) {

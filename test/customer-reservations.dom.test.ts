@@ -10,13 +10,15 @@ import { renderCustomerReservationsPage } from "../src/customer/reservations-pag
 const APPLICATION_NOTICE =
   "お申し込みから24時間以内（それより前にご予約の時間が終わる場合は、その時点まで）に店舗で確認できない場合、お申し込みは自動的に取り消されます。承認されなかったお申し込みや期限切れのお申し込みは、「予約の確認」の一覧には表示されません。ご不明な点は、公式LINEのトークからお問い合わせください。";
 
+const SHOP_TALK = "https://line.me/R/oaMessage/%40abc123";
+
 let dom: JSDOM;
 
 const openPage = (reservations: unknown[], fetch = vi.fn(async () => ({
   status: 200,
   json: async () => ({ ok: true, reservations })
-})), { miniApp = false, liff = {} }: { miniApp?: boolean; liff?: Record<string, unknown> } = {}) => {
-  const html = renderCustomerReservationsPage({ liffId: "test-liff" });
+})), { miniApp = false, liff = {}, lineTalkUrl }: { miniApp?: boolean; liff?: Record<string, unknown>; lineTalkUrl?: string } = {}) => {
+  const html = renderCustomerReservationsPage({ liffId: "test-liff", lineTalkUrl });
   // The mini app's page, as the server makes it: its own LIFF ID in place of the present one.
   dom = new JSDOM(miniApp ? html.replace(/<meta name="line-liff-id"[^>]*>/, miniAppMeta("test-mini-app")) : html, {
     runScripts: "outside-only",
@@ -101,14 +103,26 @@ describe("customer reservations page (JSDOM)", () => {
   });
 
   it.each([[false, 1], [true, 1], [false, 0]])("links to the shop's talk (mini app: %s, bookings: %i)", async (miniApp, bookings) => {
-    const lineTalkUrl = "https://line.me/R/oaMessage/%40abc123";
-    const fetch = vi.fn(async () => ({
-      status: 200, json: async () => ({ ok: true, reservations: Array(bookings).fill({ status: "confirmed" }), lineTalkUrl })
-    }));
-    const document = await setup([], fetch, { miniApp, liff: { isInClient: () => true } });
+    const document = await setup(Array(bookings).fill({ status: "confirmed" }), undefined, {
+      miniApp, liff: { isInClient: () => true }, lineTalkUrl: SHOP_TALK
+    });
     const link = document.querySelector<HTMLAnchorElement>("#reservations .muted + .page-nav a");
     expect(link?.textContent).toBe("公式LINEのトークを開く");
-    expect(link?.href).toBe(lineTalkUrl);
+    expect(link?.href).toBe(SHOP_TALK);
+  });
+
+  it("keeps one link to the shop's talk when the list cannot be read, and after a retry", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce({ status: 500, json: async () => ({ ok: false, reason: "internal_error" }) })
+      .mockResolvedValueOnce({ status: 200, json: async () => ({ ok: true, reservations: [] }) });
+    const document = await setup([], fetch, { lineTalkUrl: SHOP_TALK });
+    const links = () => Array.from(document.querySelectorAll("a"), ({ href }) => href).filter((href) => href === SHOP_TALK);
+    expect(document.getElementById("status-banner")?.textContent).toBe("通信に失敗しました");
+    expect(links()).toHaveLength(1);
+
+    document.querySelector<HTMLButtonElement>("button")!.click();
+    await vi.waitFor(() => expect(document.querySelector("#reservations .muted + .page-nav a")).not.toBeNull());
+    expect(links()).toHaveLength(1);
   });
 
   it.each(["HTTP 500", "network failure"])("ends loading and can retry after %s", async (failure) => {

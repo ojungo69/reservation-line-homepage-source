@@ -23,7 +23,7 @@ const stringifyHtmlValue = (value: unknown): string => {
 const escapeHtml = (value: unknown): string =>
   // Complete manual HTML-entity escaping (covers & < > " ') is the correct approach
   // for SSR string interpolation in a Cloudflare Worker — there is no DOM/template
-  // engine to delegate to. Used here only on the trusted LIFF id.
+  // engine to delegate to. Used here only on the trusted LIFF id and the talk URL.
   // nosemgrep: javascript.audit.detect-replaceall-sanitization.detect-replaceall-sanitization
   stringifyHtmlValue(value)
     .replaceAll("&", "&amp;")
@@ -34,6 +34,7 @@ const escapeHtml = (value: unknown): string =>
 
 export type CustomerReservationsPageInput = {
   liffId: string;
+  lineTalkUrl?: string;
 };
 
 export function renderCustomerReservationsPage(input: CustomerReservationsPageInput): string {
@@ -55,7 +56,8 @@ export function renderCustomerReservationsPage(input: CustomerReservationsPageIn
       <div class="surface" id="status-banner" aria-live="polite"></div>
       <section id="reservations" aria-busy="true">
         <p class="muted">読み込み中…</p>
-      </section>
+      </section>${input.lineTalkUrl ? `
+      <p class="page-nav" id="shop-talk"><a href="${escapeHtml(input.lineTalkUrl)}">公式LINEのトークを開く</a></p>` : ""}
       <nav class="legal-nav" aria-label="規約・ポリシー">
         <a href="/legal/terms">利用規約</a>
         <a href="/legal/privacy">プライバシーポリシー</a>

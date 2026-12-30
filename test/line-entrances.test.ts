@@ -251,14 +251,11 @@ describe("API answers", () => {
     ["@abc?text=message", undefined]
   ])("only include the shop talk link for a valid official account ID (%j)", async (LINE_OFFICIAL_ACCOUNT_ID, url) => {
     const env = { LINE_OFFICIAL_ACCOUNT_ID };
-    expect((await book(idToken({ aud: LIFF }))).status).toBe(201);
-    for (const response of [
-      await send("/api/public/reservation-options", {}, env),
-      await myReservations(idToken({ aud: MINI }), env)
-    ]) {
-      expect(response.status).toBe(200);
-      expect((await response.json() as { lineTalkUrl?: string }).lineTalkUrl).toBe(url);
-    }
+    const options = await send("/api/public/reservation-options", {}, env);
+    expect(options.status).toBe(200);
+    expect((await options.json() as { lineTalkUrl?: string }).lineTalkUrl).toBe(url);
+    const page = await (await send("/customer/reservations", {}, env)).text();
+    expect(/id="shop-talk"><a href="([^"]+)"/.exec(page)?.[1]).toBe(url);
   });
 
   it.each([LIFF, MINI])("do not name the entrance (channel %s)", async (aud) => {

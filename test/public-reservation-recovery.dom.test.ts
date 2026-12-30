@@ -153,6 +153,11 @@ const completeBooking = async () => {
 afterEach(() => dom?.window.close());
 
 describe("LINE guidance after booking", () => {
+  const shownNotice = () => {
+    const mini = q("success-notices-mini"), whole = mini.closest("p")!.textContent!;
+    return mini.hidden ? whole.replace(mini.textContent!, "") : whole;
+  };
+
   it.each([
     [false, "確定などのお知らせは、当店公式LINEのトークに届きます。変更・キャンセルは、公式LINEのトークからご連絡ください。"],
     [true, "確定などのお知らせは、LINEの「LINEミニアプリ お知らせ」か、当店公式LINEのトークに届きます。変更・キャンセルは、公式LINEのトークからご連絡ください。"]
@@ -160,7 +165,7 @@ describe("LINE guidance after booking", () => {
     const lineTalkUrl = "https://line.me/R/oaMessage/%40abc123";
     await setup({ miniApp, lineTalkUrl });
     await completeBooking();
-    expect(q("success-notices").textContent).toBe(message);
+    expect(shownNotice()).toBe(message);
     const link = q("success-panel").querySelector<HTMLAnchorElement>("#success-talk:not([hidden]) a");
     expect(link?.textContent).toBe("公式LINEのトークを開く");
     expect(link?.href).toBe(lineTalkUrl);
@@ -169,7 +174,7 @@ describe("LINE guidance after booking", () => {
   it("keeps the sentence without a link when the setting is absent", async () => {
     await setup();
     await completeBooking();
-    expect(q("success-notices").textContent).toBe("確定などのお知らせは、当店公式LINEのトークに届きます。変更・キャンセルは、公式LINEのトークからご連絡ください。");
+    expect(shownNotice()).toBe("確定などのお知らせは、当店公式LINEのトークに届きます。変更・キャンセルは、公式LINEのトークからご連絡ください。");
     expect(q("success-talk").hidden).toBe(true);
   });
 });

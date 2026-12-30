@@ -18,6 +18,12 @@ describe("renderCustomerReservationsPage", () => {
     expect(html).toContain("&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;");
   });
 
+  it("has the link to the shop's talk only when there is one, and escapes it", () => {
+    const html = renderCustomerReservationsPage({ liffId: "", lineTalkUrl: 'https://line.me/R/oaMessage/%40abc123"' });
+    expect(html).toContain('<p class="page-nav" id="shop-talk"><a href="https://line.me/R/oaMessage/%40abc123&quot;">公式LINEのトークを開く</a></p>');
+    expect(renderCustomerReservationsPage({ liffId: "" })).not.toContain("shop-talk");
+  });
+
   it("renders an empty status banner with aria-live=polite", () => {
     const html = renderCustomerReservationsPage({ liffId: "" });
     expect(html).toContain('id="status-banner" aria-live="polite"');

@@ -176,7 +176,7 @@ const elements = {
   confirmKana: document.getElementById("confirm-kana"),
   confirmPhone: document.getElementById("confirm-phone"),
   successPanel: document.getElementById("success-panel"),
-  successNotices: document.getElementById("success-notices"),
+  successNoticesMini: document.getElementById("success-notices-mini"),
   successTalk: document.getElementById("success-talk"),
   successSlot: document.getElementById("success-slot"),
   successStore: document.getElementById("success-store"),
@@ -242,10 +242,7 @@ for (const notice of [
   notice?.append(` ${PENDING_APPROVAL_NOTICE}`);
 }
 
-if (MINI_APP_LIFF_ID && elements.successNotices) {
-  elements.successNotices.textContent =
-    "確定などのお知らせは、LINEの「LINEミニアプリ お知らせ」か、当店公式LINEのトークに届きます。変更・キャンセルは、公式LINEのトークからご連絡ください。";
-}
+if (MINI_APP_LIFF_ID && elements.successNoticesMini) elements.successNoticesMini.hidden = false;
 
 const updateStepIndicator = (stepNumber) => {
   const items = document.querySelectorAll(".step-item[data-step]");
