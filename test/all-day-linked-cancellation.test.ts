@@ -83,6 +83,20 @@ describe("linked all-day closure cancellation", () => {
     expect(row("SELECT COUNT(*) AS n FROM audit_logs WHERE action='settings.closures.update'")?.n).toBe(1);
   });
 
+  it("keeps the approved and edited reasons in the web update and deletion audits", async () => {
+    const { closureId } = await approve();
+    const input = { db: db as unknown as D1Database, admin, closureId };
+    const original = row("SELECT reason FROM store_closures WHERE id=?", closureId)?.reason;
+    const request = { storeId: "kyoto", startsAt: start, endsAt: end, reason: "研修" };
+    expect(await updateAdminClosure({ ...input, request })).toEqual({ ok: true, closureId });
+    expect(await deleteAdminClosure(input)).toEqual({ ok: true, closureId });
+    const audits = db.sqlite.prepare("SELECT action, metadata_json FROM audit_logs WHERE target_id=? ORDER BY rowid").all(closureId);
+    expect(audits.map(({ action, metadata_json }) => [action, JSON.parse(String(metadata_json))])).toMatchObject([
+      ["settings.closures.update", { before: { reason: original }, after: { reason: request.reason } }],
+      ["settings.closures.delete", { before: { reason: request.reason } }]
+    ]);
+  });
+
   it.each([false, true])("prioritizes linked-date rejection over reservation advice (overlapping=%s)", async (overlapping) => {
     const { closureId } = await approve();
     if (overlapping) {

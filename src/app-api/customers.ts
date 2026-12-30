@@ -11,7 +11,7 @@ import { getString, isObject, scheduleQueueKicks } from "../routes/shared";
 import { captureBatchWriteFailure } from "../sentry-helpers";
 import { customerDetails, readCustomer } from "./bookings";
 import { answer, refuse, type AppRequest } from "./auth";
-import { fail, KEY, numberFor, profileFor, profileHash, registrationFor } from "./writes";
+import { fail, KEY, numberFor, registrationFor, targetFor, targetHash } from "./writes";
 
 const validSeen = (seen: unknown): seen is string[] =>
   Array.isArray(seen) && seen.length <= CUSTOMER_MATCH_LIMIT && seen.every((id) => typeof id === "string" && id.trim() && id.length <= 64);
@@ -152,17 +152,17 @@ const changeCustomer = async (request: AppRequest, operation: "profile" | "withd
     return readCustomer(request);
   };
   const previous = async () => {
-    const result = await profileFor(request, number);
+    const result = await targetFor(request, number, "customer");
     if (!result) return null;
     if (result.reason) return fail(request, result.reason);
-    return result.customerId === id ? success(true) : refuse(c, 409, "done");
+    return result.id === id ? success(true) : refuse(c, 409, "done");
   };
 
   try {
     const again = await previous();
     if (again) return again;
     const { nowIso, expiresAt, idempotencyId } = buildCreateContext(() => nowMs);
-    const requestHash = await profileHash(request, number, id);
+    const requestHash = await targetHash(request, number, id);
     const statements = edit
       ? customerProfileStatements(db, admin, id, edit.fields, { nowIso, number, was: edit.expected }).statements
       : customerArchiveStatements(db, admin, id, nowIso, { action: "withdraw", number });

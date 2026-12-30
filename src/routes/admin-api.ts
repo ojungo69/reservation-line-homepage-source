@@ -36,6 +36,8 @@ import {
 } from "./shared";
 import { isAdminCalendarV2DirectManipulationEnabled, isAdminCalendarV2Enabled, isReservationMenuChangeEnabled, isWorkflowEnabled } from "../runtime-config";
 import { countAdminReservationsByDay } from "../admin/reservation-month-counts";
+import { cancellationFeeStatements } from "../admin/cancellation-fees";
+import { readTreatmentNotes, visitNoteStatements } from "../admin/visit-notes";
 import { authenticateAdmin } from "../admin/access";
 import { adminWriteGuard, adminWriteWasRevoked } from "../admin/write-authorization";
 import {
@@ -1790,25 +1792,6 @@ adminApiRoutes.patch("/customers/:id/profile", async (c) => {
   return c.json({ ok: true }, 200, ADMIN_PRIVATE_HEADERS);
 });
 
-/**
- * 施術メモと競合検知用の期待値を同じ場所で検証し、ハンドラの認知的複雑度を抑える。
- */
-const readTreatmentNotes = (
-  body: { treatmentNotes?: unknown; expectedTreatmentNotes?: unknown }
-): { ok: true; notes: string | null; hasExpected: boolean; expected: string | null } | { ok: false; reason: string } => {
-  if (!("treatmentNotes" in body)) return { ok: false, reason: "missing_treatment_notes" };
-  if (body.treatmentNotes !== null && typeof body.treatmentNotes !== "string") {
-    return { ok: false, reason: "invalid_request" };
-  }
-  const notes = typeof body.treatmentNotes === "string" ? body.treatmentNotes.trim() || null : null;
-  if (notes !== null && notes.length > 2000) return { ok: false, reason: "notes_too_long" };
-  const hasExpected = Object.hasOwn(body, "expectedTreatmentNotes");
-  if (hasExpected && body.expectedTreatmentNotes !== null && typeof body.expectedTreatmentNotes !== "string") {
-    return { ok: false, reason: "invalid_request" };
-  }
-  return { ok: true, notes, hasExpected, expected: typeof body.expectedTreatmentNotes === "string" ? body.expectedTreatmentNotes : null };
-};
-
 const customerVisitNotesWriteFailure = async (
   c: Context<AppEnvironment>,
   input: { db: D1Database; admin: AdminUser; customerId: string; visitId: string },
@@ -1858,7 +1841,6 @@ adminApiRoutes.put("/customers/:id/visits/:visitId/notes", async (c) => {
   if (!notesBody.ok) {
     return c.json({ ok: false, reason: notesBody.reason }, 400, ADMIN_PRIVATE_HEADERS);
   }
-  const notes = notesBody.notes;
 
   // 無効化された来店実績は履歴として読めるだけで、書き換えは受け付けない。
   // 事前 SELECT と UPDATE の WHERE の両方で絞る (確認から書き込みまでの間に
@@ -1874,33 +1856,11 @@ adminApiRoutes.put("/customers/:id/visits/:visitId/notes", async (c) => {
     return c.json({ ok: false, reason: "forbidden" }, 403, ADMIN_PRIVATE_HEADERS);
   }
 
-  const auditId = crypto.randomUUID();
   let results: D1Result[];
   try {
     results = await gate.db.batch([
       adminWriteGuard(gate.db, gate.admin),
-      gate.db
-        .prepare(
-          `UPDATE customer_visits
-           SET treatment_notes = ?
-           WHERE id = ?
-             AND customer_id = ?
-             AND status = 'valid'
-             AND (? != 'staff' OR store_id = ?)
-             AND (? = 0 OR treatment_notes IS ?)
-             AND EXISTS (
-               SELECT 1 FROM customers
-               WHERE id = ? AND merged_into_id IS NULL AND archived_at IS NULL
-             )`
-        )
-        .bind(notes, visitId, customerId, gate.admin.role, gate.admin.store_id, notesBody.hasExpected ? 1 : 0, notesBody.expected, customerId),
-      gate.db
-        .prepare(
-          `INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id, metadata_json)
-           SELECT ?, 'staff', ?, 'customer.visit_notes_update', 'customer_visit', ?, ?
-           WHERE changes() = 1`
-        )
-        .bind(auditId, gate.admin.id, visitId, JSON.stringify({ customer_id: customerId, notes_length: notes?.length ?? 0 }))
+      ...visitNoteStatements(gate.db, gate.admin, customerId, visitId, notesBody)
     ]);
   } catch (error) {
     if (await adminWriteWasRevoked(gate.db, gate.admin, error)) {
@@ -3408,30 +3368,11 @@ adminApiRoutes.put("/reservations/:id/cancellation-fee", async (c) => {
   }
 
   const nowIso = new Date().toISOString();
-  const auditId = crypto.randomUUID();
   let batchResults: D1Result[];
   try {
     batchResults = await gate.db.batch([
       adminWriteGuard(gate.db, gate.admin),
-      gate.db
-        .prepare(
-          // 未納を立てる側は WHERE にも status を書く。事前 SELECT からこの UPDATE の
-          // 間に「完了に戻す」訂正が成功すると、完了済みの予約へ未納を書き戻せてしまう
-          // (未納一覧は status を絞らない)。クリア側は全状態で許可したままにする。
-          `UPDATE reservations
-           SET cancellation_fee_unpaid_at = CASE WHEN ? = 1 THEN COALESCE(cancellation_fee_unpaid_at, ?) ELSE NULL END,
-               updated_at = ?
-           WHERE id = ? AND (? = 0 OR status = 'no_show')
-             AND (? IN ('owner', 'system_admin') OR store_id = ?)`
-        )
-        .bind(Number(body.unpaid), nowIso, nowIso, reservationId, Number(body.unpaid), gate.admin.role, gate.admin.store_id),
-      gate.db
-        .prepare(
-          `INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id, metadata_json)
-           SELECT ?, 'staff', ?, 'reservation.cancellation_fee_update', 'reservation', ?, ?
-           WHERE changes() = 1`
-        )
-        .bind(auditId, gate.admin.id, reservationId, JSON.stringify({ unpaid: body.unpaid }))
+      ...cancellationFeeStatements(gate.db, gate.admin, reservationId, body.unpaid, nowIso)
     ]);
   } catch (error) {
     // A thrown D1 batch must surface as the structured write_failed contract the

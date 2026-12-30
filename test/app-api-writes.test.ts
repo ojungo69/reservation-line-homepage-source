@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { executeAdminCustomerDelete } from "../src/admin/customer-delete";
+import { executeAdminCustomerMerge } from "../src/admin/customer-merge";
 import { hashRateLimitKey } from "../src/auth/reservation-gate";
 import { processDueLineNotificationJobs } from "../src/line/notifications";
 import * as sentry from "../src/sentry-helpers";
-import { accessToken, createAppFixture, PERSON, watchDatabase } from "./helpers/app-device";
+import { AUTO_COMPLETE_GRACE_MS, autoCompleteReservations } from "../src/reservations/auto-complete";
+import { accessToken, anotherOperator, createAppFixture, PERSON, watchDatabase } from "./helpers/app-device";
 import { createShop, jst } from "./helpers/app-shop";
 import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-d1";
 
@@ -38,7 +41,7 @@ const messages = (shop: Shop) => count(shop, "notification_jobs WHERE recipient_
 
 /** Everything a change to a booking writes to. */
 const records = ({ db }: Shop) => JSON.stringify([
-  "reservations", "reservation_services", "slot_lock_history", "slot_locks", "customer_time_locks", "reservation_change_operations", "idempotency_keys", "audit_logs", "notification_jobs", "calendar_sync_jobs"
+  "reservations", "reservation_services", "customer_visits", "slot_lock_history", "slot_locks", "customer_time_locks", "reservation_change_operations", "idempotency_keys", "audit_logs", "notification_jobs", "calendar_sync_jobs"
 ].map((table) => db.sqlite.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()));
 
 const booking = { customerId: "hana", storeId: "kyoto", menuIds: ["menu-60"], start: LATER };
@@ -843,5 +846,636 @@ describe("revising a booking", () => {
     expect(records(current)).toBe(before);
     expect(capture).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: expect.stringContaining("interrupted") }),
       expect.objectContaining({ component: "reservation-menu-change", op: "batch_write_failed" }));
+  });
+});
+
+describe("visit writes", () => {
+  const admin = { id: "operator", email: PERSON, role: "system_admin", staff_member_id: null, store_id: null } as const;
+  const start = NOW - 60 * 60_000, iso = (time: number) => new Date(time).toISOString();
+  const complete = { version: 1, feeVersion: 1, action: "complete" };
+  const absent = { ...complete, action: "no-show" };
+  const restore = { version: 2, feeVersion: 2, action: "restore-completed" };
+  const receive = { version: 2, feeVersion: 2, unpaidAt: iso(NOW) };
+  const post = (path: string, fields: Record<string, unknown>, id = "visit") =>
+    send(current, `/bookings/${id}/${path}`, { key: randomUUID(), ...fields });
+  const mark = (fields: Record<string, unknown>) => post("attendance", fields);
+  const note = (visitId: unknown) => ({ version: 2, visitId, expected: null, note: " private-note " });
+  const undo = (receiptId: unknown) => ({ version: 2, feeVersion: 3, receiptId });
+  const beforeWrite = (act: () => unknown) => {
+    const { db } = current, batch = db.batch.bind(db);
+    const spy = vi.spyOn(db, "batch").mockImplementation(async (statements) => {
+      if (statements.some((statement) => String(Reflect.get(statement, "sql")).includes("INSERT INTO idempotency_keys"))) {
+        spy.mockRestore();
+        await act();
+      }
+      return batch(statements);
+    });
+  };
+
+  const otherStore = `INSERT INTO services (id, store_id, name, duration_minutes)
+    SELECT 'other-menu', id, 'other', 60 FROM stores WHERE id!=(SELECT store_id FROM reservations WHERE id='visit') LIMIT 1;
+    UPDATE reservations SET (store_id, service_id, resource_id) = (
+    SELECT s.store_id, s.id, r.id FROM services s JOIN store_resources r ON r.store_id=s.store_id
+    WHERE s.store_id != reservations.store_id LIMIT 1) WHERE id='visit'`;
+  const otherCustomer = "UPDATE reservations SET customer_id=(SELECT id FROM customers WHERE id!=reservations.customer_id LIMIT 1) WHERE id='visit'";
+  const auditFee = `INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id, metadata_json)
+    VALUES ('web', 'staff', 'operator', 'reservation.cancellation_fee_update', 'reservation', 'visit', '{"unpaid":true}')`;
+  const race = (sql: string) => {
+    let winner = "";
+    beforeWrite(() => {
+      current.db.sqlite.exec(sql);
+      winner = records(current);
+    });
+    return () => expect(records(current)).toBe(winner);
+  };
+
+  beforeEach(() => {
+    current.shop.book({ id: "visit", start: iso(start), minutes: 60, checkedIn: iso(start) });
+  });
+
+  it("keeps both locks until treatment ends, then records the visit by the request clock", async () => {
+    const { sqlite } = current.db;
+    vi.setSystemTime(start - 1000);
+    const before = records(current);
+    for (const fields of [absent, complete]) expect(await mark(fields)).toMatchObject({ status: 400, json: { error: "closed" } });
+    for (const at of [start, NOW - 1]) {
+      vi.setSystemTime(at);
+      expect(await mark(complete)).toMatchObject({ status: 400, json: { error: "closed" } });
+    }
+    expect(records(current)).toBe(before);
+    for (const table of ["slot_locks", "customer_time_locks"]) expect(count(current, `${table} WHERE owner_id='visit'`)).toBe(13);
+    vi.setSystemTime(NOW);
+    beforeWrite(() => vi.setSystemTime(NOW + 10_000));
+    const result = await mark(complete);
+    expect(result).toMatchObject({ status: 200, json: {
+      booking: { id: "visit", status: "visited", version: 2 }, attendance: "completed", appliedVersion: 2,
+      visitId: expect.any(String), tell: "none", fee: { version: 1, state: "none" }
+    } });
+    for (const table of ["slot_locks", "customer_time_locks"]) expect(count(current, `${table} WHERE owner_id='visit'`)).toBe(0);
+    for (const [table, n] of [["slot_lock_history", 13], ["customer_visits", 1], ["audit_logs", 1], ["idempotency_keys", 1]]) {
+      expect(sqlite.prepare(`SELECT COUNT(*) AS n, MIN(created_at) AS first, MAX(created_at) AS last FROM ${table}`).get())
+        .toEqual({ n, first: iso(NOW), last: iso(NOW) });
+    }
+    expect(sqlite.prepare("SELECT completed_at, updated_at FROM reservations WHERE id='visit'").get())
+      .toEqual({ completed_at: iso(NOW), updated_at: iso(NOW) });
+    expect(sqlite.prepare("SELECT action, actor_id, json_extract(metadata_json,'$.previousStatus') AS was FROM audit_logs").get())
+      .toEqual({ action: "admin_reservation_complete", actor_id: "operator", was: "checked_in" });
+    expect(sqlite.prepare("SELECT visited_at, recorded_by, visit_source FROM customer_visits").get())
+      .toEqual({ visited_at: iso(start), recorded_by: "operator", visit_source: "phone_admin_completed" });
+  });
+
+  it("releases at the start for no-show but restores only at the end, creating the missing visit", async () => {
+    vi.setSystemTime(start);
+    expect(await mark(absent)).toMatchObject({ status: 200, json: { visitId: null, fee: { unpaidAt: iso(start) } } });
+    for (const table of ["slot_locks", "customer_time_locks"]) expect(count(current, `${table} WHERE owner_id='visit'`)).toBe(0);
+    vi.setSystemTime(NOW - 1);
+    expect(await mark(restore)).toMatchObject({ status: 400, json: { error: "closed" } });
+    expect(count(current, "customer_visits")).toBe(0);
+    vi.setSystemTime(NOW);
+    expect(await mark(restore)).toMatchObject({ status: 200, json: { visitId: expect.any(String), fee: { state: "none", unpaidAt: null } } });
+    expect(count(current, "customer_visits")).toBe(1);
+  });
+
+  it("voids and restores the same note and recorder, and reopens a received fee on a new no-show", async () => {
+    const { db, phone } = current, { sqlite } = db;
+    const key = randomUUID(), { visitId } = (await mark({ ...complete, key })).json;
+    const save = { ...note(visitId), key: randomUUID() };
+    expect(await post("visit-note", save)).toMatchObject({ status: 200, json: { bookingId: "visit", visitId, noteVersion: 2 } });
+    const correct = { action: "correct-no-show", version: 2, feeVersion: 1 };
+    expect(await mark(correct)).toMatchObject({ status: 200, json: { attendance: "no_show", visitId: null, fee: { version: 2, unpaidAt: iso(NOW) } } });
+    expect(sqlite.prepare("SELECT status, voided_by, voided_at, void_reason FROM customer_visits").get())
+      .toEqual({ status: "voided", voided_by: "operator", voided_at: iso(NOW), void_reason: "reservation_corrected_to_no_show" });
+    expect((await phone.send("GET", "/bookings/visit")).json).toMatchObject({ canWriteNote: false, visit: null });
+    const hidden = { ok: true, bookingId: "visit", visitId: null, noteVersion: null };
+    expect(await ask(current, "visit_note", save.key)).toEqual({ ...hidden, done: true });
+    expect((await post("visit-note", save)).json).toEqual(hidden);
+    expect(await post("visit-note", { ...note(visitId), version: 3 })).toMatchObject({ status: 409, json: { error: "no_visit" } });
+    const received = await post("receive", { ...receive, version: 3 });
+    expect(received).toMatchObject({ status: 200, json: { fee: { state: "received", version: 3, receivedAt: iso(NOW), unpaidAt: null } } });
+    const other = anotherOperator(db);
+    const restored = await phone.send("POST", "/bookings/visit/attendance", { ...restore, key: randomUUID(), version: 3, feeVersion: 3 }, other);
+    expect(restored).toMatchObject({ status: 200, json: { visitId, attendance: "completed", fee: { state: "none", version: 4 } } });
+    expect(await ask(current, "visit_note", save.key)).toEqual({ ok: true, done: true, bookingId: "visit", visitId, noteVersion: 2 });
+    expect(sqlite.prepare("SELECT * FROM customer_visits").all()).toMatchObject([{
+      id: visitId, recorded_by: "operator", visited_at: iso(start), treatment_notes: "private-note",
+      status: "valid", voided_by: null, voided_at: null, void_reason: null
+    }]);
+    vi.setSystemTime(NOW + 1000);
+    expect(await mark({ ...correct, version: 4, feeVersion: 4 })).toMatchObject({
+      status: 200, json: { fee: { state: "unpaid", version: 5, unpaidAt: iso(NOW + 1000), receivedAt: null } }
+    });
+    expect(await ask(current, "attendance", key)).toMatchObject({ done: true, appliedVersion: 2, booking: { version: 5 }, attendance: "no_show", tell: "none" });
+    expect(await post("undo-receipt", undo(received.json.receiptId))).toMatchObject({ status: 409, json: { error: "receipt_changed" } });
+    expect([messages(current), count(current, "calendar_sync_jobs")]).toEqual([0, 0]);
+    expect(sqlite.prepare("SELECT action FROM audit_logs WHERE actor_type='staff' AND json_extract(metadata_json,'$.deviceId') IS NOT NULL ORDER BY rowid").all().map((r) => r.action))
+      .toEqual(["admin_reservation_complete", "customer.visit_notes_update", "admin_reservation_correct_no_show",
+        "reservation.cancellation_fee_update", "admin_reservation_restore_completed", "admin_reservation_correct_no_show"]);
+    for (const table of ["idempotency_keys", "audit_logs"]) expect(JSON.stringify(sqlite.prepare(`SELECT * FROM ${table}`).all())).not.toContain("private-note");
+  });
+
+  it("does not offer a second visit or fail with a duplicate when a visit arrives before completion", async () => {
+    const unchanged = race(`INSERT INTO customer_visits (id, customer_id, reservation_id, store_id, visited_at, visit_source, recorded_by)
+      SELECT 'v', customer_id, id, store_id, start_at, 'reservation_completed', 'test' FROM reservations WHERE id='visit'`);
+    expect(await mark(complete)).toMatchObject({ status: 409, json: { error: "changed" } });
+    unchanged();
+    expect((await current.phone.send("GET", "/bookings/visit")).json.attendanceActions).not.toContain("complete");
+  });
+
+  it("allows a historical completion with no visit, but rolls back when a visible visit went missing", async () => {
+    await mark(complete);
+    const correct = { ...complete, version: 2, action: "correct-no-show" };
+    const unchanged = race("DELETE FROM customer_visits");
+    expect(await mark(correct)).toMatchObject({ status: 409, json: { error: "changed" } });
+    unchanged();
+    expect(await mark(correct)).toMatchObject({ status: 200, json: { attendance: "no_show", fee: { state: "unpaid" } } });
+  });
+
+  it.each([
+    ["customer", "customer_id=(SELECT id FROM customers WHERE id!=customer_visits.customer_id LIMIT 1)"],
+    ["store", "store_id=(SELECT id FROM stores WHERE id!=customer_visits.store_id LIMIT 1)"]
+  ])("never voids or restores a visit belonging to another %s", async (_what, mismatch) => {
+    await mark(complete);
+    const correct = { ...complete, version: 2, action: "correct-no-show" };
+    const sql = `UPDATE customer_visits SET ${mismatch}`;
+    current.db.sqlite.exec(sql);
+    expect((await current.phone.send("GET", "/bookings/visit")).json.attendanceActions).toEqual([]);
+    const before = records(current);
+    expect(await mark(correct)).toMatchObject({ status: 409, json: { error: "changed" } });
+    expect(records(current)).toBe(before);
+    current.db.sqlite.exec("UPDATE customer_visits SET (customer_id, store_id)=(SELECT customer_id, store_id FROM reservations WHERE id='visit')");
+    expect((await mark(correct)).status).toBe(200);
+    const unchanged = race(sql);
+    expect(await mark({ ...restore, version: 3 })).toMatchObject({ status: 409, json: { error: "changed" } });
+    unchanged();
+    expect((await current.phone.send("GET", "/bookings/visit")).json.attendanceActions).toEqual([]);
+  });
+
+  it("only accepts the four transitions from their own states and checks both versions", async () => {
+    for (const action of ["restore-completed", "correct-no-show"]) {
+      expect(await mark({ ...complete, action })).toMatchObject({ status: 409, json: { error: "done" } });
+    }
+    for (const field of ["version", "feeVersion"]) {
+      expect(await mark({ ...complete, [field]: 2 })).toMatchObject({ status: 409, json: { error: "changed", attendance: "checked_in" } });
+    }
+    for (const status of ["pending_approval", "cancelled_by_admin", "rejected", "expired"]) {
+      current.db.sqlite.prepare("UPDATE reservations SET status=? WHERE id='visit'").run(status);
+      for (const fields of [complete, absent]) expect((await mark(fields)).status).toBe(409);
+    }
+    expect(count(current, "idempotency_keys")).toBe(0);
+  });
+
+  it("rejects invalid bodies before writing", async () => {
+    const before = records(current);
+    for (const [path, fields] of [["attendance", complete], ["visit-note", note("v")], ["receive", receive], ["undo-receipt", undo(randomUUID())]] as const) {
+      for (const wrong of [{ key: "bad" }, { version: 0 }, { version: 1.5 }, { version: "1" }, { extra: true },
+        ...Object.keys(fields).map((name) => ({ [name]: undefined })), ...(path === "visit-note" ? [
+          { expected: false }, { expected: "x".repeat(2001) }, { visitId: "" }, { note: 1 }, { note: "x".repeat(2001) }
+        ] : [{ feeVersion: 0 }, { feeVersion: "1" }])]) {
+        expect(await post(path, { ...fields, ...wrong }), JSON.stringify(wrong)).toMatchObject({ status: 400, json: { error: "invalid" } });
+      }
+    }
+    expect((await mark({ ...complete, action: "confirmed" })).status).toBe(400);
+    expect((await post("receive", { ...receive, unpaidAt: "bad" })).status).toBe(400);
+    expect((await post("undo-receipt", undo("bad"))).status).toBe(400);
+    expect(records(current)).toBe(before);
+  });
+
+  it("trims, clears and compares a note, including null, using UTF-16 length", async () => {
+    const { visitId } = (await mark(complete)).json, original = note(visitId), text = "記".repeat(1998) + "🌱";
+    const save = (fields: Record<string, unknown>) => post("visit-note", { ...original, ...fields });
+    expect((await save({ note: text + "字" })).status).toBe(400);
+    expect((await save({ note: ` ${text} ` })).json).toEqual({ ok: true, bookingId: "visit", visitId, noteVersion: 2 });
+    expect(await save({})).toMatchObject({ status: 409, json: { error: "changed", visit: { note: text } } });
+    expect(await save({ visitId: "someone-else" })).toMatchObject({ status: 404, json: { error: "gone" } });
+    expect(await save({ expected: text, note: " \n " })).toMatchObject({ status: 200, json: { noteVersion: 3 } });
+    expect(await save({ note: null })).toMatchObject({ status: 200, json: { noteVersion: 4 } });
+    expect(current.db.sqlite.prepare("SELECT treatment_notes FROM customer_visits").get()).toEqual({ treatment_notes: null });
+    expect(row(current, "visit").version).toBe(2);
+    expect(count(current, "audit_logs WHERE action='customer.visit_notes_update'")).toBe(3);
+  });
+
+  it("does not fetch the note body for other writes, sent or a disabled visit detail", async () => {
+    const { db, phone } = current, key = randomUUID();
+    const { visitId } = (await mark({ ...complete, key })).json;
+    const save = { ...note(visitId), key: randomUUID() };
+    expect((await post("visit-note", save)).status).toBe(200);
+    const batch = vi.spyOn(db, "batch");
+    expect((await mark(complete)).status).toBe(409);
+    expect(await ask(current, "visit_note", save.key)).toMatchObject({ done: true, visitId });
+    expect(await ask(current, "attendance", key)).toMatchObject({ done: true, booking: { hasVisitNote: true } });
+    phone.bindings.ENVIRONMENT = "production";
+    expect((await phone.send("GET", "/bookings/visit")).status).toBe(200);
+    expect(JSON.stringify(await Promise.all(batch.mock.results.map((result) => result.value)))).not.toContain("private-note");
+  });
+
+  it("undoes only the last receipt by its operator and restores the original date, even across equal timestamps", async () => {
+    const { phone, db } = current;
+    await mark(absent);
+    vi.setSystemTime(NOW + 5000);
+    const write = vi.fn();
+    beforeWrite(write);
+    for (const wrong of [{ version: 1 }, { feeVersion: 1 }, { unpaidAt: iso(NOW - 1) }]) {
+      expect(await post("receive", { ...receive, ...wrong })).toMatchObject({ status: 409, json: { error: "changed" } });
+    }
+    expect(write).not.toHaveBeenCalled();
+    const receipts = await Promise.all([post("receive", receive), post("receive", receive)]);
+    expect(receipts.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(receipts.find((r) => r.status === 409)?.json.error).toBe("done");
+    const first = receipts.find((r) => r.status === 200)!.json;
+    expect(first).toMatchObject({ receiptId: expect.any(String), fee: { version: 3, receivedAt: iso(NOW + 5000) } });
+    expect(count(current, "audit_logs WHERE action='reservation.cancellation_fee_update'")).toBe(1);
+    const other = anotherOperator(db);
+    expect(await phone.send("POST", "/bookings/visit/undo-receipt", { ...undo(first.receiptId), key: randomUUID() }, other))
+      .toMatchObject({ status: 409, json: { error: "receipt_changed" } });
+    expect(await post("undo-receipt", undo(randomUUID()))).toMatchObject({ status: 409, json: { error: "receipt_changed" } });
+    const undoWrite = vi.fn();
+    beforeWrite(undoWrite);
+    for (const wrong of [{ feeVersion: 2 }, { version: 1 }]) {
+      expect(await post("undo-receipt", { ...undo(first.receiptId), ...wrong })).toMatchObject({ status: 409, json: { error: "receipt_changed" } });
+    }
+    expect(undoWrite).not.toHaveBeenCalled();
+    expect(await post("undo-receipt", undo(first.receiptId))).toMatchObject({ status: 200, json: {
+      bookingId: "visit", fee: { version: 4, state: "unpaid", unpaidAt: iso(NOW), receivedAt: null }
+    } });
+    const second = await post("receive", { ...receive, feeVersion: 4 });
+    expect(second.status).toBe(200);
+    expect(await post("undo-receipt", { ...undo(first.receiptId), feeVersion: 5 })).toMatchObject({ status: 409, json: { error: "receipt_changed" } });
+    expect(await post("undo-receipt", { ...undo(second.json.receiptId), feeVersion: 5 })).toMatchObject({ status: 200, json: { fee: { unpaidAt: iso(NOW) } } });
+    expect(count(current, "audit_logs WHERE action='reservation.cancellation_fee_update'")).toBe(4);
+    expect(row(current, "visit").version).toBe(2);
+  });
+
+  it.each([
+    "json_remove(metadata_json,'$.unpaidAt')",
+    "json_set(metadata_json,'$.unpaidAt','2027-02-30T00:00:00.000Z')",
+    "json_set(metadata_json,'$.unpaid',json('true'))",
+    "json_set(metadata_json,'$.receiptId','other')"
+  ])("does not offer or undo a damaged receipt (%s)", async (data) => {
+    await mark(absent);
+    const { receiptId } = (await post("receive", receive)).json;
+    current.db.sqlite.prepare(`UPDATE audit_logs SET metadata_json = ${data} WHERE id = ?`).run(String(receiptId));
+    vi.setSystemTime(NOW + 5000);
+    const before = records(current);
+    expect((await current.phone.send("GET", "/bookings/visit")).json.fee).toMatchObject({ state: "cleared", receivedAt: null });
+    expect(await post("undo-receipt", undo(receiptId))).toMatchObject({ status: 409, json: { error: "receipt_changed" } });
+    expect(records(current)).toBe(before);
+  });
+
+  it("rejects a receipt from a different booking or after expiry", async () => {
+    current.shop.book({ id: "second", start: iso(start), minutes: 60, locks: false });
+    await mark(absent);
+    await post("attendance", absent, "second");
+    const { receiptId } = (await post("receive", receive)).json;
+    expect((await post("receive", receive, "second")).status).toBe(200);
+    expect(await post("undo-receipt", undo(receiptId), "second")).toMatchObject({ status: 409, json: { error: "receipt_changed" } });
+    vi.setSystemTime(NOW + 86_400_000);
+    expect(await post("undo-receipt", undo(receiptId))).toMatchObject({ status: 409, json: { error: "receipt_changed" } });
+  });
+
+  it("keeps the receipt visible after a customer merge but refuses to undo it", async () => {
+    const { phone, db } = current, key = randomUUID();
+    await mark(absent);
+    const { receiptId, fee } = (await post("receive", { ...receive, key })).json;
+    expect(fee).toMatchObject({ state: "received", receivedAt: iso(NOW), version: 3 });
+    db.sqlite.prepare("UPDATE customers SET phone_hash='same' WHERE id=?").run(booking.customerId);
+    db.sqlite.exec("INSERT INTO customers (id, display_name, phone_hash) VALUES ('target', 'target', 'same')");
+    expect(await executeAdminCustomerMerge({ db: phone.bindings.DB, admin, sourceId: booking.customerId, targetId: "target" })).toMatchObject({ ok: true });
+    expect((await phone.send("GET", "/bookings/visit")).json).toMatchObject({ booking: { version: 3 }, fee });
+    expect(await ask(current, "receive", key)).toMatchObject({ done: true, receiptId, fee });
+    expect(await post("undo-receipt", { ...undo(receiptId), version: 3 })).toMatchObject({ status: 409, json: { error: "receipt_changed" } });
+  });
+
+  it("detects web fee updates without a booking revision and keeps legacy clears distinct", async () => {
+    const { phone } = current;
+    await mark(absent);
+    const web = async (unpaid: boolean) => {
+      const token = accessToken("", { common_name: undefined, email: PERSON, sub: "operator-sub" });
+      const result = await phone.app.request("/api/admin/reservations/visit/cancellation-fee", {
+        method: "PUT", headers: { "Content-Type": "application/json", "Cf-Access-Jwt-Assertion": token }, body: JSON.stringify({ unpaid })
+      }, phone.bindings);
+      expect(result.status).toBe(200);
+    };
+    await web(false);
+    expect(await post("receive", receive)).toMatchObject({ status: 409, json: { error: "changed", fee: { state: "cleared" } } });
+    expect(await mark(restore)).toMatchObject({ status: 409, json: { error: "changed", fee: { state: "cleared", version: 3, receivedAt: null } } });
+    await web(true);
+    beforeWrite(() => web(false));
+    expect(await mark({ ...restore, feeVersion: 4 })).toMatchObject({ status: 409, json: { error: "changed", fee: { version: 5 } } });
+    await web(true);
+    const receipt = await post("receive", { ...receive, feeVersion: 6 });
+    await web(false);
+    expect((await phone.send("GET", "/bookings/visit")).json).toMatchObject({ fee: { state: "cleared", receivedAt: null } });
+    expect(await post("undo-receipt", { ...undo(receipt.json.receiptId), feeVersion: 8 })).toMatchObject({ status: 409, json: { error: "receipt_changed" } });
+    expect(row(current, "visit")).toMatchObject({ status: "no_show", version: 2 });
+  });
+
+  it.each([true, false])("serializes receipt and correction in either order (receipt first: %s)", async (first) => {
+    await mark(absent);
+    const take = () => post("receive", receive), correct = () => mark(restore);
+    beforeWrite(async () => { expect((await (first ? take() : correct())).status).toBe(200); });
+    expect(await (first ? correct() : take())).toMatchObject({ status: 409, json: { error: "changed" } });
+    expect(count(current, "customer_visits")).toBe(first ? 0 : 1);
+    expect(count(current, "audit_logs")).toBe(2);
+    expect(count(current, "idempotency_keys")).toBe(2);
+  });
+
+  it("lets only one device settle attendance", async () => {
+    const other = anotherOperator(current.db);
+    const results = await Promise.all([mark(complete), current.phone.send("POST", "/bookings/visit/attendance", { ...absent, key: randomUUID() }, other)]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    const came = results[0].status === 200;
+    expect(count(current, "customer_visits")).toBe(came ? 1 : 0);
+    expect(current.db.sqlite.prepare("SELECT action FROM audit_logs").all()).toEqual([{ action: came ? "admin_reservation_complete" : "admin_reservation_no_show" }]);
+    expect(current.db.sqlite.prepare("SELECT cancellation_fee_unpaid_at FROM reservations WHERE id='visit'").get())
+      .toEqual({ cancellation_fee_unpaid_at: came ? null : iso(NOW) });
+  });
+
+  it.each([
+    ["fee history", auditFee],
+    ["booking version", "UPDATE reservations SET version=3 WHERE id='visit'"],
+    ["status", "UPDATE reservations SET status='completed' WHERE id='visit'"],
+    ["balance", "UPDATE reservations SET cancellation_fee_unpaid_at=start_at WHERE id='visit'"],
+    ["audit action", "UPDATE audit_logs SET action='admin_reservation_no_show' WHERE action='reservation.cancellation_fee_update'"],
+    ["failed claim", "UPDATE idempotency_keys SET status='failed'"],
+    ["other scope", "UPDATE idempotency_keys SET scope='public_submit'"],
+    ["operation", "UPDATE audit_logs SET metadata_json=json_set(metadata_json,'$.operation','undo_receipt')"],
+    ["malformed audit", "UPDATE audit_logs SET metadata_json='{' WHERE action='reservation.cancellation_fee_update'"],
+    ["original unpaid time", "UPDATE audit_logs SET metadata_json=json_remove(metadata_json,'$.unpaidAt')"],
+    ["applied fee version", "UPDATE audit_logs SET metadata_json=json_set(metadata_json,'$.feeVersion',2)"],
+    ["applied booking version", "UPDATE audit_logs SET metadata_json=json_set(metadata_json,'$.version',1)"]
+  ])("rechecks the receipt before undo against a changed %s", async (what, sql) => {
+    await mark(absent);
+    const { receiptId } = (await post("receive", receive)).json;
+    const unchanged = race(sql);
+    expect(await post("undo-receipt", undo(receiptId))).toMatchObject({ status: 409, json: { error: "receipt_changed" } });
+    unchanged();
+    if (what === "operation" || what === "applied fee version") {
+      expect((await current.phone.send("GET", "/bookings/visit")).json).toMatchObject({ fee: { state: "cleared", receivedAt: null } });
+    }
+  });
+
+  it("does not save a note over a no-show correction committed just before the update", async () => {
+    const { visitId } = (await mark(complete)).json;
+    beforeWrite(() => mark({ ...complete, version: 2, action: "correct-no-show" }));
+    expect(await post("visit-note", note(visitId))).toMatchObject({ status: 409, json: { error: "changed", attendance: "no_show", visit: null } });
+    expect(current.db.sqlite.prepare("SELECT status, treatment_notes FROM customer_visits").get()).toEqual({ status: "voided", treatment_notes: null });
+  });
+
+  it("returns the automatic completion that won just before the write", async () => {
+    beforeWrite(async () => {
+      expect(await autoCompleteReservations({ db: current.db as unknown as D1Database, graceMs: AUTO_COMPLETE_GRACE_MS, now: () => NOW + 3 * 86_400_000 }))
+        .toMatchObject({ ok: true, completedCount: 1 });
+    });
+    expect(await mark(absent)).toMatchObject({ status: 409, json: { error: "changed", attendance: "completed", fee: { state: "none" } } });
+    expect(count(current, "customer_visits")).toBe(1);
+    expect(count(current, "idempotency_keys")).toBe(0);
+  });
+
+  it.each([
+    ["version", "UPDATE reservations SET version=2 WHERE id='visit'"],
+    ["state", "UPDATE reservations SET status='rejected' WHERE id='visit'"],
+    ["arrival", "UPDATE reservations SET checked_in_at=NULL WHERE id='visit'"],
+    ["start", "UPDATE reservations SET start_at='2027-01-07T02:05:00.000Z' WHERE id='visit'"],
+    ["end", "UPDATE reservations SET end_at='2027-01-07T03:15:00.000Z' WHERE id='visit'"],
+    ["customer", otherCustomer], ["store", otherStore], ["fee history", auditFee],
+    ["unpaid time", "UPDATE reservations SET cancellation_fee_unpaid_at=start_at WHERE id='visit'"]
+  ])("checks attendance at commit against a changed %s", async (_what, sql) => {
+    const unchanged = race(sql);
+    const result = await mark(complete);
+    expect([400, 409]).toContain(result.status);
+    unchanged();
+  });
+
+  it.each([
+    ["note", "UPDATE customer_visits SET treatment_notes='winner'"],
+    ["void", "UPDATE customer_visits SET status='voided', voided_at=visited_at, voided_by='test', void_reason='test'"],
+    ["archive", "UPDATE customers SET archived_at='2027-01-01'"],
+    ["merge", "UPDATE customers SET merged_into_id=(SELECT c.id FROM customers c WHERE c.id!=customers.id LIMIT 1) WHERE id=(SELECT customer_id FROM customer_visits)"],
+    ["booking version", "UPDATE reservations SET version=3 WHERE id='visit'"],
+    ["correction", "UPDATE reservations SET status='no_show' WHERE id='visit'"],
+    ["start", "UPDATE reservations SET start_at='2027-01-07T03:01:00.000Z' WHERE id='visit'"],
+    ["new visit ID", "UPDATE customer_visits SET id='other'"],
+    ["manual visit", "UPDATE customer_visits SET reservation_id=NULL, visit_source='manual_import'"],
+    ["different reservation match", "UPDATE reservations SET version=2, status='completed', start_at='2027-01-07T01:00:00.000Z' WHERE id='set'; UPDATE reservations SET status='no_show' WHERE id='visit'"],
+    ["different booking", "UPDATE reservations SET version=2, status='completed', start_at='2027-01-07T01:00:00.000Z' WHERE id='set'; UPDATE customer_visits SET reservation_id='set'"],
+    ["booking customer", otherCustomer], ["booking store", otherStore],
+    ["both customers", otherCustomer + "; UPDATE customer_visits SET customer_id=(SELECT customer_id FROM reservations WHERE id='visit')"],
+    ["both stores", otherStore + "; UPDATE customer_visits SET store_id=(SELECT store_id FROM reservations WHERE id='visit')"]
+  ])("checks note at commit against a changed %s", async (what, sql) => {
+    const { visitId } = (await mark(complete)).json;
+    const unchanged = race(sql);
+    const result = await post("visit-note", note(visitId));
+    if (what === "start") expect(result).toMatchObject({ status: 400, json: { error: "closed" } });
+    else expect([404, 409]).toContain(result.status);
+    if (what === "note") expect(result.json).toMatchObject({ error: "changed", visit: { note: "winner" } });
+    if (what.startsWith("both")) expect(result.json).toMatchObject({ error: "changed", visit: { id: visitId, note: null } });
+    unchanged();
+  });
+
+  it.each([
+    ["version", "UPDATE reservations SET version=3 WHERE id='visit'"],
+    ["status", "UPDATE reservations SET status='completed' WHERE id='visit'"],
+    ["date", "UPDATE reservations SET cancellation_fee_unpaid_at=start_at WHERE id='visit'"],
+    ["web receipt", auditFee]
+  ])("checks the fee at commit against a changed %s", async (_what, sql) => {
+    await mark(absent);
+    const unchanged = race(sql);
+    expect((await post("receive", receive)).status).toBe(409);
+    unchanged();
+  });
+
+  it.each([
+    ["device", "UPDATE app_devices SET stopped_at=paired_at", "stopped"],
+    ["active", "UPDATE admin_users SET active=0", "stopped"],
+    ["role", "UPDATE admin_users SET role='owner'", "stopped"],
+    ["assignment", "UPDATE admin_users SET staff_member_id=(SELECT id FROM staff_members LIMIT 1) WHERE id='operator'", "forbidden"]
+  ])("checks the writer's %s inside the batch", async (_what, sql, error) => {
+    const unchanged = race(sql);
+    expect(await mark(complete)).toMatchObject({ status: error === "stopped" ? 401 : 403, json: { error } });
+    unchanged();
+  });
+
+  it.each([
+    ["booking", "UPDATE OF status ON reservations", "IGNORE"],
+    ["history", "INSERT ON slot_lock_history", "ABORT, 'test'"],
+    ["visit", "INSERT ON customer_visits", "IGNORE"],
+    ["audit", "INSERT ON audit_logs WHEN NEW.actor_type='staff'", "IGNORE"],
+    ["success", "UPDATE ON idempotency_keys", "IGNORE"]
+  ])("rolls back the entire attendance write on a missed %s", async (_what, trigger, cause) => {
+    const before = records(current);
+    current.db.sqlite.exec(`CREATE TRIGGER missed BEFORE ${trigger} BEGIN SELECT RAISE(${cause}); END`);
+    expect(await mark(complete)).toMatchObject({ status: 500, json: { error: "failed" } });
+    expect(records(current)).toBe(before);
+  });
+
+  it("rolls back the note, correction, receipt and undo when the audit fails", async () => {
+    const { visitId } = (await mark(complete)).json;
+    const capture = vi.spyOn(sentry, "captureBatchWriteFailure");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failAudit = async (path: string, fields: Record<string, unknown>) => {
+      const before = records(current);
+      current.db.sqlite.exec("CREATE TRIGGER missed BEFORE INSERT ON audit_logs WHEN NEW.actor_type='staff' BEGIN SELECT RAISE(ABORT, 'private-note'); END");
+      expect((await post(path, fields)).status).toBe(500);
+      expect(capture).toHaveBeenCalledExactlyOnceWith(new Error("Visit write failed"), { component: "app-api", op: "request_failed", helper: path.replace("-", "_") });
+      expect(log).toHaveBeenCalledExactlyOnceWith(new Error("reservation_handled_failure"));
+      capture.mockClear();
+      log.mockClear();
+      expect(records(current)).toBe(before);
+      current.db.sqlite.exec("DROP TRIGGER missed");
+    };
+    await failAudit("visit-note", note(visitId));
+    const correction = { ...complete, version: 2, action: "correct-no-show" };
+    await failAudit("attendance", correction);
+    expect((await mark(correction)).status).toBe(200);
+    await failAudit("receive", { ...receive, version: 3 });
+    const receipt = await post("receive", { ...receive, version: 3 });
+    await failAudit("undo-receipt", { ...undo(receipt.json.receiptId), version: 3 });
+  });
+
+  it.each(["INSERT ON audit_logs", "UPDATE ON idempotency_keys"])("reports a failed undo when it misses %s", async (trigger) => {
+    await mark(absent);
+    const { receiptId } = (await post("receive", receive)).json;
+    const before = records(current);
+    current.db.sqlite.exec(`CREATE TRIGGER missed BEFORE ${trigger} BEGIN SELECT RAISE(IGNORE); END`);
+    expect(await post("undo-receipt", undo(receiptId))).toMatchObject({ status: 500, json: { error: "failed" } });
+    expect(records(current)).toBe(before);
+  });
+
+  it("rate limits only the writes", async () => {
+    const hash = await hashRateLimitKey("admin_mutation", "operator");
+    const insert = current.db.sqlite.prepare("INSERT INTO rate_limit_events (id, action, rate_limit_key, occurred_at) VALUES (?, 'admin_mutation', ?, ?)");
+    for (let i = 0; i < 300; i++) insert.run(String(i), hash, iso(NOW));
+    for (const [path, fields] of [["attendance", complete], ["visit-note", note("v")], ["receive", receive], ["undo-receipt", undo(randomUUID())]] as const) {
+      expect(await post(path, fields)).toMatchObject({ status: 429, json: { error: "wait" } });
+    }
+    expect((await send(current, "/fees/search", {})).status).toBe(200);
+  });
+
+  it("reports only live numbers for this operator, target and operation, even when visits are off", async () => {
+    const { db, phone } = current, key = randomUUID(), other = anotherOperator(db);
+    const at = NOW + 678;
+    db.sqlite.exec("UPDATE reservations SET status='confirmed', pending_expires_at=NULL WHERE id='ask'");
+    vi.setSystemTime(at);
+    const result = await mark({ key, ...absent });
+    expect(result.status).toBe(200);
+    const retry = { key, ...complete };
+    expect((await mark(retry)).json).toEqual(result.json);
+    expect(await post("attendance", retry, "set")).toMatchObject({ status: 409, json: { error: "done" } });
+    expect(await phone.send("POST", "/bookings/visit/attendance", retry, other)).toMatchObject({ status: 409, json: { error: "done" } });
+    expect((await phone.send("GET", `/sent/attendance/${key}`, undefined, other)).json).toEqual({ ok: true, done: false });
+    expect(await ask(current, "receive", key)).toEqual({ ok: true, done: false });
+    const before = records(current);
+    phone.bindings.ENVIRONMENT = "production";
+    expect(await mark(retry)).toMatchObject({ status: 404, json: { error: "off" } });
+    vi.setSystemTime(at + 86_399_999);
+    expect(await ask(current, "attendance", key)).toEqual({ done: true, ...result.json });
+    expect(records(current)).toEqual(before);
+    vi.setSystemTime(at + 86_400_000);
+    expect(await ask(current, "attendance", key)).toEqual({ done: false, ok: true });
+    phone.bindings.ENVIRONMENT = "staging";
+    expect(await mark({ ...restore, key })).toMatchObject({ status: 200, json: { attendance: "completed" } });
+  });
+
+  it("does not mistake a failed, running or mismatched number for a completed visit", async () => {
+    const { db } = current, key = randomUUID();
+    await mark({ ...complete, key });
+    for (const set of ["target_type='customer'", "target_id=NULL", "target_id='set'", "status='started'", "status='failed'"]) {
+      db.sqlite.exec(`UPDATE idempotency_keys SET ${set}`);
+      expect(await ask(current, "attendance", key)).toEqual({ ok: true, done: false });
+      expect((await mark({ ...complete, key })).json.error).toBe(set.includes("started") ? "running" : "done");
+      db.sqlite.exec("UPDATE idempotency_keys SET target_type='reservation',target_id='visit',status='succeeded'");
+    }
+  });
+
+  it("confirms visit writes when the unrelated calendar lookup is unavailable", async () => {
+    const { db } = current, attendance = randomUUID(), save = randomUUID(), take = randomUUID(), back = randomUUID();
+    const { visitId } = (await mark({ ...complete, key: attendance })).json;
+    await post("visit-note", { ...note(visitId), key: save });
+    await mark({ ...complete, version: 2, action: "correct-no-show" });
+    const { receiptId } = (await post("receive", { ...receive, version: 3, key: take })).json;
+    await post("undo-receipt", { ...undo(receiptId), version: 3, key: back });
+    const prepare = db.prepare.bind(db);
+    vi.spyOn(db, "prepare").mockImplementation((sql) => {
+      if (sql.includes("JOIN external_blocks b")) throw new Error("calendar unavailable");
+      return prepare(sql);
+    });
+    expect(await ask(current, "attendance", attendance)).toMatchObject({ done: true, appliedVersion: 2, attendance: "no_show" });
+    expect(await ask(current, "visit_note", save)).toMatchObject({ done: true, visitId: null, noteVersion: null });
+    expect(await ask(current, "receive", take)).toMatchObject({ done: true, receiptId, fee: { state: "unpaid" } });
+    expect(await ask(current, "undo_receipt", back)).toMatchObject({ done: true, fee: { state: "unpaid" } });
+  });
+
+  it("requires a recorded version to confirm attendance", async () => {
+    const key = randomUUID();
+    expect((await mark({ ...complete, key })).status).toBe(200);
+    for (const data of ["{}", '{"appliedVersion":"private"}', '{"appliedVersion":true}', "{"]) {
+      current.db.sqlite.prepare("UPDATE audit_logs SET metadata_json = ? WHERE action='admin_reservation_complete'").run(data);
+      expect(await ask(current, "attendance", key)).toEqual({ ok: false, error: "failed" });
+    }
+  });
+
+  it("requires the note audit to confirm a save", async () => {
+    const { visitId } = (await mark(complete)).json, key = randomUUID();
+    expect((await post("visit-note", { ...note(visitId), key })).status).toBe(200);
+    current.db.sqlite.exec("UPDATE audit_logs SET action='other' WHERE action='customer.visit_notes_update'");
+    expect(await ask(current, "visit_note", key)).toEqual({ ok: false, error: "failed" });
+  });
+
+  it("still confirms successful numbers after the booking is permanently deleted", async () => {
+    const attendance = { ...absent, key: randomUUID() }, take = { ...receive, key: randomUUID() };
+    await mark(attendance);
+    const { receiptId } = (await post("receive", take)).json;
+    const back = { ...undo(receiptId), key: randomUUID() };
+    expect((await post("undo-receipt", back)).status).toBe(200);
+    current.db.sqlite.exec("UPDATE reservations SET status='cancelled_by_admin' WHERE id!='visit'");
+    expect(await executeAdminCustomerDelete({ db: current.phone.bindings.DB, admin, customerId: booking.customerId })).toMatchObject({ ok: true });
+    const before = records(current);
+    for (const [path, body, result] of [
+      ["attendance", attendance, { booking: null, attendance: null, visitId: null, appliedVersion: 2, tell: "none" }],
+      ["receive", take, { receiptId }], ["undo-receipt", back, {}]
+    ] as const) {
+      const reply = { ok: true, bookingId: "visit", fee: null, ...result };
+      expect(await ask(current, path.replace("-", "_"), body.key)).toEqual({ ...reply, done: true });
+      expect((await post(path, body)).json).toEqual(reply);
+    }
+    expect((await mark(absent)).status).toBe(404);
+    expect(records(current)).toBe(before);
+  });
+
+  it("answers simultaneous sends, retries and sent for all four writes without recording the note text", async () => {
+    const once = async (path: string, fields: Record<string, unknown>) => {
+      const key = randomUUID(), operation = path.replace("-", "_"), body = { ...fields, key };
+      const [a, b] = await Promise.all([post(path, body), post(path, body)]);
+      expect(a.status).toBe(200);
+      expect(b.json).toEqual(a.json);
+      const before = records(current);
+      expect((await post(path, body)).json).toEqual(a.json);
+      expect(await ask(current, operation, key)).toEqual({ ...a.json, done: true });
+      expect(records(current)).toBe(before);
+      expect(JSON.stringify(a.json)).not.toContain("private-note");
+      return a.json;
+    };
+    const { visitId } = await once("attendance", complete);
+    await once("visit-note", note(visitId));
+    await once("attendance", { ...complete, version: 2, action: "correct-no-show" });
+    const { receiptId } = await once("receive", { ...receive, version: 3 });
+    await once("undo-receipt", { ...undo(receiptId), version: 3 });
+    expect(count(current, "audit_logs")).toBe(5);
+    expect(count(current, "idempotency_keys")).toBe(5);
+  });
+
+  it("recovers a lost batch answer before classifying a refusal", async () => {
+    const capture = vi.spyOn(sentry, "captureBatchWriteFailure");
+    const { db } = current, batch = db.batch.bind(db);
+    vi.spyOn(db, "batch").mockImplementation(async (statements) => {
+      const result = await batch(statements);
+      if (statements.some((statement) => String(Reflect.get(statement, "sql")).includes("INSERT INTO idempotency_keys"))) throw new Error("lost");
+      return result;
+    });
+    const key = randomUUID(), result = await mark({ ...absent, key });
+    expect(result.status).toBe(200);
+    expect(await ask(current, "attendance", key)).toEqual({ done: true, ...result.json });
+    expect(count(current, "audit_logs")).toBe(1);
+    expect(capture).not.toHaveBeenCalled();
   });
 });
