@@ -912,18 +912,14 @@ describe("daily ops summary dispatch", () => {
     });
 
     it.each([
-      [49, null, undefined, 1],
-      [48, null, undefined, 0],
+      [49, null, 1],
+      [48, null, 0],
       // Confirmed or moved after the window: no reminder was missed.
-      [12, null, undefined, 0],
-      [12, null, "superseded_by_reservation_state", 0],
-      // One was made, and failed: a later notice does not hide it.
-      [12, null, "line-service-undelivered", 1],
-      [30, "line-service-unknown", undefined, 0],
-      [30, "line-service-undelivered", undefined, 1]
-    ])("checks the other notice's creation time and outcome: %i hours before the visit, %s, reminder %s", async (hours, error, made, unsent) => {
+      [12, null, 0],
+      [30, "line-service-unknown", 0],
+      [30, "line-service-undelivered", 1]
+    ])("checks the other notice's creation time and outcome: %i hours before the visit, %s", async (hours, error, unsent) => {
       visit("visit", 1);
-      if (made) freeJob("visit", "succeeded", made);
       d1.sqlite.prepare(`INSERT INTO notification_jobs
         (id, dedupe_key, template_key, recipient_type, recipient_id, reservation_id, status, last_error, created_at)
         SELECT 'reply', 'reply', 'reservation_confirmed', 'customer', customer_id, id, 'succeeded', ?, datetime(start_at, ?)

@@ -75,12 +75,8 @@ export const FREE_REMINDER_DUE_SQL = `
       SELECT 1 FROM notification_jobs j
       WHERE j.reservation_id = r.id AND j.recipient_type = 'customer'
         AND (j.template_key <> 'reservation_reminder' OR j.payload_json IS NULL)
+        -- No end to the time: a notice after the window says that the booking was confirmed or moved too late for a reminder.
         AND julianday(j.created_at) >= julianday(r.start_at, '-48 hours')
-        -- After the window, a notice says that the booking was confirmed or moved too late, unless a reminder had been made.
-        AND (julianday(j.created_at) <= julianday(r.start_at, '-22 hours') OR NOT EXISTS (
-          SELECT 1 FROM notification_jobs made
-          WHERE made.reservation_id = r.id AND made.template_key = 'reservation_reminder' AND made.payload_json IS NOT NULL
-            AND made.last_error IS NOT '${RESERVATION_CHANGED}'))
         AND ((${NOTICE_SENT_SQL}) OR j.last_error = '${LINE_SERVICE_UNKNOWN}'
           OR j.status IN ('queued', 'processing', 'retryable'))
     )`;
