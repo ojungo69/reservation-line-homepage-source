@@ -20,7 +20,7 @@ import { NOTIFICATION_ACKNOWLEDGEMENT_SQL } from "../admin/sync-recovery";
 import { freeNotices, freeReminderPayload } from "../line/service-message";
 import { isDailyOpsSummaryDispatchEnabled } from "../runtime-config";
 import { OWNER_EMAIL_RECIPIENT_ID } from "./operations-email";
-import { FREE_BOOKING_SQL, freeReminderVisits, NOTICE_SENT_SQL, REMINDER_HEARD, RESERVATION_CHANGED } from "./reminder-dispatcher";
+import { FREE_REMINDER_DUE_SQL, freeReminderVisits, NOTICE_SENT_SQL, REMINDED_PREFIX, RESERVATION_CHANGED } from "./reminder-dispatcher";
 import { JST_OFFSET_MS } from "../time-utils";
 import {
   AUTO_COMPLETE_GRACE_MS,
@@ -152,28 +152,22 @@ const collectServiceMessages = async (db: D1Database, templateKeys: string[], si
   return row ?? { sent: 0, unsent: 0 };
 };
 
-const collectFreeReminders = async (db: D1Database, nowMs: number, active: boolean) => {
-  const since = nowMs - MILLISECONDS_PER_DAY;
-  const [from] = freeReminderVisits(since);
-  const [to] = freeReminderVisits(nowMs);
+const collectFreeReminders = async (db: D1Database, mailMs: number) => {
+  const [from] = freeReminderVisits(mailMs - MILLISECONDS_PER_DAY);
+  const [to] = freeReminderVisits(mailMs);
   return db.prepare(`
     SELECT COUNT(*) FILTER (WHERE sent) AS sent, COUNT(*) FILTER (WHERE NOT sent) AS unsent FROM (
-      SELECT ${NOTICE_SENT_SQL} AS sent FROM notification_jobs
-      WHERE template_key = 'reservation_reminder' AND payload_json IS NOT NULL AND recipient_type = 'customer'
-        AND status IN ('succeeded', 'dead', 'failed')
-        AND last_error IS NOT '${REMINDER_HEARD}' AND last_error IS NOT '${RESERVATION_CHANGED}'
-        AND julianday(updated_at) >= julianday(?) AND julianday(updated_at) < julianday(?)
-      UNION ALL
-      SELECT 0 FROM reservations r LEFT JOIN notification_jobs j
+      SELECT COUNT(*) FILTER (WHERE ${NOTICE_SENT_SQL}) > 0 AS sent
+      FROM reservations r LEFT JOIN notification_jobs j
         ON j.reservation_id = r.id AND j.template_key = 'reservation_reminder'
-      WHERE r.start_at >= ? AND r.start_at < ? AND (
-        (j.id IS NULL AND ? AND r.status IN ('confirmed', 'completed', 'no_show')
-          AND r.line_identity_id IS NOT NULL AND ${FREE_BOOKING_SQL})
-        OR (j.payload_json IS NOT NULL AND j.recipient_type = 'customer' AND j.email_inflight_at IS NULL
-          AND j.status IN ('queued', 'processing', 'retryable'))
-      )
+        AND j.payload_json IS NOT NULL AND j.recipient_type = 'customer'
+        AND julianday(j.created_at) >= julianday(r.start_at, '-24 hours')
+      WHERE r.start_at >= ? AND r.start_at < ? AND r.status IN ('confirmed', 'completed', 'no_show')
+        AND ${FREE_REMINDER_DUE_SQL}
+        AND (j.id IS NOT NULL OR r.line_service_token NOT LIKE '${REMINDED_PREFIX}%')
+      GROUP BY r.id
     )
-  `).bind(new Date(since).toISOString(), new Date(nowMs).toISOString(), from, to, Number(active))
+  `).bind(from, to)
     .first<{ sent: number; unsent: number }>();
 };
 
@@ -328,15 +322,14 @@ export async function dispatchDailyOpsSummary(input: {
     nowIso,
     sweepCutoffIso
   );
-  const notices = freeNotices(input.env.ENVIRONMENT);
-  const templateKeys = notices.filter((key) => key !== "reservation_reminder");
+  const templateKeys = freeNotices(input.env.ENVIRONMENT).filter((key) => key !== "reservation_reminder");
   if (templateKeys.length > 0) {
     stats.service_messages_24h = await collectServiceMessages(input.db, templateKeys, dead24hStartIso);
   }
-  if (notices.includes("reservation_reminder")) {
-    const active = !!freeReminderPayload(input.env);
-    const reminders = await collectFreeReminders(input.db, input.nowMs, active);
-    if (reminders && (active || reminders.sent || reminders.unsent)) stats.free_reminders_24h = reminders;
+  if (freeReminderPayload(input.env)) {
+    // The 20:00 JST boundary must be shared by consecutive mails even when cron runs late.
+    const reminders = await collectFreeReminders(input.db, todayJstStartUtcMs + 20 * 3_600_000);
+    if (reminders) stats.free_reminders_24h = reminders;
   }
   const dateJst = formatJstDate(todayJstStartUtcMs);
   const payload: DailyOpsPayload = { stats, date_jst: dateJst };

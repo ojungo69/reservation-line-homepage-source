@@ -272,59 +272,65 @@ describe("LINE's free service message", () => {
     it.each([
       ["cancelled", "UPDATE reservations SET status = 'cancelled_by_customer'"],
       ["unlinked", "UPDATE reservations SET line_identity_id = NULL"],
-      ["key gone", "UPDATE reservations SET line_service_token = ''"],
-      ["booked too late", "UPDATE reservations SET created_at = start_at"]
-    ])("does not send when the booking changes during preparation: %s", async (_name, sql) => {
+      ["booked too late", "UPDATE reservations SET created_at = start_at"],
+      ["already tried", "UPDATE reservations SET line_service_token = 'reminded:mini:key-2'"],
+      ["moved within the window", "UPDATE reservations SET start_at = '2027-03-11T01:30:00.000Z', version = version + 1"]
+    ])("rechecks the booking during preparation: %s", async (_name, sql) => {
       await reminder();
       meanwhile("channel_token", () => db.sqlite.exec(sql));
       await run("j1");
       expect(steps()).toEqual(["channel_token"]);
-      expect(readJob("j1")).toMatchObject({ status: "succeeded", email_inflight_at: null });
+      expect(readJob("j1")).toMatchObject({ status: "succeeded", last_error: "superseded_by_reservation_state", email_inflight_at: null });
+    });
+
+    it.each(["before", "during"])("ends without a send when the key is gone %s preparation", async (when) => {
+      await reminder();
+      const removeKey = () => db.sqlite.exec("UPDATE reservations SET line_service_token = ''");
+      if (when === "before") removeKey();
+      else meanwhile("channel_token", removeKey);
+      await run("j1");
+      await run("j1");
+      expect(steps()).toEqual(when === "before" ? [] : ["channel_token"]);
+      expect(readJob("j1")).toMatchObject({ status: "succeeded", attempts: 1, last_error: "line-service-undelivered", email_inflight_at: null });
     });
 
     it.each([
-      ["succeeded", null, -23, "customer", 0],
-      ["succeeded", null, -24, "customer", 0],
-      ["succeeded", null, -25, "customer", 1],
-      ["succeeded", null, 0, "owner", 1],
-      ["succeeded", "superseded_by_reservation_state", 0, "customer", 1],
-      ["dead", "line-service-unknown", -48, "customer", 1],
-      ["dead", "line-service-unknown", -24, "customer", 0],
-      ["dead", "exhausted_after_repeated_crash", -1, "customer", 0],
-      ["dead", "line-http-500", -25, "customer", 1],
-      ["dead", "line-http-400", -1, "customer", 1],
-      ["dead", "line-service-undelivered", -1, "customer", 1],
-      ["dead", "line-monthly-quota-exhausted", 0, "customer", 1],
-      ["queued", null, -48, "customer", 0],
-      ["processing", null, -48, "customer", 0],
-      ["retryable", null, -48, "customer", 0]
-    ])("checks other notices at the gate: %s %s at %i for %s", async (state, error, hours, recipient, sends) => {
+      ["succeeded", null, "customer", 0],
+      ["succeeded", null, "owner", 1],
+      ["succeeded", "superseded_by_reservation_state", "customer", 1],
+      ["succeeded", "line-service-unknown", "customer", 0],
+      ["dead", "line-http-400", "customer", 1],
+      ["dead", "line-service-undelivered", "customer", 1],
+      ["queued", null, "customer", 0],
+      ["processing", null, "customer", 0],
+      ["retryable", "line-http-429", "customer", 0]
+    ])("checks a notice added during preparation: %s %s for %s", async (state, error, recipient, sends) => {
       await reminder();
       meanwhile("channel_token", () => {
         seedJob(db, "other");
-        db.sqlite.prepare("UPDATE notification_jobs SET status = ?, last_error = ?, updated_at = ?, recipient_type = ?, email_inflight_at = ? WHERE id = 'other'")
-          .run(state, error, at(hours), recipient, state === "dead" ? at(hours) : null);
+        db.sqlite.prepare("UPDATE notification_jobs SET status = ?, last_error = ?, recipient_type = ?, updated_at = ? WHERE id = 'other'")
+          .run(state, error, recipient, new Date(clock + 5).toISOString());
       });
       await run("j1");
       expect(count("send")).toBe(sends);
       expect(count("push")).toBe(0);
-      expect(readJob("j1")?.last_error).toBe(sends ? null : "reminder_already_heard");
+      expect(readJob("j1")?.last_error).toBe(sends ? null : "superseded_by_reservation_state");
       if (!sends) expect(readKey()).toBe("mini:key-1");
     });
 
-    it.each(["mini:key-1", ""])("sends the first usable reminder for one customer in one sweep (first key %s)", async (key) => {
-      seedBooking(db, { startAt: at(23), key });
-      expect(await enqueue("j1")).toBe(1);
+    it("sends both reminders for the same customer in one sweep", async () => {
+      await reminder();
       db.sqlite.exec("UPDATE store_settings SET max_active_reservations_per_customer = 2 WHERE store_id = 'kyoto'");
-      seedBooking(db, { id: "r2", startAt: at(22) });
+      seedBooking(db, { id: "r2", startAt: at(22), key: "mini:other-key" });
       expect(await enqueue("j2")).toBe(1);
       await processDueLineNotificationJobs({ db: db as unknown as D1Database, env, fetcher, now: () => clock });
-      expect(steps()).toEqual(key ? ["channel_token", "channel_token", "send"] : ["channel_token", "send"]);
-      expect([readJob("j1")?.last_error, readJob("j2")?.last_error])
-        .toEqual(key ? [null, "reminder_already_heard"] : ["line-service-undelivered", null]);
+      expect(asked.filter(({ step }) => step === "send").map(({ body }) => JSON.parse(body).notificationToken).sort())
+        .toEqual(["key-1", "other-key"]);
+      expect(count("push")).toBe(0);
+      expect([readJob("j1")?.last_error, readJob("j2")?.last_error]).toEqual([null, null]);
     });
 
-    it("keeps a staging notice without an answer and skips the customer's other booking", async () => {
+    it("keeps a staging reply's unknown result without suppressing a different booking", async () => {
       vi.spyOn(console, "warn").mockImplementation(() => undefined);
       seedBooking(db, { id: "other", status: "cancelled_by_admin" });
       seedJob(db, "cancel", "reservation_cancelled_by_admin", "other");
@@ -332,25 +338,31 @@ describe("LINE's free service message", () => {
       await run("cancel", { ENVIRONMENT: "staging" });
       expect(readJob("cancel")?.last_error).toBe("line-service-unknown");
       await reminder();
+      answers.send = () => Response.json({ remainingCount: 0 });
       await run("j1");
-      expect(count("send")).toBe(1);
-      expect(readJob("j1")?.last_error).toBe("reminder_already_heard");
+      expect(count("send")).toBe(2);
+      expect(readJob("j1")?.last_error).toBeNull();
     });
 
-    it.each([hour + 1, 24 * hour])("records a late job without spending the key after %i ms", async (delay) => {
+    it.each([hour + 1, 24 * hour])("supersedes a late job without spending the key after %i ms", async (delay) => {
       await reminder();
       meanwhile("channel_token", () => { clock += delay; });
       await run("j1");
       expect(steps()).toEqual(["channel_token"]);
-      expect(readJob("j1")?.last_error).toBe("reminder_too_late");
+      expect(readJob("j1")).toMatchObject({ last_error: "superseded_by_reservation_state", updated_at: at(0) });
       expect(readKey()).toBe("mini:key-1");
     });
 
-    it("does not offer a retry after repeated crashes before the key exchange", async () => {
+    it.each([
+      [null, "line-service-undelivered"],
+      ["free:2027-03-10T02:50:00.000Z", "line-service-unknown"]
+    ])("sweeps an unfinished reminder without offering a retry: %s", async (mark, error) => {
       await reminder();
-      db.sqlite.prepare("UPDATE notification_jobs SET status = 'processing', attempts = 5, locked_until = ?").run(at(-1));
+      db.sqlite.prepare("UPDATE notification_jobs SET status = 'processing', attempts = 5, locked_until = ?, email_inflight_at = ?")
+        .run(at(-1), mark);
       await run("j1");
-      expect(readJob("j1")).toMatchObject({ status: "dead", last_error: "line-service-undelivered" });
+      expect(readJob("j1")).toMatchObject({ status: "dead", last_error: error });
+      expect(steps()).toEqual([]);
       expect((await retryAsAdmin()).ok).toBe(false);
     });
 

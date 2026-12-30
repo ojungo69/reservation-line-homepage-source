@@ -1,10 +1,19 @@
 /**
  * Reservation reminder auto-dispatch.
  *
- * Push uses the store's offset. The free reminder uses the day-before window.
- * Both share the reservation and revision key across cron ticks and setting changes.
+ * Scans confirmed reservations whose start_at falls within the reminder window
+ * and enqueues `reservation_reminder` notification_jobs. Each row is dedupe'd by
+ * reservation id + template + version so:
+ *
+ *   1. Repeated cron ticks are idempotent (INSERT OR IGNORE on dedupe_key).
+ *   2. Menu changes and app edits that keep the start reuse the reminder. Web reschedules can send another even for a resize.
+ *
+ * The push is gated by RESERVATION_REMINDER_DISPATCH_ENABLED and by the
+ * per-store offset (reservation_reminder_offset_minutes) being non-null / > 0.
+ * The free reminder of a mini app booking has a fixed window, the day before.
  */
 
+import { LINE_SERVICE_UNKNOWN } from "../line/quota";
 import { safeCaptureException } from "../sentry-helpers";
 import { mapConcurrent } from "../concurrency";
 import { errorText } from "../logging";
@@ -57,22 +66,27 @@ const HOUR_MS = 3_600_000;
 export const freeReminderVisits = (nowMs: number): [string, string] =>
   [new Date(nowMs + 22 * HOUR_MS).toISOString(), new Date(nowMs + 24 * HOUR_MS).toISOString()];
 
-export const FREE_BOOKING_SQL = `
-    r.line_service_token IS NOT NULL AND r.line_service_token NOT LIKE '${REMINDED_PREFIX}%'
-    AND julianday(r.created_at) <= julianday(r.start_at, '-24 hours')`;
-
-export const NOTICE_SENT_SQL = "status = 'succeeded' AND last_error IS NULL";
+export const NOTICE_SENT_SQL = "j.status = 'succeeded' AND j.last_error IS NULL";
 export const RESERVATION_CHANGED = "superseded_by_reservation_state";
-export const REMINDER_HEARD = "reminder_already_heard";
-export const REMINDER_LATE = "reminder_too_late";
+export const FREE_REMINDER_DUE_SQL = `
+    r.line_identity_id IS NOT NULL AND r.line_service_token IS NOT NULL
+    AND julianday(r.created_at) <= julianday(r.start_at, '-24 hours')
+    AND NOT EXISTS (
+      SELECT 1 FROM notification_jobs j
+      WHERE j.reservation_id = r.id AND j.recipient_type = 'customer'
+        AND (j.template_key <> 'reservation_reminder' OR j.payload_json IS NULL)
+        AND julianday(j.created_at) BETWEEN julianday(r.start_at, '-48 hours') AND julianday(r.start_at, '-22 hours')
+        AND ((${NOTICE_SENT_SQL}) OR j.last_error = '${LINE_SERVICE_UNKNOWN}'
+          OR j.status IN ('queued', 'processing', 'retryable'))
+    )`;
 
 const eligibleReservationsSql = (free: boolean) => `
   FROM reservations r
   ${free ? "" : "JOIN store_settings ss ON ss.store_id = r.store_id"}
   WHERE r.status = 'confirmed'
-    AND r.line_identity_id IS NOT NULL
-    AND ${free ? `r.start_at >= ? AND r.start_at < ? AND ${FREE_BOOKING_SQL}` : `
-      ss.reservation_reminder_offset_minutes > 0
+    AND ${free ? `r.start_at >= ? AND r.start_at < ? AND r.line_service_token NOT LIKE '${REMINDED_PREFIX}%'
+      AND ${FREE_REMINDER_DUE_SQL}` : `
+      r.line_identity_id IS NOT NULL AND ss.reservation_reminder_offset_minutes > 0
       AND r.start_at > ?
       AND datetime(r.start_at, '-' || ss.reservation_reminder_offset_minutes || ' minutes') <= datetime(?)`}
     AND NOT EXISTS (
