@@ -51,7 +51,8 @@ const adminRequest = (
   db: SqliteD1Database,
   token: string,
   path: string,
-  init: RequestInit = {}
+  init: RequestInit = {},
+  environment?: string
 ) => {
   const app = createApp();
   const headers = new Headers(init.headers);
@@ -59,7 +60,7 @@ const adminRequest = (
   if (init.body !== undefined && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  return app.request(path, { ...init, headers }, baseEnv(db));
+  return app.request(path, { ...init, headers }, { ...baseEnv(db), ENVIRONMENT: environment });
 };
 
 const insertAttentionJobs = (db: SqliteD1Database) => {
@@ -1319,6 +1320,28 @@ describe("notification failure disposition", () => {
     db.sqlite.prepare("UPDATE notification_jobs SET last_error = 'line-service-not-ready'").run();
     expect(await retryAdminSyncJob({ db: db as unknown as D1Database, admin, request: { ...request, idempotencyKey: "retry-not-ready" }, now }))
       .toMatchObject({ ok: true });
+  });
+
+  it.each([
+    ["staging", "reservation_confirmed", 5, true],
+    ["production", "reservation_confirmed", 5, false],
+    ["staging", "reservation_reminder", 5, false],
+    ["staging", "reservation_confirmed", 4, false]
+  ])("keeps the retry button and API in sync before the sweep (%s, %s, attempt %i)", async (environment, template, attempts, blocked) => {
+    const access = createTestAccessFixture();
+    vi.stubGlobal("fetch", createFetchMock(access.jwk));
+    db.sqlite.prepare(`UPDATE notification_jobs SET status = 'processing', attempts = ?, template_key = ?,
+      email_inflight_at = '2026-05-09T00:26:00.000Z', last_error = 'line-service-not-ready'`).run(attempts, template);
+    const status = await adminRequest(db, access.token, "/api/admin/sync/status", {}, environment);
+    expect(await status.json()).toMatchObject({ dlq: { jobs: expect.arrayContaining([
+      expect.objectContaining({ id: request.jobId, lastError: blocked ? "line-service-unknown" : "line-service-not-ready" })
+    ]) } });
+    const retry = await adminRequest(db, access.token, "/api/admin/sync/jobs/retry", {
+      method: "POST", body: JSON.stringify(request)
+    }, environment);
+    expect(retry.status).toBe(blocked ? 409 : 200);
+    expect(db.sqlite.prepare("SELECT status FROM notification_jobs WHERE id = ?").get(request.jobId))
+      .toEqual({ status: blocked ? "processing" : "queued" });
   });
 
   it("blocks replay of a former retry after the notification was acknowledged", async () => {

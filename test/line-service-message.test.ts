@@ -12,13 +12,13 @@ vi.mock("../src/sentry-helpers", async (original) => ({
 // Staging never pushes and production has no rows yet: staging's own rows are tried here in an environment that pushes.
 vi.mock("../src/line/service-message-templates", async (original) => {
   const { SERVICE_MESSAGE_TEMPLATES } = await original<typeof import("../src/line/service-message-templates")>();
-  return { SERVICE_MESSAGE_TEMPLATES: { ...SERVICE_MESSAGE_TEMPLATES, production: SERVICE_MESSAGE_TEMPLATES.staging } };
+  return { SERVICE_MESSAGE_TEMPLATES: { ...SERVICE_MESSAGE_TEMPLATES, enabled: SERVICE_MESSAGE_TEMPLATES.staging } };
 });
 
 const NOW_MS = Date.parse("2027-03-10T03:00:00.000Z");
 const START = "2027-03-12T05:00:00.000Z";
 const env = {
-  ENVIRONMENT: "production", LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "push-token",
+  ENVIRONMENT: "enabled", LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "push-token",
   LINE_CHANNEL_ID: "1000000001", LINE_LIFF_ID: "1000000001-LiffTest",
   LINE_MINI_APP_JSON: JSON.stringify({ mini: { channelId: "2000000001", liffId: "2000000001-MiniTest" } }),
   LINE_MINI_APP_SECRETS_JSON: JSON.stringify({ mini: "mini-secret-value" })
@@ -72,18 +72,27 @@ describe("LINE's free service message", () => {
   let db: SqliteD1Database;
   let clock: number;
   let answers: Record<Step, Answer>;
-  let asked: { step: Step; headers: Headers; body: string }[];
+  let asked: { step: Step; headers: Headers; body: string; redirect?: RequestRedirect }[];
 
   const fetcher: typeof fetch = async (input, init) => {
     const step = STEPS[String(input) as keyof typeof STEPS];
-    asked.push({ step, headers: new Headers(init?.headers), body: String(init?.body) });
+    asked.push({ step, headers: new Headers(init?.headers), body: String(init?.body), redirect: init?.redirect });
     return answers[step]();
   };
   const run = (jobId: string, overrides: Record<string, unknown> = {}) => processDueLineNotificationJobs({
     db: db as unknown as D1Database, env: { ...env, ...overrides }, fetcher, now: () => clock, maxJobs: 1, jobIdsFilter: [jobId], _sleep: async () => {}
   });
+  const retryAsAdmin = (environment: string) => {
+    insertAdminUser(db, { id: "admin-1", email: "admin@example.com", accessSubject: "subject-1", role: "system_admin" });
+    return retryAdminSyncJob({
+      db: db as unknown as D1Database, environment,
+      admin: { id: "admin-1", email: "admin@example.com", role: "system_admin", staff_member_id: null, store_id: null },
+      request: { idempotencyKey: "retry-1", source: "notification_jobs", jobId: "j1" },
+      now: () => clock
+    });
+  };
   const steps = () => asked.map(({ step }) => step);
-  const readJob = (id: string) => db.sqlite.prepare("SELECT status, attempts, last_error, email_inflight_at FROM notification_jobs WHERE id = ?").get(id);
+  const readJob = (id: string) => db.sqlite.prepare("SELECT status, attempts, last_error, email_inflight_at, updated_at FROM notification_jobs WHERE id = ?").get(id);
   const readKey = (id = "r1") => db.sqlite.prepare("SELECT line_service_token AS key FROM reservations WHERE id = ?").get(id)?.key;
 
   const readMark = () => readJob("j1")?.email_inflight_at;
@@ -126,6 +135,7 @@ describe("LINE's free service message", () => {
     seedJob(db, "j1");
     expect(await run("j1")).toEqual({ processed: 1, succeeded: 1, failed: 0 });
     expect(steps()).toEqual(["channel_token", "send"]);
+    expect(asked.map(({ redirect }) => redirect)).toEqual(["manual", "manual"]);
     expect(JSON.parse(asked[1].body)).toEqual({
       templateName: "book_request_d_b_ja", notificationToken: "key-1",
       params: { date: "2027/03/12 14:00", shop_name: expect.any(String), btn1_url: "https://miniapp.line.me/2000000001-MiniTest/customer/reservations" }
@@ -221,6 +231,21 @@ describe("LINE's free service message", () => {
     expect(readKey()).toBe("mini:key-1");
   });
 
+  it("keeps the quota reason after a failed push when the template table is empty", async () => {
+    seedBooking(db, { key: "" });
+    seedJob(db, "j1");
+    answers.push = status(500);
+    await run("j1", { ENVIRONMENT: "production" });
+    expect(readJob("j1")).toMatchObject({ status: "retryable" });
+    expect(readMark()).not.toBeNull();
+
+    clock += LOCK_MS;
+    useUpTheMonth(db);
+    await run("j1", { ENVIRONMENT: "production" });
+    expect(steps()).toEqual(["push"]);
+    expect(readJob("j1")).toMatchObject({ status: "dead", last_error: "line-monthly-quota-exhausted" });
+  });
+
   it("names four templates for staging and none for production", async () => {
     const { SERVICE_MESSAGE_TEMPLATES } = await vi.importActual<typeof import("../src/line/service-message-templates")>(
       "../src/line/service-message-templates");
@@ -246,6 +271,8 @@ describe("LINE's free service message", () => {
 
   it.each([
     ["the channel token is refused", { token: status(400), said: 400 }],
+    ["the channel token is redirected", { token: status(307), said: 307 }],
+    ["the channel token is missing", { token: () => Response.json({}), said: "no-token" }],
     ["the channel token's answer is no JSON", { token: () => new Response("not json"), said: "unreadable" }],
     ["the secret is missing", { env: { LINE_MINI_APP_SECRETS_JSON: "" } }],
     ["the secret is malformed", { env: { LINE_MINI_APP_SECRETS_JSON: "{" } }],
@@ -258,7 +285,7 @@ describe("LINE's free service message", () => {
     seedJob(db, "j1");
     if (broken.token) answers.channel_token = broken.token;
     await run("j1", broken.env);
-    if (broken.token) expect(warn).toHaveBeenCalledWith("line_service_message_failed", { step: "channel_token", status: broken.said });
+    if (broken.token) expect(warn.mock.calls).toEqual([["line_service_message_failed", { step: "channel_token", status: broken.said }]]);
     expect(steps()).toEqual(broken.token ? ["channel_token", "push"] : ["push"]);
     expect(readKey()).toBe("mini:key-1");
     expect(readMark()).not.toBeNull();
@@ -296,13 +323,7 @@ describe("LINE's free service message", () => {
     clock += LOCK_MS;
     if (again === "an admin's retry") {
       db.sqlite.exec("UPDATE notification_jobs SET status = 'dead', attempts = 5");
-      insertAdminUser(db, { id: "admin-1", email: "admin@example.com", accessSubject: "subject-1", role: "system_admin" });
-      expect(await retryAdminSyncJob({
-        db: db as unknown as D1Database,
-        admin: { id: "admin-1", email: "admin@example.com", role: "system_admin", staff_member_id: null, store_id: null },
-        request: { idempotencyKey: "retry-1", source: "notification_jobs", jobId: "j1" },
-        now: () => clock
-      })).toMatchObject({ ok: true });
+      expect(await retryAsAdmin(env.ENVIRONMENT)).toMatchObject({ ok: true });
     }
     asked = [];
     answers.channel_token = () => Response.json({ access_token: "channel-token" });
@@ -366,9 +387,10 @@ describe("LINE's free service message", () => {
     seedBooking(db);
     seedJob(db, "j1");
     if (code !== 200) answers.send = status(code);
+    meanwhile("send", () => { clock += 15_000; });
     await run("j1", { ENVIRONMENT: "staging" });
     expect(steps()).toEqual(["channel_token", "send"]);
-    expect(readJob("j1")).toMatchObject({ status: jobStatus, last_error: lastError });
+    expect(readJob("j1")).toMatchObject({ status: jobStatus, last_error: lastError, updated_at: new Date(clock).toISOString() });
   });
 
   describe("with the month's pushes used up", () => {
@@ -387,18 +409,17 @@ describe("LINE's free service message", () => {
       expect(acquire).not.toHaveBeenCalled();
     });
 
-    it("waits and tries again when the send could not be prepared", async () => {
+    it.each([env.ENVIRONMENT, "staging"])("waits and tries again when the send could not be prepared (%s)", async (environment) => {
       useUpTheMonth(db);
       answers.channel_token = status(500);
-      await run("j1");
+      await run("j1", { ENVIRONMENT: environment });
       expect(readJob("j1")).toMatchObject({ status: "retryable", last_error: "line-service-not-ready", email_inflight_at: null });
       expect(readKey()).toBe("mini:key-1");
       clock += LOCK_MS;
-      asked = [];
       answers.channel_token = () => Response.json({ access_token: "channel-token" });
-      await run("j1");
-      expect(steps()).toEqual(["channel_token", "send"]);
-      expect(readJob("j1")).toMatchObject({ status: "succeeded" });
+      await run("j1", { ENVIRONMENT: environment });
+      expect(steps()).toEqual(["channel_token", "channel_token", "send"]);
+      expect(readJob("j1")).toMatchObject({ status: "succeeded", attempts: 2, last_error: null });
     });
 
     it("gives up after five tries with the key untouched", async () => {
@@ -414,7 +435,10 @@ describe("LINE's free service message", () => {
     });
 
     it.each([
+      ["400", "mini:key-1", status(400), "line-service-undelivered"],
+      ["401", "mini:key-1", status(401), "line-service-undelivered"],
       ["403", "mini:key-1", status(403), "line-service-undelivered"],
+      ["429", "mini:key-1", status(429), "line-service-undelivered"],
       ["no key", "", status(403), "line-service-undelivered"],
       ["500", "mini:key-1", status(500), "line-service-unknown"],
       ["no answer", "mini:key-1", noAnswer, "line-service-unknown"]
@@ -422,8 +446,9 @@ describe("LINE's free service message", () => {
       useUpTheMonth(db);
       db.sqlite.prepare("UPDATE reservations SET line_service_token = ?").run(key);
       answers.send = answer;
+      meanwhile("send", () => { clock += 15_000; });
       await run("j1");
-      expect(readJob("j1")).toMatchObject({ status: "dead", last_error: reason });
+      expect(readJob("j1")).toMatchObject({ status: "dead", last_error: reason, updated_at: new Date(clock).toISOString() });
       expect(count("push")).toBe(0);
       expect(sentry).not.toHaveBeenCalled();
     });
@@ -493,15 +518,37 @@ describe("LINE's free service message", () => {
       expect(count("push")).toBe(1);
     });
 
-    it.each([
-      ["a marked notice ends as unknown", new Date(NOW_MS).toISOString(), "line-service-unknown"],
-      ["one without the mark can be retried", null, "exhausted_after_repeated_crash"]
-    ])("after the fifth sender stopped, %s", async (_name, mark, lastError) => {
-      vi.spyOn(console, "error").mockImplementation(() => undefined);
+    it("lets an admin retry the fifth push with the same retry key when the template table is empty", async () => {
+      const production = { ENVIRONMENT: "production" };
       seedBooking(db, { key: "" });
       seedJob(db, "j1");
+      db.sqlite.exec("UPDATE notification_jobs SET attempts = 4");
+      const held = hold("push");
+      const first = run("j1", production);
+      await held.reached;
+      clock += LOCK_MS;
+      await run("j1", production);
+      held.release();
+      await first;
+      expect(readJob("j1")).toMatchObject({ status: "dead", attempts: 5, last_error: "exhausted_after_repeated_crash" });
+      expect(await retryAsAdmin(production.ENVIRONMENT)).toMatchObject({ ok: true });
+      answers.push = status(409);
+      expect(await run("j1", production)).toMatchObject({ succeeded: 1 });
+      expect(steps()).toEqual(["push", "push"]);
+      expect(asked.map(({ headers }) => headers.get("X-Line-Retry-Key"))).toEqual(["j1", "j1"]);
+    });
+
+    it.each([
+      ["a marked notice ends as unknown", "reservation_confirmed", true, "line-service-unknown"],
+      ["one without the mark can be retried", "reservation_confirmed", false, "exhausted_after_repeated_crash"],
+      ["a notice outside the table can be retried", "reservation_reminder", true, "exhausted_after_repeated_crash"],
+      ["a refusal with a reason can be retried", "reservation_rejected", true, "exhausted_after_repeated_crash"]
+    ])("after the fifth sender stopped, %s", async (_name, template, marked, lastError) => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      seedBooking(db, { key: "", reason: template === "reservation_rejected" ? "満席のため" : null });
+      seedJob(db, "j1", template);
       db.sqlite.prepare("UPDATE notification_jobs SET status = 'processing', attempts = 5, locked_until = ?, email_inflight_at = ?")
-        .run(new Date(NOW_MS - 1).toISOString(), mark);
+        .run(new Date(NOW_MS - 1).toISOString(), marked ? new Date(NOW_MS).toISOString() : null);
       await run("j1");
       expect(readJob("j1")).toMatchObject({ status: "dead", last_error: lastError });
       expect(steps()).toEqual([]);

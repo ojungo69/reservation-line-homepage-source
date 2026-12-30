@@ -26,7 +26,7 @@ export const serviceMessageTemplateFor = (
 // The log line has the step and the status only: LINE's answers and the errors that quote them can hold a key.
 const askLine = async (step: string, url: string, init: RequestInit, fetcher: typeof fetch) => {
   try {
-    const response = await fetcher(url, { ...init, method: "POST" });
+    const response = await fetcher(url, { ...init, method: "POST", redirect: "manual" });
     if (response.ok) {
       const body = await response.json<Record<string, unknown> | null>().catch(() => null);
       if (!body) console.warn("line_service_message_failed", { step, status: "unreadable" });
@@ -50,7 +50,9 @@ export const fetchChannelAccessToken = async (channel: MiniAppChannel, fetcher: 
     body: new URLSearchParams({ grant_type: "client_credentials", client_id: channel.channelId, client_secret: channel.channelSecret }),
     signal
   }, fetcher);
-  return text(body?.access_token);
+  const token = text(body?.access_token);
+  if (body && !token) console.warn("line_service_message_failed", { step: "channel_token", status: "no-token" });
+  return token;
 };
 
 const notifierRequest = (accessToken: string, body: unknown): RequestInit => ({
@@ -63,7 +65,9 @@ const askForKey = async (channel: MiniAppChannel, liffAccessToken: string): Prom
   const accessToken = await fetchChannelAccessToken(channel, defaultOutboundFetcher, signal);
   if (!accessToken) return "";
   const { body } = await askLine("take_key", TAKE_KEY_ENDPOINT, { ...notifierRequest(accessToken, { liffAccessToken }), signal }, defaultOutboundFetcher);
-  return text(body?.notificationToken);
+  const key = text(body?.notificationToken);
+  if (body && !key) console.warn("line_service_message_failed", { step: "take_key", status: "no-token" });
+  return key;
 };
 
 /** What a new booking has in line_service_token: "" when it comes through the mini app, whether or not a key follows. */

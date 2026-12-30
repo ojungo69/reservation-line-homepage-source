@@ -3093,6 +3093,7 @@ adminApiRoutes.get("/sync/status", async (c) => {
 
   const result = await getAdminSyncStatus({
     db: gate.db,
+    environment: c.env.ENVIRONMENT,
     admin: gate.admin
   });
 
@@ -3113,6 +3114,7 @@ adminApiRoutes.post("/sync/jobs/retry", async (c) => {
 
   const result = await retryAdminSyncJob({
     db: gate.db,
+    environment: c.env.ENVIRONMENT,
     admin: gate.admin,
     request
   });

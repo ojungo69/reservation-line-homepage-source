@@ -16,7 +16,7 @@ import {
   type LineQuotaStatus
 } from "./quota";
 import { readMiniAppChannel, type LineEntranceEnv, type MiniAppChannel } from "../auth/line-entrances";
-import { fetchChannelAccessToken, sendServiceMessage, serviceMessageTemplateFor } from "./service-message";
+import { fetchChannelAccessToken, freeNotices, sendServiceMessage, serviceMessageTemplateFor } from "./service-message";
 import { sendOperationsNotificationEmail } from "../notifications/operations-email";
 import { raisedOnlyByMenuChangesSql } from "../notifications/reminder-dispatcher";
 
@@ -745,10 +745,21 @@ const fetchNextLineNotificationJob = async (
 };
 
 
+// Pushes also set the mark, but only a possible free send lacks a retry key.
+const MARKED_SERVICE_NOTICE_SQL = `recipient_type = 'customer' AND email_inflight_at IS NOT NULL
+  AND template_key IN (SELECT value FROM json_each(?))
+  AND (template_key <> 'reservation_rejected' OR NOT EXISTS (
+    SELECT 1 FROM reservations r WHERE r.id = notification_jobs.reservation_id AND TRIM(r.rejection_reason) <> ''
+  ))`;
+
+// The admin list and retry must agree with the sweep even between lock expiry and the sweep.
+export const NOTIFICATION_RETRY_ERROR_SQL = `CASE WHEN status = 'processing' AND attempts >= ${MAX_ATTEMPTS}
+  AND ${MARKED_SERVICE_NOTICE_SQL} THEN '${LINE_SERVICE_UNKNOWN}' ELSE last_error END`;
+
 // Dead-letter any stale `processing` rows whose attempt counter is already at the
 // retry cap (codex #9 follow-up). Without this sweep, repeated worker crashes
 // after markJobProcessing but before markJobFailure could bypass MAX_ATTEMPTS.
-const markStaleNotificationClaimsExhausted = async (db: D1Database, nowMs: number) => {
+const markStaleNotificationClaimsExhausted = async (db: D1Database, nowMs: number, environment: string | undefined) => {
   const nowIso = toIso(nowMs);
   const result = await db
     .prepare(
@@ -756,8 +767,7 @@ const markStaleNotificationClaimsExhausted = async (db: D1Database, nowMs: numbe
         UPDATE notification_jobs
         SET status = 'dead',
             locked_until = NULL,
-            -- A customer's notice with the marker may have gone out: no resend may follow (LINE_NO_RESEND_REASONS).
-            last_error = CASE WHEN recipient_type = 'customer' AND email_inflight_at IS NOT NULL
+            last_error = CASE WHEN ${MARKED_SERVICE_NOTICE_SQL}
               THEN '${LINE_SERVICE_UNKNOWN}' ELSE 'exhausted_after_repeated_crash' END,
             -- email_inflight_at is deliberately NOT cleared here, unlike in
             -- markJobFailure: there the send definitively did not deliver, but
@@ -771,7 +781,7 @@ const markStaleNotificationClaimsExhausted = async (db: D1Database, nowMs: numbe
           AND attempts >= ?
       `
     )
-    .bind(nowIso, nowIso, MAX_ATTEMPTS)
+    .bind(JSON.stringify(freeNotices(environment)), nowIso, nowIso, MAX_ATTEMPTS)
     .run();
   // Crash-loop dead-lettering: a worker that died mid-claim never reached
   // markJobFailure, so capture here — otherwise these jobs die silently for
@@ -1955,7 +1965,9 @@ const sendWithServiceToken = async (
  */
 const tryServiceMessage = async (input: ClaimedLineNotificationInput): Promise<ServiceMessageTry> => {
   const { db, env, row } = input;
-  if (row.recipient_type !== "customer" || !row.line_user_id) return { stopReason: LINE_MONTHLY_QUOTA_EXHAUSTED };
+  if (row.recipient_type !== "customer" || !row.line_user_id || freeNotices(env.ENVIRONMENT).length === 0) {
+    return { stopReason: LINE_MONTHLY_QUOTA_EXHAUSTED };
+  }
 
   const held = await db.prepare(`
     SELECT r.line_service_token AS token, j.email_inflight_at AS mark
@@ -2048,8 +2060,11 @@ const processClaimedLineNotificationJob = async (input: ClaimedLineNotificationI
   const service = await tryServiceMessage(input);
   if ("outcome" in service) return service.outcome;
 
-  if (input.stopForMonthlyQuota && !isOwnerEmailJob(input.row)) {
-    return markJobFailure(input.db, input.row, service.stopReason, input.claim, eligibilityMs);
+  const serviceEndMs = service.stopReason === LINE_MONTHLY_QUOTA_EXHAUSTED ? eligibilityMs : input.now();
+  const sharedChannel = LINE_SHARED_CHANNEL_ENVIRONMENTS.has(input.env.ENVIRONMENT ?? "");
+  if ((input.stopForMonthlyQuota && !isOwnerEmailJob(input.row)) ||
+    (sharedChannel && service.stopReason === LINE_SERVICE_NOT_READY)) {
+    return markJobFailure(input.db, input.row, service.stopReason, input.claim, serviceEndMs);
   }
 
   if (!input.row.line_user_id) {
@@ -2102,13 +2117,13 @@ const processClaimedLineNotificationJob = async (input: ClaimedLineNotificationI
   // This sits AFTER the chunk's rate-limiter acquire, so a staging sweep spends
   // its own DO budget before suppressing — a staging-only cost, deliberately
   // preferred over restructuring the dispatch loop.
-  if (LINE_SHARED_CHANNEL_ENVIRONMENTS.has(input.env.ENVIRONMENT ?? "")) {
+  if (sharedChannel) {
     await markJobSuperseded(
       input.db,
       input.row,
       "suppressed_non_production_line_channel",
       input.claim,
-      eligibilityMs
+      serviceEndMs
     );
     return "skipped";
   }
@@ -2215,7 +2230,7 @@ export async function processDueLineNotificationJobs(input: {
 
   // Sweep dead-letter candidates once per batch; subsequent iterations don't
   // add new MAX_ATTEMPTS hits because the claim path enforces attempts < cap.
-  await markStaleNotificationClaimsExhausted(input.db, now());
+  await markStaleNotificationClaimsExhausted(input.db, now(), input.env.ENVIRONMENT);
 
   // Branch B (system-level owner notifications) is included when ANY
   // producer-side flag is on. Each flag controls its own enqueue path;

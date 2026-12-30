@@ -338,6 +338,7 @@ describe("the key for the free notices of a new booking", () => {
     "keeps the key of a new booking with its entrance: %s", async (name, aud, secret) => {
       expect((await bookMini(keyed(), aud)).status).toBe(201);
       const [[, token], [, take]] = keyRequests();
+      expect([token?.redirect, take?.redirect]).toEqual(["manual", "manual"]);
       expect(Object.fromEntries(new URLSearchParams(String(token?.body))))
         .toEqual({ grant_type: "client_credentials", client_id: aud, client_secret: secret });
       expect(new Headers(take?.headers).get("Authorization")).toBe("Bearer channel-token-value");
@@ -348,15 +349,17 @@ describe("the key for the free notices of a new booking", () => {
   const failure = (code: number) => () => new Response(null, { status: code });
   const unreachable = () => Promise.reject(new Error("no connection"));
   it.each([
-    ["channel token", failure(400)], ["channel token", () => Response.json({})],
-    ["key", failure(400)], ["key", failure(401)], ["key", failure(403)], ["key", failure(500)],
-    ["key", unreachable], ["key", () => new Response("not json")]
-  ])("answers the same and keeps an empty key when LINE gives none (%s, case %#)", async (step, answer) => {
+    ["channel_token", failure(400), 400], ["channel_token", () => Response.json({}), "no-token"],
+    ["take_key", failure(400), 400], ["take_key", failure(401), 401], ["take_key", failure(403), 403], ["take_key", failure(500), 500],
+    ["take_key", unreachable, "no-answer"], ["take_key", () => new Response("not json"), "unreadable"],
+    ["take_key", () => Response.json({ notificationToken: "", detail: "private" }), "no-token"]
+  ])("answers the same and keeps an empty key when LINE gives none (%s, case %#)", async (step, answer, status) => {
     logs();
-    if (step === "key") takeKeyAnswer = answer;
+    if (step === "take_key") takeKeyAnswer = answer;
     else channelTokenAnswer = answer;
     const res = await bookMini();
     expect(res.status).toBe(201);
+    expect(vi.mocked(console.warn).mock.calls).toEqual([["line_service_message_failed", { step, status }]]);
     const body = await res.json() as Record<string, unknown>;
     expect(stored()?.key).toBe("");
     d1.sqlite.close();

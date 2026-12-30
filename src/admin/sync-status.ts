@@ -2,6 +2,8 @@ import type { AdminUser } from "./access";
 import { parseDateJstToUtcIso } from "../date-parse";
 import { parseIsoInstantToCanonical } from "./parse-iso-instant";
 import { CHANNEL_RENEWAL_WINDOW_MS } from "../google/channel-watch";
+import { NOTIFICATION_RETRY_ERROR_SQL } from "../line/notifications";
+import { freeNotices } from "../line/service-message";
 import {
   aggregateGoogleConflictsForOwner,
   RETIRED_NOTIFICATION_TEMPLATES_SQL,
@@ -453,7 +455,7 @@ const fetchChannels = async (db: D1Database) => {
   }));
 };
 
-const fetchAttentionJobs = async (db: D1Database, nowIso: string): Promise<AttentionJobDetails> => {
+const fetchAttentionJobs = async (db: D1Database, nowIso: string, environment?: string): Promise<AttentionJobDetails> => {
   // ponytail: single db.batch() round-trip instead of 3 sequential .all() calls.
   const [importResult, calendarResult, notificationResult] = await db.batch([
     db
@@ -505,7 +507,7 @@ const fetchAttentionJobs = async (db: D1Database, nowIso: string): Promise<Atten
             reservation_id,
             status,
             attempts,
-            last_error,
+            ${NOTIFICATION_RETRY_ERROR_SQL} AS last_error,
             updated_at
             FROM notification_jobs
             WHERE ${ATTENTION_JOB_WHERE_SQL}
@@ -515,7 +517,7 @@ const fetchAttentionJobs = async (db: D1Database, nowIso: string): Promise<Atten
             LIMIT 50
           `
       )
-      .bind(nowIso)
+      .bind(JSON.stringify(freeNotices(environment)), nowIso)
   ]);
   const importRows = (importResult.results ?? []) as GoogleImportJobRow[];
   const calendarRows = (calendarResult.results ?? []) as CalendarSyncJobRow[];
@@ -878,6 +880,7 @@ const fetchOwnerConflictTargets = async (db: D1Database, ids: string[], storeIds
 export async function getAdminSyncStatus(input: {
   db: D1Database;
   admin: AdminUser;
+  environment?: string;
   now?: () => number;
 }): Promise<AdminSyncStatusResult> {
   const nowIso = new Date((input.now ?? Date.now)()).toISOString();
@@ -945,7 +948,7 @@ export async function getAdminSyncStatus(input: {
   const summary = await fetchSummary(input.db, nowIso);
   const [channels, attentionJobs, conflicts, googleEvents, outboundWrites] = await Promise.all([
     fetchChannels(input.db),
-    fetchAttentionJobs(input.db, nowIso),
+    fetchAttentionJobs(input.db, nowIso, input.environment),
     fetchConflicts(input.db),
     fetchGoogleEvents(input.db),
     fetchOutboundWrites(input.db)
