@@ -176,6 +176,8 @@ const elements = {
   confirmKana: document.getElementById("confirm-kana"),
   confirmPhone: document.getElementById("confirm-phone"),
   successPanel: document.getElementById("success-panel"),
+  successNoticesMini: document.getElementById("success-notices-mini"),
+  successTalk: document.getElementById("success-talk"),
   successSlot: document.getElementById("success-slot"),
   successStore: document.getElementById("success-store"),
   successMenu: document.getElementById("success-menu"),
@@ -239,6 +241,8 @@ for (const notice of [
 ]) {
   notice?.append(` ${PENDING_APPROVAL_NOTICE}`);
 }
+
+if (MINI_APP_LIFF_ID && elements.successNoticesMini) elements.successNoticesMini.hidden = false;
 
 const updateStepIndicator = (stepNumber) => {
   const items = document.querySelectorAll(".step-item[data-step]");
@@ -1670,6 +1674,10 @@ const loadOptions = async () => {
     throw new Error("options_failed");
   }
   state.options = body;
+  if (elements.successTalk) {
+    elements.successTalk.hidden = !body.lineTalkUrl;
+    if (body.lineTalkUrl) elements.successTalk.firstElementChild.href = body.lineTalkUrl;
+  }
 
   // setOptions rebuilds the list and the browser auto-selects the first entry,
   // which would silently switch the customer's store when we refresh options

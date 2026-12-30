@@ -10,13 +10,15 @@ import { renderCustomerReservationsPage } from "../src/customer/reservations-pag
 const APPLICATION_NOTICE =
   "お申し込みから24時間以内（それより前にご予約の時間が終わる場合は、その時点まで）に店舗で確認できない場合、お申し込みは自動的に取り消されます。承認されなかったお申し込みや期限切れのお申し込みは、「予約の確認」の一覧には表示されません。ご不明な点は、公式LINEのトークからお問い合わせください。";
 
+const SHOP_TALK = "https://line.me/R/oaMessage/%40abc123";
+
 let dom: JSDOM;
 
 const openPage = (reservations: unknown[], fetch = vi.fn(async () => ({
   status: 200,
   json: async () => ({ ok: true, reservations })
-})), { miniApp = false, liff = {} }: { miniApp?: boolean; liff?: Record<string, unknown> } = {}) => {
-  const html = renderCustomerReservationsPage({ liffId: "test-liff" });
+})), { miniApp = false, liff = {}, lineTalkUrl }: { miniApp?: boolean; liff?: Record<string, unknown>; lineTalkUrl?: string } = {}) => {
+  const html = renderCustomerReservationsPage({ liffId: "test-liff", lineTalkUrl });
   // The mini app's page, as the server makes it: its own LIFF ID in place of the present one.
   dom = new JSDOM(miniApp ? html.replace(/<meta name="line-liff-id"[^>]*>/, miniAppMeta("test-mini-app")) : html, {
     runScripts: "outside-only",
@@ -97,6 +99,14 @@ describe("customer reservations page (JSDOM)", () => {
     expect(document.getElementById("reservations")?.textContent).toContain(
       "ご予約の変更・キャンセルをご希望の場合は、お手数ですが当店公式LINEのトークからご連絡くださいませ。"
     );
+  });
+
+  it.each([200, 500])("leaves the link to the shop's talk in the page (HTTP %i)", async (status) => {
+    const fetch = vi.fn(async () => ({ status, json: async () => ({ ok: status === 200, reservations: [{ status: "confirmed" }] }) }));
+    const document = await setup([], fetch, { lineTalkUrl: SHOP_TALK });
+    const link = document.querySelector<HTMLAnchorElement>("#reservations + #shop-talk a");
+    expect(link?.textContent).toBe("公式LINEのトークを開く");
+    expect(link?.href).toBe(SHOP_TALK);
   });
 
   it.each(["HTTP 500", "network failure"])("ends loading and can retry after %s", async (failure) => {

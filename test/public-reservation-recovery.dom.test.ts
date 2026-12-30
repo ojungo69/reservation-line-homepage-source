@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { miniAppMeta } from "../src/customer/mini-app-pages";
+
 const START_AT = "2026-06-01T01:00:00.000Z";
 const jsonResponse = (body: unknown, status = 200) => ({
   ok: status >= 200 && status < 300,
@@ -26,7 +28,10 @@ const existingReservation = (index: number) => ({
   startAt: "2026-06-02T01:00:00.000Z", status: "pending_approval", isWithinLeadTime: false, cancelBlocked: false
 });
 
-const setup = async ({ cap = 3, menuCount = 1, failOptions = false, securityLoaded = true, siteKey = "example-site-key", existingCount = 0 } = {}) => {
+const setup = async ({
+  cap = 3, menuCount = 1, failOptions = false, securityLoaded = true, siteKey = "example-site-key", existingCount = 0,
+  miniApp = false, lineTalkUrl = ""
+} = {}) => {
   optionsFail = failOptions;
   optionsResponse.mockReset().mockResolvedValue(undefined);
   upcomingReservations = Array.from({ length: existingCount }, (_, index) => existingReservation(index));
@@ -46,12 +51,14 @@ const setup = async ({ cap = 3, menuCount = 1, failOptions = false, securityLoad
     resources: [{ id: "r1", storeId: "st1", name: "枠1" }],
     turnstile: { siteKey, action: "reservation-submit" },
     consentVersions: { notice: "1", cancellationPolicy: "1", privacyPolicy: "1", minorGuardian: "1", duplicateReservationWarning: "1" },
-    liffId: "example-liff"
+    liffId: "example-liff",
+    lineTalkUrl
   };
   dom = new JSDOM(readFileSync("public/index.html", "utf8"), {
     runScripts: "outside-only", url: "https://example.com/", pretendToBeVisual: true
   });
   const { window } = dom;
+  if (miniApp) window.document.head.insertAdjacentHTML("afterbegin", miniAppMeta("test-mini-app"));
   // app.js uses the browser realm's clock to build selectable dates.
   const RealDate = window.Date;
   const now = Date.parse("2026-06-01T00:00:00.000Z");
@@ -144,6 +151,33 @@ const completeBooking = async () => {
 };
 
 afterEach(() => dom?.window.close());
+
+describe("LINE guidance after booking", () => {
+  const shownNotice = () => {
+    const mini = q("success-notices-mini"), whole = mini.closest("p")!.textContent!;
+    return mini.hidden ? whole.replace(mini.textContent!, "") : whole;
+  };
+
+  it.each([
+    [false, "確定などのお知らせは、当店公式LINEのトークに届きます。変更・キャンセルは、公式LINEのトークからご連絡ください。"],
+    [true, "確定などのお知らせは、LINEの「LINEミニアプリ お知らせ」か、当店公式LINEのトークに届きます。変更・キャンセルは、公式LINEのトークからご連絡ください。"]
+  ] as const)("says where the notices arrive and opens the shop's talk (mini app: %s)", async (miniApp, message) => {
+    const lineTalkUrl = "https://line.me/R/oaMessage/%40abc123";
+    await setup({ miniApp, lineTalkUrl });
+    await completeBooking();
+    expect(shownNotice()).toBe(message);
+    const link = q("success-panel").querySelector<HTMLAnchorElement>("#success-talk:not([hidden]) a");
+    expect(link?.textContent).toBe("公式LINEのトークを開く");
+    expect(link?.href).toBe(lineTalkUrl);
+  });
+
+  it("keeps the sentence without a link when the setting is absent", async () => {
+    await setup();
+    await completeBooking();
+    expect(shownNotice()).toBe("確定などのお知らせは、当店公式LINEのトークに届きます。変更・キャンセルは、公式LINEのトークからご連絡ください。");
+    expect(q("success-talk").hidden).toBe(true);
+  });
+});
 
 describe("F17: reservation submission feedback and recovery", () => {
   it.each(["expired-callback", "error-callback"] as const)("returns to the security widget when %s fires during confirmation", async callback => {
