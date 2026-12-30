@@ -40,8 +40,6 @@ const FAILURE_LABEL = {
 // `window.status`, which static analysis flags as a deprecated-API use.
 const statusBanner = document.getElementById("status-banner");
 const list = document.getElementById("reservations");
-// Every way out of this page is the shop's talk, so the link stays through every change of the list, a retry too.
-const shopTalk = [document.getElementById("shop-talk")].filter(Boolean);
 const retryButton = document.createElement("button");
 retryButton.type = "button";
 retryButton.className = "back-button";
@@ -63,7 +61,7 @@ const setStatus = (text, tone) => {
 const showError = (reason) => {
   const label = FAILURE_LABEL[reason] ?? "通信に失敗しました";
   list?.removeAttribute("aria-busy");
-  list?.replaceChildren(...shopTalk);
+  list?.replaceChildren();
   setStatus(label, "error");
   retryButton.hidden = false;
 };
@@ -209,14 +207,14 @@ const renderReservations = (reservations) => {
     notice.className = "muted";
     notice.textContent =
       "お申し込みから24時間以内（それより前にご予約の時間が終わる場合は、その時点まで）に店舗で確認できない場合、お申し込みは自動的に取り消されます。承認されなかったお申し込みや期限切れのお申し込みは、「予約の確認」の一覧には表示されません。ご不明な点は、公式LINEのトークからお問い合わせください。";
-    list.append(empty, notice, ...shopTalk);
+    list.append(empty, notice);
     return;
   }
   const guidance = document.createElement("p");
   guidance.className = "muted change-guidance";
   guidance.textContent =
     "ご予約の変更・キャンセルをご希望の場合は、お手数ですが当店公式LINEのトークからご連絡くださいませ。";
-  list.append(guidance, ...shopTalk);
+  list.append(guidance);
   for (const reservation of reservations) {
     list.append(renderReservation(reservation));
   }
@@ -270,7 +268,7 @@ const bootstrap = async (tokensInput) => {
   const run = { isNewest: () => number === newestRun, isOvertaken: () => listsShown !== before };
   retryButton.disabled = true;
   list?.setAttribute("aria-busy", "true");
-  list?.replaceChildren(...shopTalk);
+  list?.replaceChildren();
   setStatus("読み込み中…");
   try {
     const tokens = tokensInput ?? (await initLiff(run));
