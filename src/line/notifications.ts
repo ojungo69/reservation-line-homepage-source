@@ -757,9 +757,14 @@ const fetchNextLineNotificationJob = async (
 // Pushes also set the mark, but only a possible free send lacks a retry key.
 const MARKED_SERVICE_NOTICE_SQL = `recipient_type = 'customer' AND email_inflight_at LIKE 'free:%'`;
 
+const EXHAUSTED_FREE_NOTICE_SQL = `
+  WHEN ${MARKED_SERVICE_NOTICE_SQL} THEN '${LINE_SERVICE_UNKNOWN}'
+  WHEN template_key = 'reservation_reminder' AND payload_json IS NOT NULL THEN '${LINE_SERVICE_UNDELIVERED}'`;
+
 // The admin list and retry must agree with the sweep even between lock expiry and the sweep.
-export const NOTIFICATION_RETRY_ERROR_SQL = `CASE WHEN status = 'processing' AND attempts >= ${MAX_ATTEMPTS}
-  AND ${MARKED_SERVICE_NOTICE_SQL} THEN '${LINE_SERVICE_UNKNOWN}' ELSE last_error END`;
+export const NOTIFICATION_RETRY_ERROR_SQL = `CASE
+  WHEN status <> 'processing' OR attempts < ${MAX_ATTEMPTS} THEN last_error ${EXHAUSTED_FREE_NOTICE_SQL}
+  ELSE last_error END`;
 
 // Dead-letter any stale `processing` rows whose attempt counter is already at the
 // retry cap (codex #9 follow-up). Without this sweep, repeated worker crashes
@@ -772,9 +777,7 @@ const markStaleNotificationClaimsExhausted = async (db: D1Database, nowMs: numbe
         UPDATE notification_jobs
         SET status = 'dead',
             locked_until = NULL,
-            last_error = CASE
-              WHEN ${MARKED_SERVICE_NOTICE_SQL} THEN '${LINE_SERVICE_UNKNOWN}'
-              WHEN template_key = 'reservation_reminder' AND payload_json IS NOT NULL THEN '${LINE_SERVICE_UNDELIVERED}'
+            last_error = CASE ${EXHAUSTED_FREE_NOTICE_SQL}
               ELSE 'exhausted_after_repeated_crash' END,
             -- email_inflight_at is deliberately NOT cleared here, unlike in
             -- markJobFailure: there the send definitively did not deliver, but
@@ -1710,6 +1713,8 @@ const withCustomerNotificationPartition = async (
         WHERE id = ? AND scope = 'line_notification' AND idempotency_key = ?
           AND EXISTS (${lineNotificationClaimExistsSql})`;
       const owner = [token, key, ...lineNotificationClaimBindings(row, claim)];
+      let inflight = reminder ? null : checkedAt;
+      if (serviceToken) inflight = `free:${checkedAt}`;
       // Eligibility, ownership and the payload snapshot share one transaction
       // after quota reservation. No database await follows this gate before send.
       const checked = await db.batch([
@@ -1729,7 +1734,7 @@ const withCustomerNotificationPartition = async (
           SET email_inflight_at = CASE WHEN ${MARKED_SERVICE_NOTICE_SQL} THEN email_inflight_at ELSE ? END
           WHERE id = ? AND changes() = 1
           AND EXISTS (SELECT 1 FROM reservations r WHERE r.id = notification_jobs.reservation_id AND r.line_service_token IS NOT NULL)`)
-          .bind(serviceToken ? `free:${checkedAt}` : reminder ? null : checkedAt, row.job_id),
+          .bind(inflight, row.job_id),
         series ? seriesSnapshot(db, row, channelId) : db.prepare(`
           SELECT li.line_user_id, s.name AS store_name, s.timezone AS store_timezone,
             r.start_at, r.status, r.rejection_reason, c.display_name AS customer_display_name
