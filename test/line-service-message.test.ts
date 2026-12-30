@@ -82,10 +82,10 @@ describe("LINE's free service message", () => {
   const run = (jobId: string, overrides: Record<string, unknown> = {}) => processDueLineNotificationJobs({
     db: db as unknown as D1Database, env: { ...env, ...overrides }, fetcher, now: () => clock, maxJobs: 1, jobIdsFilter: [jobId], _sleep: async () => {}
   });
-  const retryAsAdmin = (environment: string) => {
+  const retryAsAdmin = () => {
     insertAdminUser(db, { id: "admin-1", email: "admin@example.com", accessSubject: "subject-1", role: "system_admin" });
     return retryAdminSyncJob({
-      db: db as unknown as D1Database, environment,
+      db: db as unknown as D1Database,
       admin: { id: "admin-1", email: "admin@example.com", role: "system_admin", staff_member_id: null, store_id: null },
       request: { idempotencyKey: "retry-1", source: "notification_jobs", jobId: "j1" },
       now: () => clock
@@ -237,7 +237,7 @@ describe("LINE's free service message", () => {
     answers.push = status(500);
     await run("j1", { ENVIRONMENT: "production" });
     expect(readJob("j1")).toMatchObject({ status: "retryable" });
-    expect(readMark()).not.toBeNull();
+    expect(readMark()).toBe(new Date(clock).toISOString());
 
     clock += LOCK_MS;
     useUpTheMonth(db);
@@ -262,10 +262,11 @@ describe("LINE's free service message", () => {
     seedBooking(db);
     seedJob(db, "j1");
     answers.send = answer;
+    meanwhile("send", () => { clock += 15_000; });
     await run("j1");
     expect(steps()).toEqual(["channel_token", "send", "push"]);
     expect(readKey()).toBe("");
-    expect(readMark()).not.toBeNull();
+    expect(readMark()).toBe(`free:${new Date(NOW_MS).toISOString()}`);
     expect(readJob("j1")).toMatchObject({ status: "succeeded" });
   });
 
@@ -323,7 +324,7 @@ describe("LINE's free service message", () => {
     clock += LOCK_MS;
     if (again === "an admin's retry") {
       db.sqlite.exec("UPDATE notification_jobs SET status = 'dead', attempts = 5");
-      expect(await retryAsAdmin(env.ENVIRONMENT)).toMatchObject({ ok: true });
+      expect(await retryAsAdmin()).toMatchObject({ ok: true });
     }
     asked = [];
     answers.channel_token = () => Response.json({ access_token: "channel-token" });
@@ -531,24 +532,42 @@ describe("LINE's free service message", () => {
       held.release();
       await first;
       expect(readJob("j1")).toMatchObject({ status: "dead", attempts: 5, last_error: "exhausted_after_repeated_crash" });
-      expect(await retryAsAdmin(production.ENVIRONMENT)).toMatchObject({ ok: true });
+      expect(await retryAsAdmin()).toMatchObject({ ok: true });
       answers.push = status(409);
       expect(await run("j1", production)).toMatchObject({ succeeded: 1 });
       expect(steps()).toEqual(["push", "push"]);
       expect(asked.map(({ headers }) => headers.get("X-Line-Retry-Key"))).toEqual(["j1", "j1"]);
     });
 
+    it("blocks retry of an interrupted fifth free send even after its template is removed", async () => {
+      seedBooking(db);
+      seedJob(db, "j1");
+      db.sqlite.exec("UPDATE notification_jobs SET attempts = 4");
+      const held = hold("send");
+      const first = run("j1");
+      await held.reached;
+      clock += LOCK_MS;
+      await run("j1", { ENVIRONMENT: "unnamed" });
+      held.release();
+      await first;
+      expect(readJob("j1")).toMatchObject({ status: "dead", last_error: "line-service-unknown" });
+      expect(await retryAsAdmin()).toEqual({ ok: false, reason: "invalid_transition" });
+      expect(steps()).toEqual(["channel_token", "send"]);
+    });
+
+    const at = new Date(NOW_MS).toISOString();
     it.each([
-      ["a marked notice ends as unknown", "reservation_confirmed", true, "line-service-unknown"],
-      ["one without the mark can be retried", "reservation_confirmed", false, "exhausted_after_repeated_crash"],
-      ["a notice outside the table can be retried", "reservation_reminder", true, "exhausted_after_repeated_crash"],
-      ["a refusal with a reason can be retried", "reservation_rejected", true, "exhausted_after_repeated_crash"]
-    ])("after the fifth sender stopped, %s", async (_name, template, marked, lastError) => {
+      ["a free send ends as unknown", "reservation_confirmed", `free:${at}`, "line-service-unknown"],
+      ["one without the mark can be retried", "reservation_confirmed", null, "exhausted_after_repeated_crash"],
+      ["a push with a matching template can be retried", "reservation_confirmed", at, "exhausted_after_repeated_crash"],
+      ["a notice outside the table can be retried", "reservation_reminder", at, "exhausted_after_repeated_crash"],
+      ["a refusal with a reason can be retried", "reservation_rejected", at, "exhausted_after_repeated_crash"]
+    ])("after the fifth sender stopped, %s", async (_name, template, mark, lastError) => {
       vi.spyOn(console, "error").mockImplementation(() => undefined);
       seedBooking(db, { key: "", reason: template === "reservation_rejected" ? "満席のため" : null });
       seedJob(db, "j1", template);
       db.sqlite.prepare("UPDATE notification_jobs SET status = 'processing', attempts = 5, locked_until = ?, email_inflight_at = ?")
-        .run(new Date(NOW_MS - 1).toISOString(), marked ? new Date(NOW_MS).toISOString() : null);
+        .run(new Date(NOW_MS - 1).toISOString(), mark);
       await run("j1");
       expect(readJob("j1")).toMatchObject({ status: "dead", last_error: lastError });
       expect(steps()).toEqual([]);

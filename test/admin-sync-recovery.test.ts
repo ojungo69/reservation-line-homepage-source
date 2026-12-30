@@ -1323,15 +1323,16 @@ describe("notification failure disposition", () => {
   });
 
   it.each([
-    ["staging", "reservation_confirmed", 5, true],
-    ["production", "reservation_confirmed", 5, false],
-    ["staging", "reservation_reminder", 5, false],
-    ["staging", "reservation_confirmed", 4, false]
-  ])("keeps the retry button and API in sync before the sweep (%s, %s, attempt %i)", async (environment, template, attempts, blocked) => {
+    ["staging", "free:", 5, true],
+    ["unnamed", "free:", 5, true],
+    ["production", "", 5, false],
+    ["staging", "", 5, false],
+    ["staging", "free:", 4, false]
+  ])("keeps the retry button and API in sync before the sweep (%s, prefix '%s', attempt %i)", async (environment, prefix, attempts, blocked) => {
     const access = createTestAccessFixture();
     vi.stubGlobal("fetch", createFetchMock(access.jwk));
-    db.sqlite.prepare(`UPDATE notification_jobs SET status = 'processing', attempts = ?, template_key = ?,
-      email_inflight_at = '2026-05-09T00:26:00.000Z', last_error = 'line-service-not-ready'`).run(attempts, template);
+    db.sqlite.prepare(`UPDATE notification_jobs SET status = 'processing', attempts = ?,
+      email_inflight_at = ? || '2026-05-09T00:26:00.000Z', last_error = 'line-service-not-ready'`).run(attempts, prefix);
     const status = await adminRequest(db, access.token, "/api/admin/sync/status", {}, environment);
     expect(await status.json()).toMatchObject({ dlq: { jobs: expect.arrayContaining([
       expect.objectContaining({ id: request.jobId, lastError: blocked ? "line-service-unknown" : "line-service-not-ready" })
@@ -1342,6 +1343,36 @@ describe("notification failure disposition", () => {
     expect(retry.status).toBe(blocked ? 409 : 200);
     expect(db.sqlite.prepare("SELECT status FROM notification_jobs WHERE id = ?").get(request.jobId))
       .toEqual({ status: blocked ? "processing" : "queued" });
+  });
+
+  it("rolls back a retry when the fifth free send starts between the read and the batch", async () => {
+    db.sqlite.exec("UPDATE notification_jobs SET status = 'processing', attempts = 5, last_error = NULL");
+    const batch = db.batch.bind(db);
+    vi.spyOn(db, "batch").mockImplementationOnce((statements) => {
+      db.sqlite.exec("UPDATE notification_jobs SET email_inflight_at = 'free:2026-05-09T01:00:00.000Z'");
+      return batch(statements);
+    });
+    expect(await retryAdminSyncJob({ db: db as unknown as D1Database, admin, request, now }))
+      .toEqual({ ok: false, reason: "write_failed" });
+    expect(db.sqlite.prepare("SELECT status, attempts FROM notification_jobs WHERE id = ?").get(request.jobId))
+      .toEqual({ status: "processing", attempts: 5 });
+    expect(db.sqlite.prepare("SELECT 1 FROM idempotency_keys WHERE idempotency_key = ?").get(request.idempotencyKey)).toBeUndefined();
+    expect(db.sqlite.prepare("SELECT 1 FROM audit_logs WHERE actor_id = ?").get(admin.id)).toBeUndefined();
+  });
+
+  it("replays a retry while the fifth free send is still in progress", async () => {
+    const access = createTestAccessFixture();
+    vi.stubGlobal("fetch", createFetchMock(access.jwk));
+    const retry = () => adminRequest(db, access.token, "/api/admin/sync/jobs/retry", {
+      method: "POST", body: JSON.stringify(request)
+    }, "staging");
+    db.sqlite.exec("UPDATE notification_jobs SET last_error = 'line-service-not-ready'");
+    expect((await retry()).status).toBe(200);
+    db.sqlite.prepare(`UPDATE notification_jobs SET status = 'processing', attempts = 5, locked_until = ?,
+      email_inflight_at = ?, last_error = 'line-service-not-ready'`)
+      .run(new Date(Date.now() + 300_000).toISOString(), `free:${new Date().toISOString()}`);
+    const replay = await retry();
+    expect(await replay.json()).toMatchObject({ ok: true, status: "processing", replayed: true });
   });
 
   it("blocks replay of a former retry after the notification was acknowledged", async () => {

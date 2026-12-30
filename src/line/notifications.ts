@@ -746,11 +746,7 @@ const fetchNextLineNotificationJob = async (
 
 
 // Pushes also set the mark, but only a possible free send lacks a retry key.
-const MARKED_SERVICE_NOTICE_SQL = `recipient_type = 'customer' AND email_inflight_at IS NOT NULL
-  AND template_key IN (SELECT value FROM json_each(?))
-  AND (template_key <> 'reservation_rejected' OR NOT EXISTS (
-    SELECT 1 FROM reservations r WHERE r.id = notification_jobs.reservation_id AND TRIM(r.rejection_reason) <> ''
-  ))`;
+const MARKED_SERVICE_NOTICE_SQL = `recipient_type = 'customer' AND email_inflight_at LIKE 'free:%'`;
 
 // The admin list and retry must agree with the sweep even between lock expiry and the sweep.
 export const NOTIFICATION_RETRY_ERROR_SQL = `CASE WHEN status = 'processing' AND attempts >= ${MAX_ATTEMPTS}
@@ -759,7 +755,7 @@ export const NOTIFICATION_RETRY_ERROR_SQL = `CASE WHEN status = 'processing' AND
 // Dead-letter any stale `processing` rows whose attempt counter is already at the
 // retry cap (codex #9 follow-up). Without this sweep, repeated worker crashes
 // after markJobProcessing but before markJobFailure could bypass MAX_ATTEMPTS.
-const markStaleNotificationClaimsExhausted = async (db: D1Database, nowMs: number, environment: string | undefined) => {
+const markStaleNotificationClaimsExhausted = async (db: D1Database, nowMs: number) => {
   const nowIso = toIso(nowMs);
   const result = await db
     .prepare(
@@ -781,7 +777,7 @@ const markStaleNotificationClaimsExhausted = async (db: D1Database, nowMs: numbe
           AND attempts >= ?
       `
     )
-    .bind(JSON.stringify(freeNotices(environment)), nowIso, nowIso, MAX_ATTEMPTS)
+    .bind(nowIso, nowIso, MAX_ATTEMPTS)
     .run();
   // Crash-loop dead-lettering: a worker that died mid-claim never reached
   // markJobFailure, so capture here — otherwise these jobs die silently for
@@ -1636,9 +1632,11 @@ const withCustomerNotificationPartition = async (
             .bind(row.reservation_id, serviceToken)
         ] : []),
         // From here on LINE may have it, by either route: a mini app booking's notice never goes back to the free one (tryServiceMessage).
-        db.prepare(`UPDATE notification_jobs SET email_inflight_at = ? WHERE id = ? AND changes() = 1
+        db.prepare(`UPDATE notification_jobs
+          SET email_inflight_at = CASE WHEN ${MARKED_SERVICE_NOTICE_SQL} THEN email_inflight_at ELSE ? END
+          WHERE id = ? AND changes() = 1
           AND EXISTS (SELECT 1 FROM reservations r WHERE r.id = notification_jobs.reservation_id AND r.line_service_token IS NOT NULL)`)
-          .bind(checkedAt, row.job_id),
+          .bind(serviceToken ? `free:${checkedAt}` : checkedAt, row.job_id),
         db.prepare(`
           SELECT li.line_user_id, s.name AS store_name, s.timezone AS store_timezone,
             r.start_at, r.status, r.rejection_reason, c.display_name AS customer_display_name
@@ -2230,7 +2228,7 @@ export async function processDueLineNotificationJobs(input: {
 
   // Sweep dead-letter candidates once per batch; subsequent iterations don't
   // add new MAX_ATTEMPTS hits because the claim path enforces attempts < cap.
-  await markStaleNotificationClaimsExhausted(input.db, now(), input.env.ENVIRONMENT);
+  await markStaleNotificationClaimsExhausted(input.db, now());
 
   // Branch B (system-level owner notifications) is included when ANY
   // producer-side flag is on. Each flag controls its own enqueue path;

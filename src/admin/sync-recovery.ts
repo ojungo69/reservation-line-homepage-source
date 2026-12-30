@@ -5,7 +5,6 @@ import { IDEMPOTENCY_TTL_MS, sha256Hex, startedIdempotencyStatement } from "./se
 import { isNonEmptyString, toIso } from "./reservation-time-utils";
 import { LINE_NO_RESEND_REASONS } from "../line/quota";
 import { NOTIFICATION_RETRY_ERROR_SQL } from "../line/notifications";
-import { freeNotices } from "../line/service-message";
 
 export type AdminSyncJobSource =
   | "google_calendar_import_jobs"
@@ -185,7 +184,7 @@ const succeededIdempotencyStatement = (input: {
     .bind(input.targetType, input.targetId, input.nowIso, input.id);
 };
 
-const fetchJob = async (db: D1Database, source: AdminSyncJobSource, jobId: string, environment?: string) => {
+const fetchJob = async (db: D1Database, source: AdminSyncJobSource, jobId: string) => {
   if (source === "google_calendar_import_jobs") {
     return await db
       .prepare("SELECT id, status, locked_until, last_error FROM google_calendar_import_jobs WHERE id = ? LIMIT 1")
@@ -205,7 +204,7 @@ const fetchJob = async (db: D1Database, source: AdminSyncJobSource, jobId: strin
        FROM notification_jobs
        WHERE id = ? AND template_key NOT IN ${RETIRED_NOTIFICATION_TEMPLATES_SQL} LIMIT 1`
     )
-    .bind(JSON.stringify(freeNotices(environment)), jobId)
+    .bind(jobId)
     .first<JobRow>();
 };
 
@@ -290,7 +289,7 @@ const retryJobStatement = (db: D1Database, source: AdminSyncJobSource, jobId: st
             updated_at = ?
         WHERE id = ?
           AND template_key NOT IN ${RETIRED_NOTIFICATION_TEMPLATES_SQL}
-          AND (last_error IS NULL OR last_error NOT IN ${NO_RESEND_REASONS_SQL})
+          AND COALESCE(${NOTIFICATION_RETRY_ERROR_SQL}, '') NOT IN ${NO_RESEND_REASONS_SQL}
           AND NOT EXISTS (${NOTIFICATION_ACKNOWLEDGEMENT_SQL})
           AND (
             status IN ${ATTENTION_STATUS_SQL}
@@ -496,17 +495,16 @@ const readJobResult = async (
   db: D1Database,
   source: AdminSyncJobSource,
   jobId: string,
-  replayed: boolean,
-  environment?: string
+  replayed: boolean
 ): Promise<AdminSyncJobRetryResult> => {
-  const job = await fetchJob(db, source, jobId, environment);
+  const job = await fetchJob(db, source, jobId);
   if (!job) {
     return {
       ok: false,
       reason: "write_failed"
     };
   }
-  if (source === "notification_jobs" && isNotificationRetryBlocked(job)) {
+  if (source === "notification_jobs" && job.status !== "processing" && isNotificationRetryBlocked(job)) {
     return { ok: false, reason: "invalid_transition" };
   }
   return {
@@ -546,8 +544,7 @@ const resolveRetryIdempotency = async (
   db: D1Database,
   idempotencyKey: string,
   requestHash: string,
-  nowIso: string,
-  environment?: string
+  nowIso: string
 ): Promise<AdminSyncJobRetryResult | undefined> => {
   const idempotency = await fetchIdempotency(db, idempotencyKey, nowIso);
   if (!idempotency) {
@@ -564,7 +561,7 @@ const resolveRetryIdempotency = async (
     isAdminSyncJobSource(idempotency.target_type) &&
     idempotency.target_id
   ) {
-    return readJobResult(db, idempotency.target_type, idempotency.target_id, true, environment);
+    return readJobResult(db, idempotency.target_type, idempotency.target_id, true);
   }
   return {
     ok: false,
@@ -798,7 +795,6 @@ export async function retryAdminSyncJob(input: {
   db: D1Database;
   admin: AdminUser;
   request: AdminSyncJobRetryRequest;
-  environment?: string;
   now?: () => number;
 }): Promise<AdminSyncJobRetryResult> {
   if (input.admin.role !== "system_admin") {
@@ -839,7 +835,7 @@ export async function retryAdminSyncJob(input: {
       isAdminSyncJobSource(idempotency.target_type) &&
       idempotency.target_id
     ) {
-      return readJobResult(input.db, idempotency.target_type, idempotency.target_id, true, input.environment);
+      return readJobResult(input.db, idempotency.target_type, idempotency.target_id, true);
     }
     return {
       ok: false,
@@ -847,7 +843,7 @@ export async function retryAdminSyncJob(input: {
     };
   }
 
-  const job = await fetchJob(input.db, input.request.source, input.request.jobId, input.environment);
+  const job = await fetchJob(input.db, input.request.source, input.request.jobId);
   if (!job) {
     return {
       ok: false,
@@ -923,7 +919,7 @@ export async function retryAdminSyncJob(input: {
   } catch (error) {
     if (await adminWriteWasRevoked(input.db, input.admin, error)) return { ok: false, reason: "forbidden" };
     return recoverSyncBatchWriteFailure(
-      (db, key, hash, at) => resolveRetryIdempotency(db, key, hash, at, input.environment),
+      resolveRetryIdempotency,
       input.db,
       input.request.idempotencyKey,
       requestHash,
@@ -933,7 +929,7 @@ export async function retryAdminSyncJob(input: {
     );
   }
 
-  return readJobResult(input.db, input.request.source, input.request.jobId, false, input.environment);
+  return readJobResult(input.db, input.request.source, input.request.jobId, false);
 }
 
 export async function acknowledgeAdminSyncJob(input: {
