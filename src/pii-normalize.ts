@@ -75,6 +75,7 @@ const SENSITIVE_KEYS_NORMALIZED: ReadonlySet<string> = new Set<string>([
   "clientsecret",
   "channelsecret",
   "lineminiappjson",
+  "lineminiappsecretsjson",
   "liffaccesstoken",
   "lineservicetoken",
   "notificationtoken",

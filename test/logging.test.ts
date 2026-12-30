@@ -1185,7 +1185,7 @@ describe("sanitize", () => {
     });
 
     it.each([
-      "notificationToken", "lineServiceToken", "line_service_token", "liffAccessToken", "channelSecret", "LINE_MINI_APP_JSON"
+      "notificationToken", "lineServiceToken", "line_service_token", "liffAccessToken", "channelSecret", "LINE_MINI_APP_JSON", "LINE_MINI_APP_SECRETS_JSON"
     ])("redacts the mini app's %s, as a key and in text", (key) => {
       expect(sanitizeValue("root", { [key]: "mini-app-secret" })).toEqual({ [key]: "[REDACTED]" });
       expect(errorText(new Error(`refused {"${key}":"mini-app-secret"}`))).not.toContain("mini-app-secret");

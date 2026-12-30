@@ -26,6 +26,7 @@ import { toIso, addMinutes } from "../time-utils";
 import { safeCaptureException } from "../sentry-helpers";
 import { classifyReservationWriteError } from "./write-error";
 import { errorText } from "../logging";
+import { initialServiceToken } from "../line/service-message";
 
 export type PublicReservationRequest = {
   idempotencyKey: string;
@@ -822,8 +823,9 @@ const buildPublicReservationStatements = (input: {
             updated_by,
             idempotency_key,
             google_sync_state,
-            updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, 'web_line', ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+            updated_at,
+            line_service_token
+          ) VALUES (?, ?, ?, ?, ?, ?, 'web_line', ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
         `
       )
       .bind(
@@ -841,7 +843,8 @@ const buildPublicReservationStatements = (input: {
         input.lineIdentityId,
         input.lineIdentityId,
         input.idempotencyStorageKey,
-        input.checkedAt
+        input.checkedAt,
+        initialServiceToken(input.entrance)
       )
   );
 

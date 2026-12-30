@@ -24,6 +24,8 @@ const idToken = (claims: Partial<Claims>) => jwt(JSON.stringify({ ...LIFF_CLAIMS
 let d1: ReturnType<typeof createMigratedSqliteD1>;
 let friendFlag: boolean;
 let verifyAnswer: (claims: Claims) => Claims;
+let channelTokenAnswer: (init?: RequestInit) => Response | Promise<Response>;
+let takeKeyAnswer: (init?: RequestInit) => Response | Promise<Response>;
 
 // LINE verifies a token only for the channel it was issued to. A token that is no JWT stands for one of the LIFF app's.
 const fakeLine = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -36,6 +38,8 @@ const fakeLine = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     if (claims.aud !== body.get("client_id")) return Response.json({ error: "invalid_request" }, { status: 400 });
     return Response.json(verifyAnswer(claims));
   }
+  if (url.endsWith("/oauth2/v3/token")) return channelTokenAnswer(init);
+  if (url.endsWith("/message/v3/notifier/token")) return takeKeyAnswer(init);
   if (url.endsWith("/v2/profile")) {
     return Response.json({ userId: new Headers(init?.headers).get("Authorization")?.replace("Bearer access-of-", "") });
   }
@@ -109,6 +113,8 @@ beforeEach(() => {
   fakeLine.mockClear();
   friendFlag = true;
   verifyAnswer = (claims) => claims;
+  channelTokenAnswer = () => Response.json({ access_token: "channel-token-value", expires_in: 900 });
+  takeKeyAnswer = () => Response.json({ notificationToken: "key-1", remainingCount: 5 });
   d1 = createMigratedSqliteD1();
 });
 
@@ -314,5 +320,147 @@ describe("LINE_MINI_APP_JSON", () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
     expect(read(value)).toEqual([]);
     expect(log.mock.calls).toEqual([["line_mini_app_config_invalid"]]);
+  });
+});
+
+describe("the key for the free notices of a new booking", () => {
+  const SECRETS = JSON.stringify({ mini: "mini-secret-value", "mini-review": "review-secret-value" });
+  const keyed = (secrets: string | undefined = SECRETS) => ({ ENVIRONMENT: "staging", LINE_MINI_APP_SECRETS_JSON: secrets });
+  const bookMini = (env: Env = keyed(), aud = MINI) => book(idToken({ aud }), {}, env);
+  const stored = () => d1.sqlite.prepare("SELECT line_service_token AS key, version, updated_at FROM reservations").get();
+  const keyRequests = () => fakeLine.mock.calls.filter(([url]) => /oauth2\/v3\/token|notifier\/token/.test(String(url)));
+  const logs = () => (["log", "info", "warn", "error", "debug"] as const)
+    .map((level) => vi.spyOn(console, level).mockImplementation(() => undefined));
+  const said = (spies: ReturnType<typeof logs>) =>
+    spies.flatMap((spy) => spy.mock.calls).map((call) => call.map((part) => `${part instanceof Error ? part.stack : JSON.stringify(part)}`).join(" "));
+
+  it.each([["mini", MINI, "mini-secret-value"], ["mini-review", REVIEW, "review-secret-value"]])(
+    "keeps the key of a new booking with its entrance: %s", async (name, aud, secret) => {
+      expect((await bookMini(keyed(), aud)).status).toBe(201);
+      const [[, token], [, take]] = keyRequests();
+      expect([token?.redirect, take?.redirect]).toEqual(["manual", "manual"]);
+      expect(Object.fromEntries(new URLSearchParams(String(token?.body))))
+        .toEqual({ grant_type: "client_credentials", client_id: aud, client_secret: secret });
+      expect(new Headers(take?.headers).get("Authorization")).toBe("Bearer channel-token-value");
+      expect(JSON.parse(String(take?.body))).toEqual({ liffAccessToken: `access-of-${LINE_USER_ID}` });
+      expect(stored()?.key).toBe(`${name}:key-1`);
+    });
+
+  const failure = (code: number) => () => new Response(null, { status: code });
+  const unreachable = () => Promise.reject(new Error("no connection"));
+  it.each([
+    ["channel_token", failure(400), 400], ["channel_token", () => Response.json({}), "no-token"],
+    ["take_key", failure(400), 400], ["take_key", failure(401), 401], ["take_key", failure(403), 403], ["take_key", failure(500), 500],
+    ["take_key", unreachable, "no-answer"], ["take_key", () => new Response("not json"), "unreadable"],
+    ["take_key", () => Response.json({ notificationToken: "", detail: "private" }), "no-token"]
+  ])("answers the same and keeps an empty key when LINE gives none (%s, case %#)", async (step, answer, status) => {
+    logs();
+    if (step === "take_key") takeKeyAnswer = answer;
+    else channelTokenAnswer = answer;
+    const res = await bookMini();
+    expect(res.status).toBe(201);
+    expect(vi.mocked(console.warn).mock.calls).toEqual([["line_service_message_failed", { step, status }]]);
+    const body = await res.json() as Record<string, unknown>;
+    expect(stored()?.key).toBe("");
+    d1.sqlite.close();
+    d1 = createMigratedSqliteD1();
+    const liff = await (await book(idToken({ aud: LIFF }))).json() as Record<string, unknown>;
+    expect(Object.keys(body)).toEqual(Object.keys(liff));
+  });
+
+  it.each([
+    ["no setting", undefined], ["malformed", "{mini-secret-value"], ["null", "null"], ["a list", '["mini-secret-value"]'],
+    ["another entrance's name", '{"mini-review":"review-secret-value"}'], ["a number", '{"mini":1}'], ["an empty text", '{"mini":""}']
+  ])("takes bookings without a usable secret, and says so once: %s", async (_name, secrets) => {
+    const spies = logs();
+    // Not keyed(undefined): that would use the default.
+    expect((await bookMini({ ENVIRONMENT: "staging", LINE_MINI_APP_SECRETS_JSON: secrets })).status).toBe(201);
+    expect(keyRequests()).toEqual([]);
+    expect(stored()?.key).toBe("");
+    const lines = said(spies);
+    expect(lines.filter((line) => line.includes("line_mini_app_secret_invalid"))).toHaveLength(1);
+    expect(lines.join("\n")).not.toContain("secret-value");
+  });
+
+  it.each(["channel token", "key", "body of the key"])("answers after three seconds, whichever step LINE leaves open: %s", async (step) => {
+    logs();
+    const deadline = new AbortController();
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => ms === 3000 ? deadline.signal : timeout(ms));
+    const expired = () => new DOMException("expired", "TimeoutError");
+    const open = (init?: RequestInit) => new Promise<Response>((_, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(expired()));
+      deadline.abort();
+    });
+    if (step === "channel token") channelTokenAnswer = open;
+    else if (step === "key") takeKeyAnswer = open;
+    else takeKeyAnswer = (init) => new Response(new ReadableStream({
+      pull: (controller) => {
+        init?.signal?.addEventListener("abort", () => controller.error(expired()));
+        deadline.abort();
+      }
+    }));
+    expect((await bookMini()).status).toBe(201);
+    expect(stored()?.key).toBe("");
+  });
+
+  it.each([
+    ["the LIFF entrance", null, () => book(idToken({ aud: LIFF }), {}, keyed())],
+    ["an environment without templates", "", () => bookMini({ LINE_MINI_APP_SECRETS_JSON: SECRETS })]
+  ])("takes no key and asks LINE for nothing: %s", async (_name, saved, request) => {
+    expect((await request()).status).toBe(201);
+    expect(keyRequests()).toEqual([]);
+    expect(stored()?.key).toBe(saved);
+  });
+
+  it("takes no key once the shop has answered", async () => {
+    takeKeyAnswer = () => {
+      d1.sqlite.exec("UPDATE reservations SET status = 'confirmed'");
+      return Response.json({ notificationToken: "key-1" });
+    };
+    expect((await bookMini()).status).toBe(201);
+    expect(stored()?.key).toBe("");
+  });
+
+  it("takes no second key for a repeated request", async () => {
+    await bookMini();
+    takeKeyAnswer = () => Response.json({ notificationToken: "key-2" });
+    const repeated = await bookMini();
+    expect(await repeated.json()).toMatchObject({ replayed: true });
+    expect(keyRequests()).toHaveLength(2);
+    expect(stored()?.key).toBe("mini:key-1");
+  });
+
+  it("answers 201 when the key cannot be stored", async () => {
+    const spies = logs();
+    d1.sqlite.exec("CREATE TRIGGER no_key BEFORE UPDATE OF line_service_token ON reservations BEGIN SELECT RAISE(ABORT, 'no'); END");
+    expect((await bookMini()).status).toBe(201);
+    expect(said(spies).join("\n")).toContain("line_service_token_write_failed");
+    expect(stored()?.key).toBe("");
+  });
+
+  it("leaves the version and the time of the last change alone", async () => {
+    let before: ReturnType<typeof stored>;
+    takeKeyAnswer = () => {
+      d1.sqlite.exec("UPDATE reservations SET updated_at = '2026-01-01 00:00:00'");
+      before = stored();
+      return Response.json({ notificationToken: "key-1" });
+    };
+    await bookMini();
+    expect(stored()).toEqual({ ...before!, key: "mini:key-1" });
+  });
+
+  it("logs no key, token or secret", async () => {
+    const spies = logs();
+    await bookMini();
+    d1.sqlite.close();
+    d1 = createMigratedSqliteD1();
+    takeKeyAnswer = () => new Response(`key-1 channel-token-value access-of-${LINE_USER_ID}`, { status: 500 });
+    await bookMini();
+    const all = said(spies).join("\n");
+    expect(all).toContain("line_service_message_failed");
+    for (const value of ["key-1", "channel-token-value", `access-of-${LINE_USER_ID}`, "mini-secret-value", "review-secret-value"]) {
+      expect(all).not.toContain(value);
+    }
   });
 });

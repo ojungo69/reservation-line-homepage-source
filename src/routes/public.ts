@@ -24,6 +24,7 @@ import { createPublicReservation, type PublicReservationRequest } from "../reser
 import { MAX_SERVICE_SELECTIONS } from "../reservations/slot-times";
 import { notifyAdminPush } from "../notifications/admin-push";
 import { notifyAppDevices } from "../notifications/apns";
+import { takeServiceMessageKey } from "../line/service-message";
 
 export const publicRoutes = new Hono<AppEnvironment>();
 
@@ -353,6 +354,10 @@ publicRoutes.post("/reservations", async (c) => {
     if (!result.replayed) {
       notifyAdminPush(c, { event: "reservation_created", reservationId: result.reservationId });
       notifyAppDevices(c, result.reservationId);
+      // Before the answer: a customer who has it may close the page, and LINE then gives no key.
+      await takeServiceMessageKey(c.env, c.env.DB, {
+        reservationId: result.reservationId, entrance: gate.entrance, liffAccessToken: parsed.gate.lineAccessToken
+      });
     }
   }
 
