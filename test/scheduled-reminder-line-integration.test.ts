@@ -108,7 +108,6 @@ describe("scheduled() reminder enqueue + LINE dispatch in same tick", () => {
     const lineResult = await processDueLineNotificationJobs({
       db: d1 as unknown as D1Database,
       env: {
-        RESERVATION_REMINDER_DISPATCH_ENABLED: "true",
         LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "test_token_sched_int"
       },
       fetcher: fetchMock,

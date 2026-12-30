@@ -50,7 +50,6 @@ const seedJob = (d1: SqliteD1Database, jobId: string, templateKey: string, avail
 };
 
 describe("LINE notification monthly budget guard", () => {
-  const env = { LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "tok", RESERVATION_REMINDER_DISPATCH_ENABLED: "true" };
   let d1: SqliteD1Database;
   beforeEach(() => {
     d1 = createMigratedSqliteD1();
@@ -64,7 +63,7 @@ describe("LINE notification monthly budget guard", () => {
   const run = async (fetchMock: typeof fetch) =>
     processDueLineNotificationJobs({
       db: d1 as unknown as D1Database,
-      env,
+      env: { LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "tok" },
       fetcher: fetchMock,
       now: () => NOW_MS,
       maxJobs: 5
@@ -141,7 +140,7 @@ describe("LINE notification monthly budget guard", () => {
     });
 
     expect((await processDueLineNotificationJobs({
-      db: d1 as unknown as D1Database, env,
+      db: d1 as unknown as D1Database, env: { LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "tok" },
       fetcher, now: () => NOW_MS + 5 * 60_000, maxJobs: 1, _sleep: async () => {}
     })).failed).toBe(1);
     expect(fetcher).toHaveBeenCalledTimes(1);
@@ -201,7 +200,7 @@ describe("LINE notification monthly budget guard", () => {
       // A later monthly reset must not make this old notification sendable again.
       await processDueLineNotificationJobs({
         db: d1 as unknown as D1Database,
-        env,
+        env: { LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "tok" },
         fetcher: fetchMock,
         now: () => Date.parse("2026-09-01T00:00:00.000Z")
       });
@@ -222,7 +221,7 @@ describe("LINE notification monthly budget guard", () => {
       .toEqual({ count: 0 });
     await processDueLineNotificationJobs({
       db: d1 as unknown as D1Database,
-      env,
+      env: { LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "tok" },
       fetcher, now: () => NOW_MS + 6 * 60_000, maxJobs: 1
     });
     expect(fetcher).toHaveBeenCalledTimes(httpStatus === 400 ? 1 : 2);
@@ -306,7 +305,7 @@ describe("LINE notification monthly budget guard", () => {
     });
     const fetchMock = vi.fn(async () => Response.json({ sentMessages: [] }));
     expect(await processDueLineNotificationJobs({
-      db: d1 as unknown as D1Database, env,
+      db: d1 as unknown as D1Database, env: { LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "tok" },
       fetcher: fetchMock, now: () => nowMs
     })).toEqual({ processed: 1, succeeded: 1, failed: 0 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -363,7 +362,7 @@ describe("LINE notification monthly budget guard", () => {
     const runOne = () =>
       processDueLineNotificationJobs({
         db: d1 as unknown as D1Database,
-        env,
+        env: { LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "tok" },
         fetcher: fetchMock,
         now: () => NOW_MS,
         maxJobs: 1
@@ -402,7 +401,7 @@ describe("LINE notification monthly budget guard", () => {
     const runOne = () =>
       processDueLineNotificationJobs({
         db: d1 as unknown as D1Database,
-        env,
+        env: { LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "tok" },
         fetcher: fetchMock,
         now: () => clockMs,
         maxJobs: 1

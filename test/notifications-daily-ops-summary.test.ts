@@ -846,10 +846,10 @@ describe("daily ops summary dispatch", () => {
     const freeJob = (id: string, status: string, error: string | null = null, hours = 24) => {
       const job = `${id}-${hours}`;
       d1.sqlite.prepare(`INSERT INTO notification_jobs
-        (id, dedupe_key, template_key, recipient_type, recipient_id, reservation_id, status, last_error, payload_json, created_at)
-        SELECT ?, ?, 'reservation_reminder', 'customer', customer_id, id, ?, ?, ?, datetime(start_at, ?)
-        FROM reservations WHERE id = ?`)
-        .run(job, job, status, error, freeReminderPayload(staging()), `-${hours} hours`, id);
+        (id, dedupe_key, template_key, recipient_type, recipient_id, reservation_id, status, last_error, payload_json, created_at, updated_at)
+        SELECT ?1, ?1, 'reservation_reminder', 'customer', customer_id, id, ?2, ?3, ?4, datetime(start_at, ?5), datetime(start_at, ?5)
+        FROM reservations WHERE id = ?6`)
+        .run(job, status, error, freeReminderPayload(staging()), `-${hours} hours`, id);
     };
 
     it.each([
@@ -868,15 +868,16 @@ describe("daily ops summary dispatch", () => {
       expect(reminderCounts()).toEqual({ sent, unsent });
     });
 
-    it.each([
-      ["cancelled_by_customer", 0, 0],
-      ["completed", 1, 0],
-      ["no_show", 1, 0]
-    ])("uses the booking's final state even after acceptance: %s", async (status, sent, unsent) => {
-      visit("visit", -1, "reminded:", status);
-      freeJob("visit", "succeeded");
+    it("counts a reminder on the day it went out, whatever became of the booking", async () => {
+      visit("cancelled", 10, "reminded:", "cancelled_by_customer");
+      freeJob("cancelled", "succeeded");
+      // Moved to another week after the reminder: its old window is over, the new one has not come.
+      visit("moved", 200, "reminded:mini:next");
+      freeJob("moved", "succeeded", null, 210);
+      visit("yesterday", -1, "reminded:", "completed");
+      freeJob("yesterday", "succeeded");
       await counted();
-      expect(reminderCounts()).toEqual({ sent, unsent });
+      expect(reminderCounts()).toEqual({ sent: 2, unsent: 0 });
     });
 
     it.each([
@@ -904,9 +905,10 @@ describe("daily ops summary dispatch", () => {
     });
 
     it.each([
+      [49, null, 1],
       [48, null, 0],
-      [22, null, 0],
-      [21, null, 1],
+      // Confirmed or moved after the window: no reminder was missed.
+      [12, null, 0],
       [30, "line-service-unknown", 0],
       [30, "line-service-undelivered", 1]
     ])("checks the other notice's creation time and outcome: %i hours before the visit, %s", async (hours, error, unsent) => {
@@ -924,6 +926,7 @@ describe("daily ops summary dispatch", () => {
       freeJob("from", "processing");
       visit("to", 22, "reminded:");
       freeJob("to", "succeeded");
+      d1.sqlite.prepare("UPDATE notification_jobs SET updated_at = ? WHERE reservation_id = 'to'").run(new Date(NOW_MS).toISOString());
       const db = d1 as unknown as D1Database;
       await dispatchDailyOpsSummary({ db, env: staging(), nowMs: NOW_MS + 3_000 });
       expect(reminderCounts()).toEqual({ sent: 0, unsent: 1 });

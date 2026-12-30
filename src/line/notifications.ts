@@ -6,7 +6,6 @@ import type { DailyOpsPayload, DailyOpsStats } from "../notifications/daily-ops-
 import { safeCaptureException } from "../sentry-helpers";
 import { cancelUnreadBody, withOutboundTimeout } from "../outbound-timeout";
 import { trackEvent } from "../analytics/metrics";
-import { isReservationReminderDispatchEnabled } from "../runtime-config";
 import { JST_OFFSET_MS } from "../time-utils";
 import {
   LINE_MONTHLY_QUOTA_EXHAUSTED,
@@ -759,11 +758,8 @@ const fetchNextLineNotificationJob = async (
 const MARKED_SERVICE_NOTICE_SQL = `recipient_type = 'customer' AND email_inflight_at LIKE 'free:%'`;
 
 // The admin list and retry must agree with the sweep even between lock expiry and the sweep.
-export const NOTIFICATION_RETRY_ERROR_SQL = `CASE
-  WHEN template_key = 'reservation_reminder' AND payload_json IS NOT NULL
-    THEN CASE WHEN email_inflight_at IS NULL THEN '${LINE_SERVICE_UNDELIVERED}' ELSE '${LINE_SERVICE_UNKNOWN}' END
-  WHEN status = 'processing' AND attempts >= ${MAX_ATTEMPTS}
-    AND ${MARKED_SERVICE_NOTICE_SQL} THEN '${LINE_SERVICE_UNKNOWN}' ELSE last_error END`;
+export const NOTIFICATION_RETRY_ERROR_SQL = `CASE WHEN status = 'processing' AND attempts >= ${MAX_ATTEMPTS}
+  AND ${MARKED_SERVICE_NOTICE_SQL} THEN '${LINE_SERVICE_UNKNOWN}' ELSE last_error END`;
 
 // Dead-letter any stale `processing` rows whose attempt counter is already at the
 // retry cap (codex #9 follow-up). Without this sweep, repeated worker crashes
@@ -2159,7 +2155,7 @@ const processClaimedLineNotificationJob = async (input: ClaimedLineNotificationI
   if (!freeReminder && !(await isLineNotificationStillEligible(db, row, toIso(eligibilityMs)))) {
     return markIneligible(input, eligibilityMs);
   }
-  if (reminder && (freeReminder ? row.payload_json !== freeReminderPayload(env) : !isReservationReminderDispatchEnabled(env))) {
+  if (freeReminder && row.payload_json !== freeReminderPayload(env)) {
     await markJobSuperseded(db, row, RESERVATION_CHANGED, claim, eligibilityMs);
     return "skipped";
   }

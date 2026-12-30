@@ -394,7 +394,8 @@ describe("LINE's free service message", () => {
       const first = run("j1");
       await held.reached;
       clock += LOCK_MS;
-      expect(await retryAsAdmin()).toEqual({ ok: false, reason: "invalid_transition" });
+      // As for every notice: the retry only puts the job back, and the mark keeps it from a second send.
+      expect(await retryAsAdmin()).toMatchObject({ ok: true });
       move();
       await run("j1", push);
       held.release();
@@ -412,15 +413,6 @@ describe("LINE's free service message", () => {
       expect(steps()).toEqual([]);
       expect(readJob("j1")?.last_error).toBe("superseded_by_reservation_state");
       expect(readKey()).toBe("mini:key-1");
-    });
-
-    it.each([undefined, "false", "0"])("ends a push job with push set to %s", async (setting) => {
-      seedBooking(db, { startAt: at(23) });
-      seedJob(db, "j1", "reservation_reminder");
-      await run("j1", { ENVIRONMENT: "production", RESERVATION_REMINDER_DISPATCH_ENABLED: setting });
-      await run("j1", push);
-      expect(steps()).toEqual([]);
-      expect(readJob("j1")?.status).toBe("succeeded");
     });
 
     it.each([null, "", "mini:key-1"])("keeps the usual push and retry at the store's time with key %s", async (key) => {

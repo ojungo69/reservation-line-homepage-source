@@ -7,7 +7,7 @@ import { createMigratedSqliteD1, type SqliteD1Database } from "./helpers/sqlite-
 
 const NOW_ISO = "2026-08-01T00:00:00.000Z";
 const NOW_MS = Date.parse(NOW_ISO);
-const env = { RESERVATION_REMINDER_DISPATCH_ENABLED: "true", LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "fixture-token", ENVIRONMENT: "production" };
+const env = { LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "fixture-token", ENVIRONMENT: "production" };
 
 function seed(db: SqliteD1Database, count = 1) {
   db.sqlite.exec(`
