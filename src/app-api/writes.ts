@@ -243,7 +243,8 @@ const change = (operation: Operation, apply: (request: AppRequest, change: Chang
   }
   const found = await readBooking(request, id);
   if (!found) return refuse(c, 404, "gone");
-  const isOffered = operation in found.can;
+  // `revise` is not offered for a customer who is blocked, but the service must say so: here it would read as already done.
+  const isOffered = operation in found.can || (operation === "revise" && !!found.can.move);
   const seen = Array.isArray(body.clashes) ? body.clashes.filter((item) => typeof item === "string") : [];
   // Something else sits on that time, and the person was not shown it before deciding.
   if (isOffered && operation === "approve" && found.clashes.some((clash) => !seen.includes(clash.id))) return refuse(c, 409, "overlap", { booking: found.booking, clashes: found.clashes });

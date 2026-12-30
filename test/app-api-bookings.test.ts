@@ -103,6 +103,17 @@ describe("GET /bookings/:id", () => {
     expect([(await get("/bookings/ask")).can, (await get("/bookings/next")).can]).toEqual([ask, next]);
   });
 
+  it.each([
+    ["blocked", "UPDATE customers SET block_status = 'blocked' WHERE id = 'hana'"],
+    ["blocked under another name", `UPDATE customers SET phone_hash = 'same' WHERE id = 'hana';
+      INSERT INTO customers (id, display_name, phone_hash, block_status) VALUES ('twin', '佐藤 双', 'same', 'blocked')`],
+    ["archived", "UPDATE customers SET archived_at = '2027-01-01T00:00:00.000Z' WHERE id = 'hana'"]
+  ])("does not offer a change that would be refused for a customer who is %s", async (_, change) => {
+    shop.book({ id: "it", start: jst("2027-01-08", "10:00"), minutes: 60, line: "hana-line" });
+    db.sqlite.exec(change);
+    expect((await get("/bookings/it")).can).toEqual({ move: "line", cancel: "line" });
+  });
+
   it.each([[179, "line"], [180, "unlikely"], [199, "unlikely"], [200, "none"]])("with %i of 200 LINE messages used, promises: %s", async (used, tell) => {
     shop.quota(used);
     shop.book({ id: "it", start: jst("2027-01-08", "10:00"), minutes: 60, line: "hana-line" });
