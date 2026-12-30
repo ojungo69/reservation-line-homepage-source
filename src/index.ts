@@ -14,6 +14,7 @@ import {
   pruneGoogleEventHistory
 } from "./google/import-sync";
 import { processDueLineNotificationJobs } from "./line/notifications";
+import { freeReminderPayload } from "./line/service-message";
 import { runMinimoSync } from "./minimo/sync";
 import { consumeMinimoCloses, isMinimoClose } from "./queue/minimo-close";
 import { notifyLowLineQuota, refreshLineQuotaSnapshot } from "./line/quota";
@@ -1228,11 +1229,12 @@ function runScheduled(controller: ScheduledController, env: WorkerBindings, ctx:
         // this stash exists to preserve.
         let reminderDispatchFailed = false;
         let reminderDispatchError: unknown;
-        if (isReservationReminderDispatchEnabled(env)) {
+        const freePayload = freeReminderPayload(env);
+        if (freePayload || isReservationReminderDispatchEnabled(env)) {
           try {
             const result = await withTaskTimeout(
               "reservation_reminders",
-              dispatchReservationReminders(env.DB, Date.now()),
+              dispatchReservationReminders(env.DB, Date.now(), { freePayload }),
               PRELUDE_TASK_TIMEOUT_MS
             );
             reminderEnqueued = result.enqueued;
