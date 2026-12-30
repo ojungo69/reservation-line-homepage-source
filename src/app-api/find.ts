@@ -82,7 +82,7 @@ export const searchBookings = async ({ c, db, body }: AppRequest) => {
 
 type HistoryRow = {
   id: string; at: string; actor_type: string; actor_name: string | null; action: string;
-  metadata_json: string | null; booking_id: string | null;
+  metadata_json: string | null; booking_id: string | null; booking_start: string | null;
 };
 
 const actor = ({ actor_type, actor_name }: HistoryRow) => {
@@ -231,6 +231,8 @@ const history = async ({ c, db, body }: AppRequest, customer: boolean) => {
             AND (s.merged_into_id = ?1 OR (s.id IS NULL AND json_extract(a.metadata_json, '$.sourceId') = a.target_id)) END` : ""}
         )
         SELECT id, strftime('%Y-%m-%dT%H:%M:%fZ', created_at) AS at, actor_type, action, metadata_json, booking_id,
+          -- As it is now, not as it was then: it only tells one booking of a customer from another.
+          (SELECT start_at FROM reservations WHERE id = booking_id) AS booking_start,
           ${auditActorSql("CASE WHEN au.is_service_token = 0 AND sm.id NOT GLOB 'staff_login_*' THEN sm.display_name END")} AS actor_name
         FROM events audit_logs WHERE julianday(created_at) IS NOT NULL
         ${after.length ? "AND (julianday(created_at), id) < (julianday(?), ?)" : ""}
@@ -240,7 +242,7 @@ const history = async ({ c, db, body }: AppRequest, customer: boolean) => {
     if (!found.results.length) return refuse(c, 404, "gone");
     const rows = page.results as HistoryRow[], last = rows[LIMIT - 1];
     const items = rows.slice(0, LIMIT).map((row) => ({
-      at: row.at, actor: actor(row), action: row.action, ...changes(row), ...(row.booking_id && { bookingId: row.booking_id })
+      at: row.at, actor: actor(row), action: row.action, ...changes(row), ...(row.booking_id && { bookingId: row.booking_id, bookingStart: row.booking_start })
     }));
     return answer(c, { items, next: rows.length > LIMIT ? { at: last.at, id: last.id } : null });
   } catch {
