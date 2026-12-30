@@ -305,7 +305,7 @@ const findOwnStoreCustomerByPhoneHash = async (
 // an operator can never book against a consolidated source row, and archived
 // customers so a soft-deleted row can never be booked against either. The phone
 // may be NULL (paper-chart customers) — locks then carry a NULL phone_hash.
-const getCustomerById = async (db: D1Database, customerId: string) => {
+export const getCustomerById = async (db: D1Database, customerId: string) => {
   return await db
     .prepare(
       `
@@ -332,18 +332,14 @@ const getCustomerById = async (db: D1Database, customerId: string) => {
 // Archived rows are deliberately NOT filtered: a block survives archiving.
 // Merged tombstones ARE filtered — they carry block_status='blocked' as the merge
 // marker, not as a real block (same reasoning as public-submit.ts).
+export const blockedPhoneSql = (hash: string) => `
+  SELECT 1 AS hit FROM customers
+  WHERE phone_hash = ${hash} AND block_status = 'blocked' AND merged_into_id IS NULL
+  LIMIT 1
+`;
+
 const isPhoneHashBlocked = async (db: D1Database, phoneHash: string): Promise<boolean> => {
-  const row = await db
-    .prepare(
-      `
-        SELECT 1 AS hit
-        FROM customers
-        WHERE phone_hash = ?
-          AND block_status = 'blocked'
-          AND merged_into_id IS NULL
-        LIMIT 1
-      `
-    )
+  const row = await db.prepare(blockedPhoneSql("?"))
     .bind(phoneHash)
     .first<{ hit: number }>();
   return row != null;
@@ -352,7 +348,7 @@ const isPhoneHashBlocked = async (db: D1Database, phoneHash: string): Promise<bo
 // The create's whole block gate — the resolved row itself, or any row sharing the
 // phone number (isPhoneHashBlocked) — shared with previewNewCustomerByPhone so the
 // confirmation never announces a customer the create would refuse.
-const isBookingBlocked = async (
+export const isBookingBlocked = async (
   db: D1Database,
   existingCustomer: CustomerRow | null,
   phoneHash: string | null

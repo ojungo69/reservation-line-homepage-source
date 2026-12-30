@@ -16,7 +16,7 @@ import {
   isReservationStillUpsertable,
   shouldDeleteReservationEventAfterWrite,
   persistStaleReservationGoogleEventCleanup,
-  isExternalBlockStillUpsertable,
+  externalBlockSupersession,
   shouldDeleteExternalBlockEventAfterWrite,
   persistStaleExternalBlockGoogleEventCleanup
 } from "./calendar-sync-eligibility";
@@ -480,7 +480,7 @@ const fetchNextCalendarSyncJob = async (
               AND calendar_sync_jobs.google_action = 'upsert'
               -- Mirror reservation upsert: include both active and
               -- cancelled rows so the dequeued job can hit
-              -- isExternalBlockStillUpsertable and be explicitly marked
+              -- externalBlockSupersession and be explicitly marked
               -- superseded_by_external_block_cancellation instead of
               -- staying queued/retryable indefinitely. The actual Google
               -- write is still skipped because the pre-write guard
@@ -1067,6 +1067,10 @@ const writeGoogleEvent = async (input: GoogleMutation, payload: GoogleCalendarEv
       ok: false as const,
       reason: resolved.reason
     };
+  }
+  if (row.block_source === "admin_block" && isExternalBlockSyncJob(row)) {
+    const superseded = await externalBlockSupersession(input.db, row);
+    if (superseded) return { ok: false as const, superseded };
   }
   const targetEventId = resolved.eventId;
 
@@ -2007,7 +2011,7 @@ const persistExternalBlockGoogleDeleteSuccess = async (
     // row.google_event_id (claim-time D1 value), not the marker-resolved id.
     //
     // The orphan risk from predicate failure is now mitigated by the upsert
-    // path's symmetric cleanup: isExternalBlockStillUpsertable pre-flight +
+    // path's symmetric cleanup: externalBlockSupersession pre-flight +
     // shouldDeleteExternalBlockEventAfterWrite + persistStaleExternalBlock-
     // GoogleEventCleanup (issue #121).
     statements.push(
@@ -2166,15 +2170,9 @@ const markCalendarSyncJobFailed = async (
   ) {
     return markCalendarSyncJobSuperseded(db, row, "superseded_by_reservation_expiry", claim, nowMs);
   }
-  // Issue #121: symmetric external_block check — if the block was cancelled
-  // while the upsert was in flight and the Google write failed, supersede
-  // instead of retrying a write for a cancelled block.
-  if (
-    isExternalBlockSyncJob(row) &&
-    row.google_action === "upsert" &&
-    !(await isExternalBlockStillUpsertable(db, row))
-  ) {
-    return markCalendarSyncJobSuperseded(db, row, "superseded_by_external_block_cancellation", claim, nowMs);
+  if (isExternalBlockSyncJob(row) && row.google_action === "upsert") {
+    const superseded = await externalBlockSupersession(db, row);
+    if (superseded) return markCalendarSyncJobSuperseded(db, row, superseded, claim, nowMs);
   }
   const changed = await markJobFailure(db, row, reason, claim, nowMs);
   // captureCalendarSyncJobDeadIfNeeded is the sole Sentry owner for calendar job
@@ -2329,10 +2327,8 @@ const processGoogleWriteJob = async (input: GoogleMutation & {
   }
 
   // Pre-write eligibility: external_block side (issue #121 — symmetric)
-  if (
-    isExternalBlockSyncJob(input.row) &&
-    !(await isExternalBlockStillUpsertable(input.db, input.row))
-  ) {
+  const superseded = isExternalBlockSyncJob(input.row) && await externalBlockSupersession(input.db, input.row);
+  if (superseded) {
     logGoogleEvent({
       event_type: "outbound_write_superseded",
       outcome: "failure",
@@ -2343,7 +2339,7 @@ const processGoogleWriteJob = async (input: GoogleMutation & {
     return markCalendarSyncJobSuperseded(
       input.db,
       input.row,
-      "superseded_by_external_block_cancellation",
+      superseded,
       input.claim,
       beforeWriteMs
     );
@@ -2356,6 +2352,9 @@ const processGoogleWriteJob = async (input: GoogleMutation & {
   const googleWrite = await writeGoogleEvent(input, payload);
   const afterWriteMs = input.now();
   if (!googleWrite.ok) {
+    if (googleWrite.superseded !== undefined) {
+      return markCalendarSyncJobSuperseded(input.db, input.row, googleWrite.superseded, input.claim, afterWriteMs);
+    }
     logGoogleEvent({
       event_type: "outbound_write_failure",
       outcome: "failure",

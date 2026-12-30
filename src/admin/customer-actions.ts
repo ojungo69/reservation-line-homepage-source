@@ -1,5 +1,5 @@
 import type { AdminUser } from "./access";
-import { adminWriteSnapshot, adminWriteWasRevoked } from "./write-authorization";
+import { actingDevice, adminWriteSnapshot, adminWriteWasRevoked } from "./write-authorization";
 import { captureBatchWriteFailure } from "../sentry-helpers";
 import { isNonEmptyString, toIso } from "./reservation-time-utils";
 import { OWN_STORE_MEMBERSHIP_ARMS, staffCanAccessCustomer } from "./customers";
@@ -8,6 +8,7 @@ import {
   fetchAdminActionIdempotency,
   sha256Hex,
   startedIdempotencyStatement,
+  succeededIdempotencyStatement,
   type IdempotencyRow,
 } from "./settings-common";
 
@@ -440,6 +441,54 @@ const resolveArchiveBatchFailure = async (
   }
 };
 
+// Registration audits keep the device and milliseconds even after the registering device is stopped.
+const WITHDRAWAL_REFUSAL = `(SELECT CASE
+  WHEN c.block_status != 'active' THEN 'blocked'
+  WHEN registered IS NULL OR registered > ? THEN 'forbidden'
+  WHEN registered <= ? THEN 'too_late'
+  WHEN EXISTS (SELECT 1 FROM customers WHERE merged_into_id = c.id) THEN 'merge'
+  WHEN EXISTS (SELECT 1 FROM reservations WHERE customer_id = c.id) THEN 'booking'
+  WHEN EXISTS (SELECT 1 FROM customer_visits WHERE customer_id = c.id) THEN 'visit'
+  WHEN EXISTS (SELECT 1 FROM line_identities WHERE customer_id = c.id) THEN 'line'
+END FROM (SELECT (
+  SELECT a.created_at FROM audit_logs a
+  WHERE a.target_type = 'customer' AND a.target_id = c.id AND a.action = 'customer.create_manual'
+    AND a.actor_type = 'staff' AND CASE WHEN json_valid(a.metadata_json) THEN
+      json_type(a.metadata_json, '$.deviceId') = 'text' AND trim(json_extract(a.metadata_json, '$.deviceId')) != ''
+    END
+  ORDER BY a.created_at LIMIT 1
+) AS registered))`;
+
+const withdrawalTimes = (nowIso: string) => [nowIso, new Date(Date.parse(nowIso) - 24 * 60 * 60 * 1000).toISOString()];
+
+export const withdrawalStatus = (db: D1Database, customerId: string, nowIso: string) =>
+  db.prepare(`SELECT CASE WHEN c.archived_at IS NOT NULL THEN 'done' ELSE ${WITHDRAWAL_REFUSAL} END AS refusal
+    FROM customers c WHERE c.id = ? AND c.merged_into_id IS NULL`).bind(...withdrawalTimes(nowIso), customerId);
+
+export const customerArchiveStatements = (
+  db: D1Database, admin: AdminUser, customerId: string, nowIso: string,
+  change: { action: "archive" | "unarchive"; reason?: string } | { action: "withdraw"; number: string }
+) => {
+  const archived = change.action !== "unarchive", withdraw = change.action === "withdraw";
+  const scope = withdraw
+    ? { clause: ` AND ${WITHDRAWAL_REFUSAL} IS NULL`, params: withdrawalTimes(nowIso) }
+    : ownStoreUpdateScope(admin);
+  return [
+    db.prepare(`UPDATE customers AS c SET archived_at = ?, updated_at = ?
+      WHERE c.id = ? AND c.merged_into_id IS NULL AND c.archived_at IS ${archived ? "NULL" : "NOT NULL"}${scope.clause}`)
+      .bind(archived ? nowIso : null, nowIso, customerId, ...scope.params),
+    db.prepare(`INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id, metadata_json${withdraw ? ", created_at" : ""})
+      SELECT ?, CASE WHEN changes() = 1 THEN 'staff' ELSE 'customer_archive_transition_conflict' END,
+        ?, ?, 'customer', ?, ?${withdraw ? ", ?" : ""}`)
+      .bind(crypto.randomUUID(), admin.id, archived ? "admin_customer_archived" : "admin_customer_unarchived", customerId,
+        JSON.stringify({
+          previousArchived: !archived, archived, reason: withdraw ? "registration_undo" : change.reason?.trim() ?? null,
+          operation: withdraw ? change.number : undefined,
+          adminRole: admin.role, adminStoreId: admin.store_id ?? null, ...actingDevice(admin)
+        }), ...(withdraw ? [nowIso] : []))
+  ];
+};
+
 export async function setAdminCustomerArchiveStatus(input: {
   db: D1Database;
   admin: AdminUser;
@@ -479,9 +528,6 @@ export async function setAdminCustomerArchiveStatus(input: {
 
   const idempotencyId = crypto.randomUUID();
   const expiresAt = toIso(new Date(nowMs + IDEMPOTENCY_TTL_MS));
-  const auditAction = input.action === "archive" ? "admin_customer_archived" : "admin_customer_unarchived";
-  const newArchivedAt = desiredArchived ? nowIso : null;
-  const archiveScope = ownStoreUpdateScope(input.admin);
 
   try {
     await input.db.batch([
@@ -493,66 +539,8 @@ export async function setAdminCustomerArchiveStatus(input: {
         expiresAt,
         nowIso,
       }),
-      // Conditional UPDATE: only flips the row whose archived_at nullness still
-      // matches what we read. If a concurrent writer changed it, changes()=0 and
-      // the next statement aborts the batch.
-      input.db
-        .prepare(
-          `
-            UPDATE customers AS c
-            SET archived_at = ?,
-                updated_at = ?
-            WHERE c.id = ?
-              AND c.merged_into_id IS NULL
-              AND c.archived_at IS ${currentlyArchived ? "NOT NULL" : "NULL"}${archiveScope.clause}
-          `
-        )
-        .bind(newArchivedAt, nowIso, input.customerId, ...archiveScope.params),
-      input.db
-        .prepare(
-          `
-            -- Abort the batch (CHECK violation on actor_type) if the conditional
-            -- customer update did not change exactly one row.
-            INSERT INTO audit_logs (
-              id, actor_type, actor_id, action, target_type, target_id, metadata_json
-            )
-            SELECT
-              ?,
-              CASE WHEN changes() = 1 THEN 'staff' ELSE 'customer_archive_transition_conflict' END,
-              ?,
-              ?,
-              'customer',
-              ?,
-              ?
-          `
-        )
-        .bind(
-          crypto.randomUUID(),
-          input.admin.id,
-          auditAction,
-          input.customerId,
-          JSON.stringify({
-            previousArchived: currentlyArchived,
-            archived: desiredArchived,
-            reason: input.request.reason?.trim() ?? null,
-            adminRole: input.admin.role,
-            // See the block audit above: staff may archive/restore since
-            // 2026-08-26 and the effect is global, so record the acting store.
-            adminStoreId: input.admin.store_id ?? null,
-          })
-        ),
-      input.db
-        .prepare(
-          `
-            UPDATE idempotency_keys
-            SET status = 'succeeded',
-                target_type = 'customer',
-                target_id = ?,
-                updated_at = ?
-            WHERE id = ?
-          `
-        )
-        .bind(input.customerId, nowIso, idempotencyId),
+      ...customerArchiveStatements(input.db, input.admin, input.customerId, nowIso, { action: input.action, reason: input.request.reason }),
+      succeededIdempotencyStatement({ db: input.db, idempotencyId, targetType: "customer", targetId: input.customerId, nowIso }),
     ]);
   } catch (error) {
     if (await adminWriteWasRevoked(input.db, input.admin, error)) {

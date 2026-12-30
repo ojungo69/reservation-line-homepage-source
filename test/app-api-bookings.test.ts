@@ -65,8 +65,8 @@ describe("GET /bookings/:id", () => {
     ["a request from someone who is no longer a friend", { status: "pending_approval", line: "gone-line" }, { reject: "none" }],
     ["a request without LINE", { status: "pending_approval" }, { reject: "none" }],
     ["a request whose visit should have begun", { status: "pending_approval", line: "hana-line", start: jst("2027-01-07", "11:30") }, { reject: "line" }],
-    ["a booking to come", { line: "hana-line" }, { move: "line", cancel: "line" }],
-    ["a booking to come whose customer blocked the account", { line: "gone-line" }, { move: "none", cancel: "none" }],
+    ["a booking to come", { line: "hana-line" }, { move: "line", revise: "line", cancel: "line" }],
+    ["a booking to come whose customer blocked the account", { line: "gone-line" }, { move: "none", revise: "none", cancel: "none" }],
     ["a booking that has begun", { start: jst("2027-01-07", "11:30") }, {}],
     ["a customer who has arrived", { checkedIn: "2027-01-07T02:00:00.000Z" }, {}],
     ["a visit that is over", { status: "completed" }, {}]
@@ -77,7 +77,8 @@ describe("GET /bookings/:id", () => {
   });
 
   it.each([
-    ["answer", {}, { move: "line", cancel: "line" }], ["change", { approve: "line", reject: "line" }, {}]
+    ["answer", {}, { move: "line", revise: "line", cancel: "line" }], ["change", { approve: "line", reject: "line" }, {}],
+    ["edit", { approve: "line", reject: "line" }, { move: "line", cancel: "line" }]
   ])("offers nothing of the group %s while it is switched off", async (group, ask, next) => {
     off.add(group);
     shop.book({ id: "ask", status: "pending_approval", start: jst("2027-01-22", "10:00"), minutes: 60, line: "hana-line" });
@@ -88,20 +89,20 @@ describe("GET /bookings/:id", () => {
   it.each([[179, "line"], [180, "unlikely"], [199, "unlikely"], [200, "none"]])("with %i of 200 LINE messages used, promises: %s", async (used, tell) => {
     shop.quota(used);
     shop.book({ id: "it", start: jst("2027-01-08", "10:00"), minutes: 60, line: "hana-line" });
-    expect((await get("/bookings/it")).can).toEqual({ move: tell, cancel: tell });
+    expect((await get("/bookings/it")).can).toEqual({ move: tell, revise: tell, cancel: tell });
   });
 
   it("does not count on a plan without a limit, and counts what was sent since the snapshot", async () => {
     shop.book({ id: "it", start: jst("2027-01-08", "10:00"), minutes: 60, line: "hana-line" });
     shop.quota(900, null);
-    expect((await get("/bookings/it")).can).toEqual({ move: "line", cancel: "line" });
+    expect((await get("/bookings/it")).can).toEqual({ move: "line", revise: "line", cancel: "line" });
     shop.quota(199);
     db.sqlite.exec(`
       INSERT INTO notification_jobs (id, dedupe_key, template_key, recipient_type, recipient_id, status, available_at) VALUES ('j', 'j', 'reservation_confirmed', 'customer', 'hana', 'succeeded', '2027-01-07T02:57:00.000Z');
       INSERT INTO notification_logs (id, notification_job_id, template_key, recipient_type, recipient_id, attempt, status, sent_count, created_at)
         VALUES ('n', 'j', 'reservation_confirmed', 'customer', 'hana', 1, 'succeeded', 1, '2027-01-07T02:58:00.000Z');
     `);
-    expect((await get("/bookings/it")).can).toEqual({ move: "none", cancel: "none" });
+    expect((await get("/bookings/it")).can).toEqual({ move: "none", revise: "none", cancel: "none" });
   });
 
   it("lets go of a request whose deadline has passed", async () => {

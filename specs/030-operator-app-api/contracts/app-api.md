@@ -40,6 +40,8 @@
   holds: boolean,                                                // 組 `hold` が開いているか（037。前の版の答えには無い）
   adopts: boolean,                                               // 組 `adopt` が開いているか（038。前の版の答えには無い）
   registers: boolean,                                            // 組 `register` が開いているか（039。項目が無ければ登録不可）
+  edits: boolean,                                                // 組 `edit` が開いているか（040。項目が無ければ従来の日時変更だけ）
+  profiles: boolean,                                             // 組 `profile` が開いているか（041。項目が無ければ編集・登録取消は不可）
   alerts: { kind: "line" | "answer" | "change" | "push", text }[] }   // line は月の送信を使い切ったとき。ほかは、その組を切ってある間
 
 Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show" | "rejected" | "cancelled" | "expired",
@@ -56,13 +58,13 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 |---|---|
 | `GET /bookings/:id` | `{ booking, customer, phone, notes: { allergy, memo }, can, clashes: { id, start, end, label }[] }` |
 | `POST /customers/search` `{ text }` | `{ customers }`（20 件まで）。名前、カナ、電話番号の 3 桁以上の一部。ひらがなとカタカナは同じに扱う（半角カナで登録された分は見つからない。ひらがなとカタカナが混ざって登録された分は、同じ混ざり方か、片方だけの部分で見つかる）。空なら最近の人 |
-| `GET /customers/:id` | `{ customer, phone, notes, tell, next: Booking[], past: Booking[] }` |
+| `GET /customers/:id` | `{ customer, phone, notes, tell, next: Booking[], past: Booking[], can: { edit: boolean, withdraw: boolean } }` |
 
 `Customer = { id, name, kana, phoneTail, visits, last: { start, storeId, menuIds, menuText } | null, next: { start, storeId } | null }`
 
-`can` は、いまできる操作と、そのときの知らせ: 承認待ちなら `approve`（友だちで、`answerBy` の前だけ）と `reject`、確定した先の予約なら `move` と `cancel`。知らせは `"line"`、`"none"`（届かない）、`"unlikely"`（月の送信数が目安を超えた）。切ってある組の操作は入れない。
+予約の `can` は、いまできる操作と、そのときの知らせ: 承認待ちなら `approve`（友だちで、`answerBy` の前だけ）と `reject`、確定した先の予約で来店前なら `move` と `cancel`。`move` ができ、組 `edit` が開いているときは `revise` も付く。値は開始を変えた場合の見込みで、`move` と同じ。知らせは `"line"`、`"none"`（届かない）、`"unlikely"`（月の送信数が目安を超えた）。切ってある組の操作は入れない。
 
-`clashes` は、承認待ちの施術の時間に重なる外の予定（最後の `rules.cleaning` 分だけの重なりは含めない）。承認のサービスは、外の予定を見ない。
+`clashes` は、承認待ちの施術の時間に重なる外の予定（最後の `rules.cleaning` 分だけの重なりは含めない）。アプリからの承認は、見せた番号を更新時にも照合する。
 
 ## 書く
 
@@ -70,15 +72,21 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 
 `tell` の決め方は、どの環境でも同じ。本番のほかでは送信そのものを止めているので、`line` と答えても届かない。
 
-答えが届かなかった操作は、`GET /sent/:operation/:key`（組 `read`。`operation` は `approve`・`reject`・`move`・`cancel`・`create`・`adopt`・`hold`・`unhold`・`register`）で、済んだかを聞ける。`{ ok, done: false }` か、予約なら `{ ok, done: true, booking, tell }`。何も変えない。予約の姿だけでは、ほかの人が後から変えたのか、よく似た別の予約なのかが分からないので、番号で答える。要求がまだ動いている間は `false` になりうるので、最後に送ってから 30 秒より後に聞く。番号は 24 時間残る。
+答えが届かなかった操作は、`GET /sent/:operation/:key`（組 `read`。`operation` は `approve`・`reject`・`move`・`cancel`・`create`・`adopt`・`hold`・`unhold`・`register`・`revise`・`rehold`・`profile`・`withdraw`）で、済んだかを聞ける。`{ ok, done: false }` か、予約なら `{ ok, done: true, booking, tell }`。何も変えない。予約の姿だけでは、ほかの人が後から変えたのか、よく似た別の予約なのかが分からないので、番号で答える。要求がまだ動いている間は `false` になりうるので、最後に送ってから 30 秒より後に聞く。番号は 24 時間残る。
 
 | 経路 | 組 | ほかの本文 |
 |---|---|---|
 | `POST /bookings/:id/approve` | `answer` | `clashes?`（人に見せた重なりの `id`） |
 | `POST /bookings/:id/reject` | `answer` | `reason?`（300 字まで） |
-| `POST /bookings` | `answer` | `customerId`、`storeId`、`menuIds`（1〜12）、`start` |
+| `POST /bookings` | `answer` | `customerId`、`storeId`、`menuIds`（1〜12）、`start`、`quiet?` |
 | `POST /bookings/:id/move` | `change` | `start` |
+| `POST /bookings/:id/revise` | `edit` | `start`、`menuIds`、`minutes`、`quiet?` |
 | `POST /bookings/:id/cancel` | `change` | — |
+
+- 040 の組 `edit` は `local` と `staging` だけ。予約の `revise` は、変えない欄も含めて開始・メニュー・施術時間を全部送る。店とお客様は固定。変更が無ければ 400 `invalid`。
+- 開始は未来の 5 分きざみ。`menuIds` は順に 1〜12 個、重複不可。その店で有効か、すでに付いているものを選ぶ。`minutes` は片付けを含まない施術時間で、5〜235 分の 5 分きざみ。標準と違ってもよい。
+- 新規の確定と開始変更の知らせは、`quiet: true` で今回の分を省く（真偽値、省略時は偽）。前の操作で送信待ちの知らせは残り、送信時点の開始時刻が載る。開始を変えない編集でも知らせない。どちらも再送・照会を含め `tell` は `none`。事前のお知らせは通常どおり。
+- 編集の結果は予約なら `revise`、押さえなら `rehold` で聞く。組を閉じても照会できる。別人や別の対象への番号の使い回しは 409 `done`。
 
 | 番号と `error` | 意味 |
 |---|---|
@@ -99,10 +107,12 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 | 経路 | 組 | `key` のほかの本文 |
 |---|---|---|
 | `POST /blocks` | `hold` | `storeId`、`start`、`end`、`label`（1 行。1〜120 字、UTF-16 の単位で数える） |
+| `POST /blocks/:id/revise` | `edit` | `seen: { start, end, label }`、`start`、`end`、`label` |
 | `POST /blocks/:id/cancel` | `hold` | — |
 
 - 時刻は 5 分きざみ。始まりは `GET /desk` の `from` から `to` までの日。過ぎた時刻と、営業時間の外でもよい。長さは 2 日まで。
-- 消せるのは `source` が `desk` のものだけ。
+- 変更・取消は、`source` が `desk` のうち実際に管理画面かアプリで作った枠だけ。休業の写しは除く。無効にした席の予定は変更すると 400 `invalid`。取消はできる。
+- `seen` には表示した値をそのまま送る。いまと違えば 409 `changed` と現在の `block`。題だけでも変更できる。表示した題のまま送れば伏せ字の原文が残る。変更が無ければ 400 `invalid`。
 
 | 番号と `error` | 意味 |
 |---|---|
@@ -137,8 +147,23 @@ Booking = { id, version, status: "pending" | "confirmed" | "visited" | "no_show"
 - `GET /sent/register/:key`（組 `read`）は `200 { ok: true, done: false }` または `200 { ok: true, done: true, customerId }`。済んだ番号で登録を送り直すと、本文が入力規則を満たしていれば、内容を変えても同じ顧客番号を返す。アプリは `GET /customers/:id` で確かめ、内容が違うときや 404 `gone` のときは自動で選ばない。
 - 共通の断りに加え、権限変更は 403 `forbidden`、操作番号の不整合は 409 `done`、処理中は 503 `running`、失敗は 500 `failed`。最初の送信から 23 時間たったら再送も成否の判断もやめる（番号の期限は、送り直しても延びない）。
 
+### お客様の情報を直す・登録を取り消す（041）
+
+組 `profile` が閉じているときや、管理画面でアーカイブした方の詳細を表示するときは、`can` は両方とも `false`。前の版の応答に `can` がなければ、どちらも使えない。統合済みの方とアプリで登録を取り消した方の詳細は 404 `gone`。
+
+| 経路 | 本文 | 成功 |
+|---|---|---|
+| `POST /customers/:id/edit` | `{ key, was, set, seen? }` | `GET /customers/:id` と同じ |
+| `POST /customers/:id/withdraw` | `{ key }` | `{ ok: true, customerId }` |
+
+- `was` は開いたときの値そのまま、`set` は保存する値。同じ 1〜5 欄を入れる。名前とよみは `customer.name`・`customer.kana`、電話は `phone`、メモとアレルギーは `notes.memo`・`notes.allergy` から取る。例は `{"was":{"memo":null},"set":{"memo":"追記"}}`（`key` は省略）。
+- `name` は 1〜120 字、`kana` は 120 字、`memo` は 1,000 字まで。前後の空白を除く。`allergy` は空白を除く前に 2,000 字まで。`phone` は登録と同じ規則で、伏せ字は不可。名前以外は `null` で消せる。空欄も `null`。保存値が変わらない欄や未知の欄は 400 `invalid`。特定できるときは `field` を付ける。
+- 1 欄でも `was` と違えば全体を止め、409 `changed` に競合した欄名の配列 `fields` と `current: { name, kana, phone, memo, allergy }` を付ける。変える名前・電話がほかの方と一致したときは 039 と同じ 409 `similar` と `seen`。電話の変更で予約時間が重なると 409 `double`。
+- 取消できるのはアプリで登録して 24 時間未満の有効な方。登録した人以外でもよい。予約・来店・LINE 連携・統合先のいずれかに該当すると 409 `linked` に `reason`（`booking`・`visit`・`line`・`merge`）が付く。取消済みの予約、無効な来店、ブロック済みの連携も数える。対象外の登録は 403 `forbidden`、期限は 409 `too_late`、利用停止中は 409 `blocked`、アーカイブ済みは 409 `done`。復元は管理画面で行う。
+- `GET /sent/profile/:key`・`GET /sent/withdraw/:key` は、本人の成功に限り上表の答えに `done: true` を加える。編集後の詳細は照会時点のもの。取消や統合などで詳細が非表示なら `{ ok: true, done: true, customerId }` だけを返す。未確認は `{ ok: true, done: false }`。同じ操作番号の再送は 039 と同じ。別人・別の対象への使い回しは 409 `done`。取消後も登録番号の成功は残る。
+
 ### 断りの細かい決まり
 
-承認の `overlap` は、先に送った同じ番号の要求が LINE の答えを待っている数秒の間に、外の予定が新しく入ったときは、その後で先の要求が通ることがある（通れば、次の `GET /desk` に出る）。期限は、要求が届いた時刻で見る。ただし、返事の期限が施術の開始より前のときは、LINE の答えの後にもう一度見るので、待っている間に過ぎると 409 `done` になる。
+アプリからの承認は、LINE の確認後、書き込みの中でも未提示の重なりを 409 `overlap` で断る。`clashes` の省略は空の配列と同じ。期限は、要求が届いた時刻で見る。ただし、返事の期限が施術の開始より前のときは、LINE の答えの後にもう一度見るので、待っている間に過ぎると 409 `done` になる。
 
 日時の変更は、断ったら、先に送った同じ番号の要求がまだ動いていても、もう効かない（その要求が、まだ操作の記録を書いていない一瞬を除く。変われば、次の `GET /desk` に出る）。断るときも、分かれば `booking`（いまの状態）を付ける。500 は、済んだ後で答えだけを作れなかった場合もある。

@@ -314,7 +314,8 @@ describe("searchAdminCustomers", () => {
     expect(result.customers.map((c) => c.id)).toEqual(["cust_yamamoto", "cust_yamada"]);
   });
 
-  it("respects the limit parameter", async () => {
+  it("orders app and web updates by time before applying the limit", async () => {
+    d1.sqlite.exec("UPDATE customers SET updated_at = '2026-05-12 02:00:00' WHERE id = 'cust_yamamoto'");
     const result = await searchAdminCustomers({
       db: d1 as unknown as D1Database,
       query: "山",

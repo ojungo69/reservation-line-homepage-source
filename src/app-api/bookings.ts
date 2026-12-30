@@ -1,5 +1,6 @@
+import { withdrawalStatus } from "../admin/customer-actions";
 import { phoneExactSearchVariants } from "../admin/shared";
-import { RESERVATION_INTERVAL_MINUTES } from "../reservations/slot-times";
+import { APPROVAL_CLASHES_SQL } from "../admin/reservations";
 import { getString } from "../routes/shared";
 import { isAppApiEnabled, type AppApiGroup } from "../runtime-config";
 import { answer, refuse, type AppRequest } from "./auth";
@@ -9,7 +10,7 @@ import { readDelivery, tellFor, type Tell } from "./tell";
 const SEARCH_LIMIT = 20;
 const PAST_LIMIT = 12;
 
-export type Operation = "approve" | "reject" | "move" | "cancel";
+export type Operation = "approve" | "reject" | "move" | "revise" | "cancel";
 
 type BookingDetailRow = BookingRow & {
   phone_normalized: string | null; memo: string | null; allergy_notes: string | null; friend_status: string | null;
@@ -17,13 +18,9 @@ type BookingDetailRow = BookingRow & {
 
 const MENUS_OF = "SELECT reservation_id, service_id, name_snapshot FROM reservation_services WHERE reservation_id = ? ORDER BY display_order";
 
-// What came in from outside over the treatment itself after the request was made. The approval does not look at these;
-// the last five minutes are cleaning, which entries typed by hand often touch.
 const CLASHES_WITH = `
-  SELECT b.id, b.source, b.title_snapshot, b.start_at, b.end_at FROM reservations r
-  JOIN external_blocks b ON b.resource_id = r.resource_id AND b.status = 'active' AND b.start_at < r.end_at AND b.end_at > r.start_at
-  WHERE r.id = ? AND r.status = 'pending_approval'
-    AND CAST(strftime('%s', b.start_at) AS INTEGER) < CAST(strftime('%s', r.end_at) AS INTEGER) - ${RESERVATION_INTERVAL_MINUTES * 60}
+  SELECT b.id, b.source, b.title_snapshot, b.start_at, b.end_at
+  ${APPROVAL_CLASHES_SQL}
   ORDER BY b.start_at
 `;
 
@@ -43,7 +40,7 @@ const operationsFor = (row: BookingDetailRow, delivery: Tell, nowMs: number): Pa
 };
 
 /** The group of each operation on a booking. While it is switched off, the route refuses it and `can` leaves it out. */
-export const GROUP_OF: Record<Operation, AppApiGroup> = { approve: "answer", reject: "answer", move: "change", cancel: "change" };
+export const GROUP_OF: Record<Operation, AppApiGroup> = { approve: "answer", reject: "answer", move: "change", revise: "edit", cancel: "change" };
 
 export const readBooking = async ({ c, db, nowMs }: Pick<AppRequest, "c" | "db" | "nowMs">, id: string) => {
   const [[found, menus, clashes], delivery] = await Promise.all([
@@ -59,9 +56,13 @@ export const readBooking = async ({ c, db, nowMs }: Pick<AppRequest, "c" | "db" 
   ]);
   const row = found.results[0] as BookingDetailRow | undefined;
   if (!row) return null;
-  const can = Object.entries(operationsFor(row, delivery, nowMs)).filter(([operation]) => isAppApiEnabled(c.env, GROUP_OF[operation as Operation]));
+  const can = operationsFor(row, delivery, nowMs);
+  for (const operation of Object.keys(can) as Operation[]) {
+    if (!isAppApiEnabled(c.env, GROUP_OF[operation])) delete can[operation];
+  }
+  if (can.move && isAppApiEnabled(c.env, GROUP_OF.revise)) can.revise = can.move;
   return {
-    row, booking: toBooking(row, menus.results as MenuRow[]), tell: tellFor(row.friend_status, delivery), can: Object.fromEntries(can) as Partial<Record<Operation, Tell>>,
+    row, booking: toBooking(row, menus.results as MenuRow[]), tell: tellFor(row.friend_status, delivery), can,
     clashes: (clashes.results as ClashRow[]).map((block) => ({ id: block.id, start: block.start_at, end: block.end_at, label: blockLabel(block) }))
   };
 };
@@ -129,8 +130,9 @@ export const searchCustomers = async ({ c, db, body, nowMs }: AppRequest): Promi
   return answer(c, { customers: results.map(toCustomer) });
 };
 
-export const readCustomer = async ({ c, db, nowMs }: AppRequest): Promise<Response> => {
-  const id = c.req.param("id") ?? "", now = new Date(nowMs).toISOString();
+export const customerDetails = async ({ c, db, nowMs }: AppRequest, id: string) => {
+  const now = new Date(nowMs).toISOString();
+  const edit = isAppApiEnabled(c.env, "profile");
   const page = (condition: string, order: string) => {
     const where = `r.customer_id = ? AND r.start_at ${condition} ORDER BY r.start_at ${order} LIMIT ${PAST_LIMIT}`;
     return [
@@ -139,22 +141,35 @@ export const readCustomer = async ({ c, db, nowMs }: AppRequest): Promise<Respon
         WHERE reservation_id IN (SELECT r.id FROM reservations r WHERE ${where}) ORDER BY reservation_id, display_order`).bind(id, now)
     ];
   };
-  const [[people, next, nextMenus, past, pastMenus], delivery] = await Promise.all([
+  const [[people, next, nextMenus, past, pastMenus, status], delivery] = await Promise.all([
     db.batch([
-      db.prepare(selectCustomers("c.id = ?")).bind(c.env.LINE_CHANNEL_ID ?? null, now, now, id),
+      db.prepare(selectCustomers(`c.id = ? AND (c.archived_at IS NULL OR (
+        SELECT CASE WHEN a.created_at = c.archived_at AND json_valid(a.metadata_json)
+          THEN json_extract(a.metadata_json, '$.operation') GLOB 'app:withdraw:*' END
+        FROM audit_logs a WHERE a.target_type = 'customer' AND a.target_id = c.id AND a.action = 'admin_customer_archived'
+        ORDER BY a.rowid DESC LIMIT 1
+      ) IS NOT TRUE)`)).bind(c.env.LINE_CHANNEL_ID ?? null, now, now, id),
       ...page("> ? AND r.status IN ('pending_approval', 'confirmed')", "ASC"),
-      ...page("<= ? AND r.status IN ('confirmed', 'completed', 'no_show')", "DESC")
+      ...page("<= ? AND r.status IN ('confirmed', 'completed', 'no_show')", "DESC"),
+      ...(edit ? [withdrawalStatus(db, id, now)] : [])
     ]),
     readDelivery(db, c.env)
   ]);
   const row = people.results[0] as CustomerRow | undefined;
-  if (!row) return refuse(c, 404, "gone");
+  if (!row) return null;
+  const refusal = (status?.results[0] as { refusal: string | null } | undefined)?.refusal;
   const bookings = (rows: D1Result, menus: D1Result) => (rows.results as BookingRow[])
     .map((booking) => toBooking(booking, (menus.results as MenuRow[]).filter((menu) => menu.reservation_id === booking.id)));
-  return answer(c, {
+  return {
+    can: { edit: edit && refusal !== "done", withdraw: refusal === null },
     customer: toCustomer(row), phone: row.phone_normalized, notes: { allergy: row.allergy_notes, memo: row.memo },
     tell: tellFor(row.friend_status, delivery), next: bookings(next, nextMenus), past: bookings(past, pastMenus)
-  });
+  };
+};
+
+export const readCustomer = async (request: AppRequest): Promise<Response> => {
+  const details = await customerDetails(request, request.c.req.param("id") ?? "");
+  return details ? answer(request.c, details) : refuse(request.c, 404, "gone");
 };
 
 export const readBookingDetail = async (request: AppRequest): Promise<Response> => {

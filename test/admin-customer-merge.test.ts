@@ -619,6 +619,24 @@ describe("POST /api/admin/customers/:id/merge", () => {
     }
   });
 
+  it.each(["source", "target"])("returns 404 before checking phone hashes when the %s is archived", async (side) => {
+    const db = createMigratedSqliteD1();
+    try {
+      insertAdminUser(db, "owner");
+      seedCustomer(db, { id: "source", name: "統合 元", phoneHash: "first" });
+      seedCustomer(db, { id: "target", name: "統合 先", phoneHash: "second" });
+      db.sqlite.prepare("UPDATE customers SET archived_at = CURRENT_TIMESTAMP WHERE id = ?").run(side);
+      const access = createTestAccessJwt();
+      vi.stubGlobal("fetch", createAccessJwksFetchMock(TEAM_DOMAIN, access.jwk));
+
+      const response = await adminRequest(db, access.token, "/api/admin/customers/source/merge", { targetId: "target" });
+      expect(response.status).toBe(404);
+      await expect(readJson(response)).resolves.toMatchObject({ ok: false, error: "not_found" });
+    } finally {
+      db.sqlite.close();
+    }
+  });
+
   it("returns 400 when phone_hash differs", async () => {
     const db = createMigratedSqliteD1();
     try {

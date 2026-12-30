@@ -45,12 +45,16 @@ export const ADMIN_PATH_TEMPLATES: readonly PathTemplate[] = [
   { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/approve$/, template: "/api/admin/app/v1/bookings/:id/approve" },
   { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/reject$/,  template: "/api/admin/app/v1/bookings/:id/reject" },
   { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/move$/,    template: "/api/admin/app/v1/bookings/:id/move" },
+  { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/revise$/,  template: "/api/admin/app/v1/bookings/:id/revise" },
   { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+\/cancel$/,  template: "/api/admin/app/v1/bookings/:id/cancel" },
   { pattern: /^\/api\/admin\/app\/v1\/bookings\/[^/]+$/,          template: "/api/admin/app/v1/bookings/:id" },
+  { pattern: /^\/api\/admin\/app\/v1\/blocks\/[^/]+\/revise$/,    template: "/api/admin/app/v1/blocks/:id/revise" },
   { pattern: /^\/api\/admin\/app\/v1\/blocks\/[^/]+\/cancel$/,    template: "/api/admin/app/v1/blocks/:id/cancel" },
   { pattern: /^\/api\/admin\/app\/v1\/blocks\/[^/]+\/book$/,      template: "/api/admin/app/v1/blocks/:id/book" },
   { pattern: /^\/api\/admin\/app\/v1\/sent\/[^/]+\/[^/]+$/,       template: "/api/admin/app/v1/sent/:id/:id" },
   { pattern: /^\/api\/admin\/app\/v1\/customers\/search$/,        template: "/api/admin/app/v1/customers/search" },
+  { pattern: /^\/api\/admin\/app\/v1\/customers\/[^/]+\/edit$/,   template: "/api/admin/app/v1/customers/:id/edit" },
+  { pattern: /^\/api\/admin\/app\/v1\/customers\/[^/]+\/withdraw$/, template: "/api/admin/app/v1/customers/:id/withdraw" },
   { pattern: /^\/api\/admin\/app\/v1\/customers\/[^/]+$/,         template: "/api/admin/app/v1/customers/:id" },
 
   // ── admin/reservations ──

@@ -68,7 +68,7 @@ export const narrowHoursForMensMenu = <T extends { opens_at: string; closes_at: 
     .filter((hour) => hour.opens_at < hour.closes_at);
 };
 
-const getStoreLocalParts = (date: Date, timezone: string): StoreLocalParts => {
+export const getStoreLocalParts = (date: Date, timezone: string): StoreLocalParts => {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: timezone,
     weekday: "short",

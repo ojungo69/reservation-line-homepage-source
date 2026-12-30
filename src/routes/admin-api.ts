@@ -96,6 +96,9 @@ import {
   type AdminUpdateCustomerVisitRequest
 } from "../admin/customer-visits";
 import {
+  customerProfileStatements, customerTextAudit, isCustomerTimeConflict, parseCustomerMemo, validateProfileFields
+} from "../admin/customer-profile";
+import {
   createAdminCustomer,
   type AdminCreateCustomerRequest
 } from "../admin/customer-create";
@@ -129,8 +132,8 @@ import {
   softDeleteAdminStaff,
   updateAdminStaff
 } from "../admin/settings-staff";
-import { isAdminPrivileged, sha256Hex } from "../admin/settings-common";
-import { escapeLikePattern, exceedsLikePatternBudget, isAcceptedPhoneForWrite, normalizePhone } from "../admin/shared";
+import { isAdminPrivileged } from "../admin/settings-common";
+import { escapeLikePattern, exceedsLikePatternBudget } from "../admin/shared";
 import {
   listStoreLogins,
   parseStoreLoginUpsertRequest,
@@ -1679,10 +1682,7 @@ const writeCustomerText = async (
           AND (? != 'staff' OR ${OWN_STORE_MEMBERSHIP_ARMS})
           AND (? = 0 OR c.${field} IS ?)`)
         .bind(value, customerId, admin.role, admin.store_id, admin.store_id, admin.store_id, expected === undefined ? 0 : 1, expected ?? null),
-      db.prepare(`INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id, metadata_json)
-        SELECT ?, 'staff', ?, ?, 'customer', ?, ? WHERE changes() = 1`)
-        .bind(crypto.randomUUID(), admin.id, field === "memo" ? "customer.memo_update" : "customer.referrer_update", customerId,
-          JSON.stringify({ [`${field}_length`]: value?.length ?? 0 }))
+      customerTextAudit(db, admin, customerId, field, value)
     ]);
   } catch (error) {
     if (await adminWriteWasRevoked(db, admin, error)) return c.json(FORBIDDEN_BODY, 403, ADMIN_PRIVATE_HEADERS);
@@ -1705,8 +1705,8 @@ adminApiRoutes.put("/customers/:id/memo", async (c) => {
       (hasExpected && body.expectedMemo !== null && typeof body.expectedMemo !== "string")) {
     return c.json({ ok: false, reason: "invalid_request" }, 400, ADMIN_PRIVATE_HEADERS);
   }
-  const memo = typeof body.memo === "string" ? (body.memo.trim() || null) : null;
-  if (memo !== null && memo.length > 1000) {
+  const memo = parseCustomerMemo(body.memo);
+  if (memo === undefined) {
     return c.json({ ok: false, reason: "memo_too_long" }, 400, ADMIN_PRIVATE_HEADERS);
   }
 
@@ -1739,192 +1739,6 @@ adminApiRoutes.put("/customers/:id/referrer", async (c) => {
 
 // 12. PATCH /customers/:id/profile — all admin roles, but staff only for their
 // own-store customers (assertStaffCustomerStoreScope). Partial CRM field update.
-const VALID_GENDERS = new Set(["male", "female", "other", "unspecified"]);
-const BIRTH_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-
-type ProfileFieldsResult =
-  | { ok: true; setClauses: string[]; bindValues: (string | null)[]; changes: Record<string, unknown> }
-  | { ok: false; reason: string };
-
-type FieldResult = { value: string | null } | { error: string };
-
-function validateBirthDateField(v: unknown): FieldResult {
-  if (v !== null && (typeof v !== "string" || !BIRTH_DATE_PATTERN.test(v))) {
-    return { error: "invalid_birth_date" };
-  }
-  if (typeof v === "string") {
-    const [y, m, d] = v.split("-").map(Number);
-    const parsed = new Date(Date.UTC(y, m - 1, d));
-    if (parsed.getUTCFullYear() !== y || parsed.getUTCMonth() !== m - 1 || parsed.getUTCDate() !== d) {
-      return { error: "invalid_birth_date" };
-    }
-    return { value: v };
-  }
-  return { value: null };
-}
-
-function validateGenderField(v: unknown): FieldResult {
-  if (v !== null && (typeof v !== "string" || !VALID_GENDERS.has(v))) {
-    return { error: "invalid_gender" };
-  }
-  return { value: typeof v === "string" ? v : null };
-}
-
-function validateAllergyNotesField(v: unknown): FieldResult {
-  if (v !== null && (typeof v !== "string" || v.length > 2000)) {
-    return { error: "invalid_allergy_notes" };
-  }
-  return { value: typeof v === "string" ? (v.trim() || null) : null };
-}
-
-// display_name is NOT NULL with a CHECK length<=120 (migrations/0001) — required,
-// non-empty when present.
-function validateDisplayNameField(v: unknown): FieldResult {
-  if (typeof v !== "string") return { error: "invalid_display_name" };
-  const trimmed = v.trim();
-  if (trimmed.length === 0 || trimmed.length > 120) return { error: "invalid_display_name" };
-  return { value: trimmed };
-}
-
-// display_name_kana is nullable (CHECK length<=120). Blank/whitespace → null.
-function validateDisplayNameKanaField(v: unknown): FieldResult {
-  if (v === null) return { value: null };
-  if (typeof v !== "string") return { error: "invalid_display_name_kana" };
-  const trimmed = v.trim();
-  if (trimmed.length === 0) return { value: null };
-  if (trimmed.length > 120) return { error: "invalid_display_name_kana" };
-  return { value: trimmed };
-}
-
-// Field-application table for PATCH /customers/:id/profile. Each entry maps a request
-// key → its column, validator, and the audit metadata it contributes. validateProfileFields
-// iterates this instead of repeating one if-block per field (keeps cognitive complexity low).
-// All fields record only a *_updated flag in the audit metadata — never the value.
-// Sensitive PII (birth_date / gender / allergy_notes) must not be persisted in
-// audit_logs, which is retained indefinitely (out of scope for the retention sweep).
-// Phone is handled separately in the route handler (async hash + two columns), so it
-// is not in this table.
-const PROFILE_FIELD_SPECS: ReadonlyArray<{
-  key: string;
-  column: string;
-  validate: (v: unknown) => FieldResult;
-  // Every field now records only a *_updated flag (post-H31), so audit ignores the
-  // body/value — the narrower () signature keeps the declared contract honest.
-  audit: () => Record<string, unknown>;
-}> = [
-  { key: "birthDate", column: "birth_date", validate: validateBirthDateField, audit: () => ({ birth_date_updated: true }) },
-  { key: "gender", column: "gender", validate: validateGenderField, audit: () => ({ gender_updated: true }) },
-  { key: "allergyNotes", column: "allergy_notes", validate: validateAllergyNotesField, audit: () => ({ allergy_notes_updated: true }) },
-  { key: "displayName", column: "display_name", validate: validateDisplayNameField, audit: () => ({ display_name_updated: true }) },
-  { key: "displayNameKana", column: "display_name_kana", validate: validateDisplayNameKanaField, audit: () => ({ display_name_kana_updated: true }) },
-];
-
-function validateProfileFields(body: Record<string, unknown>): ProfileFieldsResult {
-  const setClauses: string[] = [];
-  const bindValues: (string | null)[] = [];
-  const changes: Record<string, unknown> = {};
-
-  for (const spec of PROFILE_FIELD_SPECS) {
-    if (!(spec.key in body)) continue;
-    const r = spec.validate(body[spec.key]);
-    if ("error" in r) return { ok: false, reason: r.error };
-    setClauses.push(`${spec.column} = ?`);
-    bindValues.push(r.value);
-    Object.assign(changes, spec.audit());
-  }
-
-  // The "no fields" check moved to the route handler: phone is validated there
-  // (async hash + two columns), so an update that supplies ONLY phone must not be
-  // rejected here as empty.
-  return { ok: true, setClauses, bindValues, changes };
-}
-
-// Phone editing sets TWO columns — phone_normalized + phone_hash — and the hash is
-// async, so it lives here rather than in validateProfileFields. phone_hash is
-// SHA-256(normalized) and intentionally non-unique (duplicates surface via the merge
-// UI), so recomputing it on edit keeps merge-candidate grouping correct. Blank → both
-// null (clears the phone). The profile batch also updates the phone-scoped locks
-// atomically, so changing a number cannot split the same-phone overlap guard.
-// Returns null when the body has no "phone" field, an error code when invalid, or the
-// SQL fragments + binds to apply.
-async function buildPhoneUpdate(
-  rawBody: Record<string, unknown>
-): Promise<{ set: string[]; binds: (string | null)[] } | { error: "invalid_phone" } | null> {
-  if (!("phone" in rawBody)) return null;
-  const rawPhone = rawBody.phone;
-  if (rawPhone !== null && typeof rawPhone !== "string") return { error: "invalid_phone" };
-  // A masked phone (contains '*') is the read-only value staff now see (⑥). When a
-  // client echoes the prefilled masked value back unchanged — e.g. a staff name-only
-  // edit re-submits `***-****-1234` — treat it as "no phone change", NOT a value to
-  // store: normalizePhone would reject it (invalid_phone), and blanking it would wipe
-  // the real number. A genuine edit sends real digits (no '*') and is processed below.
-  if (typeof rawPhone === "string" && rawPhone.includes("*")) return null;
-  let phoneNormalized: string | null = null;
-  if (typeof rawPhone === "string" && rawPhone.trim().length > 0) {
-    const normalized = normalizePhone(rawPhone);
-    if (!normalized || !isAcceptedPhoneForWrite(normalized)) return { error: "invalid_phone" };
-    phoneNormalized = normalized;
-  }
-  const phoneHash = phoneNormalized ? await sha256Hex(phoneNormalized) : null;
-  return { set: ["phone_normalized = ?", "phone_hash = ?"], binds: [phoneNormalized, phoneHash] };
-}
-
-// A Google Calendar event title embeds the customer's display name (calendar-sync.ts
-// builds `${services} | ${customerName}` from customers.display_name), so renaming a
-// customer leaves their existing event titles stale until the reservation is next
-// touched. Enqueue an 'upsert' per reservation so the next sync pass refreshes the
-// titles — mirrors the customer-merge flow (src/admin/customer-merge.ts). Gated on the
-// audit row (EXISTS) so it only fires when the UPDATE actually changed a row;
-// cancelled/expired reservations are filtered out at processing time by
-// isReservationStillUpsertable (no event resurrection). Only the display name affects
-// the title, so phone / kana / email-only edits skip this.
-//
-// storeScope: when non-null (a STAFF actor) the enqueue is restricted to that store's
-// reservations. A staff member may edit a customer who ALSO has reservations at other
-// stores (staffCanAccessCustomer is true if the customer has any reservation/visit at
-// the staff's store), and must not trigger Google Calendar writes on those other stores'
-// reservations. null (owner / system_admin) refreshes every store's events — they hold
-// cross-store authority, and matches the customer-merge precedent (owner-only).
-//
-// dedupe_key format: cpu:<auditId>:r:<reservationId>  ("cpu" = customer profile update).
-// auditId is a per-request UUID (36 chars), so the key is deterministic per (edit,
-// reservation). Length = 4 + 36 + 3 + 36 = 79, well under the 256-char CHECK; the
-// substr(...,1,256) cap guards any non-UUID reservation id (matches customer-merge.ts).
-//
-// ponytail: enqueues whenever displayName is submitted, not on a true old/new diff (the
-// edit form always sends displayName). Redundant upserts are fingerprint-deduped
-// downstream via google_calendar_outbound_writes and prod volume is tiny; add an
-// old-value diff if Google write volume ever matters.
-function buildCustomerRenameCalendarUpsert(
-  db: D1Database,
-  args: { auditId: string; nowIso: string; customerId: string; storeScope: string | null }
-): D1PreparedStatement {
-  const storeFilter = args.storeScope ? "AND store_id = ?" : "";
-  const stmt = db.prepare(
-    `INSERT OR IGNORE INTO calendar_sync_jobs (
-       id, dedupe_key, owner_type, owner_id, google_action, status, available_at
-     )
-     SELECT
-       lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' ||
-             substr(hex(randomblob(2)),2) || '-' ||
-             substr('89ab', abs(random()) % 4 + 1, 1) ||
-             substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6))),
-       substr('cpu:' || ? || ':r:' || id, 1, 256),
-       'reservation',
-       id,
-       'upsert',
-       'queued',
-       ?
-     FROM reservations
-     WHERE customer_id = ?
-       ${storeFilter}
-       AND EXISTS (SELECT 1 FROM audit_logs WHERE id = ?)`
-  );
-  return args.storeScope
-    ? stmt.bind(args.auditId, args.nowIso, args.customerId, args.storeScope, args.auditId)
-    : stmt.bind(args.auditId, args.nowIso, args.customerId, args.auditId);
-}
-
 const handleCustomerProfileWriteError = async (
   c: Context<AppEnvironment>, db: D1Database, admin: AdminUser, error: unknown
 ) => {
@@ -1932,7 +1746,7 @@ const handleCustomerProfileWriteError = async (
     return c.json(FORBIDDEN_BODY, 403, ADMIN_PRIVATE_HEADERS);
   }
   // A schema/infrastructure error mentioning this table is not an overlap.
-  if (/UNIQUE constraint failed: customer_time_locks\./.test(String(error))) {
+  if (isCustomerTimeConflict(error)) {
     return c.json({ ok: false, reason: "customer_time_conflict" }, 409, ADMIN_PRIVATE_HEADERS);
   }
   throw error;
@@ -1943,27 +1757,12 @@ adminApiRoutes.patch("/customers/:id/profile", async (c) => {
   if (!prep.ok) return prep.response;
   const { db, admin, customerId, rawBody } = prep;
 
-  const fields = validateProfileFields(rawBody);
+  const fields = await validateProfileFields(rawBody);
   if (!fields.ok) {
     return c.json({ ok: false, reason: fields.reason }, 400, ADMIN_PRIVATE_HEADERS);
   }
 
-  const setClauses = [...fields.setClauses];
-  const bindValues: (string | null)[] = [...fields.bindValues];
-  const changes: Record<string, unknown> = { ...fields.changes };
-
-  const phone = await buildPhoneUpdate(rawBody);
-  if (phone && "error" in phone) {
-    return c.json({ ok: false, reason: phone.error }, 400, ADMIN_PRIVATE_HEADERS);
-  }
-  if (phone) {
-    setClauses.push(...phone.set);
-    bindValues.push(...phone.binds);
-    // Never store the raw phone in audit metadata (no-PII-in-audit convention).
-    changes.phone_updated = true;
-  }
-
-  if (setClauses.length === 0) {
+  if (!Object.keys(fields.values).length) {
     return c.json({ ok: false, reason: "no_fields" }, 400, ADMIN_PRIVATE_HEADERS);
   }
 
@@ -1975,64 +1774,15 @@ adminApiRoutes.patch("/customers/:id/profile", async (c) => {
     return c.json({ ok: false, reason: "not_found" }, 404, ADMIN_PRIVATE_HEADERS);
   }
 
-  setClauses.push("updated_at = CURRENT_TIMESTAMP");
-  const auditId = crypto.randomUUID();
-  const nowIso = new Date().toISOString();
-  const customerScopeSql = `(? != 'staff' OR ${OWN_STORE_MEMBERSHIP_ARMS})`;
-  const customerScopeBindings = [admin.role, admin.store_id, admin.store_id, admin.store_id];
-  const statements = [adminWriteGuard(db, admin)];
-  if (phone) {
-    statements.push(db.prepare(`
-      UPDATE customer_time_locks SET phone_hash = ?
-      WHERE customer_id = ? AND owner_type = 'reservation'
-        AND EXISTS (
-          SELECT 1 FROM reservations r
-          WHERE r.id = customer_time_locks.owner_id
-            AND r.customer_id = customer_time_locks.customer_id
-            AND r.source IN ('phone_admin', 'admin')
-        )
-        AND EXISTS (
-          SELECT 1 FROM customers c
-          WHERE c.id = customer_time_locks.customer_id
-            AND c.merged_into_id IS NULL AND c.archived_at IS NULL
-            AND c.phone_hash IS NOT ?
-            AND ${customerScopeSql}
-        )
-    `).bind(phone.binds[1], customerId, phone.binds[1], ...customerScopeBindings));
-  }
-  const customerUpdateIndex = statements.length;
-  statements.push(
-    db
-      .prepare(`UPDATE customers AS c SET ${setClauses.join(", ")}
-        WHERE c.id = ? AND c.merged_into_id IS NULL AND c.archived_at IS NULL AND ${customerScopeSql}`)
-      .bind(...bindValues, customerId, ...customerScopeBindings),
-    db
-      .prepare(
-        `INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id, metadata_json)
-         SELECT ?, 'staff', ?, 'customer.profile_update', 'customer', ?, ?
-         WHERE changes() = 1`
-      )
-      .bind(auditId, admin.id, customerId, JSON.stringify(changes))
-  );
-
-  // Refresh Google Calendar event titles after a rename — see
-  // buildCustomerRenameCalendarUpsert. Staff edits stay within their own store;
-  // owner / system_admin refresh every store's events.
-  if (changes.display_name_updated === true) {
-    const renameStoreScope = admin.role === "staff" ? admin.store_id : null;
-    statements.push(
-      buildCustomerRenameCalendarUpsert(db, { auditId, nowIso, customerId, storeScope: renameStoreScope })
-    );
-  }
-
+  const { statements, customerUpdateIndex } = customerProfileStatements(db, admin, customerId, fields);
   let results: D1Result[];
   try {
-    results = await db.batch(statements);
+    results = await db.batch([adminWriteGuard(db, admin), ...statements]);
   } catch (error) {
     return handleCustomerProfileWriteError(c, db, admin, error);
   }
 
-  if (Number(results[customerUpdateIndex]?.meta?.changes ?? 0) !== 1) {
+  if (Number(results[customerUpdateIndex + 1]?.meta?.changes ?? 0) !== 1) {
     return (await assertStaffCustomerStoreScope(c, db, customerId, admin))
       ?? c.json({ ok: false, reason: "not_found" }, 404, ADMIN_PRIVATE_HEADERS);
   }

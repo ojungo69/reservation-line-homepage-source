@@ -97,12 +97,12 @@ export const bookPlan = async (request: AppRequest): Promise<Response> => {
   if (await isAdminMutationRateLimited(c, db, admin.id)) return refuse(c, 429, "wait");
 
   const number = numberFor("adopt", key), again = await settledBy(request, number);
-  if (again) return answerMade(request, again, customerId, true);
+  if (again) return answerMade(request, again, customerId);
 
   // Sent twice, the same number may have made the booking meanwhile.
   const unlessMade = async (refusal: () => Response | Promise<Response>) => {
     const own = await settledBy(request, number);
-    return own ? answerMade(request, own, customerId, true) : refusal();
+    return own ? answerMade(request, own, customerId) : refusal();
   };
   // Not what the person saw. Or it is a booking already: then the answer has that one. If it is this number's own, the number
   // is found below, as it is read later.
@@ -123,7 +123,7 @@ export const bookPlan = async (request: AppRequest): Promise<Response> => {
     takesPlan: { calendarId: plan.calendar_id, release: letGo(request, plan, event, new Date(nowMs).toISOString()) },
     request: { idempotencyKey: number, source: "phone_admin", origin: "walk_in", storeId: plan.store_id, serviceIds, resourceId: plan.resource_id, startAt: plan.start_at, customerId }
   });
-  if (result.ok) return answerMade(request, result.reservationId, customerId, true);
+  if (result.ok) return answerMade(request, result.reservationId, customerId);
   // The batch does not say which of its conditions failed. Whatever came first, here or in Google, has changed the plan.
   const now = await readPlan(request, id);
   return now && !now.booking_id && isSame(now, event) ? fail(request, result.reason) : refuseChanged();

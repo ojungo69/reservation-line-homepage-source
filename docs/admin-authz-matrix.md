@@ -240,18 +240,22 @@ Web の管理 API とは別の、短い一覧。端末ごとの Access Service T
 |---|---|---|---|---|
 | `POST /api/admin/app/v1/pair` | ❌ | ❌ | つなぎ待ちの端末が、QR の番号と自分の公開鍵を 1 回だけ渡す。これだけでは何も使えない | `pairDevice` |
 | `PUT /api/admin/app/v1/device` | ❌ | ❌ | ✅ 自分の端末の通知の宛先と、アプリの期限だけ | `authenticateDevice`（組 `read`） |
-| `GET /api/admin/app/v1/desk` | ❌ | ❌ | ✅ 全店舗の 14 日前から 76 日後までの予定・空き・承認待ち。登録の可否は `registers`。電話番号・メモ・施術の記録は含めない | `authenticateDevice`（組 `read`） |
+| `GET /api/admin/app/v1/desk` | ❌ | ❌ | ✅ 全店舗の 14 日前から 76 日後までの予定・空き・承認待ち。登録の可否は `registers`、予約・押さえの編集は `edits`、顧客情報の編集・登録取消は `profiles`。電話番号・メモ・施術の記録は含めない | `authenticateDevice`（組 `read`） |
 | `GET /api/admin/app/v1/bookings/:id` | ❌ | ❌ | ✅ 1 件の中身と、お客様の電話番号・メモ、いまできる操作 | `authenticateDevice`（組 `read`） |
 | `POST /api/admin/app/v1/customers/search` | ❌ | ❌ | ✅ 名前・カナ・電話番号の一部で 20 件まで。電話番号は下 4 桁だけ返す。検索の言葉を記録に残さないため POST | `authenticateDevice`（組 `read`） |
-| `GET /api/admin/app/v1/customers/:id` | ❌ | ❌ | ✅ 1 人の電話番号・メモと、先と過去の予約 | `authenticateDevice`（組 `read`） |
-| `GET /api/admin/app/v1/sent/:operation/:key` | ❌ | ❌ | ✅ 答えが届かなかった操作が済んだかを、操作の番号で聞く。`register` の成功時は顧客番号を返す。何も変えない | `authenticateDevice`（組 `read`） |
+| `GET /api/admin/app/v1/customers/:id` | ❌ | ❌ | ✅ 1 人の電話番号・メモ、先と過去の予約、編集・登録取消の可否 | `authenticateDevice`（組 `read`） |
+| `GET /api/admin/app/v1/sent/:operation/:key` | ❌ | ❌ | ✅ 答えが届かなかった操作が済んだかを、操作の番号で聞く。`register`・`withdraw` は顧客番号、`profile` は現在の顧客詳細を返す。何も変えない | `authenticateDevice`（組 `read`） |
 | `POST /api/admin/app/v1/customers` | ❌ | ❌ | ✅ 名前だけで登録可。同名・同じ電話番号は全候補の確認が必要。予約・通知なし | `authenticateDevice`（組 `register`、`local`・`staging` のみ）、`createAdminCustomer`、`adminWriteGuard`、`unseenCustomerGuard` |
-| `POST /api/admin/app/v1/bookings` | ❌ | ❌ | ✅ 登録済みのお客様の予約だけ。新しいお客様は作れない | `authenticateDevice`（組 `answer`）、`createAdminReservation` |
-| `POST /api/admin/app/v1/bookings/:id/approve` | ❌ | ❌ | ✅ 承認待ちだけ。`version` 必須 | `authenticateDevice`（組 `answer`）、`runAdminReservationAction` |
+| `POST /api/admin/app/v1/customers/:id/edit` | ❌ | ❌ | ✅ 名前・よみ・電話・メモ・アレルギーのうち、見た値のままの欄だけ。未確認の一致があれば保存しない | `authenticateDevice`（組 `profile`、`local`・`staging` のみ）、`adminWriteGuard`、`customerProfileStatements`、`unseenCustomerGuard` |
+| `POST /api/admin/app/v1/customers/:id/withdraw` | ❌ | ❌ | ✅ アプリ登録から 24 時間未満で、予約・来店・LINE 連携・統合のない有効な顧客だけをアーカイブ | `authenticateDevice`（組 `profile`、`local`・`staging` のみ）、`adminWriteGuard`、`customerArchiveStatements` |
+| `POST /api/admin/app/v1/bookings` | ❌ | ❌ | ✅ 登録済みのお客様の予約だけ。`quiet` で確定の知らせを省ける | `authenticateDevice`（組 `answer`）、`createAdminReservation` |
+| `POST /api/admin/app/v1/bookings/:id/approve` | ❌ | ❌ | ✅ 承認待ちだけ。`version` 必須。書き込み時も未提示の重なりを断る | `authenticateDevice`（組 `answer`）、`runAdminReservationAction` |
 | `POST /api/admin/app/v1/bookings/:id/reject` | ❌ | ❌ | ✅ 承認待ちだけ。`version` 必須 | `authenticateDevice`（組 `answer`）、`runAdminReservationAction` |
 | `POST /api/admin/app/v1/bookings/:id/move` | ❌ | ❌ | ✅ 確定した、これからの予約だけ。`version` 必須 | `authenticateDevice`（組 `change`）、`commitAdminRescheduleReservation` |
+| `POST /api/admin/app/v1/bookings/:id/revise` | ❌ | ❌ | ✅ 来店前で開始が未来の確定予約だけ。版・開始・メニュー・施術時間が必須 | `authenticateDevice`（組 `edit`、`local`・`staging` のみ）、`commitAdminReservationEdit`、`adminWriteGuard` |
 | `POST /api/admin/app/v1/bookings/:id/cancel` | ❌ | ❌ | ✅ 確定した、これからの予約だけ。`version` 必須 | `authenticateDevice`（組 `change`）、`runAdminReservationAction` |
 | `POST /api/admin/app/v1/blocks` | ❌ | ❌ | ✅ 店舗、時刻、題だけの「予約を受けない時間」。予定に出る範囲なら、過ぎた時刻も | `authenticateDevice`（組 `hold`）、`createAdminExternalBlock` |
+| `POST /api/admin/app/v1/blocks/:id/revise` | ❌ | ❌ | ✅ 有効な `admin_block` で休業の写しを除く。表示した時刻と題が必須 | `authenticateDevice`（組 `edit`、`local`・`staging` のみ）、`editAdminExternalBlock`、`adminWriteGuard` |
 | `POST /api/admin/app/v1/blocks/:id/cancel` | ❌ | ❌ | ✅ `admin_block` だけ。終日の休業の写しは消せない | `authenticateDevice`（組 `hold`）、`cancelAdminExternalBlock` |
 | `POST /api/admin/app/v1/blocks/:id/book` | ❌ | ❌ | ✅ Google から取り込んだ、これから始まる枠だけ。登録済みのお客様の予約にする。Google の予定は変えない | `authenticateDevice`（組 `adopt`）、`createAdminReservation` |
 

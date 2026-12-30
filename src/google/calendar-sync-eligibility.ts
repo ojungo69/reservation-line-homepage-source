@@ -467,17 +467,10 @@ export const persistStaleReservationGoogleEventCleanup = async (
 
 // External block eligibility helpers
 
-/**
- * Pre-write check: Is the external block still in a state that warrants an
- * upsert to Google Calendar?
- *
- * Returns true only when status = 'active'. If the block has been cancelled
- * between dequeue and write, the upsert should be superseded.
- */
-export const isExternalBlockStillUpsertable = async (
+export const externalBlockSupersession = async (
   db: D1Database,
   row: ExternalBlockCalendarSyncJobRow
-): Promise<boolean> => {
+): Promise<string | undefined> => {
   // Revalidate the identity used for the private title after the asynchronous device lookup.
   if (row.block_source === "minimo") {
     const current = await db.prepare(`SELECT 1 AS active FROM external_blocks
@@ -485,21 +478,25 @@ export const isExternalBlockStillUpsertable = async (
         AND minimo_reservation_id = ? AND minimo_staff_id = ? AND start_at = ? AND end_at = ?`)
       .bind(row.external_block_id, row.store_id, row.block_resource, row.minimo_reservation_id, row.minimo_staff_id,
         row.start_at, row.end_at).first();
-    return current !== null;
+    return current ? undefined : "superseded_by_external_block_cancellation";
   }
   const block = await db
     .prepare(
       `
-        SELECT status
+        SELECT status, start_at, end_at
         FROM external_blocks
         WHERE id = ?
         LIMIT 1
       `
     )
     .bind(row.external_block_id)
-    .first<ExternalBlockEligibilityRow>();
+    .first<ExternalBlockEligibilityRow & { start_at: string; end_at: string }>();
 
-  return block?.status === "active";
+  if (block?.status !== "active") return "superseded_by_external_block_cancellation";
+  // Every move queues another upsert, and the private Google title never depends on the label.
+  if (row.block_source === "admin_block" && (block.start_at !== row.start_at || block.end_at !== row.end_at)) {
+    return "superseded_by_external_block_edit";
+  }
 };
 
 /**

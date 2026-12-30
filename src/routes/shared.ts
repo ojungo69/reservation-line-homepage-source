@@ -452,6 +452,7 @@ export const statusForPublicAvailabilityResult = (result: PublicAvailabilityResu
 };
 
 const ADMIN_ACTION_FAILURE_STATUS = {
+  overlapping_reservations: 409,
   forbidden: 403,
   not_found: 404,
   invalid_transition: 409,

@@ -125,6 +125,28 @@ describe("reminder sender after a menu change", () => {
     d1.sqlite.close();
   });
 
+  describe.each(RECIPIENTS)("%s reminder across edits", (recipient) => {
+    it.each([
+      { previousStartAt: RESERVATION_START, sends: 1 },
+      { previousStartAt: "2026-06-02T10:00:00.000Z", sends: 0 }
+    ])("checks an edit from $previousStartAt followed by a menu change", async ({ previousStartAt, sends }) => {
+      seedReservation(d1, RESERVATION_ID, 3);
+      seedReminderJob(d1, { reservationId: RESERVATION_ID, revision: 1, recipient, status: "queued" });
+      d1.sqlite.prepare(`INSERT INTO audit_logs (id, actor_type, action, target_type, target_id, metadata_json)
+        VALUES ('edit', 'staff', 'admin_reservation_edited', 'reservation', ?, ?)`)
+        .run(RESERVATION_ID, JSON.stringify({ version: 2, previousStartAt, nextStartAt: RESERVATION_START }));
+      seedMenuChange(d1, { reservationId: RESERVATION_ID, appliedVersion: 3 });
+      const fetcher = okFetch();
+
+      await send(d1, fetcher);
+
+      expect(fetcher).toHaveBeenCalledTimes(sends);
+      expect(readJob(d1, RESERVATION_ID)).toEqual({
+        status: "succeeded", last_error: sends ? null : "superseded_by_reservation_state"
+      });
+    });
+  });
+
   it.each(RECIPIENTS)("sends a queued %s job of the earlier revision after a menu change, without closing it", async (recipient) => {
     seedReservation(d1, RESERVATION_ID, 2);
     seedReminderJob(d1, { reservationId: RESERVATION_ID, revision: 1, recipient, status: "queued" });
