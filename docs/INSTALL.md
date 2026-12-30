@@ -84,7 +84,7 @@ set -eu
 
 初回ログインでは一致するメールの `pending:` 行だけが検証済み Access subject に結び付きます。別メール、別 subject、無効化済み owner が拒否されることを確認します。ローカルの開発用 owner 表示で代用しません。
 
-LINE Login channel とその LIFF app、Messaging API channel と公式アカウントを自分の Provider 内に設定します。`LINE_CHANNEL_ID`、`LINE_LIFF_ID`、`LINE_CHANNEL_SECRET`、`LINE_OFFICIAL_ACCOUNT_ID`、`LINE_MESSAGING_CHANNEL_ACCESS_TOKEN` は別の値です。Login 側と公式アカウントの連携、`profile` scope と友だち状態、公開ホストの LIFF URL、`/api/line/webhook` の署名検証を実接続で確認します。[LIFF の設定](https://developers.line.biz/en/docs/liff/developing-liff-apps/)と[Messaging webhook](https://developers.line.biz/en/docs/messaging-api/receiving-messages/)を参照してください。
+LINE Login channel とその LIFF app、Messaging API channel と公式アカウントを自分の Provider 内に設定します。`LINE_CHANNEL_ID`、`LINE_LIFF_ID`、`LINE_CHANNEL_SECRET`、`LINE_OFFICIAL_ACCOUNT_ID`、`LINE_MESSAGING_CHANNEL_ACCESS_TOKEN` は別の値です。`LINE_OFFICIAL_ACCOUNT_ID` は、公式アカウントの ID を `@` から書きます（例: `@abc123`）。`@` が無いと、お客様のページに「公式LINEのトークを開く」のリンクが出ません。Login 側と公式アカウントの連携、`profile` scope と友だち状態、公開ホストの LIFF URL、`/api/line/webhook` の署名検証を実接続で確認します。[LIFF の設定](https://developers.line.biz/en/docs/liff/developing-liff-apps/)と[Messaging webhook](https://developers.line.biz/en/docs/messaging-api/receiving-messages/)を参照してください。
 
 `LINE_CHANNEL_ID` は Login 側の ID、`LINE_CHANNEL_SECRET` は webhook 署名検証に使う Messaging API 側の channel secret です。非秘密値は `wrangler.jsonc` の `vars`、秘密値は自分の Worker の secrets に設定します。`.dev.vars` の値はリモートへ自動反映されません。
 
