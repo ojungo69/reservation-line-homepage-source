@@ -104,7 +104,7 @@ const readJob = (d1: SqliteD1Database, reservationId: string) =>
 const send = (d1: SqliteD1Database, fetcher: typeof fetch) =>
   processDueLineNotificationJobs({
     db: d1 as unknown as D1Database,
-    env: { LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "test_token_menu_reminder" },
+    env: { RESERVATION_REMINDER_DISPATCH_ENABLED: "true", LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "test_token_menu_reminder" },
     fetcher,
     now: () => NOW_MS
   });

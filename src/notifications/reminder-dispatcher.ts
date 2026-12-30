@@ -5,7 +5,6 @@
  * Both share the reservation and revision key across cron ticks and setting changes.
  */
 
-import { LINE_SERVICE_UNKNOWN } from "../line/quota";
 import { safeCaptureException } from "../sentry-helpers";
 import { mapConcurrent } from "../concurrency";
 import { errorText } from "../logging";
@@ -62,14 +61,10 @@ export const FREE_BOOKING_SQL = `
     r.line_service_token IS NOT NULL AND r.line_service_token NOT LIKE '${REMINDED_PREFIX}%'
     AND julianday(r.created_at) <= julianday(r.start_at, '-24 hours')`;
 
-export const otherCustomerNoticeSql = (clockSql: string) => `
-    heard.recipient_type = 'customer'
-    AND heard.reservation_id IN (SELECT id FROM reservations WHERE customer_id = r.customer_id)
-    AND (heard.status IN ('queued', 'processing', 'retryable')
-      OR heard.last_error = '${LINE_SERVICE_UNKNOWN}'
-      OR (heard.status IN ('dead', 'failed') AND heard.email_inflight_at IS NOT NULL)
-      OR (heard.status = 'succeeded' AND heard.last_error IS NULL
-        AND julianday(heard.updated_at) >= ${clockSql} - 1))`;
+export const NOTICE_SENT_SQL = "status = 'succeeded' AND last_error IS NULL";
+export const RESERVATION_CHANGED = "superseded_by_reservation_state";
+export const REMINDER_HEARD = "reminder_already_heard";
+export const REMINDER_LATE = "reminder_too_late";
 
 const eligibleReservationsSql = (free: boolean) => `
   FROM reservations r
@@ -89,9 +84,10 @@ const eligibleReservationsSql = (free: boolean) => `
       AND EXISTS (
         SELECT 1 FROM notification_jobs earlier
         WHERE earlier.dedupe_key >= ${REMINDER_KEY_PREFIX_SQL}
+          -- ';' sorts immediately after ':', so the range covers every revision.
           AND earlier.dedupe_key < 'reservation:' || r.id || ':template:reservation_reminder:revision;'
           AND earlier.template_key = 'reservation_reminder'
-          AND NOT (earlier.status = 'succeeded' AND earlier.last_error IS 'superseded_by_reservation_state')
+          AND NOT (earlier.status = 'succeeded' AND earlier.last_error IS '${RESERVATION_CHANGED}')
           AND ${reminderStartUnchangedSql("r.id", EARLIER_REVISION_SQL, "r.version")}
       )
     )
@@ -119,6 +115,7 @@ export async function dispatchReservationReminders(
 
   await mapConcurrent(candidates, async (row) => {
     try {
+      // Recheck eligibility and read the current version together so overlapping ticks insert the same key or nothing.
       const insertResult = await db
         .prepare(`INSERT OR IGNORE INTO notification_jobs (
             id, dedupe_key, template_key, recipient_type, recipient_id, reservation_id, status, payload_json
@@ -130,9 +127,7 @@ export async function dispatchReservationReminders(
       // D1 meta.changes is 1 when the row was inserted, 0 when OR IGNORE
       // triggered (dedupe_key already exists) or the reservation stopped
       // being eligible after the SELECT.
-      if (Number(insertResult.meta?.changes ?? 0) > 0) {
-        result.enqueued += 1;
-      }
+      if (insertResult.meta.changes > 0) result.enqueued += 1;
     } catch (error) {
       // Log and continue — a single row failure should not abort the batch.
       console.error("reservation_reminder_enqueue_failed", {

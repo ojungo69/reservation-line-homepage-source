@@ -828,6 +828,7 @@ describe("daily ops summary dispatch", () => {
 
     it("counts missed windows when the cron did not run, including missing keys and completed visits", async () => {
       visit("missed", 21);
+      seedNotice("later", { freeLog: true, hoursAgo: 0.5 });
       visit("keyless", 1, "");
       visit("over", -1, "", "completed");
       visit("yesterday", -2.01);
@@ -842,52 +843,55 @@ describe("daily ops summary dispatch", () => {
       expect(text).toContain("送れなかったリマインダーのほうが多くなっています (24h): 3件");
     });
 
-    it("counts an expired queue once alongside terminal jobs, excluding pushes", async () => {
-      for (const status of ["queued", "processing", "retryable"]) seedNotice(status, { template: "reservation_reminder", status });
-      seedNotice("sent", { template: "reservation_reminder", freeLog: true });
-      seedNotice("ended", { template: "reservation_reminder", lastError: "line-service-not-ready" });
-      d1.sqlite.prepare("UPDATE notification_jobs SET payload_json = ?").run(freeReminderPayload(staging()));
-      seedNotice("pushed", { template: "reservation_reminder" });
-      const start = NOW_MS + 21 * 3_600_000;
-      d1.sqlite.prepare("UPDATE reservations SET status = 'confirmed', created_at = '2026-06-01', start_at = ?, end_at = ?")
-        .run(new Date(start).toISOString(), new Date(start + 3_600_000).toISOString());
+    const freeJob = (id: string, notice: Notice) => {
+      seedNotice(id, { template: "reservation_reminder", ...notice });
+      d1.sqlite.prepare("UPDATE notification_jobs SET payload_json = ? WHERE id = ?").run(freeReminderPayload(staging()), id);
+    };
+
+    it("uses only the recorded outcomes, even after other notices age out", async () => {
+      freeJob("sent", {});
+      freeJob("heard", { lastError: "reminder_already_heard" });
+      freeJob("changed", { lastError: "superseded_by_reservation_state" });
+      freeJob("refused", { lastError: "line-service-undelivered" });
+      freeJob("late", { lastError: "reminder_too_late" });
+      seedNotice("pushed", { template: "reservation_reminder", hoursAgo: 27 });
+      d1.sqlite.exec(`UPDATE reservations SET status = 'confirmed', created_at = '2026-06-01',
+        start_at = '2026-06-16T08:00:00.000Z', end_at = '2026-06-16T09:00:00.000Z'`);
       expect(await counted()).toEqual({ sent: 0, unsent: 0 });
-      expect(reminderCounts()).toEqual({ sent: 1, unsent: 4 });
+      expect(reminderCounts()).toEqual({ sent: 1, unsent: 2 });
     });
 
-    it("reports a worker lost during a send once, even if another worker settles the job tomorrow", async () => {
-      seedNotice("lost", { template: "reservation_reminder", status: "processing", key: "reminded:" });
-      d1.sqlite.prepare(`UPDATE notification_jobs SET payload_json = ?, locked_until = updated_at,
-        email_inflight_at = 'free:' || updated_at`).run(freeReminderPayload(staging()));
-      seedNotice("waiting", { template: "reservation_reminder", status: "queued" });
-      d1.sqlite.prepare("UPDATE notification_jobs SET payload_json = ? WHERE id = 'waiting'").run(freeReminderPayload(staging()));
+    it("counts an expired queue once and a send crossing the report time only when it settles", async () => {
+      for (const id of ["sent", "unknown"]) freeJob(id, { status: "processing", key: "reminded:" });
+      d1.sqlite.exec("UPDATE notification_jobs SET email_inflight_at = 'free:' || updated_at");
+      freeJob("waiting", { status: "queued" });
       d1.sqlite.exec(`UPDATE reservations SET status = 'confirmed', created_at = '2026-06-01',
-        start_at = '2026-06-16T08:00:00.000Z', end_at = '2026-06-16T09:00:00.000Z' WHERE id = 'waiting'`);
+        start_at = '2026-06-16T08:00:00.000Z', end_at = '2026-06-16T09:00:00.000Z' WHERE id = 'waiting';
+        UPDATE notification_jobs SET available_at = updated_at WHERE id = 'waiting'`);
       await counted();
-      expect(reminderCounts()).toEqual({ sent: 0, unsent: 2 });
+      expect(reminderCounts()).toEqual({ sent: 0, unsent: 1 });
+      await processDueLineNotificationJobs({
+        db: d1 as unknown as D1Database, env: { ...staging(), LINE_MESSAGING_CHANNEL_ACCESS_TOKEN: "test" },
+        jobIdsFilter: ["waiting"], now: () => NOW_MS + 60_000, fetcher: vi.fn()
+      });
+      expect(d1.sqlite.prepare("SELECT last_error FROM notification_jobs WHERE id = 'waiting'").get()?.last_error).toBe("reminder_too_late");
       d1.sqlite.prepare(`UPDATE notification_jobs SET status = 'succeeded', updated_at = ?,
-        last_error = CASE id WHEN 'lost' THEN 'line-service-unknown' ELSE 'line-service-undelivered' END
-        WHERE template_key = 'reservation_reminder'`).run(new Date(NOW_MS + 60_000).toISOString());
+        last_error = CASE WHEN id = 'unknown' THEN 'line-service-unknown' END
+        WHERE id IN ('sent', 'unknown')`).run(new Date(NOW_MS).toISOString());
       await dispatchDailyOpsSummary({ db: d1 as unknown as D1Database, env: staging(), nowMs: NOW_MS + 86_400_000 });
       const next = d1.sqlite.prepare("SELECT payload_json FROM notification_jobs WHERE template_key = 'daily_ops_summary' ORDER BY rowid DESC").get();
-      expect(JSON.parse(String(next?.payload_json)).stats.free_reminders_24h).toEqual({ sent: 0, unsent: 0 });
+      expect(JSON.parse(String(next?.payload_json)).stats.free_reminders_24h).toEqual({ sent: 1, unsent: 1 });
     });
 
-    it("does not report a missed reminder when the customer already heard from the shop", async () => {
-      visit("missed", 21);
-      seedNotice("confirmed", { freeLog: true });
-      expect(await counted()).toEqual({ sent: 1, unsent: 0 });
-      expect(reminderCounts()).toEqual({ sent: 0, unsent: 0 });
-    });
-
-    it("keeps the actual failures after switching to push without estimating new misses", async () => {
+    it("counts expired waiting jobs after switching to push without estimating new misses", async () => {
       visit("push", 1);
-      seedNotice("ended", { template: "reservation_reminder", lastError: "reminder_settings_changed" });
-      d1.sqlite.prepare("UPDATE notification_jobs SET payload_json = ?").run(freeReminderPayload(staging()));
+      for (const status of ["queued", "processing", "retryable"]) freeJob(status, { status });
+      d1.sqlite.exec(`UPDATE reservations SET status = 'confirmed', created_at = '2026-06-01',
+        start_at = '2026-06-16T08:00:00.000Z', end_at = '2026-06-16T09:00:00.000Z'`);
       await dispatchDailyOpsSummary({
         db: d1 as unknown as D1Database, env: { ...staging(), RESERVATION_REMINDER_DISPATCH_ENABLED: "true" }, nowMs: NOW_MS
       });
-      expect(reminderCounts()).toEqual({ sent: 0, unsent: 1 });
+      expect(reminderCounts()).toEqual({ sent: 0, unsent: 3 });
     });
 
     it("does not count free reminders with push enabled", async () => {
