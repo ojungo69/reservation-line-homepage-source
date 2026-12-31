@@ -610,10 +610,13 @@ describe("find", () => {
     const items = (await history("/bookings/r")).json.items;
     expect(items).toEqual(["自動処理", "担当A", "担当者不明", "担当者不明", "ほかの運用者", "担当者不明", "担当者不明", "Google", "お客様"]
       .map((actor) => ({ actor, at, bookingId: "r", bookingStart: start, action: "admin_reservation_reject" })));
-    db.sqlite.exec("UPDATE staff_members SET display_name = 'private@example.invalid' WHERE id = 'member'");
-    expect(JSON.stringify((await history("/bookings/r")).json)).not.toContain("@");
-    db.sqlite.exec("UPDATE staff_members SET display_name = '  ' WHERE id = 'member'");
-    expect((await history("/bookings/r")).json.items).toContainEqual(expect.objectContaining({ actor: "あなた" }));
+    db.sqlite.exec("UPDATE admin_users SET staff_member_id = 'member' WHERE id = 'second'");
+    for (const name of ["private@example.invalid", "  "]) {
+      db.sqlite.prepare("UPDATE staff_members SET display_name = ? WHERE id = 'member'").run(name);
+      const { json } = await history("/bookings/r");
+      expect(JSON.stringify(json)).not.toContain("@");
+      for (const actor of ["あなた", "ほかの運用者"]) expect(json.items).toContainEqual(expect.objectContaining({ actor }));
+    }
     db.sqlite.exec("UPDATE admin_users SET staff_member_id = NULL WHERE id = 'operator'");
     expect((await history("/bookings/r")).json.items).toContainEqual(expect.objectContaining({ actor: "あなた" }));
   });

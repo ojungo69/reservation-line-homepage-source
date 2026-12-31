@@ -234,7 +234,7 @@ const history = async ({ c, db, admin, body }: AppRequest, customer: boolean) =>
           -- As it is now, not as it was then: it only tells one booking of a customer from another.
           (SELECT start_at FROM reservations WHERE id = booking_id) AS booking_start,
           ${auditActorSql("CASE WHEN au.is_service_token = 0 AND sm.id NOT GLOB 'staff_login_*' THEN sm.display_name END")} AS actor_name,
-          -- An operator has no staff record, and with it no name: giving them one would tie them to a single store.
+          -- Shown when there is no name to show. Operators have no staff record: giving them one would tie them to a single store.
           ${auditActorSql("CASE WHEN au.is_service_token = 1 THEN NULL WHEN au.id = ?2 THEN 'あなた' WHEN au.role = 'system_admin' THEN 'ほかの運用者' END")} AS operator
         FROM events audit_logs WHERE julianday(created_at) IS NOT NULL
         ${after.length ? "AND (julianday(created_at), id) < (julianday(?), ?)" : ""}
