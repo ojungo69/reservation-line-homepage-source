@@ -5,8 +5,9 @@
    existing semantic names onto the active alias layer; raw values are
    forbidden here (design-token-contract item 6/9). */
 :root {
-  /* Lets native controls (select dropdowns, form widgets) follow the active theme. */
-  color-scheme: light dark;
+  /* Lets native controls (select dropdowns, form widgets) follow the active theme.
+     Important, because the LIFF SDK writes `color-scheme: light` on <html> when it starts. */
+  color-scheme: light dark !important;
   --color-bg: var(--mg-active-paper-elevated);
   --color-surface: var(--mg-active-paper);
   --color-border: var(--mg-active-hairline);
@@ -114,6 +115,7 @@ html:has(.step-progress) {
 [hidden] { display: none !important; }
 /* Remove the 300ms tap delay + double-tap-zoom on interactive controls. */
 button, a, [role="radio"], [role="button"] { touch-action: manipulation; }
+a { color: var(--color-text); }
 body {
   font-family: -apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Noto Sans JP',
     'Yu Gothic UI', 'Meiryo', sans-serif;
