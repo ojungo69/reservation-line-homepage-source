@@ -31,6 +31,14 @@ describe("LINE reservation page CSS", () => {
     expect(css).toContain(".slot-button");
   });
 
+  it("keeps the dark theme's controls when the LIFF SDK writes color-scheme: light on <html>", () => {
+    expect(css).toContain("color-scheme: light dark !important;");
+  });
+
+  it("gives every link a color of the theme, not the browser's blue", () => {
+    expect(css).toMatch(/^a \{ color: var\(--color-text\); \}$/m);
+  });
+
   it("gives slot buttons a visible keyboard focus ring", () => {
     expect(css).toContain(".slot-button:focus-visible");
   });
