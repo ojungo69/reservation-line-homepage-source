@@ -613,7 +613,7 @@ describe("find", () => {
     db.sqlite.exec("UPDATE staff_members SET display_name = 'private@example.invalid' WHERE id = 'member'");
     expect(JSON.stringify((await history("/bookings/r")).json)).not.toContain("@");
     db.sqlite.exec("UPDATE staff_members SET display_name = '  ' WHERE id = 'member'");
-    expect((await history("/bookings/r")).json.items).not.toContainEqual(expect.objectContaining({ actor: "  " }));
+    expect((await history("/bookings/r")).json.items).toContainEqual(expect.objectContaining({ actor: "あなた" }));
     db.sqlite.exec("UPDATE admin_users SET staff_member_id = NULL WHERE id = 'operator'");
     expect((await history("/bookings/r")).json.items).toContainEqual(expect.objectContaining({ actor: "あなた" }));
   });
