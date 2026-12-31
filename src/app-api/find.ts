@@ -81,15 +81,15 @@ export const searchBookings = async ({ c, db, body }: AppRequest) => {
 };
 
 type HistoryRow = {
-  id: string; at: string; actor_type: string; actor_name: string | null; action: string;
+  id: string; at: string; actor_type: string; actor_name: string | null; operator: string | null; action: string;
   metadata_json: string | null; booking_id: string | null; booking_start: string | null;
 };
 
-const actor = ({ actor_type, actor_name }: HistoryRow) => {
+const actor = ({ actor_type, actor_name, operator }: HistoryRow) => {
   if (actor_type === "customer") return "お客様";
   if (actor_type === "google_calendar") return "Google";
   if (actor_type === "system") return "自動処理";
-  return actor_name?.trim() && !actor_name.includes("@") ? actor_name : "担当者不明";
+  return actor_name?.trim() && !actor_name.includes("@") ? actor_name : operator ?? "担当者不明";
 };
 
 const profileFields = {
@@ -173,7 +173,7 @@ const changes = ({ action, metadata_json }: HistoryRow) => {
   return { ...(Object.keys(before).length && { before }), ...(Object.keys(after).length && { after }) };
 };
 
-const history = async ({ c, db, body }: AppRequest, customer: boolean) => {
+const history = async ({ c, db, admin, body }: AppRequest, customer: boolean) => {
   const id = c.req.param("id"), after = cursor(body.after, "at");
   if (!validId(id) || !after || Array.isArray(body) || Object.keys(body).some((key) => key !== "after")) return refuse(c, 400, "invalid");
 
@@ -233,11 +233,13 @@ const history = async ({ c, db, body }: AppRequest, customer: boolean) => {
         SELECT id, strftime('%Y-%m-%dT%H:%M:%fZ', created_at) AS at, actor_type, action, metadata_json, booking_id,
           -- As it is now, not as it was then: it only tells one booking of a customer from another.
           (SELECT start_at FROM reservations WHERE id = booking_id) AS booking_start,
-          ${auditActorSql("CASE WHEN au.is_service_token = 0 AND sm.id NOT GLOB 'staff_login_*' THEN sm.display_name END")} AS actor_name
+          ${auditActorSql("CASE WHEN au.is_service_token = 0 AND sm.id NOT GLOB 'staff_login_*' THEN sm.display_name END")} AS actor_name,
+          -- Shown when there is no name to show. Operators have no staff record: giving them one would tie them to a single store.
+          ${auditActorSql("CASE WHEN au.is_service_token = 1 THEN NULL WHEN au.id = ?2 THEN 'あなた' WHEN au.role = 'system_admin' THEN 'ほかの運用者' END")} AS operator
         FROM events audit_logs WHERE julianday(created_at) IS NOT NULL
         ${after.length ? "AND (julianday(created_at), id) < (julianday(?), ?)" : ""}
         ORDER BY ${AUDIT_ORDER} LIMIT ${LIMIT + 1}
-      `).bind(id, ...after)
+      `).bind(id, admin.id, ...after)
     ]);
     if (!found.results.length) return refuse(c, 404, "gone");
     const rows = page.results as HistoryRow[], last = rows[LIMIT - 1];

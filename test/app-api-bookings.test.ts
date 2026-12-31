@@ -470,7 +470,7 @@ describe("find", () => {
     audit("8a", "reservation", "r", "customer.visit_notes_update");
     audit("9", "customer_visit", "v-r", "customer.visit_notes_failed");
     audit("10", "customer", "first", "customer.list_view");
-    const base = { at, actor: "担当者不明" };
+    const base = { at, actor: "あなた" };
     // Moved since: every entry carries the booking's present start.
     const moved = "2026-11-01T05:00:00.000Z", bind = (bookingId: string) => ({ bookingId, bookingStart: bookingId === "other" ? moved : start });
     db.sqlite.exec(`UPDATE reservations SET start_at = '${moved}', end_at = '2026-11-01T06:00:00.000Z' WHERE id = 'other'`);
@@ -509,7 +509,7 @@ describe("find", () => {
     audit("wrong-type", "reservation", "r", action, { reservationId: "r" });
     const check = async () => {
       for (const path of ["/bookings/r", "/customers/first"]) {
-        expect((await history(path)).json.items).toEqual([{ at: expect.any(String), actor: "担当者不明", action, bookingId: "r", bookingStart: start }]);
+        expect((await history(path)).json.items).toEqual([{ at: expect.any(String), actor: "あなた", action, bookingId: "r", bookingStart: start }]);
       }
       for (const path of ["/bookings/other", "/customers/second"]) expect((await history(path)).json.items).toEqual([]);
     };
@@ -533,7 +533,7 @@ describe("find", () => {
     audit("wrong", "customer", "second", action, { sourceId: "second", targetId: "other" });
     audit("broken", "customer", "second", action);
     db.sqlite.exec("UPDATE audit_logs SET metadata_json = '{' WHERE id = 'broken'");
-    const merged = [{ at: expect.any(String), actor: "担当者不明", action }];
+    const merged = [{ at: expect.any(String), actor: "あなた", action }];
     expect((await history("/customers/first")).json.items).toEqual(merged);
     expect((await history("/customers/second")).status).toBe(404);
     audit("self", "customer", "first", action, { sourceId: "first", targetId: "first" });
@@ -548,7 +548,7 @@ describe("find", () => {
 
   it("distinguishes fee flags, receipts and reversals without receipt or device IDs", async () => {
     book("r", "no_show");
-    const action = "reservation.cancellation_fee_update", base = { at, actor: "担当者不明", action, bookingId: "r", bookingStart: start };
+    const action = "reservation.cancellation_fee_update", base = { at, actor: "あなた", action, bookingId: "r", bookingStart: start };
     const flags = [{ unpaid: true }, { unpaid: false }, { unpaid: false, operation: "receive" }, { unpaid: true, operation: "undo_receipt" }];
     const invalid = [{ unpaid: "false" }, { unpaid: false, operation: "private" }, { unpaid: true, operation: "receive" },
       { unpaid: false, operation: "undo_receipt" }];
@@ -557,7 +557,7 @@ describe("find", () => {
   });
 
   it("uses only a valid recorded store for a manual registration", async () => {
-    const action = "customer.create_manual", base = { at, actor: "担当者不明", action };
+    const action = "customer.create_manual", base = { at, actor: "あなた", action };
     audit("1", "customer", "first", action, { created_store_id: "shop", admin_role: "staff", has_phone: true });
     audit("2", "customer", "first", action, { created_store_id: "private@" });
     audit("3", "customer", "first", action, { created_store_id: null });
@@ -579,7 +579,7 @@ describe("find", () => {
     db.sqlite.exec("UPDATE audit_logs SET metadata_json = '{' WHERE id = '7'");
     audit("8", "reservation", "orphan", "customer.visit_manual_delete", data);
     audit("9", "customer_visit", "deleted", "customer.visit_manual_update", { visited_at: ["2026-01-02"] });
-    const base = { at, actor: "担当者不明" }, saved = { date: data.visited_at, storeId: "shop" };
+    const base = { at, actor: "あなた" }, saved = { date: data.visited_at, storeId: "shop" };
     expect((await history("/customers/first")).json.items).toEqual([
       { ...base, action: "customer.visit_manual_update" },
       { ...base, action: "customer.visit_manual_delete", before: saved },
@@ -589,7 +589,7 @@ describe("find", () => {
     expect((await history("/bookings/r")).json.items).toEqual([]);
   });
 
-  it("gives the registered actor only, never a shared login, service token, email, ID or original text", async () => {
+  it("gives the registered name, or tells the reader's own changes from another operator's, never a shared login, service token, email, ID or original text", async () => {
     book("r");
     db.sqlite.exec(`INSERT INTO staff_members (id, store_id, display_name, role)
         SELECT 'member', store_id, '担当A', 'staff' FROM reservations;
@@ -598,25 +598,32 @@ describe("find", () => {
       UPDATE admin_users SET staff_member_id = 'member' WHERE id = 'operator';
       INSERT INTO admin_users (id, email, access_subject, role, staff_member_id, is_service_token) VALUES
         ('shared', 'shared@example.invalid', 'shared', 'staff', 'staff_login_shared', 0),
-        ('service', 'service@example.invalid', 'service', 'staff', 'member', 1)`);
-    for (const type of ["customer", "system", "google_calendar", "staff", "shared", "service", "missing"]) {
+        ('service', 'service@example.invalid', 'service', 'staff', 'member', 1),
+        ('robot', 'robot@example.invalid', 'robot', 'system_admin', NULL, 1),
+        ('second', 'second@example.invalid', 'second', 'system_admin', NULL, 0)`);
+    for (const type of ["customer", "system", "google_calendar", "staff", "shared", "service", "missing", "robot", "second"]) {
       audit(type, "reservation", "r", "admin_reservation_reject", {
         reason: "secret", deviceId: "private", email: "private", fields: ["private"], before: { memo: "private" }
       }, ["customer", "system", "google_calendar"].includes(type) ? type : "staff");
     }
-    db.sqlite.exec("UPDATE audit_logs SET actor_id = id WHERE id IN ('shared','service','missing')");
+    db.sqlite.exec("UPDATE audit_logs SET actor_id = id WHERE id IN ('shared','service','missing','robot','second')");
     const items = (await history("/bookings/r")).json.items;
-    expect(items).toEqual(["自動処理", "担当A", "担当者不明", "担当者不明", "担当者不明", "Google", "お客様"]
+    expect(items).toEqual(["自動処理", "担当A", "担当者不明", "担当者不明", "ほかの運用者", "担当者不明", "担当者不明", "Google", "お客様"]
       .map((actor) => ({ actor, at, bookingId: "r", bookingStart: start, action: "admin_reservation_reject" })));
-    db.sqlite.exec("UPDATE staff_members SET display_name = 'private@example.invalid' WHERE id = 'member'");
-    expect(JSON.stringify((await history("/bookings/r")).json)).not.toContain("@");
-    db.sqlite.exec("UPDATE staff_members SET display_name = '  ' WHERE id = 'member'");
-    expect((await history("/bookings/r")).json.items).not.toContainEqual(expect.objectContaining({ actor: "  " }));
+    db.sqlite.exec("UPDATE admin_users SET staff_member_id = 'member' WHERE id = 'second'");
+    for (const name of ["private@example.invalid", "  "]) {
+      db.sqlite.prepare("UPDATE staff_members SET display_name = ? WHERE id = 'member'").run(name);
+      const { json } = await history("/bookings/r");
+      expect(JSON.stringify(json)).not.toContain("@");
+      for (const actor of ["あなた", "ほかの運用者"]) expect(json.items).toContainEqual(expect.objectContaining({ actor }));
+    }
+    db.sqlite.exec("UPDATE admin_users SET staff_member_id = NULL WHERE id = 'operator'");
+    expect((await history("/bookings/r")).json.items).toContainEqual(expect.objectContaining({ actor: "あなた" }));
   });
 
   it("returns only recorded safe changes, with treatment minutes for both menu formats and reschedules", async () => {
     book("r");
-    const next = new Date(NOW).toISOString(), actor = "担当者不明", bookingId = "r";
+    const next = new Date(NOW).toISOString(), actor = "あなた", bookingId = "r";
     const change = (id: string, action: string, data: unknown) => audit(id, "reservation", bookingId, action, data);
     change("1", "public_reservation_created", { storeId: "shop", serviceIds: ["a"], status: "pending_approval", resourceId: "private" });
     change("2", "admin_reservation_approved", { previousStatus: "pending_approval", nextStatus: "confirmed", phone: "private" });
@@ -646,7 +653,7 @@ describe("find", () => {
     const body = { key: crypto.randomUUID(), was: { memo: null }, set: { memo: "private" } };
     for (let i = 0; i < 2; i++) expect((await phone.send("POST", "/customers/first/edit", body)).status).toBe(200);
     expect((await history("/customers/first")).json).toEqual({ ok: true, next: null, items: [
-      { at: new Date(NOW).toISOString(), actor: "担当者不明", action: "customer.memo_update", fields: ["memo"] }
+      { at: new Date(NOW).toISOString(), actor: "あなた", action: "customer.memo_update", fields: ["memo"] }
     ] });
   });
 
@@ -689,7 +696,7 @@ describe("find", () => {
     db.sqlite.exec("UPDATE audit_logs SET metadata_json = '{' WHERE id = '08'");
     audit("bad", "reservation", "r", "admin_reservation_cancel", {}, "staff", "bad");
     expect((await history("/bookings/r")).json.items).toEqual(entries.map(([action]) =>
-      ({ action, bookingId: "r", bookingStart: start, at, actor: "担当者不明" })).reverse());
+      ({ action, bookingId: "r", bookingStart: start, at, actor: "あなた" })).reverse());
   });
 
   it("shows only the recorded customer state and field names", async () => {
@@ -701,7 +708,7 @@ describe("find", () => {
     audit("6", "customer", "first", "customer.profile_update", { phone_updated: "private" });
     audit("7", "customer", "first", "admin_customer_blocked", { previousStatus: "active", blockStatus: "private" });
     audit("8", "customer", "first", "admin_customer_archived", { previousArchived: "private", archived: true });
-    const base = { at, actor: "担当者不明" };
+    const base = { at, actor: "あなた" };
     expect((await history("/customers/first")).json.items).toEqual([
       { ...base, action: "admin_customer_archived" }, { ...base, action: "admin_customer_blocked" },
       { ...base, action: "customer.profile_update" }, { ...base, action: "customer.referrer_update", fields: ["referrer"] },
@@ -726,7 +733,7 @@ describe("find", () => {
       expect(next).toEqual({ at, id: "102" });
       const rest = (await history(path, { after: next })).json;
       expect(rest.next).toBeNull();
-      expect(rest.items).toMatchObject([{ at, actor: "担当者不明" }, { at, actor: "自動処理" }, { at: older }]);
+      expect(rest.items).toMatchObject([{ at, actor: "あなた" }, { at, actor: "自動処理" }, { at: older }]);
       expect((await history(path, { after: { at, id: "149" } })).json.next).toBeNull();
     }
   });
