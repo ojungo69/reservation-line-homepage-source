@@ -34,44 +34,44 @@ it("has only these routes, each in its group and with its production setting", a
     "POST /customers/search": "read open",
     "GET /customers/:id": "read open",
     "GET /sent/:operation/:key": "read open",
-    "POST /bookings/search": "find off",
-    "POST /bookings/:id/history": "find off",
-    "POST /customers/:id/history": "find off",
-    "POST /customers": "register off",
-    "POST /customers/:id/edit": "profile off",
-    "POST /customers/:id/withdraw": "profile off",
-    "POST /series/preview": "series off",
-    "POST /series": "series off",
+    "POST /bookings/search": "find open",
+    "POST /bookings/:id/history": "find open",
+    "POST /customers/:id/history": "find open",
+    "POST /customers": "register open",
+    "POST /customers/:id/edit": "profile open",
+    "POST /customers/:id/withdraw": "profile open",
+    "POST /series/preview": "series open",
+    "POST /series": "series open",
     "POST /bookings": "answer open",
     "POST /bookings/:id/approve": "answer open",
     "POST /bookings/:id/reject": "answer open",
     "POST /bookings/:id/move": "change open",
-    "POST /bookings/:id/revise": "edit off",
-    "POST /bookings/:id/transfer-preview": "transfer off",
-    "POST /bookings/:id/transfer": "transfer off",
+    "POST /bookings/:id/revise": "edit open",
+    "POST /bookings/:id/transfer-preview": "transfer open",
+    "POST /bookings/:id/transfer": "transfer open",
     "POST /bookings/:id/cancel": "change open",
     "POST /blocks": "hold open",
-    "POST /blocks/:id/revise": "edit off",
+    "POST /blocks/:id/revise": "edit open",
     "POST /blocks/:id/cancel": "hold open",
     "POST /blocks/:id/book": "adopt open",
-    "POST /stores/:id/hours/read": "hours off",
-    "POST /stores/:id/hours": "hours off",
-    "POST /stats/month": "stats off",
-    "POST /closures": "closure off",
-    "POST /closures/:id/cancel": "closure off",
-    "POST /bookings/:id/attendance": "visit off",
-    "POST /bookings/:id/visit-note": "visit off",
-    "POST /fees/search": "visit off",
-    "POST /bookings/:id/receive": "visit off",
-    "POST /bookings/:id/undo-receipt": "visit off"
+    "POST /stores/:id/hours/read": "hours open",
+    "POST /stores/:id/hours": "hours open",
+    "POST /stats/month": "stats open",
+    "POST /closures": "closure open",
+    "POST /closures/:id/cancel": "closure open",
+    "POST /bookings/:id/attendance": "visit open",
+    "POST /bookings/:id/visit-note": "visit open",
+    "POST /fees/search": "visit open",
+    "POST /bookings/:id/receive": "visit open",
+    "POST /bookings/:id/undo-receipt": "visit open"
   });
   expect(await phone.send("GET", "/desk")).toMatchObject({
-    status: 200, json: { alerts: [{ kind: "push" }], holds: true, adopts: true, registers: false, edits: false, profiles: false, closures: false, visits: false, finds: false, transfers: false, series: false, canSetHours: false, stats: false }
+    status: 200, json: { alerts: [{ kind: "push" }], holds: true, adopts: true, registers: true, edits: true, profiles: true, closures: true, visits: true, finds: true, transfers: true, series: true, canSetHours: true, stats: true }
   });
 });
 
-it.each(["local", "staging", "production", "preview", undefined])("opens registration, edits, profile changes, closures, visits, find, transfer, series, hours and stats only in local and staging (%s)", (ENVIRONMENT) => {
-  const open = ENVIRONMENT === "local" || ENVIRONMENT === "staging";
+it.each(["local", "staging", "production", "preview", undefined])("opens registration, edits, profile changes, closures, visits, find, transfer, series, hours and stats only where the app is used (%s)", (ENVIRONMENT) => {
+  const open = ENVIRONMENT === "local" || ENVIRONMENT === "staging" || ENVIRONMENT === "production";
   expect(isAppApiEnabled({ ENVIRONMENT }, "register")).toBe(open);
   expect(isAppApiEnabled({ ENVIRONMENT }, "edit")).toBe(open);
   expect(isAppApiEnabled({ ENVIRONMENT }, "profile")).toBe(open);
@@ -84,7 +84,7 @@ it.each(["local", "staging", "production", "preview", undefined])("opens registr
   expect(isAppApiEnabled({ ENVIRONMENT }, "stats")).toBe(open);
 });
 
-it.each(["local", "staging"])("offers profile changes, closures, visits, find, transfer, series, hours and stats only with a device signature (%s)", async (ENVIRONMENT) => {
+it.each(["local", "staging", "production"])("offers profile changes, closures, visits, find, transfer, series, hours and stats only with a device signature (%s)", async (ENVIRONMENT) => {
   const phone = createAppFixture(db, { ENVIRONMENT });
   expect(await phone.send("GET", "/desk")).toMatchObject({ status: 200, json: { edits: true, profiles: true, closures: true, visits: true, finds: true, transfers: true, series: true, canSetHours: true, stats: true } });
   const other = createDeviceKey();
